@@ -1,0 +1,32 @@
+/* The console type: IBM Plex Sans for what a person reads, IBM Plex Mono
+   for machine text only (ids, sizes, counts, timestamps). */
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Straight edges everywhere, as in the user console: every library corner
+   goes through radius(), which scales by this (style guide, "Radius"). */
+:root { --studio-radius: 0; }
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--studio-ground, #0f0e0d);
+  color: var(--studio-text, #ece6df);
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; }
+code, kbd, pre, samp { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
+
+/* Skeleton shimmer for loading states. */
+@keyframes shimmer { 0% { opacity:.35 } 50% { opacity:.7 } 100% { opacity:.35 } }
+.skeleton { animation: shimmer 1.2s ease-in-out infinite; background: var(--studio-card, #1e1e22); }
+
+/* Slim scrollbars, in the theme. */
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: var(--studio-dashed, #333338); }
+*::-webkit-scrollbar-track { background: transparent; }

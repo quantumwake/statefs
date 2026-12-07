@@ -1,0 +1,254 @@
+{{- /* Identity rules:
+     - Kubernetes object names (service, statefulset, pod DNS) use the
+       RELEASE name — DNS-safe, scoped to the k8s namespace.
+     - The statefs GROUP id and INSTANCE ids are qualified with the k8s
+       namespace, because the DIRECTORY is shared cluster-wide: the same
+       release installed in two k8s namespaces must register as two
+       DIFFERENT statefs groups, never fuse into one.
+     - Instance id = k8s-namespace.pod-name. StatefulSet pod names are
+       STABLE across pod rotation (ordinals), and the member's PVC binds
+       to the same ordinal — identity and engine data move together. */ -}}
+{{- /* One group per entry of groups (each entry over the top-level
+       values, its name the group's name), or, with groups empty, one group
+       named after the release: the chart's shape before the list. */ -}}
+{{- $groups := .Values.groups | default list }}
+{{- $base := omit .Values "groups" }}
+{{- if $groups }}{{ $base = omit $base "groupId" }}{{ end }}
+{{- if not $groups }}{{ $groups = list (dict) }}{{ end }}
+{{- range $i, $entry := $groups }}
+{{- $v := mergeOverwrite (deepCopy $base) (omit $entry "name") }}
+{{- $app := $entry.name | default $.Release.Name }}
+{{- $group := default (printf "%s.%s" $.Release.Namespace $app) $v.groupId -}}
+{{ if $i }}
+---
+{{ end -}}
+# Headless service: gives each member pod a stable DNS name; the member API
+# port is also reachable through it for debugging (the real routing answer
+# always comes from the directory).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $app }}
+spec:
+  clusterIP: None
+  selector:
+    app: {{ $app }}
+  ports:
+    - name: api
+      port: {{ $v.httpPort }}
+    - name: feed
+      port: {{ $v.feedPort }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $app }}
+spec:
+  serviceName: {{ $app }}
+  replicas: {{ $v.members }}
+  selector:
+    matchLabels:
+      app: {{ $app }}
+  template:
+    metadata:
+      labels:
+        app: {{ $app }}
+    spec:
+      {{- with $v.podSecurityContext }}
+      # fsGroup makes the PVC writable by the image's non-root user — a
+      # fresh block-storage volume mounts root-owned (kind's local-path
+      # was permissive, which masked this).
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if $v.antiAffinity }}
+      # A replication group exists to survive node loss — its members must
+      # never share a node (off on single-node rigs like kind).
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: {{ $app }}
+              topologyKey: kubernetes.io/hostname
+      {{- end }}
+      {{- with $v.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if $v.coverage.hostPath }}
+      volumes:
+        - name: coverage
+          hostPath: { path: {{ $v.coverage.hostPath | quote }}, type: Directory }
+      {{- end }}
+      containers:
+        - name: member
+          image: "{{ $v.image.repository }}:{{ $v.image.tag }}"
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          env:
+            - name: DIRECTORY_URL
+              value: {{ $v.directoryUrl | quote }}
+            {{- if $v.coverage.hostPath }}
+            - { name: GOCOVERDIR, value: /coverage }
+            {{- end }}
+            - name: GROUP_ID
+              value: {{ $group | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # INSTANCE_ID = k8s-namespace.pod-name: stable through pod
+            # rotation (StatefulSet ordinals) AND unique across k8s
+            # namespaces sharing one directory. The member's PVC binds to
+            # the same ordinal, so identity and engine data travel together.
+            - name: INSTANCE_ID
+              value: "$(POD_NAMESPACE).$(POD_NAME)"
+            # Peers dial the pod's stable DNS name (group-a-0.group-a...):
+            # survives pod IP changes across restarts.
+            - name: ADVERTISE_HOST
+              value: "$(POD_NAME).{{ $app }}"
+            {{- if $v.ingress.enabled }}
+            # With ingress on, the member's PUBLIC identity is its external
+            # host — leader redirects must name a URL outside callers can
+            # dial. The feed address stays internal (pod DNS).
+            - name: BASE_URL
+              value: "{{ $v.ingress.scheme | default "http" }}://$(POD_NAME).{{ $v.ingress.domain }}{{ with $v.ingress.port }}:{{ . }}{{ end }}"
+            {{- end }}
+            - name: DATA_DIR
+              value: /data
+            - name: HTTP_PORT
+              value: {{ $v.httpPort | quote }}
+            - name: FEED_PORT
+              value: {{ $v.feedPort | quote }}
+            {{- $tokenSecret := $v.clusterTokenSecret | default dict }}
+            {{- if $tokenSecret.name }}
+            # The operator token from an EXISTING Secret (the directory
+            # chart's secrets.create makes statefs-secrets, key registerToken).
+            - name: CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $tokenSecret.name }}
+                  key: {{ $tokenSecret.key | default "registerToken" }}
+                  optional: false
+            {{- else if $v.clusterToken }}
+            - name: CLUSTER_TOKEN
+              value: {{ $v.clusterToken | quote }}
+            {{- end }}
+            {{- /*
+              Rendered on every install, so the mode is always visible in
+              the pod spec. Only an explicit false turns it off; unset or
+              null stays true. (`default true` cannot be used: it reads
+              false as empty and would turn an explicit false back on.)
+            */}}
+            - name: MEMBER_REQUIRE_TICKETS
+              value: {{ ne (toString $v.requireTickets) "false" | quote }}
+            - name: COMPACTION_INTERVAL
+              value: {{ $v.compaction.interval | quote }}
+            - name: COMPACTION_MAX_ROWS_PER_FILE
+              value: {{ $v.compaction.maxRowsPerFile | quote }}
+            - name: MAX_ROWS_PER_FILE
+              value: {{ $v.engine.maxRowsPerFile | quote }}
+            {{- /*
+              Request caps (RFC-0022). Rendered ONLY for the keys an
+              operator actually set, so an unset one leaves the member's
+              own default in force. A per-key `if` cannot do this: Helm
+              reads the number 0 as false, and `0` is exactly how each of
+              these caps is DISABLED — `--set limits.blockLoadBudgetBytes=0`
+              would have rendered nothing and silently left the budget on.
+              Comparing the stringified value instead renders "0" and skips
+              only "" / unset. `default dict` keeps `limits: null` from
+              panicking the template.
+            */}}
+            {{- /*
+              APPEND_MAX_ROW_BYTES and WRITE_BUDGET_BYTES (RFC-0022 D-M8/D-M9,
+              2026-09-19 amendment) join the same render-only-if-set dict
+              below. WRITE_BUDGET_BYTES=0 is not "disabled" at the member
+              (the member binary warns and substitutes its computed default; the
+              ENGINE library reads 0 as "disabled", which is why the member
+              resolves the value before it builds the engine) — but
+              the chart still renders "0" when an operator sets it, exactly
+              like every other key here: the member, not the chart, is what
+              gives 0 its meaning for this one key.
+            */}}
+            {{- $limits := $v.limits | default dict }}
+            {{- range $env, $key := dict "READ_MAX_ROWS" "readMaxRows" "READ_MAX_BYTES" "readMaxBytes" "MEMBER_EVENTS_MAX_STREAMS" "eventsMaxStreams" "APPEND_MAX_BYTES" "appendMaxBytes" "APPEND_MAX_ROWS" "appendMaxRows" "APPEND_MAX_ROW_BYTES" "appendMaxRowBytes" "BLOCK_LOAD_BUDGET_BYTES" "blockLoadBudgetBytes" "WRITE_BUDGET_BYTES" "writeBudgetBytes" "INDEX_OPEN_CONCURRENCY" "indexOpenConcurrency" "INDEX_SYNC_BUILD_ROWS" "indexSyncBuildRows" "INDEX_BUILD_CONCURRENCY" "indexBuildConcurrency" "INDEX_BUILD_ROWS_PER_SECOND" "indexBuildRowsPerSecond" }}
+            {{- $value := index $limits $key }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $env }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+            {{- $idle := $v.idle | default dict }}
+            {{- range $env, $key := dict "INDEX_IDLE_CLOSE" "indexIdleClose" "FEED_IDLE_EVICT" "feedIdleEvict" }}
+            {{- $value := index $idle $key }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $env }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+            {{- $admission := $v.admission | default dict }}
+            {{- range $env, $key := dict "MEMBER_READ_CEILING" "readCeiling" "MEMBER_WRITE_CEILING" "writeCeiling" "MEMBER_RATE_PER_IP" "perIP" "MEMBER_TRUSTED_PROXIES" "trustedProxies" "MEMBER_RATE_EXEMPT_IDENTITIES" "exemptIdentities" }}
+            {{- $value := index $admission $key }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $env }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $v.s3.enabled }}
+            - name: S3_BUCKET
+              value: {{ $v.s3.bucket | quote }}
+            - name: S3_PREFIX
+              value: {{ $v.s3.prefix | quote }}
+            - name: S3_ENDPOINT
+              value: {{ $v.s3.endpoint | quote }}
+            - name: S3_REGION
+              value: {{ $v.s3.region | quote }}
+            - name: S3_PATH_STYLE
+              value: {{ $v.s3.pathStyle | quote }}
+            {{- if $v.s3.secretName }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $v.s3.secretName }}
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $v.s3.secretName }}
+                  key: AWS_SECRET_ACCESS_KEY
+            {{- end }}
+            {{- end }}
+          ports:
+            - containerPort: {{ $v.httpPort }}
+            - containerPort: {{ $v.feedPort }}
+          {{- with $v.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            {{- if $v.coverage.hostPath }}
+            - { name: coverage, mountPath: /coverage }
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: {{ $v.httpPort }}
+            periodSeconds: 5
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if $v.storageClass }}
+        storageClassName: {{ $v.storageClass }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $v.storage }}
+{{- end }}

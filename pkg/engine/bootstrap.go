@@ -1,0 +1,283 @@
+// bootstrap.go — the engine surface for P10 bootstrap-from-blocks: the
+// leader side serves its sealed block files; the joining side installs
+// them verbatim. Blocks are immutable, so a transferred file is bit-for-bit
+// the leader's history — same block IDs, same row ranges — and the
+// manifest row makes the rows readable the moment it commits.
+
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/quantumwake/statefs/pkg/types"
+)
+
+// SealedBlocks lists the sealed blocks a leader can SERVE to a joiner,
+// ordered by row range — the bootstrap manifest it answers with: every
+// local block, and every S3-tiered block when the tier is configured
+// (ReadBlockFile reads those through the tier, the same way a scan does).
+//
+// It used to list local blocks only. A namespace whose older history had
+// been compacted and offloaded to the tier then bootstrapped as "nothing to
+// do": the manifest named no block below the retained WAL, the joiner was
+// told again that it was below it, and looped (~1,500 attempts a minute on
+// the kind rig; HANDOFF-2026-09-20 item 3). A member that loses its volume,
+// and any new member, could not catch up on a tiered namespace, and the
+// group had no promotable replica for it. A tiered block the tier cannot
+// serve (no tier configured on this engine) is still left out: the
+// manifest never names what FetchBlock could not deliver.
+func (e *Engine) SealedBlocks(ctx context.Context, namespace string) ([]*types.Block, error) {
+	if err := ValidateNamespace(namespace); err != nil {
+		return nil, err
+	}
+
+	done, err := e.enter()
+	if err != nil {
+		return nil, err
+	}
+
+	defer done()
+	blocks, err := e.manifest.ListBlocks(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	served := make([]*types.Block, 0, len(blocks))
+	for _, b := range blocks {
+		switch b.Tier {
+		case types.TierLocal:
+			served = append(served, b)
+		case types.TierS3:
+			if e.s3 != nil {
+				served = append(served, b)
+			}
+		}
+	}
+
+	return served, nil
+}
+
+// ReadBlockFile returns one sealed block's raw file bytes (leader side of
+// a block transfer).
+func (e *Engine) ReadBlockFile(ctx context.Context, namespace, blockID string) ([]byte, *types.Block, error) {
+	done, err := e.enter()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	defer done()
+	blocks, err := e.manifest.ListBlocks(ctx, namespace)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for _, b := range blocks {
+		if b.ID == blockID {
+			// Deliberately readBlockDataUnbudgeted, not readBlockData: this
+			// is the bootstrap transfer a joining member uses to fetch
+			// another's sealed blocks (P10), which ships the block's bytes
+			// WHOLE by design — there is no file-backed alternative here the
+			// way readRows/Schema have, and refusing it under the block-load
+			// budget would stall a cluster join rather than protect the
+			// member. RFC-0022 Q4 leaves that ruling open.
+			//
+			// This load is not budgeted. It relies on the feed port being
+			// reachable only by the group's members and the query service
+			// (SECURITY.md, Deployment requirements). See
+			// readBlockDataUnbudgeted's doc comment.
+			data, err := e.readBlockDataUnbudgeted(ctx, b)
+			if err != nil {
+				return nil, nil, err
+			}
+
+			return data, b, nil
+		}
+	}
+
+	return nil, nil, fmt.Errorf("statefs: block %s not found in %s", blockID, namespace)
+}
+
+// InstallBlock adopts a transferred sealed block: the file is written to
+// the local tier at the engine's own path for its id
+// (<ns>/blocks/<id>.parquet, whatever path the feed named; meta.Path is
+// rewritten) and registered in the manifest with
+// its ORIGINAL identity (id, row range) — after which its rows are part of
+// this engine's readable history and Head advances accordingly.
+// Idempotent: a block already present is skipped, so an interrupted
+// bootstrap simply resumes.
+//
+// InstallBlock takes its delete token on entry; a caller that checks the
+// install guard first uses InstallBlockSince with a token taken before
+// that check.
+func (e *Engine) InstallBlock(ctx context.Context, meta *types.Block, data []byte) error {
+	return e.InstallBlockSince(ctx, e.DeleteToken(meta.Namespace), meta, data)
+}
+
+// InstallBlockSince is InstallBlock for work that began at token
+// (DeleteToken). RFC-0029 C3 step 9: the install runs without the
+// namespace lock, so a DeleteNamespace can run between the caller's skip
+// check, the file write and the manifest insert, leaving a file under
+// <ns>/blocks/ and a manifest row for a namespace the directory deleted.
+// The file is staged beside its path and renamed into place, and the row
+// inserted, only if no delete began since token (deletegen.go); otherwise
+// the staged file is removed and ErrNamespaceDeleted answers, with nothing
+// in the manifest.
+func (e *Engine) InstallBlockSince(ctx context.Context, token uint64, meta *types.Block, data []byte) error {
+	if err := ValidateNamespace(meta.Namespace); err != nil {
+		return err
+	}
+
+	// The block's path is the engine's to choose, never the feed's. A
+	// joining member used to write meta.Path exactly as the leader's
+	// manifest named it, joined under the local tier root, and the feed
+	// is unauthenticated on the cluster network: any pod that could
+	// answer as a leader could name "../../x" and write any file the
+	// member process can write. The id must be one plain token, and the
+	// path is the same shape the engine seals its own blocks under
+	// (append.go, wal_view.go), whatever path the leader stored it at
+	// (a compacted or S3-tiered block included).
+	if err := validateBlockID(meta.ID); err != nil {
+		return fmt.Errorf("install block: %w", err)
+	}
+
+	meta.Path = blockPath(meta.Namespace, meta.ID)
+
+	done, err := e.enter()
+	if err != nil {
+		return err
+	}
+
+	defer done()
+	existing, err := e.manifest.ListBlocks(ctx, meta.Namespace)
+	if err != nil {
+		return err
+	}
+
+	for _, b := range existing {
+		if b.ID == meta.ID {
+			return nil // already installed (resumed bootstrap)
+		}
+	}
+
+	tmp, _, err := e.stageLocalFile(ctx, meta.Path, bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("install block %s: write: %w", meta.ID, err)
+	}
+
+	if e.beforeCommit != nil {
+		e.beforeCommit("install")
+	}
+
+	install := *meta
+	install.Tier = types.TierLocal
+	install.Status = types.BlockStatusActive
+	err = e.commitIfUnchanged(meta.Namespace, token, func() error {
+		if err := e.renameIntoPlace(tmp, meta.Path); err != nil {
+			e.discardLocalFile(tmp)
+			return err
+		}
+
+		return e.manifest.InsertBlock(ctx, &install)
+	})
+	if errors.Is(err, ErrNamespaceDeleted) {
+		e.discardLocalFile(tmp)
+		e.logger.Warn("install block discarded: the namespace was deleted while it ran",
+			"namespace", meta.Namespace, "block_id", meta.ID)
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("install block %s: commit: %w", meta.ID, err)
+	}
+
+	// Metering: the installed bytes join the running size counter exactly
+	// like a locally-sealed block would.
+	e.addSealedBlock(meta.Namespace, meta.RowEnd, int64(len(data)))
+
+	// A LAGGING joiner (live WAL view) whose install just extended past
+	// its own head: every WAL row below the installed coverage is now
+	// shadowed by blocks — adopt the manifest as the namespace's truth.
+	e.adoptInstalledCoverage(install.RowEnd+1, meta.Namespace)
+	return nil
+}
+
+// adoptInstalledCoverage reconciles a namespace's live WAL state with
+// block coverage that grew PAST it (a lagging member's bootstrap: its
+// head sat mid-block, so the boundary block overlaps its own WAL tail).
+// The WAL state — segments, memtable, retained files — is dropped
+// entirely: the manifest now covers everything those rows held, and the
+// next replica-apply lands at the manifest watermark in a fresh segment.
+// Reads never lose a row: they switch from (blocks + WAL tail) to
+// (blocks) covering a superset. No-op when no view exists (fresh joiner)
+// or the view is still at/ahead of the installed coverage.
+func (e *Engine) adoptInstalledCoverage(covered int64, namespace string) {
+	v := e.loadView(namespace)
+	total, ok := v.totalRows()
+	if !ok || covered <= total {
+		return
+	}
+
+	lock := e.getNamespaceLock(namespace)
+	lock.Lock()
+	defer lock.Unlock()
+
+	// Re-check under the lock (an apply may have advanced the view).
+	v = e.loadView(namespace)
+	if total, ok = v.totalRows(); !ok || covered <= total {
+		return
+	}
+
+	// Under held seals: a seal in flight on this tail is waited out, and one
+	// queued behind it finds an empty view instead of committing a block of
+	// rows the installed coverage already holds (STAB-ENG-3, the class fixed
+	// earlier in TruncateToFork). dropLiveState also returns the segments'
+	// write budget (RFC-0022 D-M8): an installed snapshot shadows the whole
+	// unsealed tail, so it is dropped, never sealed, and a follower that
+	// bootstraps repeatedly would otherwise ratchet its budget to nothing.
+	h, releaseSeals := e.holdSeals(namespace)
+	defer releaseSeals()
+	if h != nil {
+		e.dropLiveState(namespace, h)
+	}
+
+	if e.config.WALEnabled {
+		if err := os.RemoveAll(e.walDir(namespace)); err != nil {
+			e.logger.Warn("bootstrap: remove shadowed wal dir failed", "namespace", namespace, "error", err)
+		}
+	}
+
+	// Metering re-derives lazily from the manifest + (now absent) WAL.
+	e.invalidateSizes(namespace)
+}
+
+// ErrInvalidBlockID is a block id that is not one plain token.
+var ErrInvalidBlockID = errors.New("statefs: invalid block id")
+
+// validateBlockID admits the UUIDs the engine mints and nothing that could
+// be a path: ASCII letters, digits and "-", 1 to 64 bytes.
+func validateBlockID(id string) error {
+	if id == "" || len(id) > 64 {
+		return fmt.Errorf("%w: %q", ErrInvalidBlockID, id)
+	}
+
+	for i := 0; i < len(id); i++ {
+		if !isBlockIDByte(id[i]) {
+			return fmt.Errorf("%w: %q", ErrInvalidBlockID, id)
+		}
+	}
+
+	return nil
+}
+
+func isBlockIDByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-'
+}
+
+// blockPath is where a namespace's sealed block lives under a tier root:
+// append.go and wal_view.go seal under it, and InstallBlock installs under it.
+func blockPath(namespace, blockID string) string {
+	return fmt.Sprintf("%s/blocks/%s.parquet", namespace, blockID)
+}

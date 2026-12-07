@@ -1,0 +1,229 @@
+name: CI
+
+# Builds, vets and tests the Go modules (all but demos/ and bench/; the
+# examples in examples/go are built and vetted only) and the Python
+# client, checks the Markdown links offline, and keeps the coverage badge
+# in badges/ current. Runs on pushes to main and on demand; pull requests run
+# it by hand from the Actions tab.
+#
+# Coverage (deploy/ci/coverage.sh): every module's tests with the race
+# detector, a real Postgres and an S3 store, each test counting for every statefs
+# package it runs (-coverpkg), merged into one profile. Run by hand with
+# "kind" ticked, the integration job adds the services' own coverage under
+# the kind smoke drills (deploy/kind/coverage.sh), and the badge shows the
+# combined number, labelled coverage+e2e.
+on:
+  push:
+    branches: [ "main" ]
+    paths-ignore: [ "**.md", "badges/**" ]
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "Also measure the services on kind under the smoke drills (about 15 more minutes)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Each directory with a go.mod is its own module (go.work ties them).
+  MODULES: ". coord replication stats cluster node cli query"
+
+jobs:
+  go:
+    name: Go (build, vet, test with race + coverage)
+    runs-on: ubuntu-latest
+    services:
+      # The directory's store tests run against a real Postgres; without one
+      # they skip, and their coverage is lost.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: statefs_cluster
+        ports: [ "5566:5432" ]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 30
+    env:
+      TEST_PG_DSN: postgres://postgres:postgres@127.0.0.1:5566/statefs_cluster?sslmode=disable
+      TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5566/statefs_cluster?sslmode=disable
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Free disk space
+        run: |
+          # The race + coverage test binaries of every module (DuckDB's CGO
+          # build in each) outgrow the runner's free disk: run 47697314559
+          # stopped at link time with "No space left on device" (91 MB free).
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build and vet
+        run: |
+          for m in $MODULES; do
+            echo "== $m"
+            (cd "$m" && go build ./... && go vet ./...) || exit 1
+          done
+      - name: Build and vet the examples (no tests)
+        run: cd examples/go && go build ./... && go vet ./...
+      - name: S3 store for the S3 integration tests (SeaweedFS)
+        run: |
+          # A service container cannot take a command; SeaweedFS needs one.
+          # With no identities configured it accepts any key pair.
+          docker run -d --name s3 -p 127.0.0.1:8333:8333 chrislusf/seaweedfs:3.97 server -s3 -dir=/data
+          for _ in $(seq 60); do
+            curl -fsS -X PUT http://127.0.0.1:8333/statefs-test -o /dev/null && exit 0
+            sleep 2
+          done
+          docker logs s3; exit 1
+      - name: Test (race + coverage, every module, cross-package)
+        env:
+          GOTESTFLAGS: -race
+          COVER_S3_ENDPOINT: http://127.0.0.1:8333
+          COVER_S3_BUCKET: statefs-test
+        run: deploy/ci/coverage.sh unit coverage/unit.txt
+      - name: Coverage
+        id: cov
+        run: |
+          pct=$(deploy/ci/coverage.sh total coverage/unit.txt)
+          echo "pct=$pct" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Test coverage: ${pct}% (unit and integration tests, with Postgres)"
+            echo
+            echo '```'
+            deploy/ci/coverage.sh report coverage/unit.txt 25
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-unit
+          path: coverage/unit.txt
+    outputs:
+      pct: ${{ steps.cov.outputs.pct }}
+
+  integration:
+    name: Coverage of the services on kind (by hand)
+    needs: go
+    if: github.event_name == 'workflow_dispatch' && inputs.kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      KIND_VERSION: v0.27.0
+      HELM_VERSION: v3.17.3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: Free disk space
+        run: |
+          # Six image builds (DuckDB's CGO build among them), the kind node
+          # image and a copy of every image inside the node outgrow the
+          # runner's free disk; a first run stopped at 0 MB free.
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune -af >/dev/null
+          df -h /
+      - name: Install kind and helm
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kind" "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-amd64/helm" /usr/local/bin/helm
+          kind version && helm version --short && kubectl version --client
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: coverage-unit
+          path: coverage
+      - name: Smoke drills on kind, with the services' coverage
+        id: cov
+        run: |
+          deploy/kind/coverage.sh
+          pct=$(deploy/ci/coverage.sh total coverage/total.txt)
+          echo "pct=$pct" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Coverage with the kind smoke drills: ${pct}%"
+            echo
+            echo "unit and integration tests: $(deploy/ci/coverage.sh total coverage/unit.txt)%;"
+            echo "the services alone under the drills: $(deploy/ci/coverage.sh total coverage/kind.txt)% of the packages they link"
+            echo
+            echo '```'
+            deploy/ci/coverage.sh report coverage/total.txt 25
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-total
+          path: |
+            coverage/kind.txt
+            coverage/total.txt
+            coverage/total-packages.txt
+    outputs:
+      pct: ${{ steps.cov.outputs.pct }}
+
+  python:
+    name: Python client (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: [ "3.11", "3.13" ]  # the client's floor, and the newest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e ".[pandas,keypair]" pytest
+        working-directory: clients/python
+      - run: pytest tests/ -q
+        working-directory: clients/python
+
+  links:
+    name: Markdown links (offline)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Check relative links and anchors
+        run: python3 deploy/ci/check-md-links.py
+
+  badge:
+    name: Coverage badge (main only)
+    needs: [ go, integration ]
+    # always(): the integration job is skipped unless asked for; the badge
+    # then shows the unit number.
+    if: always() && github.ref == 'refs/heads/main' && needs.go.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Write badges/coverage.svg and commit it when it changed
+        env:
+          UNIT: ${{ needs.go.outputs.pct }}
+          TOTAL: ${{ needs.integration.outputs.pct }}
+        run: |
+          # The combined number when the kind job ran, labelled so.
+          PCT=$UNIT LABEL=coverage
+          [ -n "$TOTAL" ] && { PCT=$TOTAL; LABEL=coverage+e2e; }
+          deploy/ci/coverage-badge.sh "$PCT" badges/coverage.svg "$LABEL"
+          if git diff --quiet -- badges/coverage.svg; then echo "badge unchanged"; exit 0; fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add badges/coverage.svg
+          git commit -m "ci: coverage badge ${PCT}% (${LABEL}) [skip ci]"
+          # main may have moved during the run, or be protected; either way
+          # the badge waits for the next run rather than turning the job red.
+          git pull --rebase origin main && git push origin HEAD:main \
+            || echo "::warning::coverage badge not pushed (main moved or is protected)"

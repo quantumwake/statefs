@@ -1,0 +1,17 @@
+{{- /*
+The members register with the token the directory reads: both must name
+the same Secret, or every member is refused at registration.
+*/}}
+{{- $dir := .Values.directory.secrets | default dict }}
+{{- $dirSecret := "" }}
+{{- if $dir.existingSecret }}{{ $dirSecret = $dir.existingSecret }}{{ else if $dir.create }}{{ $dirSecret = $dir.name | default "statefs-secrets" }}{{ end }}
+{{- $grp := .Values.group | default dict }}
+{{- if and $grp.enabled $dirSecret }}
+{{- $tok := $grp.clusterTokenSecret | default dict }}
+{{- if ne ($tok.name | default "") $dirSecret }}
+{{- fail (printf "group.clusterTokenSecret.name is %q but the directory reads its secrets from %q: set them to the same Secret" ($tok.name | default "") $dirSecret) }}
+{{- end }}
+{{- end }}
+{{- if and .Values.devS3.enabled $grp.enabled (($grp.s3 | default dict).credentials | default dict).create }}
+{{- fail "devS3 makes the S3 key Secret itself: leave group.s3.credentials.create off" }}
+{{- end }}

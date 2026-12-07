@@ -1,0 +1,9 @@
+apiVersion: v2
+name: statefs-group
+description: >-
+  One statefs replication GROUP: a set of member pods (engine + node)
+  that joins a directory and elects a leader through it. Install this
+  chart once PER GROUP — the release name is the group id.
+type: application
+version: 0.2.0
+appVersion: "0.7.0"

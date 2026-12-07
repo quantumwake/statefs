@@ -1,0 +1,12 @@
+{
+  "issuers": [
+    {
+      "issuer": "http://127.0.0.1:5556",
+      "audience": "statefs",
+      "allow_insecure_http": true,
+      "signup": "open",
+      "tenant_quota": 3,
+      "seat": {"claim": "sub"}
+    }
+  ]
+}

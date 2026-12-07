@@ -1,0 +1,17 @@
+# The STREAM PROXY image (RFC-0027): one live tail per namespace from a
+# member, fanned out to every viewer. Build context = the REPO ROOT:
+#   docker build -f deploy/docker/Dockerfile.proxy -t statefs-proxy .
+FROM golang:1.25-alpine AS build
+WORKDIR /src
+COPY . .
+# VERSION: see Dockerfile.directory and the no-op note in Dockerfile.member;
+# the proxy does not import pkg/buildinfo either, so the -X is inert today.
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -ldflags="-s -w -X github.com/quantumwake/statefs/pkg/buildinfo.Version=${VERSION}" -o /out/statefs-proxy ./proxy/cmd/statefs-proxy
+
+FROM alpine:3
+RUN adduser -D -u 10001 app
+COPY --from=build /out/statefs-proxy /usr/local/bin/statefs-proxy
+USER app
+EXPOSE 8090
+ENTRYPOINT ["statefs-proxy"]

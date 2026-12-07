@@ -1,0 +1,5 @@
+build/
+*.egg-info/
+dist/
+.local-stack/
+notebooks/.local-stack/

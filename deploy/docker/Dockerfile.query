@@ -1,0 +1,27 @@
+# The QUERY service image (server-side DuckDB — needs CGO). Build context
+# = the REPO ROOT.
+#   docker build -f deploy/docker/Dockerfile.query -t statefs-query .
+FROM golang:1.25-bookworm AS build
+WORKDIR /src
+COPY . .
+# VERSION: see Dockerfile.directory, and the no-op note in
+# Dockerfile.member — the same holds here. `-C query` builds the query
+# MODULE, which reaches the root module through a replace, so the -X
+# import path below is the right one and would take effect; it does not,
+# only because the query binary does not import pkg/buildinfo either. The
+# linker accepts the flag silently, so this is inert, not broken.
+ARG VERSION=dev
+# COVER: any non-empty value builds the binary with coverage counters
+# (go build -cover) over every statefs package it links; with GOCOVERDIR
+# set, the binary writes them there on exit. Only make
+# coverage-integration sets it (deploy/kind/coverage.sh); release images
+# never do.
+ARG COVER=""
+RUN CGO_ENABLED=1 go build -C query ${COVER:+-cover -covermode=atomic -coverpkg=github.com/quantumwake/statefs/...} -ldflags="-s -w -X github.com/quantumwake/statefs/pkg/buildinfo.Version=${VERSION}" -o /out/statefs-query ./cmd/statefs-query
+
+FROM debian:bookworm-slim
+RUN useradd -u 10001 app && apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/statefs-query /usr/local/bin/statefs-query
+USER app
+EXPOSE 8091
+ENTRYPOINT ["statefs-query"]

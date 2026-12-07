@@ -1,0 +1,139 @@
+{{- $app := .Release.Name -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $app }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      app: {{ $app }}
+  template:
+    metadata:
+      labels:
+        app: {{ $app }}
+        component: stream-proxy
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: proxy
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: {{ .Values.httpPort }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          readinessProbe:
+            httpGet: { path: /health, port: {{ .Values.httpPort }} }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: {{ .Values.httpPort }} }
+            periodSeconds: 10
+          env:
+            - name: PROXY_LISTEN
+              value: ":{{ .Values.httpPort }}"
+            - name: PROXY_DIRECTORY_URL
+              value: {{ .Values.directoryUrl | quote }}
+            - name: PROXY_REPLICA
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: PROXY_IN_CLUSTER
+              value: {{ ternary "1" "0" .Values.inCluster | quote }}
+            - name: PROXY_UPSTREAM_MAX
+              value: {{ .Values.limits.upstreamMax | quote }}
+            - name: PROXY_DOWNSTREAM_MAX
+              value: {{ .Values.limits.downstreamMax | quote }}
+            {{- /* Rendered only for the knobs an operator set, so an unset
+                   one leaves the binary's own default in force. */}}
+            {{- $knobs := dict
+                "PROXY_DOWNSTREAM_MAX_PER_NAMESPACE" .Values.limits.perNamespace
+                "PROXY_DOWNSTREAM_MAX_PER_IDENTITY" .Values.limits.perIdentity
+                "PROXY_WINDOW" .Values.limits.window
+                "PROXY_VIEWER_BUFFER" .Values.limits.viewerBuffer
+                "PROXY_ROTATION" .Values.limits.rotation
+                "PROXY_ROUTE_CACHE_MAX" .Values.limits.routeCacheMax
+                "PROXY_EVENTS_WRITE_TIMEOUT" .Values.events.writeTimeout
+                "PROXY_EVENTS_HEARTBEAT" .Values.events.heartbeat
+                "PROXY_EVENTS_MAX_LIFE" .Values.events.maxLife
+                "PROXY_EVENTS_SNDBUF" .Values.events.sndbuf
+                "PROXY_RATE_PER_IP" .Values.admission.perIP
+                "PROXY_TRUSTED_PROXIES" .Values.admission.trustedProxies
+                "PROXY_CORS_ORIGINS" .Values.corsOrigins }}
+            {{- range $k, $v := $knobs }}
+            {{- if ne (toString $v) "" }}
+            - name: {{ $k }}
+              value: {{ $v | toString | quote }}
+            {{- end }}
+            {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $app }}
+spec:
+  selector:
+    app: {{ $app }}
+  ports:
+    - port: {{ .Values.httpPort }}
+      targetPort: {{ .Values.httpPort }}
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $app }}
+  annotations:
+    # The stream is the member's own stream (RFC-0027 §6.2), so the
+    # member's ingress rules apply: no buffering, and a read timeout past
+    # the ticket so the proxy, never nginx, ends a stream.
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "360"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "360"
+    # Namespace-consistent routing (§6.3.5 edge 2): the same namespace lands
+    # on the same replica while it is up, so the guaranteed bound of
+    # distinct namespaces × replicas stays near 1× in practice. $uri, never
+    # $request_uri: viewers resume with ?from=N at different positions, and
+    # hashing the query string would scatter one namespace across replicas.
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$uri"
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: {{ $app }}.{{ .Values.ingress.domain }}
+      http:
+        paths:
+          # Only the events route and health are public; /status stays
+          # cluster-internal, as at the member.
+          - path: /api/v1/state
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $app }}
+                port:
+                  number: {{ .Values.httpPort }}
+          - path: /health
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $app }}
+                port:
+                  number: {{ .Values.httpPort }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts: ["{{ $app }}.{{ .Values.ingress.domain }}"]
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+{{- end }}

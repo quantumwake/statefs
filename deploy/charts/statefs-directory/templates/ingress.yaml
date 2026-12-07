@@ -1,0 +1,119 @@
+{{- if .Values.ingress.enabled }}
+# Local ingress: the console and the directory API, reachable from outside
+# the cluster by name. *.localhost names resolve to 127.0.0.1 in browsers
+# (and most modern resolvers).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}
+  annotations:
+    # Switchover requests stay open while the leader drains (up to ~150s
+    # at the directory; the member's own budget is 120s) — the edge must
+    # outlive the chain or operators see 504s for handovers that finish.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "180"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "180"
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: directory.{{ .Values.ingress.domain }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "statefs-directory.fullname" . }}
+                port:
+                  number: {{ .Values.service.port }}
+    {{- if .Values.query.enabled }}
+    {{- $svcs := .Values.query.tenants }}
+    {{- if not $svcs }}{{- $svcs = (list "") }}{{- end }}
+    {{- $root := . }}
+    {{- range $tenant := $svcs }}
+    {{- $suffix := ternary "" (printf "-%s" $tenant) (eq $tenant "") }}
+    {{- $hostpfx := ternary "query" (printf "query-%s" $tenant) (eq $tenant "") }}
+    - host: {{ $hostpfx }}.{{ $root.Values.ingress.domain }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ (include "statefs-directory.fullname" $root) }}-query{{ $suffix }}
+                port:
+                  number: 8091
+    {{- end }}
+    {{- end }}
+    {{- if .Values.userConsole.enabled }}
+    - host: home.{{ .Values.ingress.domain }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "statefs-directory.fullname" . }}-user-console
+                port:
+                  number: 80
+    {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts: ["*.{{ .Values.ingress.domain }}"]
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+{{- if .Values.console.enabled }}
+---
+# The ADMIN console gets its own Ingress: it fronts the operator plane
+# (its nginx injects the cluster token), so on a public deployment it
+# must sit behind an extra gate (basic auth) the data-plane hosts don't
+# need. Annotations are per-Ingress — hence the separate resource.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}-console
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "180"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "180"
+    {{- with include "statefs-directory.consoleBasicAuthSecret" . }}
+    nginx.ingress.kubernetes.io/auth-type: basic
+    nginx.ingress.kubernetes.io/auth-secret: {{ . }}
+    nginx.ingress.kubernetes.io/auth-realm: "statefs operator console"
+    {{- end }}
+    # SR-28: opt-in throttle on the console host so an unattended password
+    # guesser can't run unbounded. OFF unless values set it — the buckets
+    # key on the client IP the controller sees, which is a node IP behind
+    # a plain LB, and a shared bucket locks every operator out at once.
+    # See ingress.consoleRateLimit in values.yaml. The public directory
+    # host is untouched either way. `with` (not `if`) so a values file
+    # that nulls the block is a no-op instead of a nil-pointer render.
+    {{- with .Values.ingress.consoleRateLimit }}
+    {{- if .rps }}
+    nginx.ingress.kubernetes.io/limit-rps: {{ .rps | quote }}
+    {{- end }}
+    {{- if .burstMultiplier }}
+    nginx.ingress.kubernetes.io/limit-burst-multiplier: {{ .burstMultiplier | quote }}
+    {{- end }}
+    {{- if .connections }}
+    nginx.ingress.kubernetes.io/limit-connections: {{ .connections | quote }}
+    {{- end }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  rules:
+    - host: console.{{ .Values.ingress.domain }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "statefs-directory.fullname" . }}-console
+                port:
+                  number: 80
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts: ["*.{{ .Values.ingress.domain }}"]
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,112 @@
+# Changelog
+
+## Unreleased
+
+### Index management on existing namespaces
+
+- Add an index to a namespace that already holds rows. Every member
+  builds it over those rows. A large backlog builds in the background, in
+  throttled steps, and appends go on during the build. The index reports
+  `building` with its progress, and refuses reads until it is ready.
+- Rebuild an index: `POST /api/v1/cluster/namespaces/{ns}/indexes/{name}/rebuild`.
+  Every member deletes what it built and builds it again from the first
+  row.
+- Add or drop one index: `POST .../indexes`, `DELETE .../indexes/{name}`.
+  The owner or a tenant admin may do this, like `PATCH .../indexes`.
+- The tenant can read the index detail (`GET .../indexes`) and the
+  namespace's columns (`GET .../columns`).
+- CLI: `statefs index list|add|drop|rebuild -n <ns>`, with `--wait` to
+  follow a build.
+- Home portal: the namespace inspector has an Indexes section.
+- A build that a restart stops goes on when the member starts again.
+- Member settings: `INDEX_SYNC_BUILD_ROWS`, `INDEX_BUILD_CONCURRENCY`,
+  `INDEX_BUILD_ROWS_PER_SECOND` (chart: `limits.indexSyncBuildRows`,
+  `limits.indexBuildConcurrency`, `limits.indexBuildRowsPerSecond`).
+
+### CLI and clients
+
+- `statefs delete -n <ns>` deletes a namespace from a tenant seat. The
+  namespace moves to the trash. The command asks you to type the
+  namespace again; `--yes` skips the question. Before, only
+  `statefs-admin` could delete a namespace.
+- `statefs trash` and `statefs restore -n <ns>` list the trash and take a
+  namespace out of it. `statefs-admin namespaces trash` and
+  `namespaces restore` do the same in any tenant.
+- `delete` now prints the purge date and the restore command. On a
+  directory with no trash store, it says that the data is gone.
+- Go client: `DeleteNamespaceResult`, `Trash` and `RestoreNamespace`.
+  `DeleteNamespace` keeps its signature. A delete now drops the cached
+  route and tickets of the namespace.
+- Python client: `trash()` and `restore_namespace()`.
+
+## v0.7.0 — first public release
+
+This is the first public release of statefs. The version starts at 0.7.0
+because earlier, unpublished builds used lower numbers on the same Go
+module path. Versions are 0.x, so APIs can change between minor versions.
+
+### The engine
+
+- Append records to a namespace. Each namespace has its own write-ahead
+  log.
+- Choose durability per call or per namespace. With `sync`, the primary
+  fsyncs and a replica confirms before the call returns. The default
+  fsyncs at most every 100 ms, and replicas copy the log after.
+- Records seal into immutable Parquet blocks and compact in the
+  background. The blocks can tier to any S3-compatible store (opt-in).
+- Query a namespace with SQL through DuckDB. The query includes rows that
+  are not sealed yet.
+- Search with point, range and vector indexes. The log feeds them.
+- Follow new rows live over server-sent events (off in the Helm chart
+  until you turn it on).
+- Embed the engine as a Go library (`pkg/engine`), or run it as a cluster.
+
+### The cluster
+
+- The directory (`cluster/`) holds tenants, namespaces, groups and
+  routes. It stores its state in Postgres.
+- A group is one primary and its replicas (`node/`). The primary ships
+  its log to the replicas over gRPC (`replication/`).
+- The directory promotes a new primary when one fails. Term fencing stops
+  a stale primary from writing.
+- The query service (`query/`) runs SQL over a namespace.
+- The stream proxy (`proxy/`) fans one live tail out to many viewers.
+- Identity: tenants, memberships and capabilities. Sign in with API keys,
+  passwords, keypairs or your own OIDC provider. Tokens are short-lived.
+  Members verify signed per-request tickets offline.
+- Two consoles: the operator console (`ui/`) and the tenant console
+  (`user-ui/`).
+
+### The command-line tools
+
+- `statefs` is for developers and tenant users. `statefs local` runs the
+  engine on a local data directory with no server.
+- `statefs-admin` is for operators of an installation.
+- `statefs login` signs in six ways, including a native sign-in at your
+  identity provider (authorization code with PKCE, or the device flow).
+- Release builds are for Linux and macOS (amd64, arm64) and Windows
+  (amd64, arm64), with a `SHA256SUMS` file.
+
+### Clients
+
+- The Go client (`client/`).
+- The Python client, `statefs-client` (`clients/python/`). It has its own
+  version and its own `py-v*` release tags.
+
+### Deploy
+
+- A Helm umbrella chart (`deploy/charts/statefs`) installs the directory,
+  the groups and the consoles.
+- Terraform for DigitalOcean and AWS (`deploy/terraform`) creates the
+  cluster, the database, the bucket and the DNS, then installs the chart.
+- A local demo on kind: `make install` brings up the whole stack and
+  checks it. It includes a development S3 store and a development
+  identity provider. See [INSTALL.md](INSTALL.md).
+
+### Licence
+
+- The engine, cluster, node, query service, consoles and CLIs are
+  AGPL-3.0-only.
+- The Go client, the packages it imports, and the Python client are
+  Apache-2.0.
+- [LICENSING.md](LICENSING.md) has the full split.

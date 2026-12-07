@@ -1,0 +1,13 @@
+# Provider downloads and local state: never commit them. State holds the
+# database password and the bucket key.
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+# Your values (the example file stays).
+*.tfvars
+!*.tfvars.example
+# The kubeconfig the outputs tell you to write.
+kubeconfig
+modules/**/.terraform.lock.hcl

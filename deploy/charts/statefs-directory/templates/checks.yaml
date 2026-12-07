@@ -1,0 +1,18 @@
+{{- /*
+checks: the chart refuses to render a directory with an open control
+plane, with sign-in off, or with an operator console Ingress that has no
+basic auth, unless devMode says this is a local dev cluster. It renders
+nothing.
+*/}}
+{{- if not .Values.devMode }}
+{{- $shared := include "statefs-directory.secretName" . }}
+{{- if not (or $shared .Values.registerToken) }}
+{{- fail "statefs-directory: no operator token. Set secrets.create: true, secrets.existingSecret, or registerToken. (devMode: true allows an open control plane, for a local dev cluster only.)" }}
+{{- end }}
+{{- if not (or .Values.auth.secretName $shared .Values.auth.jwtSecret) }}
+{{- fail "statefs-directory: no JWT signing secret. Set secrets.create: true, secrets.existingSecret, or auth.secretName. (devMode: true allows sign-in off, for a local dev cluster only.)" }}
+{{- end }}
+{{- if and .Values.ingress.enabled .Values.console.enabled (not (include "statefs-directory.consoleBasicAuthSecret" .)) }}
+{{- fail "statefs-directory: the operator console's Ingress has no sign-in. Set ingress.consoleBasicAuth.create: true, or ingress.consoleBasicAuthSecret to an existing htpasswd Secret. (devMode: true allows an open console, for a local dev cluster only.)" }}
+{{- end }}
+{{- end }}

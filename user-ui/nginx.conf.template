@@ -1,0 +1,50 @@
+server {
+  listen 80;
+  server_name _;
+  root /usr/share/nginx/html;
+  index index.html;
+
+  # SR-24: browser security headers, set at server level (never inside a
+  # location block, which would replace rather than add to these) so
+  # every response carries them, error responses included (`always`).
+  # Unlike the operator console, this one calls the query service
+  # directly, cross-origin (api.js) — CSP_CONNECT_SRC names that origin
+  # (wired from userConsole.cspConnectSrc in the chart; "" same as the
+  # operator console when unset). Both consoles import Google Fonts from
+  # src/index.css — style-src/font-src allow fonts.googleapis.com/gstatic.com.
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' ${CSP_CONNECT_SRC}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" always;
+  add_header X-Frame-Options "DENY" always;
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+  # Proxy directory calls same-origin. NOTE: unlike the admin console,
+  # NO X-Cluster-Token is injected — the user console carries the caller's
+  # OWN bearer (login token / API key), which nginx passes through. So the
+  # scope gate applies; a user sees only their own data.
+  location /api/ { proxy_pass ${DIRECTORY_URL}; proxy_set_header Host $host; proxy_read_timeout 180s; }
+  location /auth/ { proxy_pass ${DIRECTORY_URL}; proxy_set_header Host $host; }
+
+  # The console's RUNTIME configuration (src/lib/config.js), read by the
+  # app at start: the product name and links it shows (PRODUCT_*; "" =
+  # the generic defaults) and "Sign in with SSO" (src/sso.js, a generic
+  # OpenID Connect public client) — the issuer and client it uses.
+  # OIDC_ISSUER "" (the default) hides the button. OIDC_TENANT "" (the
+  # default) = after sign-in the console reads the person's account and
+  # offers their organizations; set = enter that one directly. The values
+  # are the operator's configuration (the chart's userConsole.product and
+  # userConsole.oidc), never a secret: a public client has none. They must
+  # not contain a quote. The issuer's origin must also be in
+  # CSP_CONNECT_SRC (the chart adds it) for the discovery document; the
+  # code itself goes to the directory (POST /auth/oidc/code, through
+  # /auth/ above), never to the provider's token endpoint.
+  # CONSOLE_CLUSTERS is the side menu's "Clusters" entry: "off" (the
+  # default) hides it; "soon" shows it disabled, with "Coming soon". The
+  # console reads any other value as "off" (src/lib/config.js).
+  location = /config.json {
+    default_type application/json;
+    expires -1;
+    return 200 '{"product":{"name":"${PRODUCT_NAME}","tagline":"${PRODUCT_TAGLINE}","docs":"${PRODUCT_DOCS_URL}","support":"${PRODUCT_SUPPORT_URL}"},"oidc":{"issuer":"${OIDC_ISSUER}","client_id":"${OIDC_CLIENT_ID}","tenant":"${OIDC_TENANT}","label":"${OIDC_LABEL}","scope":"${OIDC_SCOPE}"},"clusters":"${CONSOLE_CLUSTERS}"}';
+  }
+
+  location / { try_files $uri /index.html; }
+}

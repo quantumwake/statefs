@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "statefs-client"
+version = "0.5.0"
+description = "Python client for a statefs cluster: identity exchange (api key / password / keypair), scoped namespaces, streaming append/scan, tickets"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "Apache-2.0"}
+classifiers = ["License :: OSI Approved :: Apache Software License"]
+dependencies = ["requests>=2.28"]
+
+[project.optional-dependencies]
+pandas = ["pandas>=1.5"]
+keypair = ["cryptography>=41"]
+
+[project.urls]
+Repository = "https://github.com/quantumwake/statefs"
+Source = "https://github.com/quantumwake/statefs/tree/main/clients/python"
+
+[tool.setuptools.packages.find]
+include = ["statefs_client*"]

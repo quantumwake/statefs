@@ -1,0 +1,102 @@
+{{- /* One group per entry of groups (each entry over the top-level
+       values, its name the group's name), or, with groups empty, one group
+       named after the release: the chart's shape before the list. */ -}}
+{{- $groups := .Values.groups | default list }}
+{{- $base := omit .Values "groups" }}
+{{- if $groups }}{{ $base = omit $base "groupId" }}{{ end }}
+{{- if not $groups }}{{ $groups = list (dict) }}{{ end }}
+{{- range $i, $entry := $groups }}
+{{- $v := mergeOverwrite (deepCopy $base) (omit $entry "name") }}
+{{- $app := $entry.name | default $.Release.Name }}
+{{- if $v.ingress.enabled }}
+{{- $domain := $v.ingress.domain -}}
+{{- $port := $v.httpPort -}}
+{{ if $i }}
+{{ end -}}
+# Per-member Services + Ingress hosts: every member is individually
+# reachable from outside (group-a-0.<domain>, group-a-1.<domain>, ...).
+# This matters for the write path: a follower's redirect NAMES the leader,
+# and the name must be one your laptop can dial — so when ingress is on,
+# each member advertises its external host as its base URL.
+{{- range $i := until (int $v.members) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $app }}-{{ $i }}
+spec:
+  selector:
+    statefulset.kubernetes.io/pod-name: {{ $app }}-{{ $i }}
+  ports:
+    - port: {{ $port }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $app }}
+  annotations:
+    # Bulk appends: ONE MiB over the member's own default APPEND_MAX_BYTES
+    # (8 MiB — node/cmd/statefs-member/state_routes.go), so the member is
+    # always the one that answers an over-cap append with its own JSON 413
+    # ({"error", "code": "append_too_large"}) —
+    # an ingress-level 413 is nginx's own HTML page, with no "code" a
+    # client can match on. If an operator raises APPEND_MAX_BYTES above 8m
+    # via values.yaml's limits.appendMaxBytes, raise this annotation to
+    # match (with headroom) or callers over 8 MiB start seeing nginx's
+    # answer instead of the member's.
+    nginx.ingress.kubernetes.io/proxy-body-size: "9m"
+    # The live tail (RFC-0025): GET /api/v1/state/{ns}/events answers
+    # text/event-stream and stays open until the ticket that opened it
+    # expires. nginx buffers a response by default and closes an idle
+    # upstream read at 60s, and BOTH failures look exactly like a broken
+    # tail rather than a proxy: rows arrive in a clump when the buffer
+    # fills, or the stream dies a minute in. Buffering off, and a read
+    # timeout comfortably past the 5-minute ticket so the MEMBER is always
+    # the one that ends a stream — the same rule as the 413 above, that a
+    # client should see our answer and not nginx's.
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "360"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "360"
+spec:
+  ingressClassName: {{ $v.ingress.className }}
+  rules:
+    {{- range $i := until (int $v.members) }}
+    - host: {{ $app }}-{{ $i }}.{{ $domain }}
+      http:
+        paths:
+          # ONLY the data plane + health are public. /admin (delete,
+          # switchover, cordon, durability) and /status stay
+          # cluster-internal — they were internet-reachable before
+          # (2026-09-05 hotfix) with no authentication at all.
+          - path: /api/v1/state
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $app }}-{{ $i }}
+                port:
+                  number: {{ $port }}
+          # The index read surface (RFC-0018 §2) is data plane too: the
+          # same read ticket that admits a scan admits it.
+          - path: /api/v1/index
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $app }}-{{ $i }}
+                port:
+                  number: {{ $port }}
+          - path: /health
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $app }}-{{ $i }}
+                port:
+                  number: {{ $port }}
+    {{- end }}
+  {{- if $v.ingress.tls.enabled }}
+  tls:
+    - hosts: ["*.{{ $domain }}"]
+      secretName: {{ $v.ingress.tls.secretName }}
+  {{- end }}
+{{- end }}
+{{- end }}

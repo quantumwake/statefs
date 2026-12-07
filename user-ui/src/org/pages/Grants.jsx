@@ -1,0 +1,49 @@
+// Grants — who may read or write which namespace beyond its owner. An
+// admin sees every grant; an owner sees the grants on what they own.
+// Grant access (a dialog: member, namespace, access) or revoke one.
+import { useState } from 'react'
+import { TerminalTable, TerminalButton, TerminalDialogConfirmation } from '@quantumwake/terminal-ux-components'
+import { Share2 } from 'lucide-react'
+import { api } from '../../api'
+import { useResource, invalidate } from '../../lib/cache'
+import { useNamespaceMetas } from '../inspect/inspect'
+import { Page, Tag, Empty, Link, nsLabel, errText } from '../../ui/bits'
+import { nameFor, personName } from '../../lib/people'
+
+export default function Grants({ ctx }) {
+  const { g, people, select, grant, log, grantsTick } = ctx
+  const who = (username) => nameFor(people || g.members, username)
+  const res = useResource('grants:' + grantsTick, () => api.grants())
+  const list = res.data?.grants || []
+  const metas = useNamespaceMetas([...new Set(list.map((x) => x.namespace))])
+  const [revoke, setRevoke] = useState(null)
+
+  const doRevoke = async (x) => {
+    setRevoke(null)
+    try { await api.revokeGrant(x.username, x.namespace); log(`${who(x.username)}'s ${x.access} on ${nsLabel(metas[x.namespace])} revoked`); invalidate('grants'); invalidate('graph') } catch (e) { log('revoke failed: ' + errText(e)) }
+  }
+
+  return (
+    <Page title="Grants"
+      description="A namespace belongs to whoever created it; admins need no grant. Everyone else reads or writes it through a grant."
+      actions={<TerminalButton icon={<Share2 className="h-4 w-4" />} onClick={() => grant('', '', '')}>Grant access</TerminalButton>}>
+      {res.error ? <Empty title="Grants could not be read">{errText(res.error)}</Empty> : !res.loading && list.length === 0 ? (
+        <Empty title="Nothing shared yet" action={<TerminalButton size="small" icon={<Share2 className="h-4 w-4" />} onClick={() => grant('', '', '')}>Grant access</TerminalButton>}>
+          Give a member read or write access to a namespace they do not own.
+        </Empty>
+      ) : (
+        <TerminalTable look="studio" rows={list} rowKey={(x) => x.membership_id + ':' + x.namespace} stickyHeader empty="Loading…"
+          columns={[
+            { key: 'username', label: 'Member', render: (x) => <Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link> },
+            { key: 'namespace', label: 'Namespace', render: (x) => <Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(metas[x.namespace] || { namespace: x.namespace })}</Link> },
+            { key: 'access', label: 'Access', render: (x) => <Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{x.access === 'write' ? 'Write' : 'Read'}</Tag> },
+            { key: 'owner', label: 'Owner', render: (x) => { const o = g.members.find((m) => m.id === metas[x.namespace]?.owner_membership_id); return o ? personName(o) : '—' } },
+            { key: 'act', label: '', align: 'right', render: (x) => <TerminalButton size="small" variant="ghost" onClick={() => setRevoke(x)}>Revoke</TerminalButton> },
+          ]} />
+      )}
+      <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke grant"
+        content={`Revoke ${revoke ? who(revoke.username) : ''}'s ${revoke?.access} access? Tokens already issued keep it until they expire (15 minutes at most).`}
+        onCancel={() => setRevoke(null)} onAccept={() => doRevoke(revoke)} />
+    </Page>
+  )
+}

@@ -1,0 +1,72 @@
+{{- /*
+  inputs/cluster-values.yaml of an AWS cluster folder: every answer of
+  the guided setup, in the format --values reads. It holds no secret.
+  Keys are the Terraform variable names; sign_in and image_pull_secret
+  are setup decisions.
+*/ -}}
+# cluster-values.yaml of the statefs cluster folder {{ .Name }} (AWS).
+# Every answer of the guided setup. No secret is in this file.
+# Template: {{ .Template }}
+# Make the same cluster again:
+#   bin/statefs-clusters setup <name> --values cluster-values.yaml
+# Change this cluster:
+#   bin/statefs-clusters upgrade {{ .Name }} --set key=value
+
+# Cloud and region
+cloud: {{ .YAML "cloud" }}
+region: {{ .YAML "region" }}
+aws_profile: {{ .YAML "aws_profile" }}
+
+# Domain and instance label (null: three random words)
+parent_domain: {{ .YAML "parent_domain" }}
+instance: {{ .YAML "instance" }}
+
+# Images
+image_registry: {{ .YAML "image_registry" }}
+image_tag: {{ .YAML "image_tag" }}
+image_pull_secret: {{ .YAML "image_pull_secret" }}
+{{- if .True "image_pull_secret" }}
+image_pull_server: {{ .YAML "image_pull_server" }}
+image_pull_username: {{ .YAML "image_pull_username" }}
+{{- end }}
+
+# Database (RDS)
+db_instance_class: {{ .YAML "db_instance_class" }}
+db_allocated_storage_gib: {{ .YAML "db_allocated_storage_gib" }}
+db_multi_az: {{ .YAML "db_multi_az" }}
+postgres_version: {{ .YAML "postgres_version" }}
+db_max_open_conns: {{ .YAML "db_max_open_conns" }}
+
+# Sign-in: none or oidc
+sign_in: {{ .YAML "sign_in" }}
+{{- if .Is "sign_in" "oidc" }}
+oidc:
+  issuer: {{ .YAML "oidc.issuer" }}
+  client_id: {{ .YAML "oidc.client_id" }}
+  signup: {{ .YAML "oidc.signup" }}
+  cli_scope: {{ .YAML "oidc.cli_scope" }}
+  console_scope: {{ .YAML "oidc.console_scope" }}
+  label: {{ .YAML "oidc.label" }}
+  audiences: {{ .YAML "oidc.audiences" }}
+{{- end }}
+
+# Certificates
+letsencrypt_email: {{ .YAML "letsencrypt_email" }}
+letsencrypt_staging: {{ .YAML "letsencrypt_staging" }}
+
+# Sizes
+members: {{ .YAML "members" }}
+member_storage: {{ .YAML "member_storage" }}
+node_instance_type: {{ .YAML "node_instance_type" }}
+node_count: {{ .YAML "node_count" }}
+
+# Network and Kubernetes
+availability_zones: {{ .YAML "availability_zones" }}
+vpc_cidr: {{ .YAML "vpc_cidr" }}
+kubernetes_version: {{ .YAML "kubernetes_version" }}
+api_allowed_cidrs: {{ .YAML "api_allowed_cidrs" }}
+admin_principal_arns: {{ .YAML "admin_principal_arns" }}
+
+# The chart (null: deploy/charts/statefs of the checkout)
+statefs_chart: {{ .YAML "statefs_chart" }}
+extra_values: {{ .YAML "extra_values" }}

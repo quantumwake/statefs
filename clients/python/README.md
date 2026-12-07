@@ -1,0 +1,231 @@
+# statefs-client
+
+The Python SDK for a statefs cluster: identity exchange (api key,
+password, or keypair), scoped namespaces, streaming append and scan,
+and the index read surface (RFC-0018).
+
+## Install
+
+The client is not on PyPI yet. Until it is, install it from this
+repository:
+
+```sh
+pip install "git+https://github.com/quantumwake/statefs#subdirectory=clients/python"
+```
+
+Once it is published to PyPI:
+
+```sh
+pip install statefs-client
+# extras: pip install "statefs-client[pandas]"  # read_df / rows_df / query_df
+#         pip install "statefs-client[keypair]" # identity-file (ed25519) login
+```
+
+From a checkout of this repository: `pip install "./clients/python[pandas,keypair]"`.
+
+### Releasing
+
+The version is `version` in [`pyproject.toml`](pyproject.toml). Bump it in a PR; after it
+merges, tag the merge commit `py-v<version>` and push the tag. The release
+workflow checks the tag against `pyproject.toml`, builds the sdist and
+wheel, runs [`tests/`](tests) against the built wheel, and publishes. To see what it
+would publish without publishing: [`deploy/ci/build-python-client.sh`](../../deploy/ci/build-python-client.sh) from
+the repository root. The [root README's *Releases* section](../../README.md#releases) has the whole
+scheme.
+
+## Use
+
+```python
+from statefs_client import Client
+
+client = Client("http://directory.statefs.localhost", api_key="sk_...")
+ns = client.create_namespace(scope={"firm": "acme"})
+client.append(ns, [{"event": "login", "user": "u-1"}])
+rows = list(client.scan(ns))
+client.head(ns)  # the row count, read without fetching a row
+```
+
+`Client` resolves namespaces through the directory and reads/writes the
+owning group's members directly, following leadership as it moves. See
+[`client.py`](statefs_client/client.py)'s docstrings for the full surface (login, scopes, cordon,
+durability, delete, trash and restore, snapshots); this document covers the index read surface,
+added on top of that.
+
+## The index read surface
+
+A namespace's secondary indexes (hash, btree, exact vector) are declared
+once and answered as row **positions**, the same numbers `scan` and
+`rows` count by. Every call here routes and ticket-gates exactly like
+`append` and `scan`.
+
+### `indexes(ns)`
+
+Every declared index's state, keyed by name: `state`, `built_through`,
+and the declaration `epoch`, so a caller can tell an empty answer from
+an index that has not caught up yet.
+
+```python
+client.indexes(ns)
+# {"by_user": {"state": "ready", "built_through": 119, "epoch": 1}}
+```
+
+### `lookup(ns, index, key)`
+
+Every position whose indexed column carries `key` (a hash or btree
+index), walking every page of the posting list.
+
+```python
+client.lookup(ns, "by_user", "u-3")
+# [3, 9, 15, ...]
+```
+
+### `range(ns, index, low=None, high=None)`
+
+Every position whose indexed column falls in `[low, high]` (a btree
+index). Either bound may be `None` for an open-ended range; at least
+one is required.
+
+```python
+client.range(ns, "by_seq", low=40, high=49)
+# [40, 41, ..., 49]
+```
+
+### `search(ns, index, vector, k=10, model=None, filter=None)`
+
+The `k` nearest positions to `vector` in a vector index, closest first.
+`model` must match the index's declared model; `filter`, a list of
+positions, narrows the search to a prior `lookup` or `range` answer.
+
+```python
+client.search(ns, "by_embedding", vector=[0.1, 0.2, 0.3], k=10, model="text-embedding-3-small")
+# [{"position": 77, "score": 0.98}, ...]
+```
+
+### `rows(ns, positions)`
+
+Positions turned into records, in the order asked. A position past the
+namespace's head is omitted, so the result may be shorter than the ask.
+
+```python
+client.rows(ns, [10, 55, 100])
+# [{"position": 10, "record": {...}}, ...]
+```
+
+### `rows_df(ns, positions)`
+
+`rows`, as a pandas `DataFrame` of the records (the `pandas` extra).
+
+```python
+client.rows_df(ns, [10, 55, 100])
+```
+
+### `set_indexes(ns, definitions)`
+
+Declares a namespace's indexes through the directory, which validates
+them and fans the declaration to every member of the namespace's group.
+The declaration is REPLACED wholesale: an index the list omits is
+dropped, and `[]` drops every index.
+
+```python
+client.set_indexes(ns, [
+    {"name": "by_user", "type": "hash", "column": "user"},
+    {"name": "by_seq", "type": "btree", "column": "seq"},
+    {"name": "by_embedding", "type": "vector", "column": "embedding",
+     "dimensions": 3, "metric": "cosine", "model": "text-embedding-3-small"},
+])
+```
+
+### `query(ns, sql, filter=None)`
+
+Runs read-only SQL server-side on the tenant's isolated DuckDB service.
+`filter` narrows the SQL to the rows one index names, resolved on the
+member and joined into the bound view before the SQL runs: one of
+`{"index", "key"}`, `{"index", "low", "high"}`, or
+`{"index", "vector", "k", "model"}`. Without `filter`, `query` runs
+exactly as before indexes existed. The response carries `filtered_by:
+{index, built_through}` when a filter applied.
+
+```python
+client.query(
+    "sessions",
+    "SELECT count(*) FROM rows WHERE user = 'u-3'",
+    filter={"index": "by_user", "key": "u-3"},
+)
+```
+
+The answer is at most the service's result size (16 MiB by default). A
+larger result raises `TooLargeError` (HTTP 413). Narrow the query, select
+fewer columns, or use `export`.
+
+### `query_rows(ns, sql, filter=None)`
+
+Runs the same SQL and yields each row as a dict while the answer
+arrives. The keys follow the column order. The service sends NDJSON, so
+the rows are never all in memory. The size limit is the same as for
+`query`.
+
+```python
+for row in client.query_rows("sessions", "SELECT user, at FROM rows ORDER BY at"):
+    handle(row)
+```
+
+### `export(ns, sql, path, filter=None, progress=None, timeout=600)`
+
+Writes the rows of the SQL to a Parquet file at `path`. There is no row
+cap; the service limits the file size (1 GiB by default) and refuses an
+export when its disk is low. The client writes to `path + ".partial"` and
+renames it when the export is complete. When the export fails, it
+deletes the partial file and raises `StatefsError`. `progress` gets the
+bytes received so far. `timeout` is the longest wait for the next bytes,
+in seconds: a sorted export sends nothing until the sort is done.
+
+```python
+res = client.export("sessions", "SELECT * FROM rows WHERE day = '2026-12-01'", "day.parquet")
+print(res["bytes"], res["rows"])
+```
+
+## Request caps
+
+A member refuses rather than queues when a request is over a cap, and
+every refusal carries a stable `code` beside the human `error`. Branch on
+the `code`.
+
+- **413** `append_too_large` / `append_too_many_rows` — split the batch
+  and retry the halves; a single record over the byte cap can never be
+  written, so truncate it or fail the write.
+- **400** `bad_body`, `too_many_positions` — do not retry. `rows()`
+  already batches at 256 positions, so the latter only bites a
+  hand-written caller.
+- **503** `over_memory_budget` — raised as `OverBudgetError`, with
+  `.retry_after` carrying the member's own `Retry-After` (seconds, or
+  `None`). This client does **not** retry it: a plain 503 is
+  leadership-in-motion and is retried, a budget refusal is handed
+  straight to you.
+- **507** `block_exceeds_budget` — never retry. Surface it.
+
+A read is never refused for size: `limit` is clamped and a page may come
+back short. Page on `has_more`/`next_offset`, never on the row count —
+`scan()` already does. To learn a head, read with `limit=0`.
+
+```python
+from statefs_client import OverBudgetError
+
+try:
+    client.append(ns, records)
+except OverBudgetError as e:
+    time.sleep(e.retry_after or 1.0)
+```
+
+## Notebooks
+
+[`notebooks/`](notebooks/) walks through the client in order: connect and
+store, bulk loading, fetching (scan, paged reads, find by scope, indexes),
+SQL, following new rows with a saved cursor, and a multi-namespace example.
+[`notebooks/local_stack.sh`](notebooks/local_stack.sh) runs a throwaway statefs on 127.0.0.1 to try
+them against; see [`notebooks/README.md`](notebooks/README.md).
+
+## Full reference
+
+The docstrings in [`statefs_client/client.py`](statefs_client/client.py)
+carry the wire-level detail: paging, refusals, leadership following, and
+how the query filter's row-grain join works.
