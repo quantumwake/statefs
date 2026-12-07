@@ -1,0 +1,93 @@
+{{- if .Values.startPage.enabled }}
+{{- /*
+LOCAL DEVELOPMENT ONLY: the "start here" page of a local demo, at
+http://<startPage.host>.<directory.ingress.domain>[:port]. One static
+page (templates/_start-page.tpl) in a ConfigMap, served by busybox httpd.
+
+The page holds no secret. For each password it shows the kubectl command
+that reads it from the cluster.
+
+The URLs come from this release's values: directory.ingress.domain, .port
+and .tls; devIdp.issuer; group.groups and their members. The commands use
+the kind demo's own kubeconfig and context (startPage.demoName), never a
+default context.
+*/}}
+{{- $html := include "statefs.startPage.html" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: statefs-start-page
+data:
+  index.html: |
+{{ $html | indent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: statefs-start-page
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: statefs-start-page }
+  template:
+    metadata:
+      labels: { app: statefs-start-page }
+      annotations:
+        # A changed page restarts the pod, so the new page shows at once.
+        checksum/page: {{ $html | sha256sum | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+      volumes:
+        - name: www
+          configMap: { name: statefs-start-page }
+      containers:
+        - name: httpd
+          image: {{ .Values.startPage.image }}
+          imagePullPolicy: IfNotPresent
+          # -f: stay in the foreground. -h: the folder to serve.
+          command: ["httpd", "-f", "-p", "8080", "-h", "/www"]
+          ports:
+            - { name: http, containerPort: 8080 }
+          volumeMounts:
+            - { name: www, mountPath: /www, readOnly: true }
+          readinessProbe:
+            httpGet: { path: /, port: 8080 }
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 5m, memory: 8Mi }
+            limits: { cpu: 100m, memory: 32Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: statefs-start-page
+spec:
+  selector: { app: statefs-start-page }
+  ports:
+    - { name: http, port: 80, targetPort: 8080 }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: statefs-start-page
+spec:
+  ingressClassName: {{ .Values.startPage.ingressClassName | default "nginx" }}
+  rules:
+    - host: {{ include "statefs.startPage.host" . }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: statefs-start-page
+                port: { number: 80 }
+{{- end }}

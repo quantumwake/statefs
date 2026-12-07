@@ -1,0 +1,91 @@
+{{- if .Values.console.enabled }}
+# The console: the cluster's UI, served by nginx which proxies /api to the
+# directory service (same-origin; the token never reaches the browser).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}-console
+spec:
+  selector:
+    app: {{ include "statefs-directory.fullname" . }}-console
+  ports:
+    - port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}-console
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ include "statefs-directory.fullname" . }}-console
+  template:
+    metadata:
+      labels:
+        app: {{ include "statefs-directory.fullname" . }}-console
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: console
+          image: "{{ .Values.console.image.repository }}:{{ .Values.console.image.tag }}"
+          imagePullPolicy: {{ .Values.console.image.pullPolicy }}
+          env:
+            - name: DIRECTORY_URL
+              value: "http://{{ include "statefs-directory.fullname" . }}:{{ .Values.service.port }}"
+            {{- $shared := include "statefs-directory.secretName" . }}
+            - name: CLUSTER_TOKEN
+              {{- if $shared }}
+              {{- include "statefs-directory.secretRef" (list $shared "registerToken") | nindent 14 }}
+              {{- else }}
+              value: {{ .Values.registerToken | quote }}
+              {{- end }}
+            {{- $consoleSecret := .Values.consoleCredential.secretName | default $shared }}
+            {{- if $consoleSecret }}
+            # The console's own copy of the same credential, so
+            # its nginx can inject X-Console-Token on every proxied
+            # /api/ call (see ui/nginx.conf.template). From the SAME
+            # existing Secret the directory reads (values.yaml's
+            # consoleCredential comment) — never a chart value.
+            - name: CONSOLE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $consoleSecret }}
+                  key: {{ .Values.consoleCredential.secretKey | default "consoleToken" }}
+                  optional: false
+            {{- end }}
+          ports:
+            - containerPort: 80
+{{- if .Values.console.networkPolicy.enabled }}
+---
+# SR-40 (security review 2026-09-25): the console's nginx attaches the
+# cluster token and the console token to EVERY /api/ request it proxies,
+# and its basic auth lives on the Ingress, not in the pod. So a request
+# that reaches this Service from inside the cluster — any pod in any
+# namespace, an application's internet-facing API and webhook workers
+# included — is the operator plane with no password at all. This policy
+# makes the ingress controller the only
+# thing that can open a connection to the console pod, so the gate on
+# the Ingress is the gate on the capability. Needs a CNI that enforces
+# NetworkPolicy (kind's default CNI does not).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}-console
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ include "statefs-directory.fullname" . }}-console
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.console.networkPolicy.ingressNamespace | quote }}
+      ports:
+        - port: 80
+{{- end }}
+{{- end }}

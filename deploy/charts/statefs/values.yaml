@@ -1,0 +1,127 @@
+# statefs: the whole cluster in one release.
+#
+#   helm dependency build deploy/charts/statefs
+#   helm upgrade --install statefs deploy/charts/statefs -f my-values.yaml
+#
+# The keys below are the umbrella's own. Everything under directory: is the
+# statefs-directory chart's values (deploy/charts/statefs-directory/
+# values.yaml), everything under group: the statefs-group chart's. Only
+# what differs from those charts' defaults is set here.
+#
+# Secrets: the chart generates the cluster's secrets on first install into
+# ONE Secret, statefs-secrets, reuses them on every upgrade and keeps them
+# on `helm uninstall` (the vault secret seals the directory's signing key;
+# a new one would orphan it). To bring your own instead (External Secrets,
+# a cloud secret manager), set directory.secrets.existingSecret and point
+# group.clusterTokenSecret.name at the same Secret. `helm template` cannot
+# read the cluster, so its output carries NEW random secrets: read it,
+# never apply it.
+
+directory:
+  # Object names: directory, directory-console, directory-query, ... (a
+  # subchart shares the parent's release name, so name them explicitly).
+  fullnameOverride: directory
+  # Closed control plane: registration needs the generated registerToken.
+  devMode: false
+  secrets:
+    create: true          # statefs-secrets: registerToken, jwtSecret, queryClusterToken,
+                          # vaultSecret, consoleToken, postgresPassword
+    existingSecret: ""    # or a Secret someone else manages, with those keys
+  auth:
+    # No static break-glass users: people sign in as identities (tenants
+    # API) or through OpenID Connect (directory.auth.oidc).
+    usersJSON: "[]"
+  ingress:
+    # The operator console's sign-in at the ingress: user ops, generated
+    # password, in the Secret directory-console-basic-auth (key password).
+    consoleBasicAuth:
+      create: true
+      username: ops
+
+group:
+  enabled: true
+  # The members register with the directory's operator token, from the
+  # Secret the directory chart makes (or directory.secrets.existingSecret).
+  clusterTokenSecret:
+    name: statefs-secrets
+    key: registerToken
+  # One entry per replication group; each takes any statefs-group value
+  # that differs for it (members, storage, s3.prefix, ...).
+  groups:
+    - name: group-a
+
+# ---- local development only: every switch below is OFF by default -------
+
+# An S3 store in the cluster (SeaweedFS) for the members' S3 tier, with its
+# bucket. Its key pair is generated into the Secret secretName (the one
+# group.s3.secretName names; the default for both is statefs-s3) and kept.
+# Point the members at it: group.s3.enabled true, group.s3.endpoint
+# http://s3:8333, group.s3.bucket <bucket>. Data lives on an emptyDir: a
+# restart of the pod loses it. Never for production.
+devS3:
+  enabled: false
+  image: chrislusf/seaweedfs:3.97
+  bucket: statefs
+  secretName: statefs-s3
+
+# A MOCK OpenID Connect provider (cmd/statefs-localdev-idp) so "Sign in
+# with SSO" works with no real provider; see templates/dev-idp.yaml. Its
+# seed user's password is generated into the Secret
+# statefs-localdev-idp-seed (key password) and kept. Never for production:
+# a real deployment points directory.auth.oidc and
+# directory.userConsole.oidc at its own provider.
+devIdp:
+  enabled: false
+  image: statefs-localdev-idp:dev
+  # The browser-facing URL (every token's iss) and the console's callback.
+  issuer: http://idp.statefs.localhost
+  redirectUri: http://home.statefs.localhost/sso/callback
+  # The Ingress host (no scheme, no port).
+  host: idp.statefs.localhost
+  ingressClassName: nginx
+  loginTTL: 1h
+  # The one seeded user (the only one that carries a tenant seat scope).
+  seedUser:
+    username: check
+    email: check@localdev.test
+    scope: "openid statefs:demo:check:active"
+  # More seed users, in the seed file's format: paste the admin page's
+  # "Export seed.json" here (passwords travel as bcrypt password_hash). The
+  # seed is written into the user store on every start; seedUser wins over
+  # an entry of the same name.
+  seedUsers: {}
+  # The admin page at <issuer>/admin (-dev-admin): view and manage the
+  # users, recent sign-ins, export seed.json, reset to the seed. HTTP Basic
+  # sign-in as admin, with a password generated into the Secret
+  # statefs-localdev-idp-admin (key password) and kept. tokens: the page
+  # may also sign a test id_token for a user (-admin-tokens).
+  admin:
+    enabled: false
+    tokens: false
+
+# A generated password for the demo tenant's first admin, in the Secret
+# statefs-demo-admin (keys username, password), kept. The chart creates no
+# tenant: deploy/kind/up.sh does, through the directory's tenants API.
+demoTenant:
+  enabled: false
+  adminUsername: admin
+
+# A "start here" page for a local demo: one static page at
+# http://start.<domain> that lists what runs in this release (the consoles,
+# the mock provider and its test users, the directory API, the query
+# service, the group members) with commands to copy (statefs login, a
+# namespace, parley, kubectl with the demo's own kubeconfig and context,
+# teardown). It shows no password: it shows the kubectl command that reads
+# each one. A small busybox httpd serves it from a ConfigMap; see
+# templates/start-page.yaml. The URLs come from the values of this release
+# (directory.ingress.domain and .port, devIdp.issuer, group.groups).
+# Never for production.
+startPage:
+  enabled: false
+  image: busybox:1.37.0
+  # The Ingress host is <host>.<directory.ingress.domain>.
+  host: start
+  ingressClassName: nginx
+  # The kind demo's name (STATEFS_DEMO_NAME). The page's commands use its
+  # kubeconfig, .statefs/<demoName>/kubeconfig, and its context, kind-<demoName>.
+  demoName: statefs-demo

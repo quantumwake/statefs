@@ -1,0 +1,873 @@
+"""The statefs cluster client.
+
+Speaks the same HTTP API as the Go SDK, console and CLI:
+
+- the DIRECTORY for login, routing and namespace identity,
+- group MEMBERS for appends (leadership-following) and streaming scans.
+
+Design mirrors the Go client deliberately:
+
+- scans STREAM page by page (a generator) — constant memory at any size,
+- appends follow leadership (307 -> leader, 503 -> re-resolve, bounded),
+- sync durability is honest: HTTP 202 raises DurabilityNotConfirmed
+  carrying the leader-side result (the rows exist and are replicating),
+- ``ingress=`` dials *.<domain> hostnames through one address with a
+  Host header — the local-kind access pattern (works from any machine
+  that can reach the ingress; from Colab, tunnel the ingress and pass
+  the tunnel URL as ``directory`` instead).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
+from urllib.parse import urlencode, urlsplit
+
+import requests
+
+from .credentials import Credentials, IdentityFile
+from .query_stream import QueryStreamMixin
+from .tickets import TicketCache, sign_headers
+
+Record = Dict[str, Any]
+
+# How many positions ride on one `rows` URL (RFC-0018 §2). The member
+# pages postings at 10,000, and that many positions on a query line is
+# past what servers and proxies accept, so `rows` asks in batches.
+ROWS_PER_REQUEST = 256
+
+
+class StatefsError(Exception):
+    """Base error: unexpected HTTP answers land here with status + body."""
+
+
+class AuthError(StatefsError):
+    """Login refused, or a scoped call without a valid bearer (401/403)."""
+
+
+class NotFoundError(StatefsError):
+    """Namespace not pinned / unknown resource (404)."""
+
+
+class CordonedError(StatefsError):
+    """The namespace's writes are frozen (423)."""
+
+
+class LeadershipUnsettled(StatefsError):
+    """Leadership did not settle within the bounded retries."""
+
+
+class OverBudgetError(StatefsError):
+    """One of the member's two budget refusals is already spent —
+    HTTP 503, code "over_memory_budget" (2026-09-18 incident: the
+    block-load memory budget, already spent by other in-flight reads) or
+    "over_write_budget" (RFC-0022 D-M8: the member-wide unsealed-bytes
+    budget, already spent by other appends). Both are wrapped identically:
+    transient, retry_after names how long the member itself suggested
+    waiting (its own Retry-After header; None if it sent none). This
+    client never retries it automatically — a plain 503 is otherwise
+    "leadership in motion" on append (see Client.append), and
+    re-resolving/retrying a budget refusal would be wasted work that also
+    hides the refusal from the caller, who owns whatever policy comes
+    next."""
+
+    def __init__(self, message: str, retry_after: Optional[float]):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class TooLargeError(StatefsError):
+    """An append was refused as too large — HTTP 413, code
+    "append_too_large" (over APPEND_MAX_BYTES), "append_too_many_rows"
+    (over APPEND_MAX_ROWS), or "row_too_large" (RFC-0022 D-M9: one record
+    over APPEND_MAX_ROW_BYTES — the message names that record's index), or
+    a body an in-front proxy refused before it ever reached a member (no
+    "code" field, but still HTTP 413)."""
+
+
+class DurabilityNotConfirmed(StatefsError):
+    """A sync append is leader-durable and replicating, but the replica
+    quorum did not confirm within the leader's timeout. ``result`` holds
+    the leader-side append result; blind retries would duplicate rows."""
+
+    def __init__(self, message: str, result: Optional[dict]):
+        super().__init__(message)
+        self.result = result
+
+
+def _encode_kind(value: Any) -> Tuple[str, str]:
+    """Renders a lookup/range key as the query-line text plus the ``kind``
+    that says how to read it back (RFC-0018 §2). ``bool`` is checked before
+    ``int`` — in Python ``bool`` is an ``int`` subclass, so ``True`` would
+    otherwise fall into the numeric branch.
+
+    Each value is narrowed to its builtin before formatting: a subclass
+    (an ``IntEnum``, a ``str`` subclass, a numpy scalar that registers as
+    ``int``) must go on the wire as the number or the text it stands for,
+    never as its own ``repr``."""
+    if isinstance(value, str):
+        return str(value), "string"
+
+    if isinstance(value, bool):
+        return ("true" if value else "false"), "bool"
+
+    if isinstance(value, int):
+        return str(int(value)), "number"
+
+    if isinstance(value, float):
+        return repr(float(value)), "number"
+
+    raise StatefsError(f"unsupported key type {type(value).__name__}")
+
+
+class Client(QueryStreamMixin):
+    """One statefs cluster: directory + its groups.
+
+    Args:
+        directory: directory base URL (or a tunnel URL fronting it).
+        token: a PRE-ISSUED acting token, used as-is (rare; prefer the
+            credential arguments — the client then exchanges and refreshes
+            short-lived acting tokens itself, RFC-0011 §12.2).
+        api_key: an API key (``sk_...``) — exchanged for acting tokens; never
+            sent on ordinary requests. Ideal for notebooks.
+        username / password: a person login (console-length tokens).
+        key_file: path to a ``statefs keygen`` identity file (the private
+            key never leaves this machine; needs the ``[keypair]`` extra).
+        tenant: acting tenant slug — required when the identity belongs to
+            several tenants.
+        id_token: a token from your identity provider (an OIDC JWT). The
+            directory caps the acting token at this token's expiry, so a
+            static token suits a short script; prefer ``id_token_command``.
+        id_token_command: a shell command that prints a current identity
+            provider token; it runs on every exchange (your SSO tool, a
+            cloud CLI, or ``statefs-localdev-idp -mint`` locally).
+        cluster_token: operator back-plane token (X-Cluster-Token).
+        ingress: dial every *.<domain> host through this ``host:port``
+            (Host-header routing; local kind = ``127.0.0.1:80``).
+        domain: hostname suffix the ingress routes (default
+            ``statefs.localhost``).
+        timeout: per-request timeout, seconds.
+        session: inject a preconfigured requests.Session (tests).
+    """
+
+    def __init__(
+        self,
+        directory: Optional[str] = None,
+        token: Optional[str] = None,
+        api_key: Optional[str] = None,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
+        key_file: Optional[str] = None,
+        tenant: Optional[str] = None,
+        id_token: Optional[str] = None,
+        id_token_command: Optional[str] = None,
+        cluster_token: Optional[str] = None,
+        ingress: Optional[str] = None,
+        domain: str = "statefs.localhost",
+        timeout: float = 30.0,
+        session: Optional[requests.Session] = None,
+    ):
+        self.directory = (directory or os.environ.get("STATEFS_DIRECTORY", "")).rstrip("/")
+        # Ladder rung 1: explicit arguments; rungs 2-3 (env, ~/.statefs/identity)
+        # only when nothing explicit was given.
+        self.credentials = Credentials(api_key=api_key, username=username, password=password,
+                                       key_file=key_file, tenant=tenant,
+                                       id_token=id_token, id_token_command=id_token_command)
+        if not self.credentials.configured() and not token:
+            self.credentials = Credentials.from_env()
+
+        self._pre_issued = token  # a token handed in from outside is used as-is
+        self._acting: Optional[str] = None  # exchanged acting token
+        self._acting_exp: float = 0.0
+        self._exchange_disabled = False  # directory without /auth/token (pre-identity)
+        self.cluster_token = cluster_token
+        self.ingress = ingress
+        self.domain = domain
+        self.timeout = timeout
+        self._s = session or requests.Session()
+        self._leaders: Dict[str, str] = {}  # namespace -> leader base URL
+        self._query_url: Optional[str] = None  # resolved tenant query service
+        self._tickets = TicketCache()  # data-plane grant tickets (RFC-0011)
+
+    # ── transport ──────────────────────────────────────────────────────
+
+    def _request(self, method: str, base: str, path: str, auth: str = "control", **kw) -> requests.Response:
+        """One HTTP call, with ingress Host-header dialing when configured.
+
+        ``auth`` says which credentials ride along, by the plane the call
+        is on (OPS-1 / SR-37 — the client used to
+        send the acting token, and the cluster token when it held one, to
+        EVERY host):
+
+        * ``"control"`` — the directory: the acting bearer and, when the
+          client holds one, the cluster token.
+        * ``"bearer"`` — the query service, which is bearer-only: the acting
+          token and nothing else. It never needs the cluster token.
+        * ``"none"`` — a member's data plane: nothing. Those calls are
+          ticket-signed (``_data_request``); a bearer or a cluster token
+          on them is a credential handed to a host that has no use for it.
+        """
+        parts = urlsplit(base)
+        url = base + path
+        headers = dict(kw.pop("headers", {}))
+        timeout = kw.pop("timeout", self.timeout)  # a long export passes its own
+        if auth in ("control", "bearer"):
+            bearer = self._bearer() if path != "/auth/token" else None
+            if bearer:
+                headers.setdefault("Authorization", "Bearer " + bearer)
+
+        if auth == "control" and self.cluster_token:
+            headers.setdefault("X-Cluster-Token", self.cluster_token)
+
+        if self.ingress and parts.hostname and parts.hostname.endswith(self.domain):
+            url = f"{parts.scheme}://{self.ingress}{path}"
+            headers["Host"] = parts.hostname
+
+        return self._s.request(
+            method, url, headers=headers, timeout=timeout,
+            allow_redirects=False, **kw,
+        )
+
+    # Codes the member's two budget refusals carry (writeCapError,
+    # node/cmd/statefs-member/state_routes.go): the block-load budget
+    # (2026-09-18 incident) and the write budget (RFC-0022 D-M8). Both are
+    # wrapped as the same OverBudgetError — see its docstring.
+    _OVER_BUDGET_CODES = ("over_memory_budget", "over_write_budget")
+
+    @classmethod
+    def _over_budget(cls, resp: requests.Response) -> Optional["OverBudgetError"]:
+        """Answers an OverBudgetError built from resp when it is one of the
+        member's budget refusals (503, code in _OVER_BUDGET_CODES), else
+        None. Checked FIRST wherever a 503 might arrive — a plain 503 is
+        otherwise leadership-in-motion, and the two must never share a
+        code path (see Client.append)."""
+        if resp.status_code != 503:
+            return None
+
+        try:
+            code = resp.json().get("code")
+        except ValueError:
+            return None
+
+        if code not in cls._OVER_BUDGET_CODES:
+            return None
+
+        retry_after = None
+        header = resp.headers.get("Retry-After")
+        if header:
+            try:
+                retry_after = float(header)
+            except ValueError:
+                retry_after = None
+
+        return OverBudgetError(f"HTTP 503: {resp.text[:200]}", retry_after)
+
+    def _json(self, resp: requests.Response) -> Any:
+        over_budget = self._over_budget(resp)
+        if over_budget:
+            raise over_budget
+
+        if resp.status_code in (401, 403):
+            raise AuthError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+
+        if resp.status_code == 404:
+            raise NotFoundError(resp.text[:200])
+
+        if resp.status_code == 423:
+            raise CordonedError(resp.text[:200])
+
+        if resp.status_code == 413:
+            # append_too_large / append_too_many_rows / row_too_large
+            # (RFC-0022 D-M9) — or an in-front proxy's own 413 with no
+            # "code" field. Either way, still too large.
+            raise TooLargeError(f"HTTP 413: {resp.text[:200]}")
+
+        if resp.status_code >= 400:
+            raise StatefsError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+
+        return resp.json()
+
+    # ── data-plane tickets (RFC-0011) ──────────────────────────────────
+
+    def _grant_ticket(self, ns: str, verb: str) -> Optional[str]:
+        """A live grant ticket for ``ns`` covering ``verb`` (read|write) —
+        fetched through the directory, cached per (ns, verb) until 30s
+        before expiry. Asking for exactly the verb needed is what lets a
+        read-only grant scan. None = this deployment mints no tickets
+        (open data plane) or the client has no credential."""
+        if self._tickets.disabled or not self._bearer():
+            return None
+
+        key = f"{ns}|{verb}"
+        cached = self._tickets.get(key)
+        if cached:
+            return cached
+
+        resp = self._request("GET", self.directory, f"/auth/ticket?ns={ns}&verbs={verb}")
+        if resp.status_code == 404:
+            # Minting not enabled: remember and stop asking.
+            self._tickets.disabled = True
+            return None
+
+        out = self._json(resp)
+        self._tickets.put(key, out["ticket"], int(out["exp"]))
+        return out["ticket"]
+
+    def _data_request(self, method: str, base: str, path: str, ns: str,
+                      body: bytes = b"", verb: Optional[str] = None, **kw) -> requests.Response:
+        """A member DATA-PLANE call: ticket-signed when the deployment
+        mints, with one refresh-and-retry on 401 (grants can be revoked
+        mid-TTL). ``body`` is the exact bytes sent (the MAC binds them).
+
+        ``verb`` names the ticket capability this call needs; default
+        infers it from the HTTP method (POST -> write, else read), which
+        every plain read/append call wants. A POST that only READS — index
+        search is the one today — passes ``verb="read"`` explicitly, since
+        a read-only grant must still admit it."""
+        verb = verb or ("write" if method == "POST" else "read")
+        # Taken ONCE, outside the loop: popping inside it left the retry
+        # with no Content-Type (or X-Durability) at all.
+        caller_headers = dict(kw.pop("headers", {}))
+        for attempt in range(2):
+            headers = dict(caller_headers)
+            raw = self._grant_ticket(ns, verb)
+            if raw:
+                headers.update(sign_headers(raw, method, path.split("?", 1)[0], body))
+
+            resp = self._request(method, base, path, auth="none", headers=headers,
+                                 data=body if body else None, **kw)
+            if resp.status_code == 401 and raw and attempt == 0:
+                self._tickets.drop(f"{ns}|{verb}")
+                self._drop_bearer()
+                continue
+
+            return resp
+
+        return resp
+
+    # ── the credential exchange (RFC-0011 §12.2) ───────────────────────
+
+    @property
+    def token(self) -> Optional[str]:
+        """The acting token currently in use (exchanging if needed)."""
+        return self._bearer()
+
+    def _bearer(self) -> Optional[str]:
+        """A pre-issued token as-is, else a live acting token (exchanging /
+        refreshing 30s before expiry), else None (no customer credential)."""
+        if self._pre_issued:
+            return self._pre_issued
+
+        if not self.credentials.configured():
+            return None
+
+        if self._exchange_disabled:
+            return self.credentials.api_key
+
+        if self._acting and time.time() < self._acting_exp - 30:
+            return self._acting
+
+        return self._exchange()
+
+    def _exchange(self) -> Optional[str]:
+        """POST /auth/token with the durable credential; cache the result."""
+        resp = self._request("POST", self.directory, "/auth/token", json=self.credentials.exchange_body())
+        # Never when an identity provider token is configured: the key would
+        # act as its owner instead of the person the token names.
+        if resp.status_code == 404 and self.credentials.api_key and not self.credentials.uses_id_token():
+            # Pre-identity directory: the key IS the bearer, as before.
+            self._exchange_disabled = True
+            return self.credentials.api_key
+
+        out = self._json(resp)
+        self._acting = out["token"]
+        self._acting_exp = time.time() + int(out.get("expires_in", 900))
+        self._acting_claims = out.get("claims") or {}
+        return self._acting
+
+    def _drop_bearer(self) -> None:
+        """Forget the acting token (a 401 mid-TTL — revoked seat)."""
+        self._acting = None
+
+    def login(self, username: str, password: str, tenant: Optional[str] = None) -> Dict[str, Any]:
+        """Person login: set the credential and exchange now.
+
+        Returns the acting claims (tenant, membership, is_admin, ...)."""
+        self.credentials = Credentials(username=username, password=password,
+                                       tenant=tenant or self.credentials.tenant)
+        self._pre_issued = None
+        self._acting = None
+        self._exchange()
+        return self._acting_claims
+
+    def memberships(self) -> List[str]:
+        """The tenants this identity belongs to (from the last exchange)."""
+        self._bearer()
+        return list(getattr(self, "_acting_claims", {}).get("memberships", []))
+
+    def redeem(
+        self,
+        token: str,
+        identity: IdentityFile,
+        label: str = "",
+        *,
+        passphrase: str = "",
+        caps: Optional[List[str]] = None,
+        username: str = "",
+    ) -> Dict[str, Any]:
+        """Register this machine's key with an enrollment token or an
+        INVITATION (``docs/cluster/ENROLLMENT.md`` §7). Unauthenticated by
+        design — the token is the credential.
+
+        ``en_…`` registers the key on the member the admin named, and
+        answers ``{authenticator}``. ``in_…`` creates a whole new principal
+        and answers ``{identity, membership, authenticator}``; it needs a
+        proof of possession, which is computed here from ``identity``.
+
+        ``passphrase`` is the optional §1a second secret. It travels in the
+        BODY, never in the URL, which is the whole point of it. Presenting
+        none against a protected token answers 401 ``passphrase_required``
+        WITHOUT spending the token, so a caller may ask and retry."""
+        body: Dict[str, Any] = {"token": token, "public_key": identity.public_key,
+                                "alg": identity.alg, "label": label}
+        if token.startswith("in_"):
+            body["proof"] = identity.invitation_proof(token)
+
+        if passphrase:
+            body["passphrase"] = passphrase
+
+        if caps is not None:
+            body["caps"] = caps
+
+        if username:
+            body["username"] = username
+
+        return self._json(self._request("POST", self.directory, "/auth/enroll", json=body))
+
+    # ── namespace identity ─────────────────────────────────────────────
+
+    def create_namespace(
+        self,
+        name: Optional[str] = None,
+        scope: Optional[Dict[str, Any]] = None,
+        durability: Optional[str] = None,
+        display_name: Optional[str] = None,
+    ) -> str:
+        """Create (place) a namespace; server mints a UUID handle when
+        ``name`` is None. ``display_name`` is the human, searchable name
+        (unique within your tenant); ``scope={"tags": [...]}`` tags it.
+        ``durability='sync'`` sets the floor at birth."""
+        out = self._json(self._request(
+            "POST", self.directory, "/api/v1/cluster/namespaces",
+            json={"namespace": name or "", "scope": scope or {},
+                  "durability": durability or "", "display_name": display_name or ""},
+        ))
+        return out["namespace"]
+
+    def find_by_name(self, q: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """Namespaces in your tenant whose display name contains ``q``."""
+        out = self._json(self._request(
+            "GET", self.directory, f"/api/v1/cluster/namespaces?limit={limit}&q=" + requests.utils.quote(q)))
+        return out.get("namespaces") or []
+
+    def namespace(self, ns: str) -> Dict[str, Any]:
+        """The identity record: placement, scope, cordon, durability."""
+        return self._json(self._request(
+            "GET", self.directory, f"/api/v1/cluster/namespaces/{ns}"))
+
+    def find(self, scope: Dict[str, Any], limit: int = 100) -> List[Dict[str, Any]]:
+        """Namespaces whose scope CONTAINS every given key (supersets
+        match). With auth enabled, your claims intersect automatically."""
+        out = self._json(self._request(
+            "GET", self.directory,
+            f"/api/v1/cluster/namespaces?limit={limit}&scope=" + requests.utils.quote(json.dumps(scope)),
+        ))
+        return out.get("namespaces") or []
+
+    def set_durability(self, ns: str, mode: str) -> None:
+        self._json(self._request(
+            "POST", self.directory, f"/api/v1/cluster/namespaces/{ns}/durability",
+            json={"mode": mode}))
+
+    def cordon(self, ns: str, on: bool = True) -> None:
+        verb = "cordon" if on else "uncordon"
+        self._json(self._request(
+            "POST", self.directory, f"/api/v1/cluster/namespaces/{ns}/{verb}"))
+
+    def delete_namespace(self, ns: str) -> Dict[str, str]:
+        """Move the namespace to the trash: writes refused on every
+        member, hidden from listings, restorable by its owner or a tenant
+        admin until its purge date; the directory purges it after that.
+
+        The cached leader for ``ns`` is dropped: a stale handle used after
+        the delete must fail at the directory ("namespace not pinned"),
+        never silently append ORPHAN rows to the old leader."""
+        out = self._json(self._request(
+            "DELETE", self.directory, f"/api/v1/cluster/namespaces/{ns}"))
+        self._leaders.pop(ns, None)
+        return out.get("members") or {}
+
+    def trash(self) -> List[Dict[str, Any]]:
+        """The deleted namespaces you may restore, soonest purge first.
+        Each has ``namespace``, ``display_name``, ``deleted_at``,
+        ``purge_after`` and ``days_left``. A tenant admin sees the
+        tenant's whole trash; any other seat sees what it owns."""
+        out = self._json(self._request(
+            "GET", self.directory, "/api/v1/cluster/namespaces?deleted=true"))
+        return out.get("namespaces") or []
+
+    def restore_namespace(self, ns: str) -> Dict[str, Any]:
+        """Take a namespace out of the trash, before its purge date. Who
+        may restore is who may delete. Raises ``NotFoundError`` when the
+        namespace is not in the trash you may see; the answer's
+        ``cordoned`` is the write freeze it had before the delete."""
+        return self._json(self._request(
+            "POST", self.directory, f"/api/v1/cluster/namespaces/{ns}/restore"))
+
+    # ── routing ────────────────────────────────────────────────────────
+
+    def route(self, ns: str) -> Dict[str, Any]:
+        """Read-only routing: the owning group + current leader."""
+        return self._json(self._request(
+            "GET", self.directory, f"/api/v1/cluster/route/{ns}"))
+
+    def _leader(self, ns: str, refresh: bool = False) -> str:
+        if refresh or ns not in self._leaders:
+            r = self.route(ns)
+            primary = (r.get("primary") or {}).get("base_url") or r.get("base_url")
+            if not primary:
+                raise LeadershipUnsettled(f"{ns}: no reachable leader")
+
+            self._leaders[ns] = primary
+
+        return self._leaders[ns]
+
+    # ── data plane ─────────────────────────────────────────────────────
+
+    def append(
+        self,
+        ns: str,
+        records: Iterable[Record],
+        sync: bool = False,
+        max_attempts: int = 5,
+    ) -> Dict[str, Any]:
+        """Append a batch at the tail, following leadership as it moves.
+
+        ``sync=True`` requests SYNC durability (strengthen-only; it can
+        never weaken a namespace's floor). Raises DurabilityNotConfirmed
+        on a 202 — the rows exist leader-side; do NOT blindly retry."""
+        # Serialized ONCE: the ticket MAC binds these exact bytes.
+        body = json.dumps(list(records)).encode()
+        headers = {"Content-Type": "application/json"}
+        if sync:
+            headers["X-Durability"] = "sync"
+
+        refresh = False
+
+        for attempt in range(max_attempts):
+            # Re-resolve through the directory only when the last attempt
+            # left no better lead (OPS-4): a 307
+            # names the leader outright, and refreshing on every retry
+            # threw that name away for a directory answer that, with
+            # leadership in motion, still named the old member — a tight
+            # loop of 307s with no backoff, then LeadershipUnsettled.
+            leader = self._leader(ns, refresh=refresh)
+            refresh = False
+            resp = self._data_request(
+                "POST", leader, f"/api/v1/state/{ns}", ns, body=body, headers=headers)
+            if resp.status_code == 200:
+                return resp.json()
+
+            if resp.status_code == 202:
+                out = resp.json()
+                raise DurabilityNotConfirmed(out.get("error", "durability not confirmed"), out.get("result"))
+
+            if resp.status_code == 307:
+                # The member told us who leads; go there directly. A 307
+                # that names nobody (leadership still settling) falls
+                # back to the directory, after the same backoff as a 503.
+                try:
+                    leader_url = resp.json().get("leader_url") or ""
+                except ValueError:
+                    leader_url = ""
+
+                if leader_url:
+                    self._leaders[ns] = leader_url
+                    continue
+
+                time.sleep(0.3 * (attempt + 1))
+                self._leaders.pop(ns, None)
+                refresh = True
+                continue
+
+            if resp.status_code == 503:
+                # over_memory_budget must never be treated as leadership in
+                # motion: re-resolving and retrying it is wasted work that
+                # also hides the refusal from the caller (see
+                # OverBudgetError's docstring).
+                over_budget = self._over_budget(resp)
+                if over_budget:
+                    raise over_budget
+
+                time.sleep(0.3 * (attempt + 1))
+                self._leaders.pop(ns, None)
+                refresh = True
+                continue
+
+            self._json(resp)  # raises the mapped error (423, 4xx, 5xx)
+
+        raise LeadershipUnsettled(f"{ns}: leadership did not settle after {max_attempts} attempts")
+
+    def head(self, ns: str) -> int:
+        """The namespace's head: how many rows it holds, which is also the
+        position the next append lands at. A cursor that has read up to
+        ``head`` has seen everything written so far; polling ``head`` is
+        the cheap way to ask "is there anything new".
+
+        Asks for ZERO rows. Any non-zero limit makes the member's engine
+        load an entire sealed Parquet block into memory to serve the page.
+        The engine's contract is readRows' early return on
+        ``offset >= totalRows or limit <= 0`` (pkg/engine/read.go), which
+        answers total_rows before any block is listed or read."""
+        member = self._leader(ns)
+        out = self._json(self._data_request(
+            "GET", member, f"/api/v1/state/{ns}?offset=0&limit=0", ns))
+        return int(out.get("total_rows", 0))
+
+    def scan(
+        self,
+        ns: str,
+        start: int = 0,
+        end: Optional[int] = None,
+        page: int = 4096,
+    ) -> Generator[Record, None, None]:
+        """Stream rows [start, end) IN ORDER, page by page — constant
+        memory. ``end=None`` pins to the head at scan start, so the scan
+        terminates under live writes. Yields plain dicts; Python ints
+        are exact (no float mangling)."""
+        member = self._leader(ns)
+        cur = max(0, start)
+        pinned = end
+        if pinned is None:
+            pinned = self.head(ns)
+
+        if pinned <= cur:
+            return  # empty namespace, or a range starting at/past the head
+
+        while True:
+            limit = min(page, pinned - cur)
+            if limit <= 0:
+                return
+
+            resp = self._data_request(
+                "GET", member, f"/api/v1/state/{ns}?offset={cur}&limit={limit}", ns)
+            out = self._json(resp)
+            records = out.get("records") or []
+            if not records:
+                return
+
+            for rec in records:
+                yield rec
+
+            cur += len(records)
+            if cur >= pinned:
+                return
+
+    def read_df(self, ns: str, start: int = 0, end: Optional[int] = None):
+        """The scan as a pandas DataFrame (requires the pandas extra)."""
+        import pandas as pd  # deferred: optional dependency
+
+        return pd.DataFrame(list(self.scan(ns, start=start, end=end)))
+
+    # ── the index read surface (RFC-0018 §2, §5) ───────────────────────
+    #
+    # Every call here routes and ticket-gates exactly like scan: the same
+    # `_leader` resolution, the same `_data_request`, the READ verb (a
+    # search is a query, not a write, even though it is a POST).
+
+    def indexes(self, ns: str) -> Dict[str, Any]:
+        """Every declared index's state, keyed by name — what the
+        heartbeat reports (``state``, ``built_through``, ``epoch``)."""
+        member = self._leader(ns)
+        return self._json(self._data_request("GET", member, f"/api/v1/index/{ns}", ns))
+
+    def lookup(self, ns: str, index: str, key: Any) -> List[int]:
+        """Every position whose indexed column carries ``key``, walking
+        every page of the posting list."""
+        text, kind = _encode_kind(key)
+        return self._walk_postings(ns, index, "postings", {"key": text, "kind": kind})
+
+    def range(self, ns: str, index: str, low: Any = None, high: Any = None) -> List[int]:
+        """Every position whose indexed column falls in ``[low, high]``,
+        walking every page. Either bound may be ``None`` for an open-ended
+        range; naming neither is refused locally (nothing to ask the
+        member). Given both, they must carry the same kind — they name one
+        ordered range, not two independent keys.
+
+        An empty-string bound cannot be told from an absent one on the
+        query line, so it reads as open: range a string column from ``""``
+        only if you mean "from the beginning"."""
+        params: Dict[str, str] = {}
+        kind: Optional[str] = None
+        if low is not None:
+            params["low"], kind = _encode_kind(low)
+
+        if high is not None:
+            text, high_kind = _encode_kind(high)
+            if kind is not None and high_kind != kind:
+                raise StatefsError(f"range {ns}.{index}: low is {kind} but high is {high_kind}")
+
+            params["high"], kind = text, high_kind
+
+        if kind is None:
+            raise StatefsError(f"range {ns}.{index}: needs at least one of low/high")
+
+        params["kind"] = kind
+        return self._walk_postings(ns, index, "range", params)
+
+    def _walk_postings(self, ns: str, index: str, verb: str, params: Dict[str, str]) -> List[int]:
+        """Drives one paged posting endpoint (``postings`` or ``range``) to
+        exhaustion, in order, per RFC-0018 §2's ``next`` cursor.
+
+        Two things end the walk, and both are needed. A null ``next`` ends
+        it, but the member names a cursor on EVERY non-empty page,
+        including the last, so the walk asks once more and gets an empty
+        page — which is the second stop. A cursor that fails to advance is
+        a server fault and is refused rather than followed: following it
+        loops forever."""
+        member = self._leader(ns)
+        positions: List[int] = []
+        cursor: Optional[int] = None
+
+        while True:
+            q = dict(params)
+            if cursor is not None:
+                q["next"] = str(cursor)
+
+            path = f"/api/v1/index/{ns}/{index}/{verb}?{urlencode(q)}"
+            out = self._json(self._data_request("GET", member, path, ns))
+            page = out.get("positions") or []
+            positions.extend(page)
+
+            nxt = out.get("next")
+            if nxt is None or not page:
+                return positions
+
+            if cursor is not None and nxt <= cursor:
+                raise StatefsError(
+                    f"{verb} {ns}.{index}: paging cursor did not advance past {cursor}")
+
+            cursor = nxt
+
+    def search(
+        self,
+        ns: str,
+        index: str,
+        vector: List[float],
+        k: int = 10,
+        model: Optional[str] = None,
+        filter: Optional[List[int]] = None,
+    ) -> List[Dict[str, Any]]:
+        """The k nearest positions to ``vector`` in a vector index, closest
+        first. ``model`` must match the index's declared model; ``filter``,
+        when given, restricts the search to those positions — typically the
+        answer of a prior ``lookup`` or ``range``."""
+        member = self._leader(ns)
+        body: Dict[str, Any] = {"vector": list(vector), "k": k}
+        if model:
+            body["model"] = model
+
+        if filter:
+            body["filter"] = {"positions": list(filter)}
+
+        raw = json.dumps(body).encode()
+        resp = self._data_request(
+            "POST", member, f"/api/v1/index/{ns}/{index}/search", ns,
+            body=raw, verb="read", headers={"Content-Type": "application/json"},
+        )
+        return self._json(resp).get("hits") or []
+
+    def rows(self, ns: str, positions: List[int]) -> List[Dict[str, Any]]:
+        """Positions turned into records, in the order asked
+        (``[{"position", "record"}, ...]``); a position past the head is
+        simply omitted from the answer, so the result may be shorter than
+        the ask.
+
+        Long asks are split into batches of ``ROWS_PER_REQUEST``: the
+        positions travel on the query line, and a posting list is routinely
+        far longer than any server or proxy accepts there. Order survives —
+        each request answers in the order it asked, and they run in order.
+        Python ints are exact at any width, so a position or a record field
+        past 2^53 comes back whole."""
+        if not positions:
+            return []
+
+        member = self._leader(ns)
+        out: List[Dict[str, Any]] = []
+        for start in range(0, len(positions), ROWS_PER_REQUEST):
+            batch = positions[start:start + ROWS_PER_REQUEST]
+            q = ",".join(str(p) for p in batch)
+            resp = self._data_request("GET", member, f"/api/v1/state/{ns}/rows?positions={q}", ns)
+            out.extend(self._json(resp).get("rows") or [])
+
+        return out
+
+    def rows_df(self, ns: str, positions: List[int]):
+        """``rows`` as a pandas DataFrame, one row per record — the same
+        shape ``read_df`` gives a scan (requires the pandas extra)."""
+        import pandas as pd  # deferred: optional dependency
+
+        return pd.DataFrame([r.get("record") or {} for r in self.rows(ns, positions)])
+
+    def set_indexes(self, ns: str, definitions: List[Dict[str, Any]]) -> None:
+        """Declare a namespace's indexes through the directory (RFC-0018
+        §3), which validates them and fans the declaration to every member
+        of the namespace's group.
+
+        The declaration is REPLACED wholesale: an index the list omits is
+        dropped, and ``[]`` drops every index. Permission is the namespace
+        lifecycle rule durability and cordon use — the owning bearer, not
+        merely a writer."""
+        self._json(self._request(
+            "PATCH", self.directory, f"/api/v1/cluster/namespaces/{ns}/indexes",
+            json={"indexes": definitions}))
+
+    # ── server-side query (RFC-0008) ───────────────────────────────────
+
+    def query_endpoint(self) -> Dict[str, Any]:
+        """Resolve YOUR tenant's query-service URL from the directory.
+
+        The directory RESOLVES, never proxies — the SQL goes to the
+        returned URL directly. Returns ``{"tenant": ..., "url": ...}``."""
+        return self._json(self._request("GET", self.directory, "/api/v1/query/endpoint"))
+
+    def query(self, ns: str, sql: str, filter: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Run read-only SQL SERVER-side on your tenant's isolated DuckDB
+        service. The table is ``rows``; one namespace per query (the AST
+        gate refuses cross-namespace SQL), scope-gated by your claims.
+
+        ``filter`` names the index filter the query wants (RFC-0018 §4):
+        one of ``{"index","key"}``, ``{"index","low","high"}``, or
+        ``{"index","vector","k","model"}``. The service resolves it on the
+        member and joins the filtered positions into the SQL; without it
+        the path is unchanged.
+
+        Returns ``{"columns", "rows", "scanned", "elapsed"}``, plus
+        ``filtered_by`` when a filter applied."""
+        if not self._query_url:
+            self._query_url = self.query_endpoint()["url"].rstrip("/")
+
+        body: Dict[str, Any] = {"namespace": ns, "sql": sql}
+        if filter:
+            body["filter"] = filter
+
+        return self._json(self._request("POST", self._query_url, "/api/v1/query", auth="bearer", json=body))
+
+    def query_df(self, ns: str, sql: str):
+        """A server-side query as a pandas DataFrame."""
+        import pandas as pd  # deferred: optional dependency
+
+        res = self.query(ns, sql)
+        return pd.DataFrame(res["rows"], columns=res["columns"])

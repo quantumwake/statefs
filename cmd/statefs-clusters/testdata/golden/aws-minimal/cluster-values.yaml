@@ -1,0 +1,52 @@
+# cluster-values.yaml of the statefs cluster folder demo (AWS).
+# Every answer of the guided setup. No secret is in this file.
+# Template: deploy/terraform/aws/templates/cluster-values.yaml.tmpl sha256:b0af62d25ea3
+# Make the same cluster again:
+#   bin/statefs-clusters setup <name> --values cluster-values.yaml
+# Change this cluster:
+#   bin/statefs-clusters upgrade demo --set key=value
+
+# Cloud and region
+cloud: "aws"
+region: "us-east-1"
+aws_profile: null
+
+# Domain and instance label (null: three random words)
+parent_domain: "inst.example.com"
+instance: "demo"
+
+# Images
+image_registry: "registry.example.com/acme"
+image_tag: "v1.2.3"
+image_pull_secret: false
+
+# Database (RDS)
+db_instance_class: "db.t4g.micro"
+db_allocated_storage_gib: 20
+db_multi_az: false
+postgres_version: "16"
+db_max_open_conns: 10
+
+# Sign-in: none or oidc
+sign_in: "none"
+
+# Certificates
+letsencrypt_email: "ops@example.com"
+letsencrypt_staging: false
+
+# Sizes
+members: 3
+member_storage: "20Gi"
+node_instance_type: "t3.large"
+node_count: 3
+
+# Network and Kubernetes
+availability_zones: 2
+vpc_cidr: "10.40.0.0/16"
+kubernetes_version: null
+api_allowed_cidrs: ["0.0.0.0/0"]
+admin_principal_arns: []
+
+# The chart (null: deploy/charts/statefs of the checkout)
+statefs_chart: null
+extra_values: []

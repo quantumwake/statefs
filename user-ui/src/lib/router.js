@@ -1,0 +1,61 @@
+// router.js — the console's routes, on the browser's own history (no
+// router dependency). nginx answers every path with index.html
+// (try_files), so a reload or a pasted link lands on the same screen.
+//
+//   /signin                        sign in: the identity provider when one is
+//                                  configured; otherwise password and API key
+//   /signin/key                    sign in with a password or an API key (the
+//                                  front page never links here when SSO is on)
+//   /sso/callback                  the identity provider sends the person back
+//   /join#<token>                  an invitation link (the token stays in the
+//                                  fragment, so it never reaches a server log)
+//   /account                       the person: organizations, create, redeem
+//   /o/<org>/<section>[/<id>]      inside one organization
+//
+// parse() is pure (tested); useRoute() re-renders on navigation.
+import { useSyncExternalStore } from 'react'
+
+const ORG = /^\/o\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/
+
+// parse(pathname) → { name, org?, section?, id? }
+export function parse(pathname) {
+  const p = (pathname || '/').replace(/\/+$/, '') || '/'
+  if (p === '/signin') return { name: 'signin' }
+  if (p === '/signin/key') return { name: 'signin', keys: true }
+  if (p === '/sso/callback') return { name: 'callback' }
+  if (p === '/join') return { name: 'join' }
+  if (p === '/account') return { name: 'account' }
+  const m = ORG.exec(p)
+  if (m) return { name: 'org', org: decodeURIComponent(m[1]), section: m[2] ? decodeURIComponent(m[2]) : 'overview', id: m[3] ? decodeURIComponent(m[3]) : '' }
+  return { name: 'home' }
+}
+
+// orgPath builds /o/<org>/<section>[/<id>].
+export function orgPath(org, section = 'overview', id = '') {
+  return `/o/${encodeURIComponent(org)}/${encodeURIComponent(section)}${id ? '/' + encodeURIComponent(id) : ''}`
+}
+
+const listeners = new Set()
+const notify = () => listeners.forEach((fn) => fn())
+
+function subscribe(fn) {
+  listeners.add(fn)
+  window.addEventListener('popstate', fn)
+  return () => { listeners.delete(fn); window.removeEventListener('popstate', fn) }
+}
+
+// navigate(path, {replace}) moves without a reload.
+export function navigate(path, { replace = false } = {}) {
+  if (path === window.location.pathname + window.location.hash) return
+  if (replace) window.history.replaceState(null, '', path)
+  else window.history.pushState(null, '', path)
+  notify()
+}
+
+const snapshot = () => window.location.pathname
+
+// useRoute: the parsed current route.
+export function useRoute() {
+  const pathname = useSyncExternalStore(subscribe, snapshot, snapshot)
+  return parse(pathname)
+}

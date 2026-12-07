@@ -1,0 +1,223 @@
+# The group id members join under. Defaults to <k8s namespace>.<release
+# name> — install the chart three times, get three groups. Ignored when
+# groups (below) is set; an entry may carry its own groupId.
+groupId: ""
+
+# Several groups from ONE release: one entry per group, each a name plus
+# any values of this file that differ for it (merged over the top level).
+# [] (the default) = one group named after the release, as before.
+#   groups:
+#     - name: group-a
+#     - name: group-b
+#       members: 3
+# The umbrella chart (deploy/charts/statefs) uses this.
+groups: []
+
+# How many members (one leader + the rest replicas, elected via the
+# directory — nothing here decides who leads).
+members: 3
+
+# Where the directory lives (the statefs-directory release's service).
+directoryUrl: http://directory:8090
+# The operator token members register with: a literal (the dev form), or,
+# better, from an EXISTING Secret: clusterTokenSecret.name wins. The
+# directory chart's secrets.create makes statefs-secrets with the key
+# registerToken.
+clusterToken: ""
+clusterTokenSecret:
+  name: ""
+  key: registerToken
+
+# Data-plane tickets. A member asks the directory for the ticket verify key
+# at boot; a directory with no vault key answers 404, and a member that gets
+# no key serves every namespace to anyone, no ticket needed. true (the
+# default): a member that gets no key refuses to start instead. Set false
+# ONLY for a dev rig whose directory runs without a vault key on purpose
+# (the directory chart's own default); the kind demo runs with tickets on.
+requireTickets: true
+
+image:
+  repository: statefs-member
+  tag: dev
+  pullPolicy: IfNotPresent
+
+# Pull secrets for private registries ([] = public images).
+imagePullSecrets: []
+
+httpPort: 8080
+feedPort: 9001
+
+# Per-member storage (the engine's blocks + WAL + manifest).
+storage: 1Gi
+# '' = the cluster default StorageClass (DO: do-block-storage).
+storageClass: ""
+
+# The member image runs as uid 10001 (Dockerfile.member); fsGroup lets it
+# write a root-owned fresh volume.
+podSecurityContext:
+  fsGroup: 10001
+
+# Members of one group must not share a node (requiredDuringScheduling).
+# OFF for single-node rigs (kind); ON for any real cluster.
+antiAffinity: false
+
+# Container resources ({} = none — kind posture).
+resources: {}
+
+# Compaction: every member merges its small blocks on this cadence
+# ("0" = manual only via POST /admin/compact).
+compaction:
+  interval: 5m
+  # Merged-file cap in rows; must exceed the engine's rotation below.
+  maxRowsPerFile: 500000
+
+engine:
+  # Rows per block before the active segment rotates and seals. Each
+  # rotation fsyncs a new WAL header on the append path, so fewer
+  # rotations means more ingest: 50,000 measured 1.7x over 10,000 for a
+  # single writer. A busy namespace holds this many rows unsealed.
+  maxRowsPerFile: 50000
+
+# Idle unload (RFC-0018 §12). Empty (the default here) leaves the member's
+# own defaults in force; a Go duration otherwise; a negative one ("-1s")
+# turns the unload off. A bad value warns and takes the default.
+#   indexIdleClose  10m  close a namespace's index store after this long
+#                        unused (~274 KiB, 23 goroutines, 9 fds each while
+#                        open); the next use reopens it, ~30-45 ms once
+#   feedIdleEvict   5m   close a replica's feed stream after this long with
+#                        nothing to ship; the follower re-subscribes when
+#                        the primary moves again
+idle:
+  indexIdleClose: ""
+  feedIdleEvict: ""
+
+# Admission control. The member has a read and a write
+# ceiling (requests/s), each shared MAX-MIN-FAIR across the identities active
+# now — one identity alone may use the whole ceiling, N identities split it —
+# keyed by the verified ticket subject. Over a ceiling: 429 + Retry-After,
+# never queued. It ships ON with generous built-in defaults (20000 read /
+# 10000 write); set a value to override, "0" to disable a ceiling.
+#   readCeiling / writeCeiling  member requests/s, fair across identities
+#   perIP                       coarse flat cap per forwarded client IP for
+#                               unauthenticated volume; OFF unless set. Only
+#                               believes X-Forwarded-For from trustedProxies.
+#                               Set it only where the ingress preserves
+#                               client IPs (externalTrafficPolicy: Local, or
+#                               proxy protocol on both the load balancer and
+#                               ingress-nginx). Where the ingress uses
+#                               externalTrafficPolicy: Cluster, the forwarded
+#                               value is a NODE IP and one client would 429
+#                               everyone behind that node.
+#   trustedProxies              comma CIDRs of the proxies in front (the
+#                               ingress/pod CIDR); empty = key by the socket.
+#   exemptIdentities            comma subjects never charged the ceilings
+#                               (the cluster seat, the platform app); they
+#                               still pass perIP and the request caps.
+admission:
+  readCeiling: ""
+  writeCeiling: ""
+  perIP: ""
+  trustedProxies: ""
+  exemptIdentities: ""
+
+# Request caps: fixed, member-wide limits bounding what a single
+# read/append request may cost a member in memory — refused, never queued.
+# Empty (the default here) leaves the member's own built-in defaults in
+# force:
+#   readMaxRows           4096  (the Go/Python clients page at 4096 today)
+#   readMaxBytes          8Mi   (a read's estimated-size response budget)
+#   appendMaxBytes        8Mi   (matches the ingress proxy-body-size)
+#   appendMaxRows         10000
+#   appendMaxRowBytes     1Mi   (RFC-0022 D-M9: a single record's
+#                         JSON-encoded size; "0" disables)
+#   blockLoadBudgetBytes  25% of the container's cgroup memory limit, or
+#                         512Mi with none (e.g. a dev host); "0" disables
+#                         the budget outright.
+#   writeBudgetBytes      ONE EIGHTH of the container's cgroup memory limit,
+#                         or 256Mi with none (RFC-0022 D-M8). Bytes of
+#                         UNSEALED data a member may hold across every
+#                         namespace at once. An eighth, not
+#                         blockLoadBudgetBytes' quarter: a block load's bytes
+#                         are about their own size in heap, unsealed bytes
+#                         measured 2.3-2.7x, so a quarter would spend past
+#                         GOMEMLIMIT before the read side is counted. Unlike
+#                         blockLoadBudgetBytes, "0" is NOT "disabled": the
+#                         member warns and uses the computed default instead.
+#   indexOpenConcurrency  8  how many namespaces' index stores may be OPENING
+#                         at once (a Pebble open + replay each). A first
+#                         touch that finds every slot taken is refused 503 +
+#                         Retry-After — never queued (PERF-4); the next
+#                         attempt finds a slot or the store already open.
+#   indexSyncBuildRows  16384  the largest backlog an index open replays
+#                         before it returns. An index declared over more
+#                         rows than this builds in the background, and
+#                         refuses reads until it is ready. -1 builds every
+#                         backlog in the background.
+#   indexBuildConcurrency  2  how many background index builds run at once.
+#                         A build over the limit waits; it holds no rows.
+#   indexBuildRowsPerSecond  50000  the rows per second every background
+#                         build on the member reads together. -1 removes
+#                         the pace.
+limits:
+  readMaxRows: ""
+  # RFC-0025 live tail (GET /api/v1/state/{ns}/events): streams open at once per member.
+  # 0 leaves the route unregistered (clients poll); the member default when unset is 256.
+  eventsMaxStreams: 0
+  readMaxBytes: ""
+  appendMaxBytes: ""
+  appendMaxRows: ""
+  appendMaxRowBytes: ""
+  blockLoadBudgetBytes: ""
+  writeBudgetBytes: ""
+  indexOpenConcurrency: ""
+  indexSyncBuildRows: ""
+  indexBuildConcurrency: ""
+  indexBuildRowsPerSecond: ""
+
+# S3 tier: compacted blocks offload to an S3-compatible bucket and are
+# read back through the member's disk cache. EVERY member — leader or
+# replica — offloads its OWN blocks under its OWN prefix (roles move on
+# failover; instance ids do not). Placeholders in bucket/prefix:
+# {group} {instance} {ordinal}. Credentials come from a Secret with
+# AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (omit secretName for an IAM
+# role). Endpoint: SeaweedFS on kind; any S3-compatible store (AWS S3, R2,
+# DigitalOcean Spaces, ...) elsewhere.
+# That Secret is either made outside the chart (the default: secretName is
+# the existing Secret) or made by the chart from values (credentials.create;
+# Helm then stores the keys in its release record too, so prefer an
+# existing Secret where one can be made).
+s3:
+  enabled: false
+  bucket: statefs
+  prefix: "statefs/{group}/{instance}"
+  endpoint: ""      # "" = AWS; http://minio:9000 on kind
+  region: us-east-1
+  pathStyle: true
+  secretName: statefs-s3
+  credentials:
+    create: false
+    accessKeyId: ""
+    secretAccessKey: ""
+
+# Local ingress: one host per member (group-a-0.<domain>, ...) so writers
+# outside the cluster can follow leader redirects.
+ingress:
+  enabled: true
+  className: nginx
+  domain: statefs.localhost
+  # https once TLS terminates at the edge (BASE_URL redirects carry it).
+  scheme: http
+  # The port callers reach the ingress on, when it isn't the scheme's
+  # default (a local kind demo on 8480, say). Empty = no port in BASE_URL.
+  port: ""
+  tls:
+    enabled: false
+    secretName: statefs-wildcard-tls
+
+# Coverage of the running binaries (make coverage-integration). A node
+# directory, mounted into every Go container at /coverage with GOCOVERDIR
+# pointing at it: a binary built with `go build -cover` writes its
+# coverage counters there when it exits. "" (the default) = off. Only for
+# a throwaway test cluster: the images must be built with -cover too.
+coverage:
+  hostPath: ""

@@ -1,0 +1,41 @@
+# The LOCAL-DEVELOPMENT OIDC identity provider (cmd/statefs-localdev-idp),
+# for a kind cluster or a laptop only: a MOCK that signs in the users
+# registered in its SQLite file, so it never runs where a real credential
+# is trusted. CGO_ENABLED=0 holds: the SQLite driver is pure Go
+# (modernc.org/sqlite). Build context = the REPO ROOT:
+#   docker build -f deploy/docker/Dockerfile.localdev-idp -t statefs-localdev-idp .
+#
+# The admin page (-dev-admin, /admin) is built from its source here, in
+# the ui stage; the binary embeds it with the build tag adminui. A
+# checkout never tracks the build output (.gitignore).
+FROM node:22-alpine AS ui
+WORKDIR /ui
+COPY cmd/statefs-localdev-idp/adminui/package.json cmd/statefs-localdev-idp/adminui/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY cmd/statefs-localdev-idp/adminui/ ./
+RUN npm test && npm run build
+
+FROM golang:1.25-alpine AS build
+WORKDIR /src
+COPY . .
+RUN rm -rf cmd/statefs-localdev-idp/adminui/dist cmd/statefs-localdev-idp/adminui/node_modules
+COPY --from=ui /ui/dist cmd/statefs-localdev-idp/adminui/dist
+RUN CGO_ENABLED=0 go build -tags adminui -ldflags="-s -w" -o /out/statefs-localdev-idp ./cmd/statefs-localdev-idp
+
+FROM alpine:3
+RUN adduser -D -u 10001 app && mkdir /data && chown app /data && chmod 700 /data
+COPY --from=build /out/statefs-localdev-idp /usr/local/bin/statefs-localdev-idp
+USER app
+# The user store's default file is ./statefs-localdev-idp.db, so here
+# /data/statefs-localdev-idp.db: mount a volume at /data (or pass -db) to
+# keep users across restarts. Add users with
+#   statefs-localdev-idp user add -db <file> -email <address> <username>
+WORKDIR /data
+EXPOSE 5556
+# Loopback by default: `docker run --network host` on a laptop reaches it
+# and nothing else does. Inside a cluster, where the directory pod must
+# reach it, set STATEFS_LOCALDEV_IDP_LISTEN=0.0.0.0:5556 (or pass
+# -listen), and pass -issuer as the URL the directory reaches it by (for
+# example http://statefs-localdev-idp:5556).
+ENV STATEFS_LOCALDEV_IDP_LISTEN=127.0.0.1:5556
+ENTRYPOINT ["statefs-localdev-idp"]

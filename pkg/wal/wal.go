@@ -1,0 +1,307 @@
+// Package wal implements the active-segment write-ahead log for the statefs
+// storage engine (RFC-0001). A WAL file is a durable, row-oriented, append-only
+// log for one namespace's active segment. Rows accumulate across many Append
+// calls and are sealed into a single immutable Parquet block on rotation.
+//
+// File layout:
+//
+//	Header: magic "STFSWAL\x01" (8B) | version u32 | rowStart i64 |
+//	        createdAtUnixNano i64 | nsLen u32 | ns
+//	Record (repeated): payloadLen u32 | crc32c u32(payload) | payload
+//
+// The per-record CRC gives torn-write detection: on replay we stop at the first
+// bad CRC or short read. Rows past that point were never fsync-acked, so dropping
+// them honors the durability contract (a record only "returns" after Sync).
+package wal
+
+import (
+	"bufio"
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"os"
+
+	"github.com/quantumwake/statefs/pkg/types"
+)
+
+const (
+	// Magic identifies a statefs WAL file; the trailing byte is a format tag.
+	magic     = "STFSWAL\x01"
+	magicLen  = 8
+	formatVer = uint32(1)
+	maxRecord = 256 << 20 // 256 MiB: a sanity bound so a corrupt length can't drive a huge alloc.
+	// headerFixed is the byte size of the header before the variable-length
+	// namespace: magic | version u32 | rowStart i64 | createdAt i64 | nsLen u32.
+	headerFixed = magicLen + 4 + 8 + 8 + 4
+)
+
+// crcTable is the Castagnoli (CRC32C) table used for all record checksums.
+var crcTable = crc32.MakeTable(crc32.Castagnoli)
+
+// Header carries the active segment's identity and is written once per WAL file.
+type Header struct {
+	Version           uint32 // WAL format version (formatVer)
+	RowStart          int64  // global position of the segment's first row
+	CreatedAtUnixNano int64  // segment creation time (UnixNano)
+	Namespace         string // owning namespace
+}
+
+// Writer appends records to a WAL file. It is NOT safe for concurrent use; the
+// engine serializes appends per namespace under its existing write lock.
+type Writer struct {
+	f     *os.File
+	bw    *bufio.Writer
+	path  string
+	hdr   Header
+	bytes int64 // payload bytes written (record payloads only), for byte-based rotation
+}
+
+// Create opens a brand-new WAL file at path and writes its header. It fails if
+// the file already exists, so a stale WAL is never silently appended to.
+func Create(path, namespace string, rowStart, createdAtUnixNano int64) (*Writer, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("create wal %s: %w", path, err)
+	}
+	hdr := Header{
+		Version:           formatVer,
+		RowStart:          rowStart,
+		CreatedAtUnixNano: createdAtUnixNano,
+		Namespace:         namespace,
+	}
+	bw := bufio.NewWriter(f)
+	if err := writeHeader(bw, hdr); err != nil {
+		f.Close()
+		os.Remove(path)
+		return nil, err
+	}
+	if err := bw.Flush(); err != nil {
+		f.Close()
+		os.Remove(path)
+		return nil, fmt.Errorf("flush wal header: %w", err)
+	}
+	// fsync the header so the file is recoverable even if the process dies before
+	// the first record's sync.
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(path)
+		return nil, fmt.Errorf("sync wal header: %w", err)
+	}
+	return &Writer{f: f, bw: bw, path: path, hdr: hdr}, nil
+}
+
+// OpenForAppend reopens an existing WAL file for continued appends after crash
+// recovery. The caller has already replayed it (see Replay) to know the valid
+// tail; OpenForAppend seeks to validBytes (the end of the last good record) and
+// truncates any torn tail past it so new records are never interleaved with
+// garbage. It returns the parsed header.
+func OpenForAppend(path string, validBytes int64) (*Writer, Header, error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, Header{}, fmt.Errorf("open wal %s: %w", path, err)
+	}
+	hdr, err := ReadHeader(f)
+	if err != nil {
+		f.Close()
+		return nil, Header{}, err
+	}
+	if err := f.Truncate(validBytes); err != nil {
+		f.Close()
+		return nil, Header{}, fmt.Errorf("truncate torn wal tail: %w", err)
+	}
+	if _, err := f.Seek(validBytes, io.SeekStart); err != nil {
+		f.Close()
+		return nil, Header{}, fmt.Errorf("seek wal: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return nil, Header{}, fmt.Errorf("sync wal truncate: %w", err)
+	}
+	w := &Writer{f: f, bw: bufio.NewWriter(f), path: path, hdr: hdr}
+	return w, hdr, nil
+}
+
+// writeHeader serializes h in the layout documented in the package comment.
+func writeHeader(w io.Writer, h Header) error {
+	buf := make([]byte, 0, headerFixed+len(h.Namespace))
+	buf = append(buf, magic...)
+	var u32 [4]byte
+	var u64 [8]byte
+	binary.LittleEndian.PutUint32(u32[:], h.Version)
+	buf = append(buf, u32[:]...)
+	binary.LittleEndian.PutUint64(u64[:], uint64(h.RowStart))
+	buf = append(buf, u64[:]...)
+	binary.LittleEndian.PutUint64(u64[:], uint64(h.CreatedAtUnixNano))
+	buf = append(buf, u64[:]...)
+	binary.LittleEndian.PutUint32(u32[:], uint32(len(h.Namespace)))
+	buf = append(buf, u32[:]...)
+	buf = append(buf, h.Namespace...)
+	if _, err := w.Write(buf); err != nil {
+		return fmt.Errorf("write wal header: %w", err)
+	}
+	return nil
+}
+
+// ReadHeader parses a WAL header from r and leaves r positioned at the first
+// record frame.
+func ReadHeader(r io.Reader) (Header, error) {
+	fixed := make([]byte, headerFixed)
+	if _, err := io.ReadFull(r, fixed); err != nil {
+		return Header{}, fmt.Errorf("read wal header: %w", err)
+	}
+	if string(fixed[:magicLen]) != magic {
+		return Header{}, fmt.Errorf("bad wal magic")
+	}
+	h := Header{
+		Version:           binary.LittleEndian.Uint32(fixed[magicLen:]),
+		RowStart:          int64(binary.LittleEndian.Uint64(fixed[magicLen+4:])),
+		CreatedAtUnixNano: int64(binary.LittleEndian.Uint64(fixed[magicLen+12:])),
+	}
+	nsLen := binary.LittleEndian.Uint32(fixed[magicLen+20:])
+	if nsLen > maxRecord {
+		return Header{}, fmt.Errorf("implausible namespace length %d", nsLen)
+	}
+	ns := make([]byte, nsLen)
+	if _, err := io.ReadFull(r, ns); err != nil {
+		return Header{}, fmt.Errorf("read wal namespace: %w", err)
+	}
+	h.Namespace = string(ns)
+	if h.Version != formatVer {
+		return Header{}, fmt.Errorf("unsupported wal version %d", h.Version)
+	}
+	return h, nil
+}
+
+// HeaderSize returns the on-disk byte size of the header for a given namespace,
+// i.e. the offset of the first record frame.
+func HeaderSize(namespace string) int64 {
+	return int64(headerFixed + len(namespace))
+}
+
+// Append writes records as CRC-framed payloads to the WAL buffer. It does NOT
+// fsync — call Sync to make the appended records durable. Returns the number of
+// payload bytes written for the batch.
+func (w *Writer) Append(records []types.Record) (int64, error) {
+	var written int64
+	var hdr [8]byte
+	for _, rec := range records {
+		payload := EncodeRecord(rec)
+		if len(payload) > maxRecord {
+			return written, fmt.Errorf("record payload too large: %d", len(payload))
+		}
+		binary.LittleEndian.PutUint32(hdr[0:], uint32(len(payload)))
+		binary.LittleEndian.PutUint32(hdr[4:], crc32.Checksum(payload, crcTable))
+		if _, err := w.bw.Write(hdr[:]); err != nil {
+			return written, fmt.Errorf("write record frame: %w", err)
+		}
+		if _, err := w.bw.Write(payload); err != nil {
+			return written, fmt.Errorf("write record payload: %w", err)
+		}
+		written += int64(len(payload))
+	}
+	w.bytes += written
+	return written, nil
+}
+
+// Sync flushes buffered records to the OS and fsyncs the file, making every
+// record appended so far durable.
+func (w *Writer) Sync() error {
+	if err := w.bw.Flush(); err != nil {
+		return fmt.Errorf("flush wal: %w", err)
+	}
+	if err := w.f.Sync(); err != nil {
+		return fmt.Errorf("sync wal: %w", err)
+	}
+	return nil
+}
+
+// Flush pushes buffered records to the OS without an fsync (for SyncOff /
+// interval policies between syncs).
+func (w *Writer) Flush() error {
+	if err := w.bw.Flush(); err != nil {
+		return fmt.Errorf("flush wal: %w", err)
+	}
+	return nil
+}
+
+// Bytes returns total record-payload bytes written through this writer.
+func (w *Writer) Bytes() int64 { return w.bytes }
+
+// Path returns the WAL file path.
+func (w *Writer) Path() string { return w.path }
+
+// Header returns the WAL's header.
+func (w *Writer) Header() Header { return w.hdr }
+
+// Close flushes and closes the underlying file (without an implicit fsync; call
+// Sync first if durability of the tail is required).
+func (w *Writer) Close() error {
+	if err := w.bw.Flush(); err != nil {
+		w.f.Close()
+		return fmt.Errorf("flush wal on close: %w", err)
+	}
+	return w.f.Close()
+}
+
+// ReplayResult is the outcome of reading a WAL file back.
+type ReplayResult struct {
+	Header     Header
+	Records    []types.Record
+	ValidBytes int64 // file offset just past the last good record (header + good frames)
+	Truncated  bool  // true if a torn/corrupt tail was detected and dropped
+}
+
+// Replay reads a WAL file, returning every record up to the first short read or
+// bad CRC. ValidBytes marks the end of the intact prefix so the caller can
+// truncate a torn tail before resuming appends. A torn tail is expected (a crash
+// mid-write) and is NOT an error — it is reported via Truncated.
+func Replay(path string) (*ReplayResult, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open wal %s: %w", path, err)
+	}
+	defer f.Close()
+
+	br := bufio.NewReader(f)
+	hdr, err := ReadHeader(br)
+	if err != nil {
+		return nil, err
+	}
+
+	res := &ReplayResult{Header: hdr, ValidBytes: HeaderSize(hdr.Namespace)}
+	var frame [8]byte
+	for {
+		if _, err := io.ReadFull(br, frame[:]); err != nil {
+			if err == io.EOF {
+				break // clean end
+			}
+			res.Truncated = true // short frame header → torn tail
+			break
+		}
+		plen := binary.LittleEndian.Uint32(frame[0:])
+		want := binary.LittleEndian.Uint32(frame[4:])
+		if plen > maxRecord {
+			res.Truncated = true
+			break
+		}
+		payload := make([]byte, plen)
+		if _, err := io.ReadFull(br, payload); err != nil {
+			res.Truncated = true // short payload → torn tail
+			break
+		}
+		if crc32.Checksum(payload, crcTable) != want {
+			res.Truncated = true // bad CRC → torn/corrupt record
+			break
+		}
+		rec, err := DecodeRecord(payload)
+		if err != nil {
+			// CRC matched but payload won't decode — treat as corruption and stop.
+			res.Truncated = true
+			break
+		}
+		res.Records = append(res.Records, rec)
+		res.ValidBytes += int64(8 + len(payload))
+	}
+	return res, nil
+}

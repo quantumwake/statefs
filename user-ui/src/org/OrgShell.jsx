@@ -1,0 +1,288 @@
+// OrgShell — one organization's console, on the library's shell
+// (@quantumwake/terminal-ux-components, docs/STYLE-GUIDE.md):
+//
+//   TopMenu      the console header (size large): brand ·
+//                organization switcher · theme · account · sign out · the
+//                person (initials, name · role)
+//   SideMenu     the organization's sections (sections.js), each with a
+//                second line (a count, a few words), a search above them,
+//                the connection and version below them
+//   content      the section's page: a PageHeader, then its table, list
+//                or panels (ui/bits Page)
+//   Window       the inspector — one member, namespace, key… floating beside
+//                the page (maximized on a phone), so the page stays put
+//
+// Nothing of the shell is drawn here: the layout, the drawer below 760px,
+// the windows and the themes are the library's.
+//
+// App mounts this component KEYED BY THE ORGANIZATION: a switch remounts
+// it, so no page, list, selection or window state of the previous
+// organization survives, and the data cache (lib/cache.js) is dropped by
+// the exchange itself.
+import { Suspense, lazy, useCallback, useMemo, useState } from 'react'
+import {
+  AppShell, useAppShell, TopMenu, SideMenu, WindowManager, Window, ThemeSwitch, CommandSearch, StatusDot,
+  TerminalErrorBoundary, studio,
+} from '@quantumwake/terminal-ux-components'
+import { api, session } from '../api'
+import { useResource, invalidate } from '../lib/cache'
+import { navigate, orgPath } from '../lib/router'
+import { visibleSections, sectionOf, describe, upcoming } from './sections'
+import { Hint, nsLabel } from '../ui/bits'
+import { people as mergePeople, fullName, personName, personParts, matchesMember, onBehalfOf } from '../lib/people'
+import {
+  TenantProperties, MemberProperties, PersonProperties, CredentialProperties, SessionList, SessionProperties, NamespaceProperties,
+  NamespaceList, ActivityPanel, useEnrollment,
+} from './inspect/inspect'
+import { SeatMemberDialog, NewNamespaceDialog, GrantDialog, CredentialDialog } from './dialogs/dialogs'
+import { InviteDialog } from './dialogs/InviteDialog'
+import Members from './pages/Members'
+import Invitations from './pages/Invitations'
+import Credentials from './pages/Credentials'
+import Enrollment from './pages/Enrollment'
+import Grants from './pages/Grants'
+import Namespaces from './pages/Namespaces'
+import Sessions from './pages/Sessions'
+
+// The heavy pages load on first visit: the overview's charts, the query
+// workspace and the identity graph's canvas.
+const Overview = lazy(() => import('./pages/Overview'))
+const Query = lazy(() => import('./pages/Query'))
+const Graph = lazy(() => import('./pages/Graph'))
+
+export const EMPTY = { tenant: {}, members: [], authenticators: [], grants: [], namespace_count: 0, owned_counts: {}, granted_counts: {}, session_counts: {}, page_cap: 1000 }
+
+const TITLES = { tenant: 'Organization', member: 'Member', person: 'Member', credential: 'Credential', sessions: 'Sessions', session: 'Session', namespace: 'Namespace', namespaces: 'Namespaces', activity: 'Activity' }
+
+// InspectorWindow: the window onto the selection. One window, reused for
+// each selection (it keeps its place), opened against the right edge of
+// the content (the library measures it); a phone gets it maximized.
+function InspectorWindow({ sel, onClose, children }) {
+  const shell = useAppShell()
+  return (
+    <Window id="inspector" title={TITLES[sel.type] || 'Inspect'} titleText={TITLES[sel.type]} onClose={onClose}
+      defaultAnchor="end" defaultRect={{ x: 12, y: 12, width: 440, height: '94%' }}
+      defaultMaximized={!!shell?.narrow} minimizable maximizable padding={0}>
+      {children}
+    </Window>
+  )
+}
+
+// Search: the library's CommandSearch — the sections as static items,
+// members from the organization's member list (found by username, name
+// or email; each opens in the inspector, in full for a graph seat, else as
+// the read-only directory card), namespaces
+// searched on the server (an organization may hold millions; the request
+// is aborted when the query moves on).
+function Search({ people, isAdmin, go, select }) {
+  const shell = useAppShell()
+  const items = useMemo(() => visibleSections(isAdmin).map((s) => {
+    const Icon = s.icon
+    return { id: 's:' + s.id, label: s.label, hint: s.blurb, group: 'Sections', icon: <Icon className="h-4 w-4" aria-hidden />, onSelect: () => go(s.id) }
+  }), [isAdmin, go])
+  const sources = useMemo(() => [
+    {
+      id: 'members', label: 'Members', minQuery: 1,
+      search: (q) => people.filter((m) => matchesMember(m, q)).slice(0, 8)
+        .map((m) => {
+          const { name, email, username } = personParts(m)
+          return {
+            id: 'm:' + m.username, label: name,
+            hint: [email, username, onBehalfOf(m, people) || m.kind, m.is_admin ? 'admin' : ''].filter(Boolean).join(' · '),
+            onSelect: () => { go('members'); select(m.id ? { type: 'member', id: m.id } : { type: 'person', id: m.username }) },
+          }
+        }),
+    },
+    {
+      id: 'namespaces', label: 'Namespaces',
+      search: async (q, signal) => {
+        const out = await api.namespaces(q, 8)
+        if (signal.aborted) return []
+        return (out.namespaces || []).map((n) => ({ id: 'n:' + n.namespace, label: nsLabel(n), hint: (n.scope?.tags || []).join(' · '), onSelect: () => { go('namespaces'); select({ type: 'namespace', id: n.namespace }) } }))
+      },
+    },
+  ], [people, go, select])
+  if (shell?.sideCollapsed && !shell?.narrow) return null
+  return <div className="pb-1"><CommandSearch items={items} sources={sources} placeholder="Search…" label="Search sections, members, namespaces" emptyText="Nothing matches" /></div>
+}
+
+// Connection: the directory's state and the version, at the foot of the
+// side menu (App v2 has no status bar; the state is still a dot and a word).
+const CONNECTION = { connected: [studio.success, 'Connected'], connecting: [studio.warning, 'Connecting…'], error: [studio.danger, 'Directory unreachable'] }
+function Connection({ state, version }) {
+  const shell = useAppShell()
+  const [color, words] = CONNECTION[state] || CONNECTION.connecting
+  if (shell?.sideCollapsed && !shell?.narrow) return <span className="flex justify-center" title={words}><StatusDot color={color} size={8} /></span>
+  return (
+    <div className="flex flex-col gap-1 px-1 text-xs text-studio-faint" role="status">
+      <StatusDot color={color} label={words} size={7} labelTone="text" />
+      {version && <span className="font-mono text-[11px] text-studio-quiet">{version}</span>}
+    </div>
+  )
+}
+
+export default function OrgShell({ config, route, activity, onSwitch, onAccount, onSignOut }) {
+  const { log } = activity
+  const tenant = session.tenant()
+  const isAdmin = session.isAdmin()
+  const section = sectionOf(route.section, isAdmin)
+  const [sel, setSel] = useState(null)
+  const [dialog, setDialog] = useState(null)
+  const [grantsTick, setGrantsTick] = useState(0)
+  const [open, setOpen] = useState(null) // the identity graph's expanded members
+  const enrollment = useEnrollment(log)
+
+  // One read for the organization: lists for members/credentials/grants,
+  // COUNTS for namespaces and sessions; sessions age out, so re-read on a
+  // timer. The cache keys it under this organization.
+  const graphRes = useResource('graph', api.graph, { refreshMs: 30000 })
+  const g = useMemo(() => (graphRes.data ? { ...EMPTY, ...graphRes.data, viewer: { username: session.username(), is_admin: isAdmin } } : EMPTY), [graphRes.data, isAdmin])
+  // nsTick re-reads the namespace list after any change (a create, a
+  // conversion, a delete): the list is server-paged, not cached.
+  const [nsTick, setNsTick] = useState(0)
+  const refresh = useCallback(() => { invalidate(''); setNsTick((t) => t + 1) }, [])
+
+  // The organization's people: every member sees the member list (a non-admin gets names, emails, kinds and roles,
+  // never others' keys or sessions). An admin's graph already carries
+  // every seat in full; a member's carries only their own, so the
+  // listing fills in the rest. Without a listing the graph stands alone.
+  const membersRes = useResource(isAdmin ? null : 'members', api.members)
+  const people = useMemo(() => (isAdmin ? g.members : mergePeople(g.members, membersRes.data?.members)), [isAdmin, g.members, membersRes.data])
+  // The graph the inspector reads, with the people on it to name anyone.
+  const gi = useMemo(() => ({ ...g, people }), [g, people])
+
+  // The selected namespace's record, read through the cache.
+  const ns = sel?.type === 'namespace' ? sel.id : ''
+  const nsRes = useResource(ns ? 'ns:' + ns : null, () => api.namespaceMeta(ns))
+  const nsMeta = nsRes.data && nsRes.data.namespace === ns ? nsRes.data : null
+
+  const go = useCallback((id) => navigate(orgPath(tenant, id)), [tenant])
+  const select = useCallback((s) => setSel(s), [])
+  const credential = useCallback((memberId) => {
+    const m = g.members.find((x) => x.id === memberId)
+    if (m) setDialog({ kind: 'credential', username: m.username, memberKind: m.kind, which: 'menu' })
+  }, [g.members])
+  const grant = useCallback((memberId, namespace, label) => {
+    const m = g.members.find((x) => x.id === memberId)
+    setDialog({ kind: 'grant', username: m ? m.username : '', namespace: namespace || '', label: label || '' })
+  }, [g.members])
+  const share = useCallback((n) => { const t = n || nsMeta; if (t) setDialog({ kind: 'grant', username: '', namespace: t.namespace, label: nsLabel(t) }) }, [nsMeta])
+  const close = () => setDialog(null)
+  // The credential dialog's target is built once per opening: a re-render
+  // (the graph re-read after a key is issued) must not reset the dialog
+  // and hide the once-shown secret.
+  const credentialTarget = useMemo(() => (dialog?.kind === 'credential' ? {
+    username: dialog.username, kind: dialog.memberKind, which: dialog.which,
+    onEnroll: () => { const m = g.members.find((x) => x.username === dialog.username); if (m) { select({ type: 'member', id: m.id }); enrollment.begin(m) } },
+  } : null), [dialog]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ctx: what every page may use — the graph, selection, dialogs, the log.
+  const ctx = {
+    g, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
+    openDialog: (kind, extra = {}) => setDialog({ kind, ...extra }), credential, grant, share,
+    activity,
+  }
+
+  const pages = {
+    overview: () => <Overview ctx={ctx} />,
+    members: () => <Members ctx={ctx} />,
+    invitations: () => <Invitations ctx={ctx} />,
+    credentials: () => <Credentials ctx={ctx} />,
+    enrollment: () => <Enrollment ctx={ctx} />,
+    grants: () => <Grants ctx={ctx} />,
+    namespaces: () => <Namespaces ctx={ctx} />,
+    query: () => <Query ns={ns} nsMeta={nsMeta} onSelect={(id) => select(id ? { type: 'namespace', id } : null)} log={log} />,
+    sessions: () => <Sessions ctx={ctx} />,
+    graph: () => <Graph ctx={ctx} sel={sel} open={open} setOpen={setOpen} />,
+  }
+
+  // The inspector's view of the selection.
+  const found = {
+    tenant: () => <TenantProperties graph={gi} onSeat={() => setDialog({ kind: 'seat' })} onNewNamespace={() => setDialog({ kind: 'namespace' })} onSelect={select} />,
+    person: () => { const m = people.find((x) => x.username === sel.id); return m && <PersonProperties member={m} graph={gi} /> },
+    member: () => { const m = g.members.find((x) => x.id === sel.id); return m && <MemberProperties member={m} graph={gi} grantsTick={grantsTick} onCredential={credential} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} onShare={share} log={log} enrollment={enrollment} /> },
+    credential: () => { const a = g.authenticators.find((x) => x.id === sel.id); return a && <CredentialProperties cred={a} graph={gi} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} log={log} /> },
+    sessions: () => <SessionList memberId={sel.id} graph={gi} onSelect={select} />,
+    session: () => sel.session && <SessionProperties s={sel.session} graph={gi} onSelect={select} />,
+    namespace: () => (nsMeta ? <NamespaceProperties ns={nsMeta} graph={gi} grantsTick={grantsTick} onQuery={() => go('query')} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} onShare={share} log={log} /> : <Hint>Loading namespace…</Hint>),
+    namespaces: () => <NamespaceList graph={gi} tick={nsTick} onSelect={select} onNew={() => setDialog({ kind: 'namespace' })} />,
+    activity: () => <ActivityPanel events={activity.events} />,
+  }
+  const inspector = sel && found[sel.type] ? found[sel.type]() : null
+
+  // ── the organization switcher (TopMenu's chip) ──
+  // Switching re-presents the credential held in memory; after a page
+  // reload there is none, so the other organizations wait for a new
+  // sign-in (the chip's action says so instead of failing).
+  const canSwitch = session.canSwitch() || session.hasAccount()
+  const account = session.account()
+  const role = (slug) => (account?.tenants || []).find((t) => t.slug === slug)
+  const organizations = (canSwitch ? [...new Set([tenant, ...session.memberships()])] : [tenant])
+    .map((t) => ({ id: t, label: session.orgName(t), hint: role(t) ? (role(t).is_admin ? 'admin' : 'member') : t }))
+  const organizationAction = session.hasAccount()
+    ? { label: 'All organizations…', onClick: onAccount }
+    : !canSwitch && session.memberships().length > 1 ? { label: 'Sign in again to switch…', onClick: onSignOut } : undefined
+  const switchTo = (id) => { if (id !== tenant) onSwitch(id) }
+
+  const version = useResource('version', api.version)
+  const connection = graphRes.error ? 'error' : graphRes.data ? 'connected' : 'connecting'
+  const self = people.find((m) => m.username === session.username())
+  // The person: the naming rule on their own member row once it carries a
+  // name or email (full name, else email); before that, and for a seat
+  // with neither, the session's own (the account's email, else username).
+  const me = self && (fullName(self) || self.email) ? personName(self) : session.displayName()
+  const orgLabel = g.tenant?.display_name || session.orgName(tenant)
+  const product = config.product.name || 'statefs'
+
+  const top = (
+    <TopMenu size="large" brand={{ mark: product.slice(0, 1).toUpperCase(), name: product }}
+      organization={tenant} organizations={organizations} onOrganization={switchTo} organizationAction={organizationAction}
+      person={{ name: me, role: isAdmin ? 'Admin' : 'Member', title: session.username(), onClick: session.hasAccount() ? onAccount : undefined }}
+      trailing={(
+        <div className="flex items-center gap-3 text-[13px]">
+          {activity.flash && <span className="hidden max-w-[18rem] truncate text-studio-notice xl:inline" role="status">{activity.flash}</span>}
+          <ThemeSwitch />
+          {session.hasAccount() && <button type="button" onClick={onAccount} className="hidden whitespace-nowrap text-studio-faint hover:text-studio-text md:inline">All organizations</button>}
+          <button type="button" onClick={onSignOut} className="whitespace-nowrap text-studio-faint underline underline-offset-2 hover:text-studio-text">Sign out</button>
+        </div>
+      )} />
+  )
+
+  // The organization's sections, then (when the configuration turns any
+  // on) the disabled entries for features still to come (sections.js).
+  const groups = [{ id: 'org', label: orgLabel, items: visibleSections(isAdmin).map((s) => { const Icon = s.icon; return { id: s.id, label: s.label, description: graphRes.data ? describe(s.id, gi) : '', icon: <Icon className="h-4 w-4" aria-hidden /> } }) }]
+  const soon = upcoming(config)
+  if (soon.length) groups.push({ id: 'upcoming', items: soon.map(({ icon: Icon, ...item }) => ({ ...item, icon: <Icon className="h-4 w-4" aria-hidden /> })) })
+
+  const side = (
+    <SideMenu label="Organization sections" current={section.id} onSelect={(id) => go(id)}
+      header={<Search people={people} isAdmin={isAdmin} go={go} select={select} />}
+      footer={<Connection state={connection} version={version.data?.version ? `${product} ${version.data.version}` : ''} />}
+      groups={groups} />
+  )
+
+  return (
+    <AppShell height="100%" top={top} side={side} sideWidth={256} contentPadding={0} contentLabel={section.label}>
+      <WindowManager>
+        <div className="h-full min-h-0 overflow-auto">
+          <TerminalErrorBoundary label={section.label} resetKey={section.id} onError={(e) => log(`${section.label}: ${e.message}`)}>
+            <Suspense fallback={<Hint>Loading…</Hint>}>{pages[section.id]()}</Suspense>
+          </TerminalErrorBoundary>
+        </div>
+        {sel && (
+          <InspectorWindow sel={sel} onClose={() => setSel(null)}>
+            <TerminalErrorBoundary label="the inspector" resetKey={sel} onError={(e) => log('inspector: ' + e.message)}>
+              {inspector || <Hint>Gone — it may have been removed</Hint>}
+            </TerminalErrorBoundary>
+          </InspectorWindow>
+        )}
+      </WindowManager>
+
+      <SeatMemberDialog open={dialog?.kind === 'seat'} onClose={close} onDone={refresh} log={log} />
+      <InviteDialog open={dialog?.kind === 'invite'} onClose={close} onDone={() => invalidate('person-invitations')} log={log} />
+      <NewNamespaceDialog open={dialog?.kind === 'namespace'} onClose={close} members={people} onDone={(id) => { refresh(); setGrantsTick((t) => t + 1); select({ type: 'namespace', id }) }} log={log} />
+      <GrantDialog target={dialog?.kind === 'grant' ? dialog : null} members={people} onClose={close} onDone={() => { refresh(); setGrantsTick((t) => t + 1) }} log={log} />
+      <CredentialDialog target={credentialTarget} onClose={close} onDone={refresh} log={log} />
+    </AppShell>
+  )
+}

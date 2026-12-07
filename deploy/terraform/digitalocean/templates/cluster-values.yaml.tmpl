@@ -1,0 +1,89 @@
+{{- /*
+  inputs/cluster-values.yaml of a DigitalOcean cluster folder: every
+  answer of the guided setup, in the format --values reads. It holds no
+  secret. Keys are the Terraform variable names; sign_in,
+  image_pull_secret and existing_database_login are setup decisions.
+*/ -}}
+# cluster-values.yaml of the statefs cluster folder {{ .Name }} (DigitalOcean).
+# Every answer of the guided setup. No secret is in this file.
+# Template: {{ .Template }}
+# Make the same cluster again:
+#   bin/statefs-clusters setup <name> --values cluster-values.yaml
+# Change this cluster:
+#   bin/statefs-clusters upgrade {{ .Name }} --set key=value
+
+# Cloud and region
+cloud: {{ .YAML "cloud" }}
+region: {{ .YAML "region" }}
+
+# Domain and instance label (null: three random words)
+parent_domain: {{ .YAML "parent_domain" }}
+instance: {{ .YAML "instance" }}
+
+# Images
+image_registry: {{ .YAML "image_registry" }}
+image_tag: {{ .YAML "image_tag" }}
+registry_integration: {{ .YAML "registry_integration" }}
+image_pull_secret: {{ .YAML "image_pull_secret" }}
+{{- if .True "image_pull_secret" }}
+image_pull_server: {{ .YAML "image_pull_server" }}
+image_pull_username: {{ .YAML "image_pull_username" }}
+{{- end }}
+
+# Database: managed or existing
+database_source: {{ .YAML "database_source" }}
+{{- if .Is "database_source" "existing" }}
+existing_database_login: {{ .YAML "existing_database_login" }}
+existing_database:
+{{- if .Is "existing_database_login" "secret" }}
+  dsn_secret:
+    name: {{ .YAML "existing_database.dsn_secret.name" }}
+    key: {{ .YAML "existing_database.dsn_secret.key" }}
+{{- else }}
+  host: {{ .YAML "existing_database.host" }}
+  port: {{ .YAML "existing_database.port" }}
+  name: {{ .YAML "existing_database.name" }}
+  user: {{ .YAML "existing_database.user" }}
+  sslmode: {{ .YAML "existing_database.sslmode" }}
+database_password_revision: {{ .YAML "database_password_revision" }}
+{{- end }}
+{{- else }}
+db_size: {{ .YAML "db_size" }}
+db_node_count: {{ .YAML "db_node_count" }}
+postgres_version: {{ .YAML "postgres_version" }}
+{{- end }}
+db_max_open_conns: {{ .YAML "db_max_open_conns" }}
+
+# Sign-in: none or oidc
+sign_in: {{ .YAML "sign_in" }}
+{{- if .Is "sign_in" "oidc" }}
+oidc:
+  issuer: {{ .YAML "oidc.issuer" }}
+  client_id: {{ .YAML "oidc.client_id" }}
+  signup: {{ .YAML "oidc.signup" }}
+  cli_scope: {{ .YAML "oidc.cli_scope" }}
+  console_scope: {{ .YAML "oidc.console_scope" }}
+  label: {{ .YAML "oidc.label" }}
+  audiences: {{ .YAML "oidc.audiences" }}
+{{- end }}
+
+# Certificates
+letsencrypt_email: {{ .YAML "letsencrypt_email" }}
+letsencrypt_staging: {{ .YAML "letsencrypt_staging" }}
+dns01_token_revision: {{ .YAML "dns01_token_revision" }}
+
+# Sizes
+members: {{ .YAML "members" }}
+member_storage: {{ .YAML "member_storage" }}
+node_size: {{ .YAML "node_size" }}
+node_count: {{ .YAML "node_count" }}
+
+# Kubernetes
+vpc_ip_range: {{ .YAML "vpc_ip_range" }}
+kubernetes_version_prefix: {{ .YAML "kubernetes_version_prefix" }}
+ha_control_plane: {{ .YAML "ha_control_plane" }}
+control_plane_allowed_cidrs: {{ .YAML "control_plane_allowed_cidrs" }}
+
+# The chart (null: deploy/charts/statefs of the checkout)
+statefs_chart: {{ .YAML "statefs_chart" }}
+extra_values: {{ .YAML "extra_values" }}

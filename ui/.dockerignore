@@ -1,0 +1,5 @@
+node_modules
+dist
+.git
+# the dev-only directory fake (mock/server.mjs) is never part of the image
+mock

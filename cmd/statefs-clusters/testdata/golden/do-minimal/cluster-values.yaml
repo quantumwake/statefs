@@ -1,0 +1,52 @@
+# cluster-values.yaml of the statefs cluster folder demo (DigitalOcean).
+# Every answer of the guided setup. No secret is in this file.
+# Template: deploy/terraform/digitalocean/templates/cluster-values.yaml.tmpl sha256:1675ff23e1cf
+# Make the same cluster again:
+#   bin/statefs-clusters setup <name> --values cluster-values.yaml
+# Change this cluster:
+#   bin/statefs-clusters upgrade demo --set key=value
+
+# Cloud and region
+cloud: "digitalocean"
+region: "nyc3"
+
+# Domain and instance label (null: three random words)
+parent_domain: "inst.example.com"
+instance: "demo"
+
+# Images
+image_registry: "registry.example.com/acme"
+image_tag: "v1.2.3"
+registry_integration: false
+image_pull_secret: false
+
+# Database: managed or existing
+database_source: "managed"
+db_size: "db-s-1vcpu-1gb"
+db_node_count: 1
+postgres_version: "16"
+db_max_open_conns: 6
+
+# Sign-in: none or oidc
+sign_in: "none"
+
+# Certificates
+letsencrypt_email: "ops@example.com"
+letsencrypt_staging: false
+dns01_token_revision: 1
+
+# Sizes
+members: 3
+member_storage: "20Gi"
+node_size: "s-2vcpu-4gb"
+node_count: 3
+
+# Kubernetes
+vpc_ip_range: null
+kubernetes_version_prefix: ""
+ha_control_plane: false
+control_plane_allowed_cidrs: []
+
+# The chart (null: deploy/charts/statefs of the checkout)
+statefs_chart: null
+extra_values: []

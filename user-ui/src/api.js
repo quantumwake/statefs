@@ -1,0 +1,335 @@
+// The TENANT + USER console's client (RFC-0011 §6a, one app, role-gated).
+// It holds the caller's OWN credential and trades it at the exchange for
+// a short-lived ACTING TOKEN (one identity, one tenant). Directory calls
+// go same-origin (nginx proxies /api and /auth); the resolved tenant
+// query service is hit DIRECTLY, cross-origin — allowed by the query
+// service's own CORS allowlist (QUERY_CORS_ORIGINS, SR-20), never a
+// wildcard.
+//
+// Two planes, two credentials:
+//   the ACCOUNT plane (/api/v1/account…, RFC-0031) — the person, before
+//     and across organizations — takes the identity provider's id_token;
+//   the TENANT plane (/api/v1/tenant…, namespaces, query) takes the
+//     acting token for one organization.
+// "Organization" is the console's word for a tenant.
+import * as cache from './lib/cache'
+
+const DIR = '' // same-origin; nginx proxies /api and /auth to the directory
+const enc = encodeURIComponent
+
+// Session state: the acting token + its claims persist for the tab
+// (sessionStorage); the durable credential that minted it — an api key, a
+// password, or an SSO id_token — stays in MEMORY only and is never stored
+// anywhere (never localStorage). An id_token re-exchanges until it
+// expires: then the directory refuses it and the session ends.
+let TOKEN = sessionStorage.getItem('statefs_token') || ''
+let CLAIMS = JSON.parse(sessionStorage.getItem('statefs_claims') || 'null')
+let MEMBERSHIPS = JSON.parse(sessionStorage.getItem('statefs_memberships') || '[]')
+let CREDENTIAL = null // { api_key } | { username, password } | { id_token }
+let ID_TOKEN = '' // the provider's id_token, for the account plane; memory only
+let ACCOUNT = null // the last account answer (email, organizations' names); memory only
+const ENDED = new Set() // listeners told when the session ends on its own
+
+if (CLAIMS && CLAIMS.tenant) cache.setScope(CLAIMS.tenant)
+
+function remember(out) {
+  TOKEN = out.token || ''
+  CLAIMS = out.claims || null
+  MEMBERSHIPS = out.memberships || []
+  sessionStorage.setItem('statefs_token', TOKEN)
+  sessionStorage.setItem('statefs_claims', JSON.stringify(CLAIMS))
+  sessionStorage.setItem('statefs_memberships', JSON.stringify(MEMBERSHIPS))
+  // The cache holds ONE organization: entering another drops the old.
+  cache.setScope((CLAIMS && CLAIMS.tenant) || out.tenant || '')
+}
+
+// dropActing forgets the acting token (an organization was left) but
+// keeps the person signed in with their id_token.
+function dropActing() {
+  TOKEN = ''; CLAIMS = null; MEMBERSHIPS = []
+  sessionStorage.removeItem('statefs_token')
+  sessionStorage.removeItem('statefs_claims')
+  sessionStorage.removeItem('statefs_memberships')
+  cache.setScope('')
+}
+
+// signOut forgets everything: tokens, credential, id_token, every cached
+// read.
+export function signOut() {
+  dropActing()
+  CREDENTIAL = null; ID_TOKEN = ''; ACCOUNT = null
+  sessionStorage.removeItem('statefs_join')
+  cache.clear()
+  forgetLayouts()
+}
+
+// forgetLayouts removes the identity graph's saved node positions (kgraph
+// keeps them per organization in localStorage, keyed by member ids) —
+// sign-out leaves nothing of an organization behind in the browser.
+const LAYOUT_PREFIX = 'kgraph:positions:statefs:'
+function forgetLayouts() {
+  try {
+    const keys = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(LAYOUT_PREFIX)) keys.push(k)
+    }
+    keys.forEach((k) => localStorage.removeItem(k))
+  } catch { /* storage unavailable: nothing was saved */ }
+}
+
+// onSessionEnd(fn): fn runs when a session ends without a sign-out (its
+// credential no longer exchanges). Answers the unsubscribe.
+export function onSessionEnd(fn) {
+  ENDED.add(fn)
+  return () => ENDED.delete(fn)
+}
+
+function endSession() {
+  signOut()
+  ENDED.forEach((fn) => fn())
+}
+
+export const session = {
+  active: () => !!TOKEN,
+  claims: () => CLAIMS || {},
+  memberships: () => MEMBERSHIPS,
+  tenant: () => (CLAIMS && CLAIMS.tenant) || '',
+  username: () => (CLAIMS && CLAIMS.sub) || '',
+  isAdmin: () => !!(CLAIMS && CLAIMS.is_admin),
+  canSwitch: () => !!CREDENTIAL && MEMBERSHIPS.length > 1,
+  // hasAccount: signed in through the identity provider — the account
+  // screen (organizations, create, join) is open to this person.
+  hasAccount: () => !!ID_TOKEN,
+  idToken: () => ID_TOKEN,
+  account: () => ACCOUNT,
+  // displayName: who the person is, in words — the account's email when
+  // the provider gave one, never the generated acct-… handle; the seat's
+  // username otherwise (password and key sign-in).
+  displayName: () => personName(ACCOUNT, (CLAIMS && CLAIMS.sub) || ''),
+  // orgName: an organization's display name from the account answer (the
+  // tenant record a seat reads carries only the slug).
+  orgName: (slug) => ((ACCOUNT && ACCOUNT.tenants) || []).find((t) => t.slug === slug)?.display_name || slug,
+}
+
+// setIdToken keeps the provider's id_token in memory for the account
+// plane (sign-in through SSO).
+export function setIdToken(t) { ID_TOKEN = t || '' }
+
+// adoptIdTokenExchange takes the acting token the directory already
+// minted while redeeming the SSO code (POST /auth/oidc/code answers what
+// /auth/token answers), as if the id_token had been exchanged here.
+export function adoptIdTokenExchange(idToken, answer) {
+  ID_TOKEN = idToken || ''
+  CREDENTIAL = { id_token: ID_TOKEN }
+  remember(answer)
+}
+
+// remember the account answer (memory only) for names and organizations.
+const keepAccount = (a) => { if (a) ACCOUNT = a; return a }
+
+// personName: who a person is, in words, from the account answer — the
+// email when the provider gave one; the generated handle (acct-…) or the
+// provider's subject only when there is no email; `fallback` without an
+// account. One rule for the account screen, the top bar and the status bar.
+export function personName(account, fallback = '') {
+  if (!account) return fallback
+  return account.email || account.username || account.subject || fallback
+}
+
+// ChooseTenant is thrown by the exchange when the identity belongs to
+// several tenants and none was named — the sign-in screen offers the list.
+export class ChooseTenant extends Error {
+  constructor(memberships) { super('choose an organization'); this.memberships = memberships }
+}
+
+// ApiError carries the HTTP status and the server's error code; callers
+// branch on `code`, never on the message. `signup` is the sign-up policy a
+// 403 signup_closed names ('closed' or 'invite'), '' otherwise.
+export class ApiError extends Error {
+  constructor(message, status, code, signup) { super(message); this.status = status; this.code = code || ''; this.signup = signup || '' }
+}
+
+async function jsonOrThrow(res) {
+  let data = null
+  try { data = await res.json() } catch { /* empty */ }
+  if (!res.ok) throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status, data && data.code, data && data.signup)
+  return data
+}
+
+// exchange presents a credential at /auth/token for a tenant.
+async function exchange(credential, tenant) {
+  const res = await fetch(DIR + '/auth/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...credential, tenant: tenant || undefined }),
+  })
+  let data = null
+  try { data = await res.json() } catch { /* empty */ }
+  if (res.status === 400 && data && data.memberships) {
+    CREDENTIAL = credential
+    throw new ChooseTenant(data.memberships)
+  }
+  if (!res.ok) throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status, data && data.code, data && data.signup)
+  CREDENTIAL = credential
+  remember(data)
+  return data
+}
+
+// noSeat: a signed-in person with no organization yet (RFC-0031).
+export const noSeat = (e) => e && e.status === 403 && e.code === 'no_seat'
+
+// refused: the directory itself turned the credential down (it is no
+// longer valid: an expired id_token, a revoked key, a changed password).
+const refused = (e) => e && (e.status === 401 || e.status === 403)
+
+// authed performs a request with the acting token; on 401 it re-exchanges
+// the in-memory credential ONCE (an api-key session outlives its 15m
+// token) and retries. The session ends only when there is no credential or
+// /auth/token refuses it (401/403); any other failure of the re-exchange
+// (the network, a 429, a 5xx) is thrown and the session kept.
+async function authed(url, init = {}) {
+  const run = () => fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: 'Bearer ' + TOKEN } })
+  let res = await run()
+  if (res.status === 401 && CREDENTIAL) {
+    const renewed = await exchange(CREDENTIAL, session.tenant()).then(() => true, (e) => {
+      if (refused(e)) return false
+      throw e
+    })
+    if (renewed) res = await run()
+  }
+
+  if (res.status === 401) { endSession(); throw new ApiError('session expired — sign in again', 401, 'session_expired') }
+  if (res.status === 204) return null
+  return jsonOrThrow(res)
+}
+
+const get = (path) => authed(DIR + path, { headers: { Accept: 'application/json' } })
+const send = (method, path, body) => authed(DIR + path, {
+  method, headers: body != null ? { 'Content-Type': 'application/json' } : {},
+  body: body != null ? JSON.stringify(body) : undefined,
+})
+
+// accountCall: the account plane, with the id_token. A refused id_token
+// (401) has expired — the person signs in again.
+async function accountCall(method, path, body) {
+  if (!ID_TOKEN) throw new ApiError('sign in with your identity provider to manage organizations', 401, 'invalid_credentials')
+  const res = await fetch(DIR + path, {
+    method,
+    headers: { Authorization: 'Bearer ' + ID_TOKEN, Accept: 'application/json', ...(body != null ? { 'Content-Type': 'application/json' } : {}) },
+    body: body != null ? JSON.stringify(body) : undefined,
+  })
+  if (res.status === 204) return null
+  return jsonOrThrow(res)
+}
+
+export const api = {
+  // ── the exchange ──
+  login: (username, password, tenant) => exchange({ username, password }, tenant),
+  loginWithKey: (api_key, tenant) => exchange({ api_key }, tenant),
+  // an id_token from "Sign in with SSO" (sso.js), exchanged exactly like a
+  // password; the directory verifies it and seats the caller on first sight
+  loginWithIdToken: (id_token, tenant) => exchange({ id_token }, tenant),
+  // signIn: any of the credential shapes above ({username, password},
+  // {api_key}, {id_token}); the sign-in screen re-presents a pending one
+  // with the tenant the person chose
+  signIn: (credential, tenant) => exchange(credential, tenant),
+  // enter: into an organization with the credential already held (the
+  // id_token, or the password/key the person signed in with)
+  enter: (tenant) => exchange(CREDENTIAL || (ID_TOKEN ? { id_token: ID_TOKEN } : null), tenant),
+  switchTenant: (tenant) => exchange(CREDENTIAL, tenant),
+  // leaveActing: back to the account screen without signing out
+  leaveActing: () => dropActing(),
+
+  // ── the account plane (RFC-0031): id_token, never an acting token ──
+  account: {
+    get: () => accountCall('GET', '/api/v1/account').then(keepAccount),
+    // ensure: idempotent — creates the account on first sign-in
+    ensure: () => accountCall('POST', '/api/v1/account', {}).then(keepAccount),
+    createOrganization: (display_name, slug) => accountCall('POST', '/api/v1/account/tenants', slug ? { display_name, slug } : { display_name }),
+    redeem: (token) => accountCall('POST', '/api/v1/account/invitations/redeem', { token }),
+    leave: (slug) => accountCall('DELETE', '/api/v1/account/tenants/' + enc(slug)),
+  },
+
+  version: () => fetch(DIR + '/api/v1/version', { headers: { Accept: 'application/json' } }).then(jsonOrThrow),
+
+  // ── namespaces: server-searched, paged (≤ page_cap per page); `owner`
+  // (a membership id) narrows the page to what that seat created. `group`
+  // (lib/groups.js) adds a class filter — `class` (one class) or
+  // `unclassified` (none) — and `counts` asks for every group's size and
+  // the filtered total beside the page ──
+  async namespaces(q = '', limit = 100, offset = 0, owner = '', group = {}) {
+    return get('/api/v1/cluster/namespaces?q=' + enc(q) + '&limit=' + limit + '&offset=' + offset + (owner ? '&owner=' + enc(owner) : '') +
+      (group.class ? '&class=' + enc(group.class) : '') + (group.unclassified ? '&unclassified=true' : '') + (group.counts ? '&counts=true' : ''))
+  },
+  namespaceMeta: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns)),
+  // createNamespace: the scope is built by lib/kinds.js (what the
+  // namespace is for); the server takes any labels.
+  createNamespace: (display_name, scope) => send('POST', '/api/v1/cluster/namespaces', { display_name, scope: scope || {} }),
+  // enrich merges keys into the namespace's scope (description, tags…).
+  enrichNamespace: (ns, scope) => send('PATCH', '/api/v1/cluster/namespaces/' + enc(ns), { scope }),
+  deleteNamespace: (ns) => send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns)),
+
+  // ── indexes (cluster/pkg/api/indexmanage.go): the detail lists every
+  // declared index with each member's state and progress; add, drop and
+  // rebuild change one index (the owner or an admin); columns are what a
+  // member reads from the namespace's newest block or rows ──
+  namespaceIndexes: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns) + '/indexes'),
+  namespaceColumns: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns) + '/columns'),
+  addIndex: (ns, definition) => send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/indexes', definition),
+  dropIndex: (ns, name) => send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns) + '/indexes/' + enc(name)),
+  rebuildIndex: (ns, name) => send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/indexes/' + enc(name) + '/rebuild'),
+
+  // ── query ──
+  queryEndpoint: () => get('/api/v1/query/endpoint'),
+  // Through authed, not a bare fetch: the acting token is 15 minutes for
+  // every credential now (SR-22), and an editor left open past that must
+  // re-exchange silently on the 401 like every directory call does — not
+  // fail the Run the user just clicked.
+  query: (queryURL, namespace, sql) => authed(queryURL.replace(/\/$/, '') + '/api/v1/query', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ namespace, sql }),
+  }),
+
+  // ── the identity graph (RFC-0012): one read for the whole canvas ──
+  graph: () => get('/api/v1/tenant/graph'),
+  // live sessions, one page at a time (a member's sessions node)
+  sessions: (membership = '', limit = 100, offset = 0) =>
+    get('/api/v1/tenant/sessions?membership=' + enc(membership) + '&limit=' + limit + '&offset=' + offset),
+
+  // ── tenant plane (admins) + self-service ──
+  members: () => get('/api/v1/tenant/members'),
+  addMember: (body) => send('POST', '/api/v1/tenant/members', body),
+  setAdmin: (name, is_admin) => send('PATCH', '/api/v1/tenant/members/' + enc(name), { is_admin }),
+  removeMember: (name) => send('DELETE', '/api/v1/tenant/members/' + enc(name)),
+  resetPassword: (name, password) => send('POST', '/api/v1/tenant/members/' + enc(name) + '/password', { password }),
+  authenticators: (username) => get('/api/v1/tenant/authenticators' + (username ? '?username=' + enc(username) : '')),
+  addAuthenticator: (body) => send('POST', '/api/v1/tenant/authenticators', body),
+  revokeAuthenticator: (id, username) =>
+    send('DELETE', '/api/v1/tenant/authenticators/' + enc(id) + (username ? '?username=' + enc(username) : '')),
+  // generate_passphrase asks the server for the §1a second secret — a
+  // six-word phrase answered ONCE, beside the URL, never stored in clear.
+  enrollToken: (username, caps, generate_passphrase) =>
+    send('POST', '/api/v1/tenant/enroll-tokens', { username, caps, generate_passphrase }),
+  // revokeEnrollToken: an unused enrollment URL (or its token) dies now.
+  revokeEnrollToken: (token) => send('POST', '/api/v1/tenant/enroll-tokens/revoke', { token }),
+  // agent invitations (policy-bound enrollment, in_ tokens): list + revoke
+  agentInvitations: () => get('/api/v1/tenant/invitations'),
+  revokeAgentInvitation: (id) => send('DELETE', '/api/v1/tenant/invitations/' + enc(id)),
+  // the grants the caller may see (admin: all; owner: on what they own),
+  // narrowed server-side to one namespace and/or one member
+  grants: (namespace = '', username = '') =>
+    get('/api/v1/tenant/grants' + (namespace || username ? '?namespace=' + enc(namespace) + '&username=' + enc(username) : '')),
+  addGrant: (username, namespace, access) => send('POST', '/api/v1/tenant/grants', { username, namespace, access }),
+  revokeGrant: (username, namespace) =>
+    send('DELETE', '/api/v1/tenant/grants?username=' + enc(username) + '&namespace=' + enc(namespace)),
+
+  // ── person invitations (RFC-0031; tenant admins): a link that seats
+  // whoever signs in with it. The raw token comes back ONCE. ──
+  personInvitations: () => get('/api/v1/tenant/person-invitations'),
+  createPersonInvitation: (body) => send('POST', '/api/v1/tenant/person-invitations', body),
+  revokePersonInvitation: (id) => send('DELETE', '/api/v1/tenant/person-invitations/' + enc(id)),
+}
+
+// joinLink builds the invitation link the person sends: the token rides
+// in the FRAGMENT, so it never reaches a server's access log.
+export const joinLink = (token, origin = window.location.origin) => `${origin}/join#${token}`

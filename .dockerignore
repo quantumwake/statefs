@@ -1,0 +1,19 @@
+.git
+bin
+bench-results
+demos/bin
+ui/node_modules
+ui/dist
+cover.out
+cover.html
+*.csv
+.agent
+user-ui/node_modules
+user-ui/dist
+cmd/statefs-localdev-idp/adminui/node_modules
+docs/node_modules
+clients/python/build
+
+# Local demo state (deploy/kind/up.sh): kubeconfig and secrets
+.statefs
+coverage

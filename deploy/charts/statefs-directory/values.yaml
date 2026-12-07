@@ -1,0 +1,404 @@
+# The name every object is called after ("" = the release name). The
+# umbrella chart (deploy/charts/statefs) sets "directory": a subchart
+# shares its parent's release name.
+fullnameOverride: ""
+
+# The cluster's secrets in ONE Secret, with these keys:
+#   registerToken      the operator token (CLUSTER_REGISTER_TOKEN; the
+#                      console's and the members' CLUSTER_TOKEN)
+#   jwtSecret          the HS256 signing secret (auth.secretKey)
+#   queryClusterToken  the query service's limited token
+#   vaultSecret        the vault KEK (vault.secretKey; RFC-0011)
+#   consoleToken       the operator console's own credential
+#                      (consoleCredential.secretKey)
+#   postgresPassword   the bundled Postgres's password (postgres.enabled)
+# OFF by default: each secret then comes from its own setting below
+# (registerToken, auth.secretName, vault.secretName, ...), as it always
+# has. Turn it on in ONE of two ways:
+#   create: true          the chart makes the Secret, generates every key
+#                         on first install, reuses them on upgrade (helm
+#                         lookup) and keeps the Secret on uninstall. See
+#                         templates/secrets.yaml. `helm template` output
+#                         carries fresh random values: never apply it.
+#   existingSecret: name  a Secret someone else manages (External Secrets,
+#                         a cloud secret manager, a Secret made by hand)
+#                         holding the same keys. Wins over create. The
+#                         chart creates nothing.
+# A key's own secretName (auth.secretName, vault.secretName,
+# consoleCredential.secretName) still wins over this Secret for that key.
+# The members read registerToken from the same Secret: the group chart's
+# clusterTokenSecret.
+secrets:
+  create: false
+  existingSecret: ""
+  # The Secret create: true makes. It must not exist outside Helm: Helm
+  # refuses to adopt it (use existingSecret for that one).
+  name: statefs-secrets
+
+# How many directory instances share the database. All of them serve the
+# API; one (advisory-lock elected) runs the background sweeps.
+replicas: 2
+
+image:
+  repository: statefs-directory
+  tag: dev
+  pullPolicy: IfNotPresent
+
+service:
+  port: 8090
+
+# Pull secrets for private registries ([] = public images).
+imagePullSecrets: []
+
+# devMode: true lets the directory run with no operator token (an open
+# control plane) and no JWT signing secret (sign-in off). Use it for a
+# local dev cluster only. With devMode false (the default) the chart
+# refuses to render until it has an operator token (registerToken, or
+# secrets.create / secrets.existingSecret) and a JWT signing secret
+# (auth.secretName, or secrets.create / secrets.existingSecret).
+devMode: false
+allowPrivateNodes: true
+registerToken: ""          # ignored with secrets.create/existingSecret (key registerToken)
+
+# Per-client version floor GET /api/v1/version serves under "min_clients":
+# comma-separated name=version pairs. "" = no floors (the route still
+# answers, with min_clients: {}). Raising a floor needs no code change: change this value
+# and roll the directory.
+#
+# Set it in a VALUES FILE, as one quoted string:
+#
+#   minClientVersions: "parley=0.3.17,acme-app=1.2.0"
+#
+# NOT with a bare `--set`: Helm reads a comma as its own separator between
+# assignments, and it does NOT error — it silently keeps the first pair and
+# turns the rest into unrelated top-level keys the chart ignores. Verified:
+# `--set minClientVersions=parley=0.3.17,acme-app=1.2.0` renders
+# MIN_CLIENT_VERSIONS="parley=0.3.17" and the acme-app floor is simply
+# gone — a floor you believe you raised and did not. If it must be a flag,
+# escape every comma:
+#
+#   --set 'minClientVersions=parley=0.3.17\,acme-app=1.2.0'
+#
+# Names are case-sensitive; a client not named here has NO floor.
+minClientVersions: ""
+
+# Liveness timers. Remember the pairing rule: members' lease TTL must stay
+# BELOW instanceDeadTTL (the member default is 36s against 45s here).
+sweepInterval: 5s
+instanceSuspectTTL: 15s
+instanceDeadTTL: 45s
+
+# The bundled dev Postgres. Disable it and set externalDSN to bring your own.
+postgres:
+  enabled: true
+  image: postgres:16-alpine
+  user: postgres
+  password: postgres
+  database: statefs_cluster
+  storage: 1Gi
+externalDSN: ""
+# The DSN from an EXISTING Secret instead (wins over externalDSN). The key
+# defaults to externalDSN.
+externalDSNSecret:
+  name: ""
+  key: externalDSN
+# The directory's Postgres pool, per pod (DB_MAX_OPEN_CONNS). A shared
+# managed server has one slot budget for every app on it, and a rolling
+# update briefly runs old and new pods side by side, so pods × this cap
+# must leave room for the other apps' pools during a surge.
+dbMaxOpenConns: 10
+
+# The console UI (nginx serving the built app, proxying /api to the
+# directory). Disable if you run the console elsewhere.
+console:
+  enabled: true
+  image:
+    repository: statefs-console
+    tag: dev
+    pullPolicy: IfNotPresent
+  # SR-40: only the ingress controller may open a connection to the
+  # console pod. Its nginx carries the cluster token on every proxied
+  # /api/ call and its basic auth is on the Ingress, so an unguarded
+  # Service is the operator plane to every pod in the cluster. Set
+  # enabled where the CNI enforces NetworkPolicy (kind's default CNI does not).
+  networkPolicy:
+    enabled: false
+    ingressNamespace: ingress-nginx
+
+# Local ingress (kind + ingress-nginx): console.<domain> and
+# directory.<domain> from your machine.
+ingress:
+  enabled: true
+  className: nginx
+  domain: statefs.localhost
+  # The port callers reach the ingress on, when it isn't the scheme's
+  # default (a local kind demo on 8480, say). Empty = no port in URLs.
+  port: ""
+  # TLS: a wildcard cert secret covering *.<domain> (for example, from a
+  # cert-manager Certificate), made outside this chart.
+  tls:
+    enabled: false
+    secretName: statefs-wildcard-tls
+  # Extra gate on the ADMIN console host (nginx basic-auth secret name).
+  # The console fronts the operator plane — never expose it bare on a
+  # public deployment.
+  consoleBasicAuthSecret: ""
+  # Or the chart makes that Secret (<release>-console-basic-auth): one user
+  # with a generated password, kept like secrets.create's. Keys: auth (the
+  # htpasswd line), username, password. consoleBasicAuthSecret wins.
+  consoleBasicAuth:
+    create: false
+    username: ops
+  # SR-28: ingress-nginx rate limiting on the ADMIN console host only
+  # (never the public directory host). OPT-IN, and empty by default, for
+  # two reasons:
+  #
+  #  1. limit-rps / limit-connections key on the client IP the CONTROLLER
+  #     sees. If the controller does not see client IPs (no proxy
+  #     protocol, no use-forwarded-headers, externalTrafficPolicy:
+  #     Cluster), every request arrives from a node IP: one shared bucket
+  #     for all operators, so throttling one client throttles them all.
+  #  2. the console is chattier than one bucket of 20/s. Its main view
+  #     re-polls every 2s and fans out ONE call per node (ui/src/App.jsx
+  #     `api.group(x.node_id)` inside the refresh), so a 20-node cluster
+  #     is already ~12 req/s from a single tab before the groups,
+  #     connectivity and telemetry panels add theirs.
+  #
+  # Enable it only where the controller sees the real client IP (proxy
+  # protocol, or use-forwarded-headers behind a trusted LB) and after
+  # measuring a tab against the real cluster size. Recommended shape:
+  #
+  #   consoleRateLimit:
+  #     rps: 20               # per client IP
+  #     burstMultiplier: 3    # 60-request burst
+  #     connections: 20
+  consoleRateLimit: {}
+
+# Authnz: HS256 login tokens + env break-glass users. No signing secret =
+# sign-in off, which the chart allows only with devMode: true. Real
+# principals are IDENTITY rows (RFC-0011): the operator creates tenants +
+# admins via the tenants API.
+# jwtSecret as a plain value is the DEV form only. For anything real the
+# HS256 signing secret comes from an EXISTING Kubernetes Secret via
+# secretKeyRef (secretName + secretKey), exactly as consoleCredential below
+# and for the same reason: a Helm release's values are stored in a Secret
+# Helm itself manages and `helm get values` hands back to anyone who can
+# read release secrets, so a secret passed as a value is a secret in two
+# places (OPS-6; SR-18). When secretName is set, jwtSecret is ignored and
+# only the NAME crosses to helm — a name is not a secret.
+# secrets.create / secrets.existingSecret (top of this file) supply it
+# too, and also make jwtSecret ignored.
+# usersJSON: break-glass users, as JSON, for example
+#   '[{"username":"ops","password":"<a long random password>","claims":{"role":"operator"}}]'
+# "[]" (the default) = none.
+auth:
+  jwtSecret: ""
+  usersJSON: "[]"
+  secretName: ""
+  secretKey: "jwtSecret"
+  # OpenID Connect issuers whose id_tokens POST /auth/token accepts
+  # ({"id_token": ...}). Rendered as JSON into a ConfigMap, mounted
+  # read-only, and named by AUTH_OIDC_CONFIG; the file format is
+  # documented in cluster/pkg/auth/oidcconfig.go, with examples in
+  # deploy/oidc/. The directory only VALIDATES these tokens (signature by
+  # the issuer's JWKS, iss, aud, exp) and maps their claims to tenants,
+  # a seat per tenant and caps; it issues none. A file the directory
+  # cannot accept stops it from starting, and a change rolls the pod
+  # (the file is read once). Needs the identity store and auth.
+  # Empty (the default) = no id_token is accepted.
+  #   oidc:
+  #     issuers:
+  #       - issuer: https://login.example.com   # exact iss
+  #         audience: statefs                  # aud must hold it (shorthand for audiences: [statefs])
+  #         tenants: [acme]                    # the only tenants it may produce
+  #         tenant: {claim: scope, prefix: "statefs:tenant:"}
+  #         seat: {claim: sub}
+  #         caps: {claim: groups, prefix: "statefs-"}
+  #         max_age: 12h
+  # Accounts: an issuer with seat {claim: sub} keys ACCOUNTS,
+  # people who create tenants (up to tenant_quota) or redeem person
+  # invitations through /api/v1/account. With no tenant rule and no
+  # tenants it is an issuer of accounts only, which needs exactly
+  # seat: {claim: sub}. signup decides who gets a NEW account:
+  #   open     anyone the provider signs in (on first POST /api/v1/account)
+  #   invite   only by redeeming a valid person invitation; every other
+  #            route answers a new person 403 signup_closed
+  #   closed   nobody (the default)
+  # An account that already exists keeps working under all three: its
+  # seats, its invitations, and creating tenants up to tenant_quota.
+  # Keep the provider's own sign-up as open as you mean this to be.
+  #       - issuer: https://login.example.com
+  #         audience: statefs
+  #         signup: invite                     # open | invite | closed (default)
+  #         tenant_quota: 3                    # default 3
+  #         seat: {claim: sub}
+  # More than one client: audiences lists every client id whose tokens
+  # the directory accepts (never together with audience). aud must hold
+  # at least one of them, and a token whose aud holds several values and
+  # carries azp is accepted only when azp is listed too: a CLI whose
+  # token says aud [cli, statefs], azp cli needs both here.
+  # sponsor_max_idle (default 168h): an organization admin who signs in
+  # through this issuer may enroll agents (PKI only); each such agent
+  # answers 403 sponsor_inactive while its sponsor has not signed in for
+  # longer than this, and works again once they do. The same window
+  # applies to API keys and public keys minted from such a sign-in
+  # (RFC-0034), which also expire: sponsored_api_key_max_age (default
+  # 2160h, 90 days) and sponsored_public_key_max_age (default 8760h, 365
+  # days), each at most 366 days.
+  #       - issuer: https://login.example.com
+  #         audiences: [statefs, cli]
+  #         sponsor_max_idle: 168h
+  #         sponsored_api_key_max_age: 2160h
+  #         sponsored_public_key_max_age: 8760h
+  # The user console's "Sign in with SSO" hands its authorization code to
+  # the directory (POST /auth/oidc/code), which redeems it at the issuer's
+  # token endpoint server to server. client_id must be one of the
+  # issuer's audiences. token_endpoint (optional) overrides the discovery
+  # document's; redirect_uris (optional, recommended) is the exact list of
+  # redirect_uri values the directory passes on — the console's
+  # https://home.<domain>/sso/callback. Unset, any redirect_uri is passed
+  # on and the provider enforces its own registered list.
+  #       - issuer: https://login.example.com
+  #         audience: statefs
+  #         seat: {claim: sub}
+  #         redirect_uris: [https://home.example.com/sso/callback]
+  # public (optional) lists the issuer at GET /auth/providers, so a client
+  # that knows only the directory's URL (statefs login --directory, parley
+  # login) finds the issuer and its public client there. Give a CLI's
+  # native client here when the console's client is a browser-only one.
+  # client_id must be one of the audiences;
+  # label and scope default to "Sign in" and "openid profile email" (the
+  # scope must include openid). Nothing in it is secret, and listing adds
+  # no trust: every exchange still checks issuer, audience and redirect.
+  #         public: {client_id: statefs, scope: "openid profile email offline_access"}
+  oidc: {}
+
+# The namespace-move routes answer to the OPERATOR CONSOLE's own
+# credential and nothing else — never a
+# plain `value:` (a Helm release's values are stored in a Secret Helm
+# itself manages and `helm get values` hands back to anyone who can read
+# release secrets, which would defeat the point of a credential the
+# shared cluster token is deliberately excluded from). Set secretName to
+# an EXISTING Kubernetes Secret (created outside the chart, or by
+# secrets.create, which supplies it when secretName is empty) holding the
+# token under secretKey; both the directory and
+# console containers read it via secretKeyRef, and the chart itself never
+# sees the value. "" (the default) = the three move routes answer 503 —
+# disabled, not open.
+consoleCredential:
+  secretName: ""
+  secretKey: "consoleToken"
+
+# The vault service KEK (RFC-0011): seals key material at rest in the
+# database. NON-EMPTY = data-plane ticket enforcement ON (members fetch
+# the verify key from the directory and require signed tickets on
+# append/scan). Empty = open data plane (dev default).
+# secret as a plain value is the DEV form only; production names an
+# EXISTING Secret (secretName + secretKey) and the chart never sees the
+# KEK — the same rule as auth.secretName and consoleCredential (OPS-6).
+# When secretName is set, secret is ignored. secrets.create /
+# secrets.existingSecret supply it too (key vaultSecret), and turn
+# tickets ON.
+vault:
+  secret: ""
+  secretName: ""
+  secretKey: "vaultSecret"
+
+# Server-side query service (statefs-query): scope-gated DuckDB.
+query:
+  enabled: true
+  replicas: 1
+  image: "statefs-query:dev"
+  clusterToken: ""          # service-to-service token for /auth/introspect (secrets.create/existingSecret: key queryClusterToken instead)
+  tenants: [] # per-tenant query services (one list entry each); [] = single shared service
+  tenantClaim: "tenant"     # the identity claim key (RFC-0011: tenant, everywhere)
+  cacheDir: ""              # P14 access layer: block-cache mount ('' = legacy scan path)
+  cacheSize: 8Gi
+  # The query container's resources. With limits alone, the requests equal
+  # them (1 CPU), which a small test node may not have free.
+  resources:
+    limits: { cpu: "1", memory: "768Mi" }
+  gvisor: false             # set true where a gvisor RuntimeClass exists (kind: off)
+  networkPolicy: false      # set true where the CNI enforces NetworkPolicy (kind default: off)
+  corsOrigins: ""           # SR-20: comma-separated browser origins allowed to call this service cross-origin; "" = no CORS headers at all
+
+# The USER data console (separate from the admin console): login/api-key →
+# my namespaces → SQL editor → server-side query.
+userConsole:
+  enabled: true
+  image: "statefs-user-console:dev"
+  # SR-24: the query origin this console's CSP connect-src must allow (it
+  # calls the query service directly, cross-origin). It must track the
+  # ingress host the directory hands out in QUERY_URL_PATTERN — with
+  # query.tenants set that is query-<tenant>.<domain>, one per tenant, so
+  # list them all (or the CSP host wildcard https://query-*.<domain>).
+  cspConnectSrc: ""
+  # What the console calls itself and links to — the deployment's own
+  # words, never baked into the open-source console. "" = generic defaults
+  # ("statefs", no links). docsUrl/supportUrl must be http(s) (support may
+  # be mailto:); no value may contain ' " \ or $.
+  product:
+    name: ""
+    tagline: ""
+    docsUrl: ""
+    supportUrl: ""
+  # "Sign in with SSO" on the sign-in screen: a generic OpenID Connect
+  # public client (authorization code + PKCE, user-ui/src/sso.js). It works
+  # with an OIDC provider that supports public clients with PKCE and no
+  # client secret; the kind demo's mock provider is the only one tested. A
+  # provider whose token endpoint requires a client secret for web clients
+  # will not work. The browser never calls the token endpoint: the console
+  # posts the code and its PKCE verifier to the directory's
+  # POST /auth/oidc/code, which redeems it server to server (so the token
+  # endpoint needs no CORS) and exchanges the id_token exactly as
+  # /auth/token does. The directory must therefore trust the same issuer
+  # (auth.oidc) with clientId among its audiences. Register
+  # https://home.<domain>/sso/callback as the client's redirect URI, and
+  # list it in that issuer's redirect_uris.
+  # The issuer's origin joins the CSP connect-src automatically (the
+  # browser still reads the discovery document for the authorization
+  # endpoint); connectSrc adds more origins. issuer must start with
+  # http:// or https://, and no value may contain ' " \ or $ (the chart
+  # refuses them: they would break the console's nginx config or JSON).
+  # issuer "" (the default) = no button, and nothing renders.
+  # With an issuer set, the sign-in screen (/signin) shows ONLY this
+  # button; the password and API-key forms move to /signin/key, which
+  # nothing links to (put it behind basic auth at the ingress if you want
+  # it closed). With issuer "" the forms stay on /signin. Either way a
+  # tenant an application created takes no password or API key at
+  # /auth/token (403 application_tenant): its people sign in through the
+  # application, with the keypairs it issues.
+  oidc:
+    issuer: ""
+    clientId: ""
+    tenant: ""       # the organization (tenant) to enter directly; "" = read the person's
+                     # account after sign-in and offer their organizations
+    label: ""        # the button's text ("" = "Sign in with SSO")
+    scope: ""        # "" = openid
+    connectSrc: ""
+  # The side menu's "Clusters" entry. "off" (the default) hides it. "soon"
+  # shows it disabled, with the note "Coming soon": no page and no API
+  # call. The chart passes any other value as "off".
+  clusters: "off"
+
+# Per-caller admission control: one caller must not
+# saturate the directory, and the pre-auth routes (/auth/login, /auth/token,
+# /auth/enroll) must not be a free brute-force oracle. Empty (default) = OFF.
+# perIP is requests/second per forwarded client IP; over it, 429 + Retry-After.
+# perIP: set it only where the ingress preserves client IPs
+# (externalTrafficPolicy: Local, or proxy protocol on the load balancer and
+# ingress-nginx). Where the ingress uses externalTrafficPolicy: Cluster, the
+# forwarded value is a NODE IP and one client would 429 everyone behind it.
+admission:
+  perIP: ""
+  # comma CIDRs of the proxies in front (the ingress); X-Forwarded-For is
+  # believed only from these, else the socket is the key. Empty = socket.
+  trustedProxies: ""
+
+# Coverage of the running binaries (make coverage-integration). A node
+# directory, mounted into every Go container at /coverage with GOCOVERDIR
+# pointing at it: a binary built with `go build -cover` writes its
+# coverage counters there when it exits. "" (the default) = off. Only for
+# a throwaway test cluster: the images must be built with -cover too.
+coverage:
+  hostPath: ""

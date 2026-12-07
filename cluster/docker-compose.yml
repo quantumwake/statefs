@@ -1,0 +1,27 @@
+# The cluster module's test Postgres: the directory's store on
+# 127.0.0.1:5566, database statefs_cluster, user and password postgres.
+#
+#   docker compose up -d postgres     # or: make up (here), make test-cluster-pg (root)
+#   docker compose down -v            # stop it and delete its data
+#
+# These use the service name "postgres" and port 5566: the root Makefile
+# (test-cluster-pg, demo-cluster), the store tests' default DSN
+# (pkg/postgres) and cluster/scripts/demo_switchover.sh in the
+# deployment repository. Keep both.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: statefs_cluster
+    ports: ["5566:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d statefs_cluster"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+
+volumes:
+  pgdata:

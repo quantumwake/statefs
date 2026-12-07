@@ -1,0 +1,122 @@
+{{- if .Values.devS3.enabled }}
+{{- /*
+LOCAL DEVELOPMENT ONLY: SeaweedFS as the S3 tier the members offload to.
+One pod runs the master, a volume server, the filer and the S3 gateway,
+plus a second container that creates the bucket once the gateway answers
+and only then reports ready, so the s3 Service (and helm --wait) waits for
+the bucket. The bucket is made again on every start, because the data is
+on an emptyDir. SeaweedFS is Apache-2.0 and publishes arm64 and amd64
+images; MinIO no longer publishes community images.
+
+The key pair is generated once into two Secrets and kept:
+  <secretName> (statefs-s3)  AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY,
+                             what the members read (group.s3.secretName)
+  statefs-s3-config          s3.json, SeaweedFS's identities file, built
+                             from the same pair
+*/}}
+{{- $secretName := .Values.devS3.secretName | default "statefs-s3" }}
+{{- $existing := include "statefs.existing" (list $ $secretName) | fromJson }}
+{{- $accessKey := "" }}
+{{- $secretKey := "" }}
+{{- if and $existing.AWS_ACCESS_KEY_ID $existing.AWS_SECRET_ACCESS_KEY }}
+{{- $accessKey = b64dec $existing.AWS_ACCESS_KEY_ID }}
+{{- $secretKey = b64dec $existing.AWS_SECRET_ACCESS_KEY }}
+{{- else }}
+{{- $accessKey = printf "statefs-%s" (randAlphaNum 8 | lower) }}
+{{- $secretKey = randAlphaNum 48 }}
+{{- end }}
+{{- $bucket := .Values.devS3.bucket | default "statefs" }}
+{{- $identities := dict "identities" (list (dict "name" "statefs" "credentials" (list (dict "accessKey" $accessKey "secretKey" $secretKey)) "actions" (list "Admin" "Read" "Write" "List" "Tagging"))) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secretName }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  AWS_ACCESS_KEY_ID: {{ $accessKey | b64enc | quote }}
+  AWS_SECRET_ACCESS_KEY: {{ $secretKey | b64enc | quote }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: statefs-s3-config
+type: Opaque
+data:
+  s3.json: {{ toJson $identities | b64enc | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: s3 }
+  template:
+    metadata:
+      labels: { app: s3 }
+      annotations:
+        # A new key pair restarts the store with the new identities file
+        # (the access key alone is hashed: it changes with the pair).
+        checksum/access-key: {{ $accessKey | sha256sum }}
+    spec:
+      containers:
+        - name: seaweedfs
+          image: {{ .Values.devS3.image }}
+          args:
+            - server
+            - -dir=/data
+            - -ip=$(POD_IP)
+            - -ip.bind=0.0.0.0
+            - -master.volumeSizeLimitMB=1024
+            - -s3
+            - -s3.port=8333
+            - -s3.config=/etc/seaweedfs/s3.json
+          env:
+            - name: POD_IP
+              valueFrom: { fieldRef: { fieldPath: status.podIP } }
+          ports:
+            - { name: s3, containerPort: 8333 }
+            - { name: master, containerPort: 9333 }
+          readinessProbe:
+            tcpSocket: { port: 8333 }
+            periodSeconds: 3
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: config, mountPath: /etc/seaweedfs, readOnly: true }
+        # Creates the bucket (idempotent: an existing bucket is reported and
+        # the loop goes on), then marks itself ready and idles.
+        - name: mkbucket
+          image: {{ .Values.devS3.image }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - until echo "s3.bucket.list" | weed shell -master=localhost:9333 2>/dev/null | grep -q {{ $bucket | quote }}; do
+                echo "s3.bucket.create -name {{ $bucket }}" | weed shell -master=localhost:9333 >/dev/null 2>&1;
+                sleep 2;
+              done;
+              echo "bucket {{ $bucket }} ready"; touch /tmp/bucket-ready;
+              while true; do sleep 3600; done
+          readinessProbe:
+            exec: { command: ["test", "-f", "/tmp/bucket-ready"] }
+            periodSeconds: 3
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: config
+          secret: { secretName: statefs-s3-config }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3
+spec:
+  selector: { app: s3 }
+  ports:
+    - { name: s3, port: 8333, targetPort: 8333 }
+    - { name: master, port: 9333, targetPort: 9333 }
+    # weed shell speaks gRPC on each HTTP port + 10000.
+    - { name: master-grpc, port: 19333, targetPort: 19333 }
+    - { name: filer-grpc, port: 18888, targetPort: 18888 }
+{{- end }}
