@@ -1,0 +1,19 @@
+{{- if .Values.demoTenant.enabled }}
+{{- /*
+The demo tenant's first admin password (local development). Generated on
+first install, reused on upgrade, kept on uninstall. deploy/kind/up.sh
+reads it to create the tenant and to print the sign-in.
+*/}}
+{{- $existing := include "statefs.existing" (list $ "statefs-demo-admin") | fromJson }}
+{{- $user := .Values.demoTenant.adminUsername | default "admin" }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: statefs-demo-admin
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  username: {{ $user | b64enc | quote }}
+  password: {{ $existing.password | default (randAlphaNum 20 | b64enc) | quote }}
+{{- end }}

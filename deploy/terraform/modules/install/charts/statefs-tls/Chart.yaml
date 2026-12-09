@@ -1,0 +1,9 @@
+apiVersion: v2
+name: statefs-tls
+description: >-
+  A Let's Encrypt ClusterIssuer (DNS-01, DigitalOcean DNS or Route 53) and
+  one Certificate for <domain> and *.<domain>, the wildcard every statefs
+  Ingress names. Installed by deploy/terraform/modules/install after
+  cert-manager, whose CRDs it needs.
+type: application
+version: 0.1.0

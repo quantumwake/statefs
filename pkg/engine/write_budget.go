@@ -1,0 +1,131 @@
+// write_budget.go — the member-wide write budget (RFC-0022 D-M8, security
+// ledger SR-25): a member can be driven out of memory by perfectly legal
+// appends of large rows, because nothing bounded how many UNSEALED bytes
+// (rows accepted into the WAL/memtable but not yet a committed Parquet
+// block) could accumulate across a namespace's active + pending segments —
+// let alone across every namespace on the member. Measured on main: 336
+// rows of ~250 KiB (82 MiB total) peaked at 883 MiB of Go heap sealing a
+// single segment (see wal_view.go's streamSealBlock for the seal-side half
+// of this fix); this file is the OTHER half — admission control in front of
+// the WAL so the unsealed tail itself never grows past a budget.
+//
+// Same ruling as budget.go's block-load budget: refuse, never queue. But
+// unlike a block load (one caller, one size, admit-or-refuse), the write
+// budget has two kinds of writer: a CLIENT append, which may be refused
+// (appendWAL, the door a client's own traffic knocks on), and a REPLICA
+// apply (AppendAt), which must never be refused — a follower applies what
+// the leader already committed, and refusing that would desync it from the
+// leader over its own local memory pressure, not the leader's. So this is
+// a plain mutex-guarded counter with two admission entry points
+// (tryAdmit/admit), not a semaphore: exact accounting either way, but only
+// one of the two paths can say no.
+package engine
+
+import (
+	"errors"
+	"sync"
+)
+
+// ErrOverWriteBudget is returned when a client append's WAL payload bytes
+// would take the member's running unsealed-bytes total over
+// Config.WriteBudgetBytes. Transient in the same sense ErrOverMemoryBudget
+// is: once enough unsealed segments seal and retire, the budget has room
+// again and a retry can succeed. Never returned to a replica apply
+// (AppendAt) — see this file's package doc comment.
+var ErrOverWriteBudget = errors.New("statefs: over the write memory budget")
+
+// writeBudget bounds the total unsealed bytes (active + pending segments,
+// summed across every namespace) this engine may hold at once. A nil
+// *writeBudget (built from Config.WriteBudgetBytes <= 0) is DISABLED: every
+// method below is then a no-op, so appendWALLocked behaves exactly as it
+// did before the budget existed.
+type writeBudget struct {
+	mu      sync.Mutex
+	limit   int64
+	current int64
+}
+
+// newWriteBudget builds a budget of limitBytes, or answers nil (disabled)
+// when limitBytes <= 0. Config.Validate rejects a negative value before
+// this ever runs, so <= 0 here means exactly zero: "disabled".
+func newWriteBudget(limitBytes int64) *writeBudget {
+	if limitBytes <= 0 {
+		return nil
+	}
+
+	return &writeBudget{limit: limitBytes}
+}
+
+// tryAdmit reserves size bytes for a CLIENT-driven append, refusing with
+// ErrOverWriteBudget if that would take the running total over the budget.
+// A disabled budget always admits. size itself exceeding the whole budget
+// always refuses (current can only grow from zero, so current+size>limit
+// forever); main.go's writeBudgetBytes clamps the configured budget to at
+// least APPEND_MAX_BYTES precisely so this cannot arise from ordinary
+// traffic on a correctly configured member.
+func (b *writeBudget) tryAdmit(size int64) error {
+	if b == nil {
+		return nil
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.current+size > b.limit {
+		return ErrOverWriteBudget
+	}
+
+	b.current += size
+	return nil
+}
+
+// admit reserves size bytes UNCONDITIONALLY — the replica-apply entry
+// point (AppendAt), which must never be refused. It is not "unbudgeted": a
+// replica's reservation still counts against current and is still released
+// at retire, so the budget's number stays a true account of unsealed bytes;
+// it simply cannot be the reason a replica falls behind its leader.
+func (b *writeBudget) admit(size int64) {
+	if b == nil {
+		return
+	}
+
+	b.mu.Lock()
+	b.current += size
+	b.mu.Unlock()
+}
+
+// release gives back size previously-reserved bytes — always the whole
+// reservation segment.takeWriteBudget hands over, never a partial amount.
+// Floors at zero defensively; the real defence against double-release is
+// takeWriteBudget zeroing the segment, since flooring an ENGINE-WIDE counter
+// cannot undo eating another namespace's reservation.
+func (b *writeBudget) release(size int64) {
+	if b == nil || size <= 0 {
+		return
+	}
+
+	b.mu.Lock()
+	b.current -= size
+	if b.current < 0 {
+		b.current = 0
+	}
+	b.mu.Unlock()
+}
+
+// dropSegmentsBudget gives back the write-budget reservations of segments
+// that leave a namespace's view WITHOUT being sealed — the namespace is
+// deleted (namespace.go), truncated back to a fork point (truncate.go),
+// replaced wholesale by an installed snapshot (bootstrap.go), or the active
+// segment is dropped empty at rotation/close (wal_engine.go). Those rows
+// never become a block, so no retireHead will ever run for them: without
+// this the reservation is orphaned with the segment and the member's budget
+// shrinks for the rest of the process's life. Safe to call on a segment that
+// is concurrently being sealed — takeWriteBudget zeroes it, so whichever of
+// the two paths gets there first is the one that releases.
+func (e *Engine) dropSegmentsBudget(segs ...*segment) {
+	for _, s := range segs {
+		if s == nil {
+			continue
+		}
+		e.writeBudget.release(s.takeWriteBudget())
+	}
+}

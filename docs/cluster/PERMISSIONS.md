@@ -1,0 +1,592 @@
+# Permissions — who may do what to a namespace, and where it is enforced
+
+Status: **as built 2026-09-07** — §5 was proposed in the morning,
+accepted, and built the same day (`own` capability; admin
+seats for any kind; owners grant; search on read; durability follows the
+lifecycle rule). §4 keeps the morning's as-built for the record.
+Companion to [RFC-0011](../rfcs/cluster/RFC-0011-identity-model.md)
+(the identity model) and [RFC-0015](../rfcs/cluster/RFC-0015-operator-identity.md)
+(operators). Vocabulary: IDENTITY, MEMBERSHIP (a seat), AUTHENTICATOR
+(a credential), GRANT, acting token, ticket.
+
+## 0. The model in one picture (2026-09-07)
+
+A credential is not an identity. A credential authenticates an identity.
+Each credential is bound to scopes, through a grant or directly.
+
+```mermaid
+flowchart LR
+    I["IDENTITY — the user<br/>kind: person · service · agent<br/>(kind carries no rights)"]
+    I -- "authenticates with" --> C["CREDENTIALS<br/>password · api key · keypair<br/>each with caps: read · write · own · manage<br/>(caps only NARROW)"]
+    I -- "is seated in" --> S["SEAT in a tenant<br/>member | admin"]
+    S -- "owns (direct)" --> N1["namespaces I created"]
+    S -- "is granted read | write" --> N2["namespaces shared with me"]
+    S -. "admin: everything in the tenant" .-> N3["any namespace · members · keys"]
+    C -- "acting token = seat ∩ caps" --> T["what THIS token may do"]
+```
+
+- A tenant may have no seats, one, or many; the one seat may be the admin;
+  a service or agent may hold an admin seat (any kind).
+- **Rights come from the seat**: ownership of what I created, grants
+  others gave me, the admin flag. They attach to the seat, so every
+  credential of the same user sees the same namespaces.
+- **A credential can only narrow**: a token's rights are the seat's rights
+  ∩ the credential's caps. An admin's read-only api key is not an admin
+  token in any useful sense.
+- **An owner may do anything to what they own** — append, read, re-scope,
+  change durability, declare indexes, cordon, delete, share — as far as
+  the credential's caps allow: `read`/`write` for the data, `own` for
+  lifecycle and sharing. Declaring an index is LIFECYCLE, not data: it
+  changes what every member of the namespace's group builds and serves,
+  exactly as the durability floor changes what they promise, so it takes
+  `own` (or an admin's `manage`), never `write`.
+
+## 1. The four things a decision looks at
+
+```mermaid
+flowchart LR
+    subgraph who["WHO — the seat"]
+        M["MEMBERSHIP<br/>identity × tenant<br/>is_admin"]
+    end
+    subgraph how["HOW — the credential"]
+        C["AUTHENTICATOR caps<br/>read · write · manage<br/>(narrowed at mint)"]
+    end
+    subgraph what["WHAT — the namespace"]
+        N["NAMESPACE<br/>scope {tenant, …}<br/>owner = a membership"]
+        G["GRANT<br/>membership → namespace<br/>read | write"]
+    end
+    subgraph where["WHERE — the plane"]
+        D["directory<br/>tenant + cluster plane"]
+        P["member<br/>data plane"]
+    end
+    M --> D
+    C --> D
+    N --> D
+    G --> D
+    D -- "ticket {ns, verbs, exp}" --> P
+```
+
+| Axis | Lives on | Values | Set by |
+|---|---|---|---|
+| seat | `statefs_membership.is_admin` | member · admin | a tenant admin (or the operator creating the tenant) |
+| caps | `statefs_authenticator.caps` → copied into the acting token | subset of `read, write, own, manage`; default `read,write,own` | the person who mints the key or enrollment token; a password login carries all four |
+| scope | `namespace.scope` (JSON), always containing `tenant` | the tenant wall, plus tags and any keys the creator set | stamped at create (`tenant`), enriched by owner/admin |
+| ownership | `namespace.owner` (a membership id) | the creator, or none (operator-created) | stamped at create |
+| grant | `statefs_grant(membership, namespace, access)` | read · write | the namespace's owner (cap `own`, ≤ own caps) or a tenant admin (cap `manage`) |
+
+### 1a. A credential alone reads nothing
+
+A common question: why can a newly minted key read nothing? Because a credential answers only **who is calling**. What the caller may read is decided by three other things, each checked at a different step, and a fresh key has none of them until someone gives them.
+
+```mermaid
+flowchart LR
+    K["authenticator<br/>a key or a password<br/>proves ONE identity, carries caps"]
+    T["acting token<br/>POST /auth/token, naming a tenant<br/>needs a live SEAT there"]
+    R["ticket<br/>GET /auth/ticket?ns=<br/>needs the namespace to be reachable by that seat"]
+    M["member<br/>verifies the ticket, serves the rows"]
+    K --> T --> R --> M
+```
+
+| Step | What is checked | What a caller without it gets |
+|---|---|---|
+| exchange the credential for an acting token | the identity has a live seat (`statefs_membership`) in the tenant it names | no token for that tenant: `403 identity belongs to no tenant` with no seat anywhere, `400 choose a tenant` (listing the seats it does have) when the named tenant is not one of them (`handleToken`, `identity.go`). Identity is global, a seat is per tenant: the same username seated in tenant A has nothing in tenant B |
+| the token's caps | the authenticator's `caps`, copied into the token; an exchange may narrow them, never widen | `403 this credential lacks the <verb> capability` (`handleTicket`, `cluster/pkg/api/identity.go`) |
+| ask for a ticket on a namespace | the namespace is in the token's tenant (`403 namespace not in your tenant`), and then `namespaceNeedsGrant` (`identity.go`): the seat **owns** it, or is a tenant **admin**, or holds a **grant** covering the verb, or is the sponsor of the owner (§5.2), or the namespace is an operator-created, ownerless pin, which stays tenant-wide | `403 namespace is owned by another member (no grant covers read)`, or `403 this namespace is shared by grant (…)` for an application-created namespace, which has no owner and is never tenant-wide |
+| read from the member | the ticket's signature, namespace, verbs and expiry. The member looks at nothing else: no tenant, no seat, no grant | refused without a valid ticket |
+
+So a new identity with a new key, seated as a plain member, reads exactly: what it creates, what it is granted, and the tenant's operator-created ownerless namespaces. Nothing else, however many caps the key carries. **Caps limit what a credential may do with the seat's reach; they never add reach.**
+
+**An application's key is one step further away.** An application (§5.3) is seated in `_cluster`, not in any tenant, and its keys open the closed management table `clusterSeatRoutes` by scope. No scope reads a row of data, and a key with every management scope still gets no ticket. An application reads or writes data in exactly one way: **`act_as`** (§5.3.4), which exchanges its assertion for a token that IS the target identity, with that identity's seat, caps and grants and nothing more, stamped with the application's name for the record. Two facts about that grant decide how to set an application up:
+
+- `act_as` is a grant **on the application's seat**, not on a credential. While it is on, every authenticator of that application can use it; a second key "with no management scopes" is narrower on the management table and exactly as able to act as. Confining one key to acting only is not built (proposed on 2026-09-19 as `act_as_only`, not yet decided).
+- It reaches only identities the application created or invited, seated only in tenants it created (D-A3, D-A6). An identity that also holds a seat anywhere else cannot be acted as.
+
+A background job that needs data, such as an indexer, is therefore an **identity of its own** (kind `service`) seated in the tenant and granted the namespaces it reads, which the application acts as. It is not a key on the application.
+
+## 2. Where each rule runs
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as client (sfsctl / SDK)
+    participant D as directory
+    participant M as member (data plane)
+    U->>D: POST /auth/token (assertion | api key | password)
+    D-->>U: acting token {sub, tenant, membership, is_admin, caps, scope:{tenant}}
+    U->>D: POST /api/v1/cluster/namespaces (bearer)
+    Note over D: bearerCan(write) · stamp scope.tenant · stamp owner = membership
+    U->>D: GET /auth/ticket?ns={ns}&verbs=read,write (bearer)
+    Note over D: caps ⊇ verbs · scope ∋ tenant · owner == me ∨ is_admin ∨ grant covers verb
+    D-->>U: ticket {ns, verbs, exp} (Ed25519-signed)
+    U->>M: POST /api/v1/state/{ns} (ticket)
+    Note over M: verifier.Authorize: signature · ns matches · verb ∈ verbs · not expired
+```
+
+The member never sees identities, seats, or grants: it verifies a
+ticket's signature, namespace, verb, and expiry. Every authorization
+decision is made once, at the directory, when the ticket is issued.
+
+Enforcement points, as built (after 2026-09-07):
+
+| Route | Check | Code |
+|---|---|---|
+| `POST /api/v1/cluster/namespaces` (create) | bearer: cap `write`; scope gets `tenant`; owner stamped | `namespaces.go` `handleNamespaceCreate`, `stampOwnership` |
+| `PATCH …/{ns}` (scope), `…/durability`, `…/cordon`, `…/indexes` (P15 §1), `DELETE …/{ns}` | bearer: scope ∋ tenant **and** ((owner == me ∧ cap `own`) ∨ (is_admin ∧ cap `manage`)); an unowned namespace is admin-managed | `bearerOwnsNamespace` |
+| `GET /api/v1/cluster/namespaces?q=&owner=` (find by name; `owner` narrows to one seat's) | bearer: cap `read` (results are inside the wall) | `findByName` → `tenantActorCap(read)` |
+| `GET /auth/ticket?ns=&verbs=` | caps ⊇ verbs; scope ∋ tenant; owner ∨ admin ∨ grant (write needs a write grant) | `identity.go` `handleTicket` |
+| `POST/DELETE /api/v1/tenant/grants` | (owner of the namespace ∧ cap `own` ∧ grantee seated in the same tenant ∧ access ≤ my caps) ∨ (admin ∧ cap `manage`) | `handleGrants`, `ownsNamespace` |
+| `GET /api/v1/tenant/grants?namespace=&username=` | admin ∧ `manage`: all; else grants on namespaces I own — the filters narrow that view after the wall, never widen it | `grantsOnMine`, `filterGrants` |
+| `/api/v1/tenant/members`, `authenticators` (others'), `enroll-tokens` | admin seat + cap `manage`; a member may manage **their own** authenticators. `DELETE …/members/{name}` additionally takes, in the same transaction, every credential minted for that identity THROUGH this tenant (`minted_in_tenant_id`) — its grants already cascade. The rule is the route's, not the caller's (RFC-0019 §15.12 Q13), so an ordinary tenant admin's removal sweeps exactly as an application's does; the identity row, its seats elsewhere, and credentials minted elsewhere survive | `tenantActor`, `selfOrAdmin`, `RemoveMembership` |
+| `POST/GET /api/v1/tenant/invitations`, `DELETE …/{id}` | admin seat ∧ cap `manage`; the policy's `caps` ⊆ the minter's own; `kind` ∈ {service, agent} (never person); revoke is tenant-bounded in the statement, so another tenant's id is 404 | `invitations.go` `handleInvitations`, `handleInvitationDelete`, `withinCaps` |
+| `POST …/enroll-tokens`, `POST …/invitations` with `passphrase` / `generate_passphrase` | the passphrase changes what the TOKEN demands, never who may mint it — same seat ∧ cap. Stored as argon2id; a generated phrase is answered once, a typed one never echoed; the URL carries only a non-secret `?p=1` | `resolvePassphrase`, `protectedURL`; `auth/passphrase.go` |
+| `POST /auth/enroll`, either token kind — the **passphrase gate** | a protected token refuses without the phrase (`401 passphrase_required`, a question: **not counted**) and with a wrong one (`401`, counted). Neither spends the token; the fifth wrong phrase destroys it — burnt for `en_`, **revoked** for a reusable invitation | `checkTokenPassphrase`; store `EnrollmentTokenGate`, `FailEnrollmentToken`, `FailInvitation` |
+| `POST /auth/enroll` with an `in_` token (redeem) | unauthenticated by design, but the **key must prove itself**: `proof` = ed25519 over SHA-256(token) ‖ public key, verified before anything is created; caps may only narrow the policy's; a proposed `username` must sit under the policy's `name_prefix`; the use is consumed by the same UPDATE that re-reads the policy (single-use spent exactly once, race loser 401) | `invitations.go` `redeemInvitation`, `verifyInvitationProof`, `invitedUsername`; store `RedeemInvitation` |
+| namespace lifecycle, sharing, and tickets — **sponsorship** | additionally: the seat that sponsors the owner may `read` it, and with `sponsor_access: own` act as its owner (bounded by its own cap `own`). One level deep; never backwards | `sponsorAccess`, `sponsorOwns`, `sponsorGrant`; store `SponsorOf` |
+| member `append` / `scan` | ticket: signature, ns, verb, expiry | `statefs-member/main.go` `verifier.Authorize` |
+| cluster token (`X-Cluster-Token`) | bypasses every rule above — operator plane | `namespaceWritePlane`, `ClaimsAuthorizer` |
+
+### 2a. Routes with no credential check at all (security framework SC-1)
+
+SC-1 wants the unauthenticated routes written down in one place. These
+are the directory routes registered in `Handler()`
+(`cluster/pkg/api/server.go`) that call **no** authorizer — not
+`authorizeRead`, not `tenantActor`, not a cluster-token check — so they
+answer any caller. On a deployment that exposes the directory at `/`,
+every one of them is publicly reachable:
+
+| Route | Handler | Why it is open | Discloses |
+|---|---|---|---|
+| `GET /health` | `handleHealth` (`server.go`) | liveness; a probe holds no credential | `{"status":"ok"}` |
+| `GET /readyz` | `handleReadyz` (`server.go`) | readiness; same | readiness, plus the **count** of active nodes |
+| `GET /auth/ticket/pubkey` | `handleTicketPubkey` (`identity.go`) | a ticket verifier must fetch the signing key before it can verify anything, and a public key is public by definition | the ed25519 ticket-signing **public** key and `alg` |
+| `GET /api/v1/version` (2026-09-19) | `Handler()` closure (`server.go`) | a client must learn its own version floor **before** it holds any credential — and must still be able to when the credential it holds is the thing that is too old | the release tag and the configured `min_clients` floors (§7a of ARCHITECTURE.md), and nothing else: no build host, no commit, no config |
+
+Verified 2026-09-19 against the source, not against this document: all 71
+`mux.HandleFunc` registrations in `Handler()` were walked, each handler's
+body taken whole, and every `s.…()` call it makes followed three levels
+deep looking for `authorizeCluster`, `authorizeClusterScope`,
+`authorizeRead`, `tenantActor`, `operatorActor`, a bearer check or an
+equivalent proof-of-possession. **65 of the 71 reach one.** The six that
+do not are the four above plus `POST /auth/login` and `POST /auth/token`.
+
+Those two are the credential-MINTING routes: they take no bearer by
+nature — you call them precisely because you do not have a token yet —
+but neither is open in any useful sense, because each verifies the
+credential carried in the request body (a password, an assertion, an api
+key) before it mints anything. `POST /auth/enroll` looks like a third but
+is not: it reaches `checkTokenPassphrase` / `verifyInvitationProof`. All
+three are covered by §2's table above. The distinction this section draws
+is **skips authorization entirely** versus **authenticates from the
+body** — only the first kind belongs in the table.
+
+Beware the shape that hides an authorizer: `handleCordon` /
+`handleUncordon` look open and are not (→ `setNodeStatus` →
+`authorizeCluster`), and `handleTenants` likewise (→ `listTenants` /
+`createTenant` → `authorizeClusterScope`). A one-level grep will
+mis-report them; follow the delegation.
+
+The version route's disclosure is **deliberate and accepted**: the
+release tag is already public in the GitHub releases, the image tags and
+the deploy history, so it tells an attacker nothing they could not read
+from the repository. It does nothing per request but write a slice of
+bytes marshalled at startup (SC-34).
+
+**Known gap**: SC-1 also asks for a test that walks every registered
+pattern and fails when a new one turns out to be open. **That test does
+not exist.** The list above is maintained by hand and was compiled by
+reading the source, so a route added open tomorrow lands here only if its
+author remembers. `GET /api/v1/version` is at least pinned by
+`cluster/pkg/api/version_test.go`, which drives the real mux with the
+read gate ON — so it proves the route is open on purpose rather than by
+accident. Building the walk is open work.
+
+## 3. Scoping — what "scope" means here
+
+A namespace's `scope` is a JSON object. Two mechanisms use it:
+
+1. **The tenant wall.** Create stamps `scope.tenant = <slug>`. An acting
+   token carries `scope: {tenant: <slug>}`. `scopeContainsClaims` requires
+   every key of the token's scope to be present and equal in the
+   namespace's scope, so a token from tenant A can never see, resolve,
+   or manage a namespace of tenant B. Reads through the directory's
+   routing (`resolve`, `route`) apply the same containment via
+   `ClaimsAuthorizer.PermittedScope`.
+2. **Search.** `find -s k=v` is containment the other way: namespaces
+   whose scope ⊇ the query. Tags, team, firm, anything the creator put
+   there. It is a search key, **not** an access rule — ownership and
+   grants decide access, scope decides visibility inside the wall.
+
+So today the only scope key with authorization meaning is `tenant`.
+Everything else in a scope is metadata.
+
+## 4. The matrix — the morning's as-built (superseded by §5 the same day; kept for the record)
+
+| Actor (inside one tenant) | create | append / read own | append / read granted | scope · durability · delete | grant / revoke | find by name | members · keys · tokens |
+|---|---|---|---|---|---|---|---|
+| member, password login (caps r,w,m) | ✅ | ✅ | ✅ per grant | ✅ own only | ❌ admin only | ✅ | ❌ |
+| member, enrolled key (default caps r,w) | ✅ | ✅ | ✅ per grant | ❌ needs `manage` | ❌ | ❌ needs `manage` | ❌ |
+| member, read key (caps r) | ❌ | read only | read only | ❌ | ❌ | ❌ | ❌ |
+| admin seat, caps r,w,m | ✅ | ✅ | ✅ any | ✅ any | ✅ any | ✅ | ✅ |
+| admin seat, key with caps r,w | ✅ | ✅ | ✅ any (is_admin) | ❌ needs `manage` | ❌ | ❌ | ❌ |
+| operator (cluster token) | ✅ any tenant | ✅ | ✅ | ✅ | via `?tenant=` | ✅ | ✅ |
+
+Gaps against the intended model:
+
+- **G1 — owners cannot grant.** A user who creates a channel cannot share
+  it; an admin must. Contradicts "any namespace they create they can
+  grant".
+- **G2 — `manage` conflates own-lifecycle with the tenant plane.** The
+  default enrolled key (`read,write`) cannot delete or re-scope the
+  namespace it created; the only remedy is `manage`, which is also the
+  admin-plane capability.
+- **G3 — find-by-name needs `manage`.** A read key cannot search its own
+  tenant's namespaces by name.
+- **G4 — grants are read | write only.** No way to make a co-owner or to
+  transfer ownership except by an operator.
+
+## 5. As built now — the same four axes, one more cap
+
+```mermaid
+flowchart TB
+    subgraph caps["credential caps (narrowed at mint)"]
+        R[read]
+        W[write]
+        O["own — lifecycle + grants<br/>on namespaces I own"]
+        Mg["manage — the tenant plane<br/>(admin seats only)"]
+    end
+    subgraph relation["my relation to the namespace"]
+        Own[owner]
+        Gr["granted read | write"]
+        None[none]
+    end
+    subgraph seat["seat"]
+        Mem[member]
+        Adm[admin]
+    end
+    R & W --> Gr
+    R & W & O --> Own
+    Mg --> Adm
+```
+
+| Actor | create | append / read own | granted | scope · durability · delete own | grant / revoke own | any namespace in tenant | members · keys · tokens |
+|---|---|---|---|---|---|---|---|
+| member, default caps `read,write,own` | ✅ | ✅ | ✅ per grant | ✅ | ✅ read/write, same tenant, ≤ what I hold | ❌ | ❌ |
+| service / agent key, caps `read,write` | ✅ | ✅ | ✅ per grant | ❌ | ❌ | ❌ | ❌ |
+| read key, caps `read` | ❌ | read | read | ❌ | ❌ | ❌ | ❌ |
+| admin seat + `manage` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (owner-equivalent everywhere; transfer ownership) | ✅ |
+
+Rules, one line each (all enforced; `cluster/pkg/api/identity_test.go`
+`TestOwnCapabilityAndOwnerGrants`):
+
+1. `own` is a capability like the others: bound at mint, default **on**
+   for every new credential (`read,write,own`). It means lifecycle and
+   grants **on namespaces I own**, nothing else. **`manage` implies
+   `own`** (`Identity.Can`): a key minted with `manage` before `own`
+   existed keeps its lifecycle rights.
+2. `manage` is the tenant plane only. It does nothing without an admin
+   seat. Find-by-name drops to `read` (G3).
+3. A grant is issued by the owner (with `own`) or an admin; the grantee
+   must be seated in the same tenant; the access granted is ≤ the
+   grantor's own caps on that namespace.
+4. Ownership transfer and co-ownership: not built; an operator can
+   re-stamp the owner; a later grant level `own` makes co-owners.
+5. Nothing changes for tickets or members: the ticket still carries
+   `{ns, verbs, exp}`; only the directory's issuing rule learns the new
+   cap.
+
+Enforcement, per route (before → after):
+
+| Route | Before 2026-09-07 | Now |
+|---|---|---|
+| `PATCH …/{ns}`, `durability`, `DELETE …/{ns}` | `manage` ∧ (owner ∨ admin) | (`own` ∧ owner) ∨ (`manage` ∧ admin) |
+| `POST/DELETE /api/v1/tenant/grants` | admin ∧ `manage` | (`own` ∧ owner of the namespace ∧ same-tenant grantee ∧ access ≤ mine) ∨ (admin ∧ `manage`) |
+| `GET /api/v1/cluster/namespaces?q=` | `manage` | `read` (results already inside the wall) |
+| `POST /auth/enroll`, enrollment mint | default caps `read,write` | default `read,write,own`; `manage` still opt-in |
+| `POST /api/v1/tenant/authenticators` (api key) | default `read,write` (column default `read,write,manage`) | default `read,write,own`; `manage` opt-in |
+| `GET /api/v1/tenant/grants` | admin | admin sees all; an owner sees grants on their namespaces |
+
+Migration (`schema.sql`, idempotent at boot): existing password and
+public-key authenticators gain `own` — the behaviour users expected all
+along. Existing api keys keep the caps they were minted with; re-mint
+one with `own` to let a service delete or share what it creates.
+
+Tools: `sfsctl grant | revoke | grants`; both consoles' cap pickers show
+`own` and default to `read,write,own`.
+
+### 5.1 Hardening found by the matrix test (same day)
+
+`cluster/pkg/api/permissions_matrix_test.go` (`TestPermissionMatrix`)
+runs fifteen actor kinds — operator, admin password, admin read-only
+key, admin manage-only key, owner password, owner keys narrowed to
+read/write, read, and own, a peer, a read-granted peer, a write-granted
+peer, a non-admin holding `manage`, a foreign tenant's admin, no
+credential, a garbage bearer — against every permission-bearing route
+and asserts the exact pass/refuse set. A row accepted that must refuse
+is reported as HOLE; refused that must pass as over-reach. It found and
+closed:
+
+| Found | Rule now |
+|---|---|
+| any member could re-scope an **operator-created** namespace (no owner record → "not found" → allowed) | no record = nobody's = **admin ∧ `manage`** only; operator creates now stamp the named tenant (`?tenant=`) with no member owner |
+| `GET /api/v1/cluster/namespaces/{ns}` returned another tenant's record | the **scope wall** applies to the record route (404 outside the wall) |
+| a member's **password carried `manage`** (inert on the seat, but mintable into keys) | a password carries the seat's power: `read,write,own` on a member seat, all four on an admin seat — **except a non-admin `_cluster` seat** (D-A7, RFC-0019 §14 amendment; `exchangeCaps`): a password there carries `read` alone regardless of the stored caps, since the cluster plane's power is scopes; only an admin (`manage`-holding) `_cluster` seat — the RFC-0015 operator seat — keeps a password's full caps |
+| a key could **mint itself a wider key** (an `own`-only key minting `read,write,manage`) | minted caps ⊆ the minter's caps (`withinCaps`); operators unbounded; the same bound applies to enrollment tokens |
+| another member's credentials could be listed/minted by an admin **seat** with a narrowed key | others' credentials need admin ∧ `manage` (`selfOrAdmin`); my own need `own` |
+| graph, sessions, and password-reset routes still demanded `manage` | graph and sessions run on `read` (a non-admin sees only its own seat); password reset on `own` for self |
+| `POST /api/v1/cluster/namespaces` naming an EXISTING namespace **took it over**: the create path resolved the existing pin, then `SetScope(merge=false)` and `SetNamespaceOwner` replaced its scope, tenant and owner, so any bearer with `write` in any tenant could claim another tenant's namespace by naming it (2026-09-13, round three review) | creating an existing name never re-owns it: the caller's own tenant gets 200 with the record **unchanged** (creates stay idempotent; re-scoping is `PATCH`), anyone else — including a bearer facing an unowned operator-created pin — gets 403, and the operator's own create is idempotent too rather than a restamp (`reuseExistingNamespace`) |
+
+Consequence worth knowing: an admin key minted with `[manage]` alone can
+seat members and bind `manage` to tokens, but cannot bind `read` or
+`write` it does not hold. Mint admin automation keys with the caps they
+will hand out.
+
+### 5.2 Invitations and sponsorship (2026-09-07, additive)
+
+Invitation enrollment (`docs/cluster/ENROLLMENT.md` §7) adds two routes
+and one relation. It changes no rule above; it adds a second way to be an
+owner's peer.
+
+| New thing | Rule |
+|---|---|
+| minting an invitation | admin seat ∧ `manage`, exactly like `enroll-tokens`. The policy's `caps` are ⊆ the minter's (`withinCaps`), so a `[manage]`-only admin key still cannot hand out `read`. |
+| what a redemption creates | a `service`/`agent` IDENTITY (never a person), a **plain member seat** in the minting tenant (never admin), and one `public_key` AUTHENTICATOR whose caps are the policy's or a subset. Redemption widens nothing. |
+| `sponsor_id` on a seat | the seat that stands behind an invited principal. A sponsor may `read` any namespace owned by a seat it sponsors, and with `sponsor_access: own` (the default) act as its owner — still bounded by its own credential's `own` cap. |
+| depth | one level: minting an invitation needs admin ∧ `manage`, which an invited agent never holds, so sponsorship chains cannot form. It is not symmetric — an agent gets nothing on its sponsor's namespaces. |
+| ephemerality | an ephemeral identity lapses `ephemeral_seconds` after its **last** exchange; the sweeper deletes its authenticators and stamps `retired_at` on its seats. Nothing it owned is deleted, and retirement takes effect within one sweep interval, not instantly. |
+| the passphrase (§1a) | optional on both token kinds, and recommended: the console pre-checks it. It is a second secret carried by a second channel, not a permission — it gates REDEMPTION of a token, never what the resulting credential may do. Missing or wrong is 401 without spending the token; five wrong tries destroy it. |
+
+Proof: `cluster/pkg/api/invitations_test.go`
+(`TestInvitationEnrollment`, `TestInvitationSponsorReadOnly`) and the new
+rows in `permissions_matrix_test.go`; on a live rig, an identity smoke
+test that is not in this repository.
+
+### 5.3 Applications (2026-09-13, RFC-0019, additive)
+
+An **application** is an identity of kind `application` seated only in the reserved `_cluster` tenant; it holds no tenant seat and never an admin seat. Its **application keys** are `public_key` authenticators whose capabilities are the cluster-seat **scopes** and nothing else. It changes no rule above; it adds a fourth actor at the cluster plane.
+
+| Route | Rule | Code |
+|---|---|---|
+| `POST /api/v1/tenant/members?tenant=_cluster` (seat an application), its enrollment URL, its keys, its revocation | the operator (`X-Cluster-Token`) only; a tenant admin never reaches `_cluster`; an invitation never targets it | `handleMembers`, `handleEnrollTokens`, `handleAuthenticators`, `mintInvitation` |
+| a mint on an application (`enroll-tokens`, `authenticators`) | caps ⊆ {`tenant.create`, `tenant.read`, `member.create`, `enroll.mint`}; empty = all four; `read`/`write`/`own`/`manage` refused; api keys refused | `applicationKeyCaps` |
+| `POST /auth/token {assertion, tenant: "_cluster"}` | the application's live key; `(sub, nonce)` accepted once per skew window (every kind); the result is an operator token: `tenant: _cluster`, `kind: application`, `is_admin: false`, `caps` = the key's scopes | `handleToken`, `verifyAssertion` |
+| `POST /api/v1/cluster/tenants` | operator, or a cluster seat with `tenant.create`; the tenant records the seat; the first admin may have no password | `authorizeClusterScope`, `createTenant` |
+| `GET /api/v1/cluster/tenants` | operator: all; a cluster seat with `tenant.read`: only the tenants it created unless it holds `manage`; `_cluster` in neither | `listTenants` |
+| `POST /api/v1/tenant/members?tenant=<t>`, `POST .../enroll-tokens`, `POST .../invitations`, and their `GET`s | a cluster seat: `member.create` / `enroll.mint` / `tenant.read`, and `<t>` must be a tenant it created (`manage` lifts that); `?tenant=_cluster` refused; **every other tenant route is 403** for a cluster seat (a closed table) | `clusterSeatActor`, `clusterSeatRoutes`, `confinedTenant` |
+| every other `/api/v1/cluster/*` route (nodes, groups, cordon, evict, promote, register, heartbeat, namespaces across tenants) | operator, or a cluster seat holding `write` or `manage`; an application holds neither → 403 | `authorizeCluster` |
+| `DELETE /api/v1/tenant/members/<app>?tenant=_cluster` | retire (keys **and unused enrollment tokens** deleted, seat kept, tenant links kept), IDEMPOTENT — a repeat answers 200 `already_revoked` and writes nothing; add `?purge=true` to remove the retired seat, refused 409 on a live seat, 409 `tenants_still_linked` while any tenant it created still exists (delete those first — otherwise ON DELETE SET NULL would move them into the operator family and D-A7 would let this application's already-minted credentials follow), and 400 on any seat that is not an application (2026-09-13 release review, F6; round three review) | `removeMember`, `revokeApplication`, `purgeApplication`, `RetireMembership` |
+| `DELETE /api/v1/cluster/tenants/<slug>` | operator, or a cluster seat holding `manage` SPECIFICALLY — `write` alone (the node plane's own floor) never destroys a tenant; `_cluster` never (I-6) | `authorizeClusterScope` (with `auth.CapManage`), `handleTenantDelete` |
+| `PATCH /api/v1/cluster/tenants/{slug}` `{display_name}` | scope `tenant.create`; the operator on any tenant, an application only on one it created (D-A3); `_cluster` refused to everyone, the operator included; the slug never changes and nothing else on the record is touched; empty or >200 chars is 400; renaming to the stored value is 200, and display names are not unique so there is no 409 | `handleTenantRename`, `confinedTenantSlug`, `RenameTenant` |
+| a cluster seat on the namespace plane (create, enrich, find, ticket, query routing) | 403 — the reserved `_cluster` row holds seats, never namespace data, so a cluster bearer is never a tenant there even when its key carries the literal `read`/`write`/`manage` words | `refuseClusterSeatAsNamespaceTenant`, `handleTicket`, `WithQueryResolver` |
+| a request carrying both `X-Cluster-Token` and a bearer | resolved on the header, which must be valid; a junk header is a refusal, never a fall-through to the bearer as the operator | `operatorActor`, `TestClusterTokenHeaderNeverPromotesABearer` |
+| a cluster seat naming an EXISTING identity (seat, mint, sponsor) | an application (a cluster seat without `manage`): the identity must be one it created — `created_by`, which an invitation the application minted now copies onto whoever redeems it — **and** seated nowhere but in tenants it created (D-A6, F1); a cluster seat holding `manage` and the operator are not narrowed. 403 is decided BEFORE the kind check, so a refusal never reveals an existing identity's kind | `memberOf`, `ensureIdentity`, `applicationMayNameIdentity`, `actor.confinedApplication`, `RedeemInvitation` |
+| any credential at `POST /auth/token` | bound to the plane and the tenant family it was minted in (D-A7, `minted_in_tenant_id`): into `_cluster` only if minted through `?tenant=_cluster` (a password is exempt and carries `read` there unless the seat is admin); into a tenant seat only if not minted in `_cluster` and the minting tenant's creator equals the target tenant's creator (both operator-created, or both created by the same application seat); an unstamped credential keeps its old reach. Deleting a tenant DELETES the credentials minted in it (`minted_in_tenant_id` is ON DELETE CASCADE, round three review) rather than unstamping them into that unconfined reach — including a member's key that reached sibling tenants, which must be re-minted | `clusterCredentialBound`, `exchangeCaps`, `schema.sql` |
+| `POST /api/v1/tenant/members {username, kind?, password?, is_admin?, create_only?}` | `create_only: true` REFUSES (409 `identity_exists`) when the username already names an identity anywhere, instead of the default reuse — an application that mints its own agents' usernames can then tell "seat my own agent again" apart from a collision with another organization's machine. Checked before naming and kind; the refusal carries no other detail about the identity, and discloses nothing D-A6's own 403-vs-200 did not already | `handleMembers`, `ensureIdentity` |
+| `POST /api/v1/cluster/namespaces` naming an EXISTING namespace | never a takeover (round three review): the owning tenant's own bearer gets 200 with the record unchanged, every other bearer — and one facing an unowned operator-created pin — gets 403, and the operator's create is idempotent rather than a restamp | `reuseExistingNamespace`, `handleNamespaceCreate` |
+| the three cluster doors | absent or invalid credential → 401; a valid cluster seat lacking the capability → 403 | `authorizeCluster`, `authorizeClusterScope` |
+| `DELETE …/members/<app>?tenant=_cluster&purge=<bool>` | `purge` parsed as a boolean; unparseable → 400; PRESENT BUT EMPTY (`?purge=`) → 400 too, never read as absent; repeated (`?purge=true&purge=false`) → the FIRST value decides; absent → revoke (idempotent); `true` on a live application → 409; on any non-application seat → 400 | `removeMember`, `purgeFlag` |
+
+Proof: `cluster/pkg/api/applications_test.go`, the application rows of `permissions_matrix_test.go`, and the applications chapter of the identity smoke test (not in this repository).
+
+#### 5.3.1 The seven routes of RFC-0019 §15 (D-A8)
+
+*Status: built ([RFC-0019 §15](../rfcs/cluster/RFC-0019-applications-and-application-keys.md)).*
+
+Seven rows join the closed `clusterSeatRoutes` table so an application can manage the agents it seated in the tenants it created. No new scope: each reuses one of D-A2's four. Every username named on any of them passes D-A6 unchanged (`memberOf` / `selfOrAdmin` run `applicationMayNameIdentity`), so a person the application merely *seated* is 403 — decided before the kind check. `clusterScopeFor` keys the table on `r.Pattern` (the registered mux pattern), not `r.URL.Path`, so the rows with a path variable match and a request that reached a handler unrouted fails closed.
+
+| Route | Rule | Code |
+|---|---|---|
+| `DELETE /api/v1/tenant/members/{name}?tenant=<t>` | scope `member.create`; 200 `{"removed"}`; 404 for an identity that exists but holds no seat here, 404 `unknown identity` for one that does not exist, 403 for one this application may not name. Removing the seat cascades its grants in `<t>` and now also deletes the credentials minted in `<t>` for that identity; the identity row and its seats elsewhere survive | `handleMember`, `removeOrdinaryMember`, `RemoveMembership` |
+| `GET /api/v1/tenant/authenticators?tenant=<t>&username=<u>` | scope `tenant.read`; the existing listing shape (`id`, `kind`, `alg`, `caps`, `key_prefix`, `fingerprint`, `label`, `created_at`, `expires_at`, `last_used_at`) | `handleAuthenticators`, `tenantAdminPower` |
+| `POST /api/v1/tenant/authenticators?tenant=<t>` | scope `enroll.mint`; body `{username, kind: "public_key", public_key, alg?, label?, caps?, expires_days?}`; `caps` narrow inside the tenant vocabulary (`read`/`write`/`own`) and the four scope names are refused there; stamped `minted_in_tenant_id = <t>` (D-A7); 409 on a key already registered anywhere | `handleAuthenticators`, `normalizeCaps`, `mintedInTenant`, `uq_authenticator_material` |
+| `DELETE /api/v1/tenant/authenticators/{id}?tenant=<t>&username=<u>` | scope `enroll.mint`; 200 `{"revoked"}` | `handleAuthenticatorDelete` |
+| `GET /api/v1/tenant/grants?tenant=<t>[&namespace][&username]` | scope `tenant.read`; answers the tenant's grants (not `grantsOnMine`), with the filters narrowing inside that | `handleGrants`, `tenantAdminPower` |
+| `POST /api/v1/tenant/grants?tenant=<t>` | scope `member.create`; body `{username, namespace, access}` with `access` read or write; the namespace must be owned by `<t>` (404 otherwise); the grantee passes D-A6 | `handleGrants`, `NamespaceOwner` |
+| `DELETE /api/v1/tenant/grants?tenant=<t>&username=<u>&namespace=<ns>` | scope `member.create` | `handleGrants` |
+| a confined cluster seat acting inside a tenant it created | counts as that tenant's admin for these routes — one predicate `tenantAdminPower` = operator, or an admin seat holding `manage`, or a cluster seat — reached only after `clusterScopeFor` named the scope and `confinedTenant` proved the tenant. D-A6 still bounds *whom* it may name | `tenantAdminPower`, `selfOrAdmin`, `handleGrants` |
+| still closed to a cluster seat | `PATCH /api/v1/tenant/members/{name}`, `POST …/members/{name}/password`, `GET …/graph`, `GET …/sessions`, every `/api/v1/cluster/namespaces*` route, and anything with `?tenant=_cluster`. `?purge=` needs no new rule: it is already 400 on a non-application seat, and `_cluster` is refused here, so an application seat is unreachable | `clusterSeatRoutes`, `confinedTenant`, `removeMember` |
+
+#### 5.3.2 Find answers what a ticket would, and member CORS is application-owned (D-A9, D-A10)
+
+*Status: built ([RFC-0019 §15](../rfcs/cluster/RFC-0019-applications-and-application-keys.md); D-A9 amended 2026-09-13 — the origin list moved from a single operator knob to each application's own, managed grant list).*
+
+| Route | Rule | Code |
+|---|---|---|
+| `GET /api/v1/cluster/namespaces?q=` | the operator and any seat with `is_admin` keep the whole tenant wall; every other seat sees only what `handleTicket` would mint it a ticket for — the pin it owns, an unowned pin, one it holds a `statefs_grant` on, or one owned by a seat it sponsors. `?q=` and `?owner=` stay filters INSIDE whichever wall applies, and the narrowing is part of the same `WHERE`, so `limit`/`offset` page the narrowed set (no short pages, and no count that discloses the size of the set the caller cannot see) | `findByName`, `FindByName` (new `viewer` argument), `handleTicket` |
+| `GET/PUT /api/v1/cluster/applications/origins[?username=<app>]` | an application's OWN CORS origin allowlist, on its own identity row — not a single operator-wide knob. Any LIVE application seat manages its own list with no scope spent (naming another application's username is 403); the operator must name `?username=` and may name any application. `PUT` replaces the list wholesale: at most 8 entries, each a plain `scheme://host[:port]` origin (no path/query/fragment/credentials, no wildcard), `https` unless the host is `localhost`/`127.0.0.1`. Every successful `PUT`, and a revoke or purge of an application holding a non-empty list, bumps the cluster-wide settings epoch | `handleApplicationOrigins`, `authorizeApplicationSeat`, `validateApplicationOrigins`, `Store.SetApplicationCORSOrigins`, `Store.BumpSettingsEpoch` |
+| CORS on the member data plane | the settings pull hands down the UNION of every live application's own list plus the operator's own `CLUSTER_CORS_ORIGINS` (for the consoles), never blind `Origin` reflection: an allowed origin gets `Access-Control-Allow-Origin`/`Vary`/`Allow-Methods: GET, POST, OPTIONS`/`Allow-Headers: Authorization, Content-Type, X-Statefs-Ticket, X-Statefs-TS, X-Statefs-Nonce, X-Statefs-MAC, X-Durability`/`Expose-Headers`/`Max-Age`, and `OPTIONS` answers 204; any other origin gets no `Access-Control` header and a 403 preflight. An empty union means no header at all. CORS grants nothing on its own — the ticket verifier is untouched, and no cookie is allowed | `node.CORS` (`node/cors.go`), `applySettings` (`node/settings.go`) |
+| the tighter, per-request check | on an ordinary (non-preflight) data-plane request carrying a ticket AND an `Origin` header: the origin must be on the union (as above), AND, when the ticket's own `tenant` claim names a tenant an application created, the origin must be in THAT application's list (or the operator's — already folded in) — never another application's, even though both may sit on the cluster-wide union. A tenant no application created (or none registered an origin) falls back to the union alone. Applied on `POST`/`GET /api/v1/state/{ns}` only (see the RFC's own note on the index-read routes) | `Verifier.VerifyRequest` (`pkg/ticket`), `Node.CORSOriginAllowedForTenant` (`node/settings.go`) |
+| the settings epoch | a cluster-wide, monotonically non-decreasing counter (`statefs_cluster_settings`, one row) folded into `group_version + epoch` on both `GET .../groups/{id}/settings` and the heartbeat ack, read FRESH on every call (never boot-cached) since an application may change its list at any time | `Store.BumpSettingsEpoch`, `Store.SettingsEpoch`, `Server.applicationCORSSettings`, `Server.currentSettingsEpoch` |
+
+#### 5.3.3 Namespaces an application created (2026-09-14, RFC-0019 §16, D-A11)
+
+*Status: built on `cluster/app-namespaces` ([RFC-0019 §16](../rfcs/cluster/RFC-0019-applications-and-application-keys.md)).*
+
+Four more rows in the closed `clusterSeatRoutes` table, and one new column on the pin row. An application may CREATE a namespace in a tenant it created, and may manage the ones it created — relabel, re-scope, grant, revoke, delete, list. It never reads or writes the data: it holds no ticket and takes no grant on what it creates; the identities it seats do the data work. `created_by_membership_id` is the whole confinement key — stamped once at creation, never changed, NULL for anything an operator or a person created, and no application can touch a NULL-creator namespace even inside its own tenant. `owner_membership_id` stays NULL, so the creation gives no seat data rights.
+
+| Route | Rule | Code |
+|---|---|---|
+| `POST /api/v1/tenant/namespaces?tenant=<t>` | scope `member.create`; body `{namespace?, display_name, scope}`; pins, stamps `created_by_membership_id` FIRST (the write that claims the name — it lands only where the column is NULL and says whether it landed, so a lost race is a 403 that overwrote nothing), then `tenant_id`, leaving `owner_membership_id` NULL; a name that already exists is never taken over (this application's own, IN THIS TENANT → 200 unchanged; anything else, including its own name under another of its tenants and any NULL-creator namespace → 403); any failure after the claim unpins before answering, except a display-name collision, which leaves the namespace in place; `durability` and `indexes` are operator-only and refused 400 rather than dropped | `handleApplicationNamespaceCreate` |
+| `PATCH /api/v1/tenant/namespaces/{ns}?tenant=<t>` | scope `member.create`; body `{display_name?, scope?}`, at least one; scope MERGES (enrich semantics), display name replaces; never touches tenant, owner or creator | `handleApplicationNamespacePatch` |
+| `DELETE /api/v1/tenant/namespaces/{ns}?tenant=<t>` | scope `member.create`; the operator teardown itself — fan out to every live member, 502 with per-member outcomes and the pin KEPT on partial failure, unpin only on full success | `handleApplicationNamespaceDelete`, `fanoutDelete` |
+| `GET /api/v1/tenant/namespaces?tenant=<t>[&q=][&order=last_append]` | scope `tenant.read`; only namespaces this application created, with the delta-14 activity fields (`head`, `last_append_at`); capped like the tenant namespace list | `handleApplicationNamespaceList`, `NamespacesCreatedBy` |
+| the operator on these four routes | 403. It has the full namespace plane at `/api/v1/cluster/namespaces`, and a namespace it created here would carry a NULL creator that no application could then manage | the same four handlers |
+| grants on an application-created namespace | already allowed before this amendment and unchanged by it: `tenantAdminPower` counts a confined cluster seat as its tenant's admin, and the grant POST requires only that the namespace's `tenant_id` match the acting tenant. Nothing is widened. Note the shape honestly: an application CAN grant a namespace it did not create when that namespace sits in a tenant it created (an operator-made pin, say) — the creator key confines lifecycle, the tenant wall bounds sharing | `tenantAdminPower`, `handleGrants` |
+| `GET /auth/ticket?ns=<ns>` on a namespace with a creator | grant-gated for every non-admin seat although `owner_membership_id` is NULL — an application-created namespace is ownerless by design, and without this an ownerless pin would be tenant-wide, so the application's grants would decide nothing. An ownerless pin with NO creator (operator-made) stays tenant-wide as before | `handleTicket`, `NamespaceCreator` |
+| `GET /api/v1/cluster/namespaces?q=` and `?scope=` on a namespace with a creator | both searches take the D-A10 viewer narrowing, so they keep answering exactly what a ticket would: a non-admin seat sees an application-created namespace only with a grant (or sponsorship), never merely because it is unowned | `FindByName` / `FindByScope` viewer clause, `searchViewer` |
+| `GET /api/v1/cluster/namespaces/{ns}` (the record) | same rule, through the third door — and a narrowing beyond applications: a seat with no grant on a namespace another member owns no longer reads its display name, scope and placement either. Ownership is read from the identity store, the same source `handleTicket` reads | `metaVisibleTo`, `namespaceNeedsGrant` |
+| `scope.tenant` on the application routes | a scope may not name another tenant (400); the server stamps this tenant's slug on create and PATCH. `bearerOwnsNamespace`, the record route AND the `?scope=` search read the pin's `tenant_id` column, never the scope blob — otherwise a namespace whose scope merely SAID another tenant was listed to, and lifecycle-managed by, that tenant's admin | `scopeTenantMatches`, `scopeWithTenant`, `bearerOwnsNamespace`, `searchViewer` |
+| a create that loses the ownership claim | leaves the winner's record entirely alone, scope included: the claim runs BEFORE the scope is written, so a losing create cannot replace the scope of a pin it does not own (which would drop the namespace out of its own tenant's `?scope=` discovery). A claim that fails to RUN unpins and answers 500 rather than 200 | `handleNamespaceCreate`, `stampOwnership` |
+| deleting a namespace | takes its grants with it, so a name recreated later never reopens to the old grantees | `tearDownNamespace`, `DeleteGrantsForNamespace` |
+
+Proof: `cluster/pkg/api/appnamespaces_test.go` (driven through the real mux) and an app-namespaces smoke test that is not in this repository.
+
+#### 5.3.4 act_as — delegation as a grant on the seat (2026-09-14, RFC-0019 §17, D-A12)
+
+*Status: built on `cluster/act-as` ([RFC-0019 §17](../rfcs/cluster/RFC-0019-applications-and-application-keys.md)).*
+
+An application may act on behalf of an identity it manages, and gets exactly that identity's caps and grants. The power to do so is a GRANT on the application's own `_cluster` seat — the first permission in statefs that lives on a seat rather than on a credential, because a capability baked into a key cannot be withdrawn without destroying the key. Off by default, operator-only, read fresh from the row on every exchange.
+
+| Route | Rule | Code |
+|---|---|---|
+| `PATCH /api/v1/tenant/members/{app}?tenant=_cluster` `{"act_as": true\|false}` | the OPERATOR alone (never a tenant admin, never the application itself), `_cluster` only, and only on a seat whose kind is `application`. A body naming both `is_admin` and `act_as` is 400 — one decision per call keeps the audit line unambiguous | `setMemberActAs`, `SetMembershipActAs` |
+| `POST /auth/token` `{assertion, tenant, act_as, caps?, admin?}` | refusals in order: not an assertion → 400; not an application on its own `_cluster` seat → 403; seat lacks the grant → 403; no tenant → 400; `_cluster` → 403; an unknown slug → 404; a tenant it did not create → 403 (so tenant EXISTENCE is visible to an application holding the grant, as on every other confined route — the target identity is what the order protects); target not created-or-invited by it, or seated outside its tenants → 403 with the SAME wording as an unknown username; no live seat in that tenant → 404. `caps` narrows only, from the ordinary `read`/`write`/`own` ceiling — `manage` is reachable only by asking `admin:true` on a seat that holds it, and that ask is refused on a seat that does not; an assertion carrying `manage` is refused outright; TTL 15 minutes | `exchangeActAs`, `confinedTenantSlug`, `applicationMayNameIdentity`, `narrowCaps` |
+| what the acting token carries | the TARGET's `sub`/`identity`/`kind`/`tenant`/`membership`/`caps`, plus `act` and `act_membership` naming the application. Both ride into every ticket and into the token-issue row (with the application's NAME, so a purge cannot empty it). They change no authorization decision — the subject's grants are the only thing that opens a namespace | `auth.Identity.Claims`, `handleTicket`, `RecordTokenIssue` |
+| chaining | impossible by construction: an act_as token is a JWT, and only an assertion may act_as | `exchangeActAs` step 1 |
+| revoking | the next exchange is refused at once; a token already minted lives to its TTL (the standing revocation lag), and with `own` in its caps it can mint the target a durable key of its own before it expires — not a new power (an application holding `enroll.mint` can already do that directly), but the reason a background job should narrow with `caps` | `SetMembershipActAs`, `exchangeActAs` step 3 |
+
+Proof: `cluster/pkg/api/actas_test.go` (real mux), `cluster/pkg/postgres/actas_test.go` (live Postgres), and an act_as smoke test that is not in this repository.
+
+#### 5.3.5 A signature-verify route on the directory (2026-09-18, RFC-0019 §18)
+
+*Status: merged 2026-09-18; released in v0.5.27 on 2026-09-18. Registered as D-A13; it is a new row in the closed application route table.*
+
+An application needs to check that a message was signed by one of an identity's LIVE registered keys, without holding its own copy of the directory's key-liveness rules (a revoked row deleted, `expires_at`, the seat's `retired_at`, and D-A7's mint binding) — copying those rules into the caller would mean the caller's cache of them lags the directory's own.
+
+"Live" here means exactly what `/auth/token` means by it, on the same key: the two doors share every rule or they drift. Three of the four already fall out of the code the route reuses — a revoked key's row is gone, an expired key fails `PublicKeysOf`'s `expires_at` test, and a retired seat never gets past `memberOf`. The fourth is D-A7's mint binding (F2 + R2): a key minted in another tenant family never exchanges into this seat, so `verifyLiveSignature` applies `credentialEntersSeat` — the very predicate `clusterCredentialBound` applies at the exchange — per key. Without it the route would answer `valid:true` about a key statefs itself would refuse at `/auth/token` for that tenant, for an identity seated in two tenant families at once.
+
+| Route | Rule | Code |
+|---|---|---|
+| `POST /api/v1/tenant/authenticators/verify?tenant=<slug>` `{username, message, signature}` | one new row in the closed `clusterSeatRoutes` table, scope `tenant.read` (a read: it decides nothing about the key, only answers yes/no). Who may call: the operator, a tenant admin seat holding `manage`, or a confined application holding `tenant.read` in a tenant it created — `tenantActor(true)` is exactly `tenantAdminPower`'s rule for the two non-cluster-seat branches; an ordinary member (`own` included) is refused 403 before anything about the named identity is revealed. `username` names another member exactly as `handleAuthenticators` does: `memberOf` runs D-A6 (`applicationMayNameIdentity`) and the live-seat check (`liveSeatOnly`) in the one place every other route naming a member already runs them — a retired seat answers "no live seat" (404), same as D-A3 confining `?tenant=` to a tenant the application created. `message` and `signature` are each base64, accepted in EITHER `base64.RawURLEncoding` (an assertion's own two halves, `pkg/assertion.Sign`, unchanged) or `base64.StdEncoding` (the encoding `POST /api/v1/tenant/authenticators`'s `public_key` already expects) — `decodeBase64Either` tries the first, falls back to the second; a value that decodes under neither is 400. The body is read through an 8 KiB `http.MaxBytesReader`; the decoded message is capped at 4096 bytes; the decoded signature must be exactly 64 bytes (`ed25519.SignatureSize`, the only alg this route verifies) — missing fields, bad base64, an oversized message, and a signature of any other length are all 400, each decided from the request alone and before the named identity is looked at, so none of them is an oracle. The answer is `{"valid": true, "authenticator_id": "<id>", "alg": "<the matched key's own alg>"}` when the signature verifies under ANY key of that identity that is live FOR THIS SEAT (expiry, revocation, and D-A7's mint binding — a key of another `alg` is skipped, never verified as ed25519), `{"valid": false}` otherwise — a wrong signature, an expired key, a revoked key, a key bound to another tenant family, and no public keys at all are indistinguishable, byte for byte and status for status; 404 is reserved for "no live seat named that in this tenant". It verifies bytes only: no audience, timestamp or nonce semantics (that is `auth.VerifyAssertion`'s job for the credential EXCHANGE) — replay, if the caller needs any, is the caller's own job. It never touches `last_used_at` (that column means "exchanged at statefs"), and its one log line (`s.log.Info("signature verified", ...)`) carries the caller's username, the tenant slug, the named username, and the boolean result — never the message or the signature | `handleVerify`, `verifyLiveSignature`, `decodeBase64Either`, `credentialEntersSeat`, `PublicKeysOf`, `memberOf` |
+
+A cluster seat holding `manage` — the RFC-0015 operator seat, not an application — reaches this route in any tenant, because `manage` implies every RFC-0019 scope on a cluster seat (`auth.Identity.Can`) and lifts D-A3's confinement (`confinedTenantSlug`). That is the standing rule everywhere, not something this route widens.
+
+Proof: `cluster/pkg/api/verify_test.go` (real mux) and the verify row of `permissions_matrix_test.go`.
+
+### 5.4 Moving namespaces between tenants (2026-09-19)
+
+*Status: merged commit `70e4509a`, released in v0.5.29 on 2026-09-19.*
+
+Three routes: `POST /api/v1/cluster/namespaces/move` (dry run by default), `POST /api/v1/cluster/namespaces/move/{id}/reverse`, and `GET /api/v1/cluster/namespaces/moves` (the console's history). All three rewrite or read who may reach a namespace's data in bulk — the most privilege-changing thing this file describes — so they sit behind a gate of their own, not `authorizeCluster`.
+
+**Who may call them: the operator console alone, by its own credential.** Problem: these routes re-tenant namespaces in bulk, so a shared credential must not reach them. Decision (2026-09-19): only the operator console may call them. The operator's console sign-in (user name and password) has the highest operator privilege and **is** the credential; there is no second, per-person sign-in behind it.
+
+That is why the gate (`authorizeConsole`, `cluster/pkg/api/server.go`) is a credential of its own — `X-Console-Token`, compared in constant time — rather than `authorizeCluster` (every other operator route under `/api/v1/cluster/namespaces`) or any acting-token/bearer check:
+
+- `authorizeCluster` admits the **shared** cluster credential, held by every member pod and the query pod (ledger SR-1) and injected by the console's own nginx on **every** proxied call regardless of route — the very artifact a route that re-tenants namespaces in bulk must not trust. `authorizeConsole` never accepts it: presented alone, it is refused (`403 console_only`), not silently treated as "no credential."
+- A cluster token presented **alongside** a valid `X-Console-Token` (which is what every real proxied call looks like) does not matter either way — the console token alone decides.
+- There is no per-operator identity to check a bearer against: the console's sign-in is one shared operator credential, not individual accounts, so `moved_by`/`reversed_by` and the log lines all record the literal `"console"`, never a username. An optional free-text `note` (≤200 characters) rides on the request and is stored on the audit rows, so a human "who/why" survives without an acting identity.
+- **Fail closed, not open.** An unset or shorter-than-32-character `CONSOLE_TOKEN` answers `503 {"code":"console_credential_unset"}` on all three routes — a deployment that never configured a console credential has simply not turned the feature on; it never falls back to "anyone may call this."
+- **The directory validates the token itself.** A caller that reaches the directory service directly (bypassing the console's nginx entirely) can set `X-Console-Token` by hand — that is safe only because the value is a real secret the directory compares in constant time, exactly as `authorizeCluster` already trusts `X-Cluster-Token` the same way. Nothing about network topology is load-bearing here.
+- The credential itself is provisioned as a Kubernetes Secret and reaches both the directory and console containers via `secretKeyRef` — **never** as a Helm value (a release's values live in a Secret Helm itself manages, and `helm get values` hands them back to anyone who can read release secrets). See `deploy/charts/statefs-directory/values.yaml`'s `consoleCredential`.
+- Deliberately **not** in `clusterSeatRoutes` (`identity.go`) — an application reaches these three routes through no door at all, proven by `TestNamespaceMoveConsoleGate`.
+
+**The console's CSRF defence (SR-27) is built** (`ui/nginx.conf.template`): the console's nginx refuses any cross-site request to `/api/` before it reaches the proxy, so a foreign page cannot make the operator's own browser spend this credential. That is a property of the console, not of these three routes — a caller reaching the directory directly still needs the token itself.
+
+The move itself, once inside the gate: a dry run and a real run share ONE planner (`postgres.Store.MoveNamespaces`) so they cannot disagree (I-3); a real run is all-or-nothing (I-4) and reversible while the source tenant's seats exist (I-5); nothing here bumps the settings epoch. `DELETE /api/v1/tenant/members/{name}` now refuses to remove a seat that still owns namespaces (`seat_owns_namespaces`, 409) for every caller of that route, operator included.
+
+**The operator console's combined namespace/group listing** (a separate, smaller addition ahead of the move UI itself): `GET /api/v1/cluster/namespaces` already answers a tenant seat's own search (D-A10, unchanged); a TRUE operator credential (the cluster token, or a `_cluster` seat holding `manage`) naming `?tenant=` and/or `?group=` gets ONE query combining tenant, group (`node_id`), a name/scope search, an owner filter, and a total count (`ScopeStore.FindNamespaces`) — capped at 500 rows a page. This listing stays on the pre-existing `authorizeRead` gate (it is a read, and it answers less than the move itself ever could); only the three move routes above take `authorizeConsole`.
+
+Proof: `cluster/pkg/api/namespacemove_test.go` (`TestNamespaceMoveConsoleGate`, `TestNamespaceMoveDryRunMatchesRun`, `TestNamespaceMoveRefusals`, `TestNamespaceMoveReverse`, `TestNamespaceMoveConcurrent`, `TestSeatRemovalRefusesWhileOwningNamespaces`) and `cluster/pkg/api/namespacelist_test.go` (`TestFindNamespacesOperatorCombinesFilters`).
+
+### 5.5 Index visibility (console indexes tab, 2026-09-19)
+
+*Status: built, released in v0.5.31.*
+
+Indexes (hash, btree, vector) are declared per namespace (§3 of RFC-0018) and built member-side, but nothing showed either fact to an operator. Two additions, both **read-only** — no declare/drop control lives here, that stays `PATCH /api/v1/cluster/namespaces/{ns}/indexes` (§0's write plane):
+
+- **The combined listing (§ above) now carries a compact per-row summary**, `index_summary` (`{declared, worst_state, built_through?, behind?, reporting, members}`, omitted when nothing is declared). Computed by `Server.attachIndexSummaries` (`cluster/pkg/api/indexes.go`) AFTER `FindNamespaces` answers a page, batched at one `InstancesByGroup` call per DISTINCT `node_id` in that page — never once per namespace, so a page of 100 namespaces spanning 4 groups costs 4 lookups, not 100, and a page where nothing declares an index costs none. A row with an empty or unknown `node_id`, or a group lookup that errors, degrades that row to "unreported" rather than failing the page. Same gate as the listing itself (unchanged by this addition). Measured cost of the Go-side join on a 500-row page over a group of 8 members each carrying 64 namespaces' heartbeat detail: 0.79 ms → 1.12 ms, ~2 extra allocations per row (`BenchmarkNamespaceListingWithIndexSummaries`); the store round trip it adds is one indexed SELECT per distinct group.
+
+- **`GET /api/v1/cluster/namespaces/{ns}/indexes`** — the per-namespace detail: the declaration (name, column, type, and the vector-only dimensions/metric/model when present) joined with EVERY group member's report for it, the namespace's head, and a per-member `behind`. Unlike the listing summary and `index_state`'s own readiness aggregate, this route does **not** drop DEAD members — an operator opening the panel is often trying to understand exactly why a group looks unhealthy, and a dead member's own staleness is part of that picture (its `status` says so).
+
+  Gate: `requireOperatorRead` (`cluster/pkg/api/indexes.go`) — the SAME two-step gate `handleNamespaceFind`'s operator branch uses: `authorizeRead` first (no credential at all → 401, exactly as the listing), then `isOperatorCaller` (the cluster token, or a `_cluster` bearer holding `manage`) — anything less → 403. Deliberately **not** `authorizeConsole` (§5.4): this is a read on the SAME operator plane as every other `/api/v1/cluster/namespaces` route, not the console-credential-only bulk-move surface, and a tenant's own bearer already sees its own indexes' aggregate state through the ordinary record (`GET /api/v1/cluster/namespaces/{ns}`'s `index_state`) — this route additionally names every member and its lag, which is operator-only detail.
+
+  **The read-only cluster token (`CLUSTER_READ_TOKEN`) does NOT reach this route**, and that is the consistent answer rather than an oversight: it passes `authorizeRead` and is then refused by `isOperatorCaller`, which is exactly what already happens on the operator LISTING (presenting it with `?tenant=` never reaches `findNamespacesOperator`; the caller falls through to the tenant-shaped search). This route was reviewed again as part of §5.6 (SR-30) and deliberately left as is: dashboards that hold the read token still don't reach it, because this route names every member of every group holding a namespace — operator detail, not the aggregate a dashboard needs. If a dashboard ever needs index state, the right move is an aggregate on the telemetry plane, not widening this gate.
+
+### 5.6 The operator read plane — routes that don't narrow by tenant (SR-30, 2026-09-20)
+
+*Status: fixed by commit `3b0f6dd7`, released in v0.5.32 on 2026-09-21; unit-tested and checked on the kind rig with a tenant key.*
+
+`authorizeRead` (§2) admits the read token, the service token, OR **any authenticated tenant bearer** — correct only when the handler narrows its answer to the caller's own tenant afterward, the way `handleNamespaceMeta` and `handleNamespaceFind` do. An endpoint audit (following SR-29) found eleven routes on `authorizeRead` that narrow by **nothing**: they answer the same body to every caller that gets past the gate, so any signed-in tenant identity — an ordinary member, a tenant admin, or an application — could read operator-only, cross-tenant material:
+
+| Route | Handler | What it discloses |
+|---|---|---|
+| `GET /api/v1/cluster/groups/{id}/instances` | `handleGroupInstances` (`groups.go`) | the whole `[]cluster.Instance` for the group: per-namespace marks, sizes, index state for EVERY tenant sharing it, internal addresses, S3 tier detail |
+| `GET /api/v1/cluster/groups/{id}/namespaces` | `handleGroupNamespaces` (`groups.go`) | every namespace on the group: display name, tags, TENANT SLUG, row/byte counts |
+| `GET /api/v1/cluster/groups/{id}/terms`, `.../terms/{term}` | `handleTermRecords`, `handleTermRecord` (`groups.go`) | promotion marks keyed by every namespace on the group |
+| `GET /api/v1/cluster/events` | `handleEvents` (`server.go`) | free-text events naming other tenants' namespaces |
+| `GET /api/v1/cluster/nodes`, `.../nodes/{id}`, `.../stats`, `.../metrics`, `.../telemetry/history`, `.../info` | `handleNodes`, `handleNodeDetail`, `handleStats`, `handleMetrics`, `handleTelemetryHistory`, `handleInfo` (`server.go`) | fleet topology, internal URLs, per-member telemetry, the store's table list |
+
+**The fix** is a new gate beside `authorizeRead`, `authorizeOperatorRead` (`server.go`), moved onto all eleven routes above (nothing else about their bodies changed):
+
+1. the cluster token, or a `_cluster` seat holding `manage` (`isOperatorCaller`) → allow;
+2. the read token (`CLUSTER_READ_TOKEN`), or the service token → allow;
+3. any OTHER bearer (a tenant member, a tenant admin, an application) → **403 `operator credential required`**, even on a deployment where the read token is not configured — a signed-in tenant is never an operator credential, no matter what it holds;
+4. anonymous, with the read token not configured (dev, auth off) → allow, exactly as `authorizeRead` does today;
+5. anonymous otherwise → **401**.
+
+`authorizeRead` keeps its bearer-admits-everyone branch for the routes that DO narrow afterward (`handleNamespaceMeta`, `handleNamespaceFind`) and for `requireOperatorRead`'s first step (§5.5) — see that gate's own doc comment in `server.go` for the rule going forward: **a route whose body does not narrow by the caller's tenant belongs on `authorizeOperatorRead`, not on `authorizeRead`.**
+
+`requireOperatorRead` (§5.5) was reviewed and left unchanged rather than folded into `authorizeOperatorRead`: it already refuses the read and service tokens by deliberate prior design (operator detail, not dashboard material), and its one caller — the console's per-namespace index panel — reaches it through `ui/nginx.conf.template`'s `/api/` proxy, which injects `X-Cluster-Token` from `CLUSTER_TOKEN` (the full cluster credential) on every request, never the read token, so nothing that caller does needs the read token to work there.
+
+**Callers checked**: the operator console (`ui/src/api.js`) calls these routes through its nginx, which injects the cluster credential — unaffected. The CLI, `client/client.go` (`Groups`, `GroupInstances`, `GroupNamespaces`) and the query service's directory client all carry the cluster token or the read token, never a bare tenant bearer — unaffected. The tenant console (`user-ui/src`) calls none of these routes. One smoke script (not in this repository) read a group's instance roster through its tenant-scoped SDK client for a replica-comparison step; it now goes through the script's existing `operator()` helper (the cluster credential it already holds for setup) instead.
+
+Proof: `cluster/pkg/api/operatorread_test.go` (`TestOperatorReadRoutes_TenantBearersRefused`) drives the real mux for all eleven routes: an ordinary tenant member, a tenant admin, and an application all get 403; the cluster token, the read token, the service token, and a `_cluster` manage seat all pass; anonymous is 401 with the read token configured and allowed through without one. Failing-without proven by hand: pointing one route (`handleNodes`) back at `authorizeRead` makes the tenant-member/admin/application sub-assertions fail (200 instead of 403).
+
+#### The state vocabulary, and the one thing it must not claim
+
+`pkg/index` has exactly ONE state: `ready`. Every index type returns `State{State: StateReady, …}` unconditionally (`pkg/index/point.go:49`, `pkg/index/vector_index.go:233`); `Open` recovers synchronously before returning (`pkg/index/index.go:83-86`), and a declaration that cannot be built is refused outright rather than leaving a failed index behind. **There is no `building` and no `failed` on this wire**, and a surface offering them to an operator would be describing software that does not exist. The console therefore shows:
+
+- the member's own word, verbatim (`ready` today);
+- `unreported` — the directory's own synthesis for a member that reported nothing for the pair — with a `reason` (below). It ranks worse than `ready` and BETTER than an unrecognised state (`indexStateSeverity`), because silence here is structurally expected, not alarming; ranking it worst would paint the common case red;
+- `behind`, a DERIVED row count, which is the honest form of "still catching up". A vector index's mark advances only when a block SEALS (`pkg/index/vector_index.go:315`), so a busy vector namespace is legitimately and visibly behind while every member reports `ready`.
+
+`behind` arithmetic: `built_through` is the last POSITION indexed and positions are 0-based (a fresh index sits at -1; five appended rows leave the mark at 4 — `pkg/engine/index_test.go`), while `head` is a row COUNT (`node/loops.go buildHeartbeat`: "Rows == Head: the same number"). So `behind = head - 1 - built_through`, clamped at 0. `head - built_through` would read "behind by 1" forever on a perfectly caught-up index. `behind` is omitted entirely when `head <= 0`: SQL NULL is a repin's "unknown" (`postgres.go`'s `Pin` sets `head = NULL`) and 0 is the pin column's DEFAULT meaning no rise has ever been recorded — neither is a measurement.
+
+#### `unreported` has two reasons, and neither says the index is missing
+
+`indexReportOf` discriminates on `Sizes[ns]`, not `Indexes[ns]`, because `buildHeartbeat` fills `Sizes` for exactly the namespaces that made the capped detail list and `Indexes` only for those of them with at least one OPEN index:
+
+| wire `reason` | what is actually true |
+| --- | --- |
+| `namespace_not_in_heartbeat` | The namespace was not in this member's last heartbeat detail at all. Its index state rides the same `MarksCap`-capped list as `Sizes`/`Marks` (`node/loops.go:388-399`, default 64, the top N **by footprint**), so a small namespace on a member holding thousands can stay silent indefinitely with nothing wrong. The cell carries `reported_namespaces`/`held_namespaces` so a console can say so with numbers. |
+| `index_not_open` | The member DID report the namespace and reported no state for this index. `Engine.IndexStates` reports only indexes currently OPEN and "never opens them" (`pkg/engine/index.go:166-184`), so an idle namespace says nothing even when its index is perfectly built on disk. |
+
+Silence is never rendered as a claim: `built_through`, `behind` and `epoch` are OMITTED for an unreported cell rather than sent as 0, because a printed 0 reads as a fact. `epoch` itself is hard-coded to 1 by every index type today — it is a seam for a future re-declaration counter, not a signal anything currently moves.
+
+**This is a real limit on the feature's main use, not a footnote.** A small search twin on a member that holds many namespaces is exactly the namespace the footprint cap excludes.
+
+Proof: `cluster/pkg/api/indexes_test.go` (`TestNamespaceIndexesDetail_Gate`, `TestNamespaceIndexesDetail_JoinsDeclarationAndMembers`, `TestNamespaceIndexesDetail_NoHeadOmitsBehind`, `TestNamespaceIndexesDetail_UnknownNamespace`, `TestNamespaceIndexesDetail_NoDeclarationIsEmptyArray`, `TestIndexSummary_ListingRow`, `TestIndexSummary_BatchesOnePerGroupAndSurvivesUnknownGroups`, `TestIndexSummary_UnrecognisedStateOutranksSilence`, `TestIndexSummary_NoHeadRecordedOmitsBehind`) driven on the real mux, and `cluster/pkg/postgres/scopes_test.go` (`TestSetIndexesRoundTrip`, `TestFindNamespacesCarriesDeclarationAndHead`) against a real Postgres for the three declaration states (`indexes_json` `NULL` / `'[]'` / a list) and the head the summary keys off.
+
+## 6. Where it lives (as built)
+
+- Caps: `cluster/pkg/auth/identity.go` (`CapRead/CapWrite/CapOwn/CapManage`,
+  `DefaultCaps`, `Identity.Can`); narrowing at mint `identity.go`
+  `narrowCaps`; the route's cap `tenantActorCap`.
+- Ownership: `namespaces.go` `stampOwnership`, `bearerOwnsNamespace`;
+  store `NamespaceOwner` / `SetNamespaceOwner`.
+- Grants: `identity.go` `handleGrants`, `ownsNamespace`, `grantsOnMine`;
+  store `GrantFor`. Minting bound: `withinCaps`.
+- Proof: `identity_test.go` `TestOwnCapabilityAndOwnerGrants`;
+  `permissions_matrix_test.go` `TestPermissionMatrix`;
+  the identity smoke test on a live rig.
+- Tickets: `identity.go` `handleTicket`; `pkg/ticket`; member
+  `node/cmd/statefs-member/main.go` `verifier.Authorize`.
+- Scope wall: `namespaces.go` `scopeContainsClaims`; `authn.go`
+  `ClaimsAuthorizer`; `auth.ScopeOf`.
+- Namespace move: gate `server.go` `authorizeConsole`; routes
+  and request shape `namespacemove.go`; planner/executor/reversal
+  `postgres/namespacemove.go` `MoveNamespaces` / `ReverseNamespaceMove` /
+  `ListNamespaceMoves`; seat-removal guard `identity.go`
+  `removeOrdinaryMember` / store `NamespacesOwnedByCount`; combined
+  listing `namespaces.go` `findNamespacesOperator` / store
+  `FindNamespaces`.

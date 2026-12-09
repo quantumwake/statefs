@@ -1,0 +1,66 @@
+// The kind demo (make install) in a dev container: GitHub Codespaces, or
+// VS Code "Reopen in Container" on your own machine.
+//
+// What happens:
+//   onCreateCommand   on-create.sh installs kind and the tools check.sh needs.
+//   postStartCommand  start-demo.sh starts the demo on every start: it runs
+//                     make install the first time and restarts the kind node
+//                     after a stop. Its output: .statefs/devcontainer.log.
+//
+// How to open the consoles: forward port 8480 to port 8480 on YOUR machine,
+// then open http://start.statefs.localhost:8480 (the start page) in your browser there. Your
+// browser resolves *.localhost to 127.0.0.1, so every demo host name goes
+// through the one forwarded port. The https://<codespace>-8480.app.github.dev
+// address does NOT work: the ingress routes by host name, and the demo's
+// URLs (sign-in, redirects, CORS) name *.statefs.localhost:8480.
+//   VS Code desktop:  forwards 8480 to local 8480 itself (requireLocalPort).
+//   Browser only:     run on your machine: gh codespace ports forward 8480:8480
+//
+// The demo uses about 2 GiB of memory; building its six images needs the
+// CPU. 4 cores and 16 GB is the smallest machine this asks for.
+{
+  "name": "statefs kind demo",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": {
+      "version": "1.32.0",
+      "helm": "3.19.0",
+      "minikube": "none"
+    },
+    "ghcr.io/devcontainers/features/go:1": {
+      "version": "1.25"
+    }
+  },
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "16gb",
+    "storage": "32gb"
+  },
+  "containerEnv": {
+    // A high port: a browser machine cannot forward port 80 without root,
+    // and the demo's URLs carry the port, so local and remote must match.
+    "STATEFS_DEMO_PORT": "8480"
+  },
+  "forwardPorts": [8480],
+  "portsAttributes": {
+    "8480": {
+      "label": "statefs demo (*.statefs.localhost)",
+      "onAutoForward": "silent",
+      "requireLocalPort": true
+    }
+  },
+  "otherPortsAttributes": {
+    "onAutoForward": "ignore"
+  },
+  "onCreateCommand": "bash .devcontainer/on-create.sh",
+  "postStartCommand": "bash .devcontainer/start-demo.sh",
+  "customizations": {
+    "codespaces": {
+      "openFiles": ["INSTALL.md"]
+    },
+    "vscode": {
+      "extensions": ["golang.go"]
+    }
+  }
+}

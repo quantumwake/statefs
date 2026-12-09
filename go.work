@@ -1,0 +1,14 @@
+go 1.25.0
+
+use (
+	./demos
+	./examples/go
+	.
+	./coord
+	./replication
+	./stats
+	./cluster
+	./node
+	./cli
+	./query
+)

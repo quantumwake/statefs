@@ -1,0 +1,26 @@
+/* The statefs console type (user-ui/src/index.css): IBM Plex Sans for
+   what a person reads, IBM Plex Mono for machine text only. */
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Straight edges, as the consoles draw them. */
+:root { --studio-radius: 0; }
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--studio-ground, var(--m-base, #0e0e10));
+  color: var(--studio-text, #ece6df);
+  font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; }
+code, kbd, pre, samp { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
+
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: var(--studio-dashed, #333338); }
+*::-webkit-scrollbar-track { background: transparent; }

@@ -1,0 +1,31 @@
+# A MEMBER image: one engine + one node.Node behind a small HTTP API.
+# Build context = the REPO ROOT:
+#   docker build -f deploy/docker/Dockerfile.member -t statefs-member .
+FROM golang:1.25-alpine AS build
+WORKDIR /src
+COPY . .
+# VERSION: see Dockerfile.directory. Be clear about what the -X below
+# does here TODAY: nothing. The member binary does not import
+# pkg/buildinfo (`go list -deps ./cmd/statefs-member | grep buildinfo` is
+# empty), and the Go linker silently ignores -X for a symbol it did not
+# link — no warning, exit 0, and the variable is not set. The flag is
+# kept anyway because it costs nothing, the tag still lands in the
+# binary's build settings (`go version -m /usr/local/bin/statefs-member`
+# prints the -ldflags), and the day the member serves its own version
+# route it starts working with no Dockerfile change. Do not read its
+# presence as "the member reports a version" — it does not.
+ARG VERSION=dev
+# COVER: any non-empty value builds the binary with coverage counters
+# (go build -cover) over every statefs package it links; with GOCOVERDIR
+# set, the binary writes them there on exit. Only make
+# coverage-integration sets it (deploy/kind/coverage.sh); release images
+# never do.
+ARG COVER=""
+RUN CGO_ENABLED=0 go build ${COVER:+-cover -covermode=atomic -coverpkg=github.com/quantumwake/statefs/...} -ldflags="-s -w -X github.com/quantumwake/statefs/pkg/buildinfo.Version=${VERSION}" -o /out/statefs-member ./node/cmd/statefs-member
+
+FROM alpine:3
+RUN adduser -D -u 10001 app && mkdir -p /data && chown app /data
+COPY --from=build /out/statefs-member /usr/local/bin/statefs-member
+USER app
+EXPOSE 8080 9001
+ENTRYPOINT ["statefs-member"]

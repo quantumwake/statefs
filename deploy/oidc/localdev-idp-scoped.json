@@ -1,0 +1,12 @@
+{
+  "issuers": [
+    {
+      "issuer": "http://127.0.0.1:5556",
+      "audience": "statefs",
+      "allow_insecure_http": true,
+      "tenants": ["demo", "acme"],
+      "scopes": {"claim": "scope", "pattern": "statefs:{tenant}:{seat}:active"},
+      "caps": {"claim": "scope", "pattern": "statefs:{tenant}:cap:{cap}"}
+    }
+  ]
+}

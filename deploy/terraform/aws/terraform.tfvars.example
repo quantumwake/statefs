@@ -1,0 +1,38 @@
+# Copy this file to terraform.tfvars and set your values.
+# Placeholders only: nothing here is a real value.
+
+# A Route 53 public hosted zone you already delegated.
+parent_domain = "inst.example.com"
+
+# The instance label. Leave it unset for three random words, for example red-beard-pelican.
+# instance = "demo"
+
+region = "us-east-1"
+# aws_profile = "your-profile"   # unset = AWS_PROFILE or your environment
+
+# Your statefs images (docs/guides/self-host.md, "Build and push the images").
+# The nodes pull from ECR in this account with no pull secret.
+image_registry = "123456789012.dkr.ecr.us-east-1.amazonaws.com/statefs"
+image_tag      = "v0.0.0"
+
+letsencrypt_email = "ops@example.com"
+# letsencrypt_staging = true   # trial runs: untrusted certificates, no rate limits
+
+# Only these addresses reach the Kubernetes API. Include your own.
+# api_allowed_cidrs = ["203.0.113.0/24"]
+
+# Sizes (the defaults are the smallest that run a 3-member group).
+# node_instance_type = "t3.large"
+# node_count         = 3
+# db_instance_class  = "db.t4g.micro"
+# members            = 3
+
+# Sign-in with your identity provider. Leave it unset to start with
+# passwords and key pairs only.
+# oidc = {
+#   issuer    = "https://login.example.com"
+#   client_id = "statefs"
+#   signup    = "invite"   # open | invite | closed
+#   # cli_scope     = "openid profile email offline_access"   # the default
+#   # console_scope = "openid profile email"                  # the default
+# }

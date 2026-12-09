@@ -1,0 +1,6 @@
+apiVersion: v2
+name: statefs-proxy
+description: The statefs stream proxy (RFC-0027) — one live tail per namespace from a member, fanned out to every viewer
+type: application
+version: 0.1.0
+appVersion: "0.7.0"

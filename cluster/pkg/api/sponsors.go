@@ -1,0 +1,566 @@
+// sponsors.go is RFC-0031 phase 2: an organization admin who signed in
+// through an identity provider may enroll AGENTS, through PKI only, in a
+// self-service tenant.
+//
+// The second security review refused every durable-credential mint from
+// an id_token session (refuseIdentityProviderSession): if the provider
+// stops vouching for the person, keys they minted would keep working.
+// This file opens one narrow door in that wall and puts two mitigations
+// on it:
+//
+//   - The door (agentMintSponsor). The caller's acting token came from an
+//     id_token through the ACCOUNT path, its tenant is self-service (an
+//     account created it), and it holds an admin seat with manage
+//     (tenantActor). It may mint an enrollment token (for a live, non-admin
+//     agent or service seat that is new or already its own) or an agent
+//     invitation, binding read, write and own at most (never manage, so an
+//     agent never mints anything itself). API keys, passwords, direct
+//     public-key registration and members with passwords stay refused.
+//     A mapped tenant, an operator tenant, a non-admin, and any other
+//     session shape answer exactly what they answered before.
+//   - (a) Sponsor binding. Every seat such a token or invitation creates or
+//     enrolls is sponsored by the minting seat (sponsor_id) and marked
+//     sponsor_signin, and so is the invitation. When the sponsor's seat is
+//     removed, retired or left, the agents go with it and its unredeemed
+//     tokens and invitations are revoked (postgres/sponsors.go).
+//   - (b) Sponsor activity (refuseInactiveSponsor). A sponsor_signin seat's
+//     exchanges and tickets answer 403 sponsor_inactive while its sponsor
+//     has not signed in (an id_token exchange or an account call) within
+//     the sponsor's issuer's sponsor_max_idle (default 7 days). Nothing
+//     is revoked: the next sign-in of the sponsor brings the agent back.
+//
+// Seats made any other way (by the operator, by a password or key
+// session) never carry sponsor_signin, so they are unaffected.
+//
+// RFC-0034 opens a second door of the same shape, for credentials:
+//
+//   - The door (credentialMintSponsor). The same session shape as above
+//     (id_token, ACCOUNT path, self-service tenant), admin or not, may
+//     mint an api key or register a public key at
+//     POST /api/v1/tenant/authenticators for its OWN seat; an admin with
+//     manage also for an agent or service seat it may sponsor
+//     (refuseSponsoredTarget). Never manage (refuseSponsoredCaps).
+//   - The binding. Every such credential names its minting seat
+//     (statefs_authenticator.sponsor_id); a credential for an agent also
+//     makes that seat sponsored with the sign-in rule, in the same
+//     transaction (postgres AddSponsoredAuthenticator).
+//   - The gate (refuseSponsoredCredential), at the exchange and at the
+//     ticket route: the credential acts only in its sponsor seat's
+//     tenant, and only while that seat is live, its identity holds an
+//     enabled binding of an issuer this directory trusts, and its last
+//     sign-in is inside that issuer's sponsor_max_idle. An acting token
+//     from such a credential carries via=sponsored, so it mints no
+//     credential at all (refuseIdentityProviderSession).
+//   - The hard expiry (sponsoredExpiry). Every sponsored credential
+//     expires: an api key within the issuer's sponsored_api_key_max_age
+//     (default 90 days), a public key within sponsored_public_key_max_age
+//     (default 365 days). No expires_days asks for the longest; a longer
+//     one is refused. The expiry bounds what a rollback to a build that
+//     ignores sponsor_id can expose. The exchange refuses an expired key
+//     (its store lookup) and mints no acting token that outlives the key;
+//     the ticket route refuses a token whose credential has expired or
+//     was revoked (refuseEndedCredential). Credentials minted any other
+//     way keep their own rules.
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/quantumwake/statefs/cluster/pkg/auth"
+	"github.com/quantumwake/statefs/cluster/pkg/postgres"
+)
+
+// SponsorStore is the store half of sponsored agents
+// (postgres/sponsors.go). WithIdentity wires it when the identity store
+// implements it; without it an id_token session mints no agent at all.
+type SponsorStore interface {
+	SponsorStateOf(ctx context.Context, membershipID string) (postgres.SponsorState, bool, error)
+	RecordSignIn(ctx context.Context, identityID string)
+	RecordAccountSignIn(ctx context.Context, material string)
+	CreateSponsoredEnrollmentToken(ctx context.Context, tokenHash, identityID, mintedInTenantID, createdBy, sponsorID string, caps []string, expiresAt time.Time, passphraseHash string) error
+	SponsorSeatStateOf(ctx context.Context, membershipID string) (postgres.SponsorSeat, bool, error)
+	AddSponsoredAuthenticator(ctx context.Context, c postgres.SponsoredCredential) (postgres.Authenticator, error)
+	SponsoredCredentialLive(ctx context.Context, id string) (bool, error)
+}
+
+// codeSponsorInactive is the 403 a sponsored agent gets while its sponsor
+// is idle or gone. Clients branch on it, so it must stay stable.
+const codeSponsorInactive = "sponsor_inactive"
+
+// agentMintSponsor decides whether the caller may mint agent enrollment
+// (an enrollment token or an agent invitation). sponsored=false, ok=true:
+// not an id_token session, so nothing about the mint changes. sponsored=
+// true, ok=true: an id_token session allowed through the door above, so
+// the mint must sponsor what it makes. ok=false: refused, the answer
+// written (the same identity_provider_session 403 as before).
+func (s *Server) agentMintSponsor(w http.ResponseWriter, r *http.Request, a actor) (sponsored, ok bool) {
+	if a.Via == "" {
+		return false, true
+	}
+
+	// A session from a sponsored credential (RFC-0034) mints nothing.
+	if a.Via != auth.ViaIDToken {
+		refuseIdentityProviderSession(w, a)
+		return false, false
+	}
+
+	allowed, err := s.selfServiceAccountAdmin(r.Context(), a)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return false, false
+	}
+
+	if !allowed {
+		refuseIdentityProviderSession(w, a)
+		return false, false
+	}
+
+	return true, true
+}
+
+// selfServiceAccountAdmin: the actor is an account's own admin seat (the
+// exchange's account path, never a provider mapping) in a self-service
+// tenant, and the directory can record sponsorship at all.
+func (s *Server) selfServiceAccountAdmin(ctx context.Context, a actor) (bool, error) {
+	if s.sponsors == nil || s.oidc == nil || a.operator || !a.Account || !a.IsAdmin || a.MembershipID == "" {
+		return false, nil
+	}
+
+	t, found, err := s.identity.TenantBySlug(ctx, a.tenant.Slug)
+	if err != nil || !found {
+		return false, err
+	}
+
+	return t.SelfService, nil
+}
+
+// refuseSponsoredCaps refuses (403) manage on anything a sponsored mint
+// binds: an agent enrolled from an identity-provider session never mints
+// anything itself, so it never outlives its sponsor through a credential
+// of its own making. answers true when it refused.
+func refuseSponsoredCaps(w http.ResponseWriter, caps []string) bool {
+	for _, c := range caps {
+		if c != auth.CapManage {
+			continue
+		}
+
+		writeErrorCode(w, http.StatusForbidden, "identity_provider_session",
+			"an agent enrolled from an identity provider session holds read, write and own at most, never manage")
+		return true
+	}
+
+	return false
+}
+
+// refuseSponsoredTarget refuses (403) an enrollment token an
+// identity-provider session mints for a seat it may not sponsor: only a
+// live agent or service seat, never an admin one, that is either already
+// sponsored by the caller or new (no sponsor, no credential yet), so an
+// operator- or password-made agent is never pulled under the rule.
+// answers true when it refused.
+func (s *Server) refuseSponsoredTarget(w http.ResponseWriter, r *http.Request, a actor, m postgres.Membership) bool {
+	if m.Kind != "agent" && m.Kind != "service" {
+		writeErrorCode(w, http.StatusForbidden, "identity_provider_session",
+			"an identity provider session enrolls agent or service seats only")
+		return true
+	}
+
+	if m.IsAdmin {
+		writeErrorCode(w, http.StatusForbidden, "identity_provider_session",
+			"an identity provider session never enrolls an admin seat")
+		return true
+	}
+
+	if m.SponsorID != nil && *m.SponsorID == a.MembershipID {
+		return false
+	}
+
+	if m.SponsorID != nil {
+		writeErrorCode(w, http.StatusForbidden, "identity_provider_session",
+			"this seat is sponsored by another member")
+		return true
+	}
+
+	creds, err := s.identity.ListAuthenticators(r.Context(), m.IdentityID)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return true
+	}
+
+	if len(creds) > 0 {
+		writeErrorCode(w, http.StatusForbidden, "identity_provider_session",
+			"this seat already holds credentials an identity provider session did not mint; enroll a new agent")
+		return true
+	}
+
+	return false
+}
+
+// refuseInactiveSponsor is the sponsor-activity gate for one seat, run by
+// the exchange (for a seat carrying sponsor_signin) and by the ticket
+// route (for a token carrying the claim). It refuses (403) when the seat
+// is retired, when its sponsor seat is gone or retired, or when the
+// sponsor has not signed in within its issuer's sponsor_max_idle (an
+// issuer no longer trusted has no window: refused). answers true when it
+// refused.
+func (s *Server) refuseInactiveSponsor(w http.ResponseWriter, r *http.Request, membershipID string) bool {
+	if s.sponsors == nil {
+		writeErrorCode(w, http.StatusForbidden, codeSponsorInactive, "this directory cannot check this seat's sponsor")
+		return true
+	}
+
+	st, found, err := s.sponsors.SponsorStateOf(r.Context(), membershipID)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return true
+	}
+
+	if !found || !st.SeatLive {
+		writeErrorCode(w, http.StatusForbidden, "seat_retired", "this seat has been retired")
+		return true
+	}
+
+	if !st.Required {
+		return false
+	}
+
+	reason := s.sponsorInactiveReason(st)
+	if reason == "" {
+		return false
+	}
+
+	s.log.Info("sponsored agent refused", "membership", membershipID, "reason", reason)
+	writeErrorCode(w, http.StatusForbidden, codeSponsorInactive, reason)
+	return true
+}
+
+// sponsorInactiveReason answers why a sponsored seat may not act now, or
+// "" when its sponsor is live and signed in recently enough.
+func (s *Server) sponsorInactiveReason(st postgres.SponsorState) string {
+	if !st.SponsorLive {
+		return "this agent's sponsor no longer holds a seat in the organization"
+	}
+
+	return s.signInReason("this agent", st.Issuer, st.LastSignIn)
+}
+
+// signInReason is the sign-in half of both sponsor gates: what (named in
+// the answer) may act only while its sponsor signs in through a trusted
+// issuer within that issuer's sponsor_max_idle. "" when it may.
+func (s *Server) signInReason(what, issuer string, last *time.Time) string {
+	window, ok := time.Duration(0), false
+	if s.oidc != nil && issuer != "" {
+		window, ok = s.oidc.SponsorMaxIdle(issuer)
+	}
+
+	if !ok {
+		return what + "'s sponsor signs in through an identity provider this directory no longer trusts"
+	}
+
+	if last == nil || time.Since(*last) > window {
+		return what + "'s sponsor has not signed in within " + window.String() + "; it works again once they sign in"
+	}
+
+	return ""
+}
+
+// recordSignIn stamps a sponsor's sign-in after an id_token exchange
+// (best effort; nil store: nothing to record).
+func (s *Server) recordSignIn(ctx context.Context, identityID string) {
+	if s.sponsors == nil || identityID == "" {
+		return
+	}
+
+	s.sponsors.RecordSignIn(ctx, identityID)
+}
+
+// recordAccountSignIn stamps the sign-in of the account behind a verified
+// id_token on the account routes (best effort).
+func (s *Server) recordAccountSignIn(ctx context.Context, claims auth.OIDCIdentity) {
+	material := claims.AccountMaterial()
+	if s.sponsors == nil || material == "" {
+		return
+	}
+
+	s.sponsors.RecordAccountSignIn(ctx, material)
+}
+
+// credentialMintSponsor decides whether the caller may mint an api key or
+// a public key (RFC-0034). sponsored=false, ok=true: an ordinary session,
+// nothing about the mint changes. sponsored=true, ok=true: an id_token
+// session through the door, so the mint must be sponsored by the caller's
+// seat. ok=false: refused, the answer written (identity_provider_session).
+func (s *Server) credentialMintSponsor(w http.ResponseWriter, r *http.Request, a actor) (sponsored, ok bool) {
+	if a.Via == "" {
+		return false, true
+	}
+
+	if a.Via != auth.ViaIDToken {
+		refuseIdentityProviderSession(w, a)
+		return false, false
+	}
+
+	allowed, err := s.selfServiceAccountSeat(r.Context(), a)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return false, false
+	}
+
+	if !allowed {
+		refuseIdentityProviderSession(w, a)
+		return false, false
+	}
+
+	return true, true
+}
+
+// selfServiceAccountSeat is selfServiceAccountAdmin without the admin
+// requirement: an account's own seat in a self-service tenant. Whether it
+// may mint for ANOTHER seat is decided by selfOrAdmin (admin + manage)
+// and refuseSponsoredCredentialTarget.
+func (s *Server) selfServiceAccountSeat(ctx context.Context, a actor) (bool, error) {
+	if s.sponsors == nil || s.oidc == nil || a.operator || !a.Account || a.MembershipID == "" {
+		return false, nil
+	}
+
+	t, found, err := s.identity.TenantBySlug(ctx, a.tenant.Slug)
+	if err != nil || !found {
+		return false, err
+	}
+
+	return t.SelfService, nil
+}
+
+// refuseSponsoredCredentialTarget refuses (403) a sponsored credential for
+// a seat the caller may not sponsor. The caller's own seat is always
+// allowed; any other seat must pass refuseSponsoredTarget (a live,
+// non-admin agent or service seat, new or already the caller's). answers
+// true when it refused.
+func (s *Server) refuseSponsoredCredentialTarget(w http.ResponseWriter, r *http.Request, a actor, m postgres.Membership) bool {
+	if m.ID == a.MembershipID {
+		return false
+	}
+
+	return s.refuseSponsoredTarget(w, r, a, m)
+}
+
+// mintSponsoredCredential writes a sponsored credential for m, sponsored
+// by the caller's seat, expiring after expiresDays (0: the longest the
+// issuer allows; sponsoredExpiry). Refusals are written to w; ok=false
+// then.
+func (s *Server) mintSponsoredCredential(w http.ResponseWriter, r *http.Request, a actor, m postgres.Membership, c postgres.SponsoredCredential, expiresDays int) (postgres.Authenticator, bool) {
+	expires, ok := s.sponsoredExpiry(w, r, a, c.Kind, expiresDays)
+	if !ok {
+		return postgres.Authenticator{}, false
+	}
+
+	c.ExpiresAt = &expires
+	c.IdentityID = m.IdentityID
+	c.TenantID = a.tenant.ID
+	c.SponsorID = a.MembershipID
+	c.CreatedBy = a.createdBy()
+	c.SponsorSeat = m.ID != a.MembershipID
+	rec, err := s.sponsors.AddSponsoredAuthenticator(r.Context(), c)
+	if errors.Is(err, postgres.ErrSponsorRefused) {
+		writeErrorCode(w, http.StatusForbidden, "identity_provider_session",
+			"this seat is retired or sponsored by another member")
+		return postgres.Authenticator{}, false
+	}
+
+	if err != nil {
+		s.writeStoreRefusal(w, r, err)
+		return postgres.Authenticator{}, false
+	}
+
+	return rec, true
+}
+
+// refuseSponsoredCredential is the sponsored-credential gate (RFC-0034),
+// run by the exchange for a credential that names a sponsor seat and by
+// the ticket route for a token that carries one. It refuses when the
+// sponsor seat is in another tenant than tenantID (401, as for any
+// credential that does not prove this seat), and 403 sponsor_inactive
+// when the seat is gone or retired, its identity holds no enabled
+// provider binding, or its last sign-in is outside the issuer's
+// sponsor_max_idle. answers true when it refused.
+func (s *Server) refuseSponsoredCredential(w http.ResponseWriter, r *http.Request, sponsorSeat, tenantID string) bool {
+	if s.sponsors == nil {
+		writeErrorCode(w, http.StatusForbidden, codeSponsorInactive, "this directory cannot check this credential's sponsor")
+		return true
+	}
+
+	st, found, err := s.sponsors.SponsorSeatStateOf(r.Context(), sponsorSeat)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return true
+	}
+
+	if found && st.TenantID != tenantID {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return true
+	}
+
+	reason := s.sponsoredCredentialReason(st, found)
+	if reason == "" {
+		return false
+	}
+
+	s.log.Info("sponsored credential refused", "sponsor", sponsorSeat, "reason", reason)
+	writeErrorCode(w, http.StatusForbidden, codeSponsorInactive, reason)
+	return true
+}
+
+// sponsoredCredentialReason answers why a sponsored credential may not act
+// now, or "" when its sponsor seat is live and signing in.
+func (s *Server) sponsoredCredentialReason(st postgres.SponsorSeat, found bool) string {
+	if !found || !st.Live {
+		return "this credential's sponsor no longer holds a seat in the organization"
+	}
+
+	if st.Issuer == "" {
+		return "this credential's sponsor no longer signs in through an identity provider"
+	}
+
+	return s.signInReason("this credential", st.Issuer, st.LastSignIn)
+}
+
+// orEmpty reads an optional id ("" for nil).
+func orEmpty(p *string) string {
+	if p == nil {
+		return ""
+	}
+
+	return *p
+}
+
+// codeSponsoredExpiry is the 400 a sponsored mint gets for an expiry past
+// its cap. Clients branch on it, so it must stay stable.
+const codeSponsoredExpiry = "sponsored_expiry_too_long"
+
+// sponsoredExpiry answers when a sponsored credential of kind, asked for
+// with expiresDays, expires: now plus expiresDays, or plus the caller's
+// issuer's cap when expiresDays is 0. A negative value or one past the
+// cap is refused (400) with the cap named; a caller with no enabled
+// binding of a trusted issuer is refused (403). Refusals are written to
+// w; ok=false then.
+func (s *Server) sponsoredExpiry(w http.ResponseWriter, r *http.Request, a actor, kind string, expiresDays int) (time.Time, bool) {
+	limit, ok := s.sponsoredMaxAge(w, r, a, kind)
+	if !ok {
+		return time.Time{}, false
+	}
+
+	if expiresDays < 0 {
+		writeErrorCode(w, http.StatusBadRequest, codeSponsoredExpiry, "expires_days must be 0 (the longest allowed) or more")
+		return time.Time{}, false
+	}
+
+	if expiresDays == 0 {
+		return time.Now().Add(limit), true
+	}
+
+	asked := time.Duration(expiresDays) * 24 * time.Hour
+	if asked > limit {
+		writeErrorCode(w, http.StatusBadRequest, codeSponsoredExpiry,
+			"a "+kindWord(kind)+" minted from an identity provider sign-in expires within "+ageWords(limit)+
+				" at most; ask for that or less, or leave expires_days out to get it")
+		return time.Time{}, false
+	}
+
+	return time.Now().Add(asked), true
+}
+
+// sponsoredMaxAge answers the caller's issuer's cap for kind. Refusals
+// are written to w; ok=false then.
+func (s *Server) sponsoredMaxAge(w http.ResponseWriter, r *http.Request, a actor, kind string) (time.Duration, bool) {
+	st, found, err := s.sponsors.SponsorSeatStateOf(r.Context(), a.MembershipID)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return 0, false
+	}
+
+	ages, trusted := auth.SponsoredKeyMaxAge{}, false
+	if found && st.Issuer != "" && s.oidc != nil {
+		ages, trusted = s.oidc.SponsoredKeyMaxAges(st.Issuer)
+	}
+
+	if !trusted {
+		writeErrorCode(w, http.StatusForbidden, "identity_provider_session",
+			"this session's identity provider binding is disabled or no longer trusted, so it mints no credential")
+		return 0, false
+	}
+
+	if kind == KindAPIKey {
+		return ages.APIKey, true
+	}
+
+	return ages.PublicKey, true
+}
+
+// kindWord names a credential kind in a sentence.
+func kindWord(kind string) string {
+	if kind == KindAPIKey {
+		return "API key"
+	}
+
+	return "public key"
+}
+
+// ageWords says a cap in days when it is whole days ("90 days"), as a
+// duration otherwise.
+func ageWords(d time.Duration) string {
+	day := 24 * time.Hour
+	if d%day != 0 {
+		return d.String()
+	}
+
+	n := int(d / day)
+	if n == 1 {
+		return "1 day"
+	}
+
+	return strconv.Itoa(n) + " days"
+}
+
+// sponsoredTTL narrows an acting token's lifetime so it never outlives
+// the sponsored credential it came from. ok=false: the credential has
+// already expired.
+func sponsoredTTL(ttl time.Duration, expires *time.Time) (time.Duration, bool) {
+	if expires == nil {
+		return ttl, true
+	}
+
+	left := time.Until(*expires).Truncate(time.Second)
+	if left < time.Second {
+		return 0, false
+	}
+
+	return min(ttl, left), true
+}
+
+// refuseEndedCredential refuses (403 credential_ended) a token minted from
+// a sponsored credential that has since been revoked or passed its hard
+// expiry (RFC-0034). answers true when it refused.
+func (s *Server) refuseEndedCredential(w http.ResponseWriter, r *http.Request, credentialID string) bool {
+	if s.sponsors == nil {
+		writeErrorCode(w, http.StatusForbidden, "credential_ended", "this directory cannot check this session's credential")
+		return true
+	}
+
+	live, err := s.sponsors.SponsoredCredentialLive(r.Context(), credentialID)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return true
+	}
+
+	if live {
+		return false
+	}
+
+	writeErrorCode(w, http.StatusForbidden, "credential_ended",
+		"the credential this session came from has expired or was revoked; sign in again")
+	return true
+}

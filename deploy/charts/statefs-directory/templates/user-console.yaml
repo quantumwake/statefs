@@ -1,0 +1,78 @@
+{{- if .Values.userConsole.enabled }}
+{{- /* "Sign in with SSO" (userConsole.oidc): the console reads the issuer's
+discovery document from the browser (the authorization endpoint), so the
+issuer's origin (and any connectSrc) joins the CSP connect-src. The code
+is redeemed by the directory (POST /auth/oidc/code), never the browser.
+Unset = unchanged. */}}
+{{- $oidc := .Values.userConsole.oidc | default dict }}
+{{- $csp := .Values.userConsole.cspConnectSrc | default "" }}
+{{- /* userConsole.product: the name and links the console shows; they land
+in the same nginx-rendered JSON as the oidc values, so the same characters
+are refused. */}}
+{{- $product := .Values.userConsole.product | default dict }}
+{{- range $k := list "name" "tagline" "docsUrl" "supportUrl" }}
+{{- if regexMatch "['\"\\\\$]" (toString (index $product $k | default "")) }}
+{{- fail (printf "userConsole.product.%s must not contain ' \" \\ or $" $k) }}
+{{- end }}
+{{- end }}
+{{- if $oidc.issuer }}
+{{- /* The values land in nginx's config (a quoted string holding JSON) and
+in the CSP header: a quote, a backslash or a $ would break nginx or the
+JSON, and an issuer without a scheme would render a broken CSP origin. */}}
+{{- if not (regexMatch "^https?://[^/'\"\\\\$]+" $oidc.issuer) }}
+{{- fail "userConsole.oidc.issuer must be an http:// or https:// URL" }}
+{{- end }}
+{{- range $k := list "issuer" "clientId" "tenant" "label" "scope" "connectSrc" }}
+{{- if regexMatch "['\"\\\\$]" (toString (index $oidc $k | default "")) }}
+{{- fail (printf "userConsole.oidc.%s must not contain ' \" \\ or $" $k) }}
+{{- end }}
+{{- end }}
+{{- $u := urlParse $oidc.issuer }}
+{{- $csp = trim (printf "%s %s://%s %s" $csp $u.scheme $u.host ($oidc.connectSrc | default "")) }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}-user-console
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: {{ include "statefs-directory.fullname" . }}-user-console } }
+  template:
+    metadata: { labels: { app: {{ include "statefs-directory.fullname" . }}-user-console } }
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: user-console
+          image: {{ .Values.userConsole.image }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports: [{ containerPort: 80 }]
+          env:
+            - { name: DIRECTORY_URL, value: "http://{{ include "statefs-directory.fullname" . }}:{{ .Values.service.port }}" }
+            # SR-24: this console's CSP connect-src — the query origin it
+            # calls directly, cross-origin (empty = 'self' only).
+            - { name: CSP_CONNECT_SRC, value: {{ $csp | quote }} }
+            # The product name and links the console shows ("" = generic).
+            - { name: PRODUCT_NAME, value: {{ $product.name | default "" | quote }} }
+            - { name: PRODUCT_TAGLINE, value: {{ $product.tagline | default "" | quote }} }
+            - { name: PRODUCT_DOCS_URL, value: {{ $product.docsUrl | default "" | quote }} }
+            - { name: PRODUCT_SUPPORT_URL, value: {{ $product.supportUrl | default "" | quote }} }
+            - { name: CONSOLE_CLUSTERS, value: {{ ternary "soon" "off" (eq (toString .Values.userConsole.clusters) "soon") | quote }} }
+            {{- if $oidc.issuer }}
+            # "Sign in with SSO": a generic OIDC public client (user-ui/src/sso.js).
+            - { name: OIDC_ISSUER, value: {{ $oidc.issuer | quote }} }
+            - { name: OIDC_CLIENT_ID, value: {{ required "userConsole.oidc.clientId is required with userConsole.oidc.issuer" $oidc.clientId | quote }} }
+            - { name: OIDC_TENANT, value: {{ $oidc.tenant | default "" | quote }} }
+            - { name: OIDC_LABEL, value: {{ $oidc.label | default "" | quote }} }
+            - { name: OIDC_SCOPE, value: {{ $oidc.scope | default "" | quote }} }
+            {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata: { name: {{ include "statefs-directory.fullname" . }}-user-console }
+spec:
+  selector: { app: {{ include "statefs-directory.fullname" . }}-user-console }
+  ports: [{ port: 80, targetPort: 80 }]
+{{- end }}

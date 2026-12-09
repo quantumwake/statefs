@@ -1,0 +1,21 @@
+# The instance's domain: the certificate covers it and *.<domain>.
+domain: ""
+# The Secret the certificate lands in (the statefs charts' ingress.tls.secretName).
+secretName: statefs-wildcard-tls
+
+issuer:
+  name: letsencrypt
+  email: ""
+  # https://acme-v02.api.letsencrypt.org/directory (production) or
+  # https://acme-staging-v02.api.letsencrypt.org/directory (staging: no rate
+  # limits, browsers do not trust it).
+  server: https://acme-v02.api.letsencrypt.org/directory
+
+# Exactly one solver.
+solver:
+  # digitalocean: {secretName, secretKey}: a Secret in cert-manager's
+  # namespace holding a DigitalOcean API token.
+  digitalocean: {}
+  # route53: {region, hostedZoneID}: credentials come from the pod identity
+  # of cert-manager's service account.
+  route53: {}

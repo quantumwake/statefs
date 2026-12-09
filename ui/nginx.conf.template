@@ -1,0 +1,141 @@
+# SR-27: CSRF on the operator plane. The browser attaches this console's
+# ambient credential (basic auth, and injects X-Cluster-Token below) to a
+# cross-site request all on its own — nothing about that request tells
+# nginx it came from an attacker's page instead of this app. Two
+# independent checks, combined into one decision variable below (`map`
+# is only legal here because this template lands inside the `http {}`
+# block via nginx's own `include /etc/nginx/conf.d/*.conf`, same as the
+# `server {}` beneath it — a `location` block cannot hold a `map`).
+#
+# The whole decision, for every combination of the two signals (a
+# browser sends Sec-Fetch-Site on every request; only curl-shaped and
+# pre-2023-Safari callers omit it):
+#
+#   Sec-Fetch-Site  | safe method    | unsafe, header | unsafe, no header
+#   ----------------+----------------+----------------+------------------
+#   same-origin     | allow          | allow          | REFUSE
+#   none (typed/bm) | allow          | allow          | REFUSE
+#   absent (curl)   | allow          | allow          | REFUSE
+#   same-site       | REFUSE         | REFUSE         | REFUSE
+#   cross-site      | REFUSE         | REFUSE         | REFUSE
+#
+# The "absent" row is why the custom header carries the load: an old
+# browser gets no fetch metadata, and check 1 alone still stops the
+# cross-site form POST. The "safe method" column is why no state-changing
+# GET may ever be added to the operator plane — every GET on server.go's
+# table is a read, and check 2 is all that guards them.
+#
+# Check 1 — unsafe method without the app's own header. A cross-site HTML
+# form can POST, but it cannot set a custom request header, and a
+# cross-site `fetch` that sets one forces a CORS preflight this origin
+# never satisfies for a foreign Origin (no Access-Control-Allow-* is ever
+# sent — see the untouched `location /` below and server.go's allowlist).
+# nginx matches map strings case-INSENSITIVELY, so `Statefs-Console`
+# passes too — harmless, since the point is that a foreign page cannot
+# set the header under ANY spelling. Repeated headers are joined with
+# ", " before the match, so a smuggled duplicate misses every entry and
+# falls to `default` — fail-closed either way round (verified on the rig).
+map $request_method $csrf_unsafe_method {
+  default 1;
+  GET     0;
+  HEAD    0;
+  OPTIONS 0;
+}
+map $http_x_requested_with $csrf_console_header {
+  default          0;
+  statefs-console  1;
+}
+# "10" = unsafe method AND no console header -> block. "00"/"01" (safe
+# method) and "11" (unsafe but the app's own header is present) -> allow.
+map $csrf_unsafe_method$csrf_console_header $csrf_block_method {
+  default 0;
+  10      1;
+}
+
+# Check 2 — Sec-Fetch-Site, checked on EVERY method (GET included): every
+# modern browser sends this on every request it makes; it is absent only
+# for non-browser callers (curl, statefs-admin, server-to-server) and browsers
+# from before the Fetch Metadata rollout, which the credential check
+# still gates. A value present and neither same-origin nor none (i.e.
+# cross-site or SAME-SITE — a neighbouring subdomain of the same site is not
+# this app either) means the request did not originate here. The value
+# is a forbidden header name, so no page can forge or re-case it.
+map $http_sec_fetch_site $csrf_foreign_site {
+  default      1;
+  ""           0;
+  same-origin  0;
+  none         0;
+}
+
+# Either check tripping refuses the request.
+map $csrf_block_method$csrf_foreign_site $csrf_block {
+  default 0;
+  10      1;
+  01      1;
+  11      1;
+}
+
+server {
+  listen 80;
+  server_name _;
+  root /usr/share/nginx/html;
+  index index.html;
+
+  # SR-24: browser security headers, set at server level (never inside a
+  # location block, which would replace rather than add to these) so
+  # every response — the SPA shell, the API proxy, everything — carries
+  # them. `always` sends them on error responses too (4xx/5xx), not just
+  # 2xx. This console talks same-origin only (the /api/ proxy below), so
+  # CSP_CONNECT_SRC defaults to empty (Dockerfile ENV) and connect-src
+  # is just 'self'. Both consoles import Google Fonts from src/index.css
+  # — style-src/font-src allow fonts.googleapis.com/fonts.gstatic.com.
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' ${CSP_CONNECT_SRC}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" always;
+  add_header X-Frame-Options "DENY" always;
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+  # Proxy API calls to the DIRECTORY (same-origin for the browser -> no CORS).
+  # DIRECTORY_URL, CLUSTER_TOKEN and CONSOLE_TOKEN are injected at
+  # container start (envsubst) so the browser never handles either secret.
+  #
+  # RFC-0023: X-Console-Token gates the three
+  # namespace-move routes to THIS console alone. proxy_set_header
+  # REPLACES the named header on the upstream request — it does not
+  # append to one the browser already sent — so a client-supplied
+  # X-Console-Token (or X-Cluster-Token) can never ride through: nginx's
+  # own value below always wins. This header is set ONLY here, in the
+  # OPERATOR console's nginx — never in user-ui/nginx.conf.template,
+  # which has no business minting operator credentials.
+  location /api/ {
+    # SR-27: refuse a cross-site request before it ever reaches the proxy
+    # (and the credential it would carry). `if` with only a `return`
+    # inside `location` is the documented safe form — it can't rewrite,
+    # only short-circuit. default_type is consulted only for bodies nginx
+    # generates itself, so it types this refusal and never a proxied
+    # response — those keep whatever Content-Type the directory sent. (It
+    # yields to the mime map first: a refusal at a path ending `.html`
+    # comes back text/html. Cosmetic — the body is a fixed string and
+    # nosniff is set at server level.)
+    default_type application/json;
+    if ($csrf_block) {
+      return 403 '{"error":"cross-site request refused","code":"cross_site"}';
+    }
+
+    proxy_pass ${DIRECTORY_URL};
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Cluster-Token "${CLUSTER_TOKEN}";
+    proxy_set_header X-Console-Token "${CONSOLE_TOKEN}";
+
+    # Switchover holds the request open while the leader drains (up to
+    # ~150s at the directory) — outlive it, or the operator gets a 504
+    # while the handover still completes behind their back.
+    proxy_read_timeout 180s;
+    proxy_send_timeout 180s;
+  }
+
+  # SPA fallback.
+  location / {
+    try_files $uri /index.html;
+  }
+}

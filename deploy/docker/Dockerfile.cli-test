@@ -1,0 +1,22 @@
+# Proves `make install-cli` works on a Linux image of the platform docker
+# builds for (make test-install-cli runs it for linux/arm64 and linux/amd64).
+# The build FAILS unless the installed binaries run — that is the test —
+# including `statefs version` and `statefs local` on a data dir. It also
+# proves the install removes the retired names: an old binary (sfsadm) and
+# a link to the tool (sfsctl) go; a link to anything else (sfsops) stays.
+FROM golang:1.25-alpine
+RUN apk add --no-cache make git bash
+WORKDIR /src
+COPY . .
+# make test-install-cli sets a new value each run: the steps below re-run.
+ARG CLI_TEST_RUN
+RUN printf '#!/bin/sh\necho old\n' > /usr/local/bin/sfsadm && chmod +x /usr/local/bin/sfsadm \
+ && ln -s statefs /usr/local/bin/sfsctl && ln -s /bin/true /usr/local/bin/sfsops
+RUN make install-cli STATEFS_INSTALL_DIR=/usr/local/bin
+RUN statefs --help >/dev/null && statefs login --help >/dev/null && statefs-admin --help >/dev/null \
+ && statefs-admin namespaces --help >/dev/null \
+ && statefs version | grep -q '^statefs ' && statefs-admin --version | grep -q '^statefs-admin ' \
+ && ! [ -e /usr/local/bin/sfsadm ] && ! [ -L /usr/local/bin/sfsctl ] && [ -L /usr/local/bin/sfsops ] \
+ && for n in statefsctl statefsadm statefsops; do ! [ -e /usr/local/bin/$n ] || exit 1; done \
+ && echo '[{"a":1}]' | statefs local append -d /tmp/sfs t 2>/dev/null && statefs local read -d /tmp/sfs t 2>/dev/null | grep -q '"total_rows":1' \
+ && echo "install-cli OK on $(uname -m) ($(go env GOOS)/$(go env GOARCH))"

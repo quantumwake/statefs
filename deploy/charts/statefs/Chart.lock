@@ -1,0 +1,9 @@
+dependencies:
+- name: statefs-directory
+  repository: file://../statefs-directory
+  version: 0.2.0
+- name: statefs-group
+  repository: file://../statefs-group
+  version: 0.2.0
+digest: sha256:6ad5cc0d8ee69ac7d89798299c503ac27c0f2901f0ee075f996dc4a8b54029f0
+generated: "2026-12-05T08:30:16.956448-08:00"

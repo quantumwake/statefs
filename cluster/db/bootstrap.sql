@@ -1,0 +1,3 @@
+-- SUPERSEDED: the authoritative schema is the embedded pkg/postgres/schema.sql,
+-- applied idempotently by Store.Migrate at startup — do not edit or apply this file.
+-- Kept only as a pointer for readers who look for the schema under db/.

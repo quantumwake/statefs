@@ -1,0 +1,243 @@
+name: Release
+
+# A tag releases; nothing else does.
+#
+#   v1.2.3     the root Go module (the tag IS its version) and the CLI
+#              binaries, attached with a SHA256SUMS to the GitHub release.
+#   py-v1.2.3  the Python client (clients/python) to PyPI when PUBLISH_PYPI
+#              is on, and to a Cloudsmith repository when CLOUDSMITH_CRED is
+#              set (both off by default). The tag must equal pyproject's
+#              version, or the run fails before anything is built.
+#
+# Run it by hand (Actions → Release → Run workflow) to rehearse: dry_run
+# (the default) builds and tests everything and publishes nothing. Run by
+# hand ON A TAG with dry_run off, it re-runs that tag's publish (after a
+# publishing secret is added, say).
+#
+# The build steps are scripts, so a local run is the same run:
+# deploy/ci/build-clis.sh and deploy/ci/build-python-client.sh.
+#
+# Container images are not built here: images.yml pushes them to
+# ghcr.io/quantumwake.
+on:
+  push:
+    tags: [ "v*", "py-v*" ]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and test everything, publish nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Decides what this run builds and whether it publishes, once, so every
+  # other job reads two booleans instead of re-deriving them.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.plan.outputs.go }}
+      python: ${{ steps.plan.outputs.python }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - id: plan
+        env:
+          REF: ${{ github.ref }}
+          TAG: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PUBLISH_PYPI: ${{ vars.PUBLISH_PYPI }}
+        run: |
+          go=false; python=false; publish=false
+          case "$REF" in
+            refs/tags/py-v*)
+              python=true
+              echo "$TAG" | grep -Eq '^py-v[0-9]+\.[0-9]+\.[0-9]+([.a-z0-9]*)$' \
+                || { echo "::error::$TAG is not py-vX.Y.Z"; exit 1; } ;;
+            refs/tags/v*)
+              go=true
+              # Plain vX.Y.Z only: the release this creates becomes
+              # "latest", which install-cli.sh installs by default, and
+              # `make version` does arithmetic on the patch number.
+              echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+                || { echo "::error::$TAG is not vX.Y.Z"; exit 1; } ;;
+            *)
+              # A hand run from a branch: build both, publish nothing (there
+              # is no tag to publish under).
+              go=true; python=true ;;
+          esac
+          case "$REF" in
+            refs/tags/*)
+              if [ "$EVENT" = push ] || [ "$DRY_RUN" = false ]; then publish=true; fi ;;
+          esac
+          {
+            echo "go=$go"
+            echo "python=$python"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release plan for \`$TAG\` ($EVENT)"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Go module + CLI binaries | $go |"
+            echo "| Python client | $python |"
+            echo "| publish | $publish |"
+            echo "| PyPI (vars.PUBLISH_PYPI) | ${PUBLISH_PYPI:-unset (off)} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---- Python client (py-v tags) -------------------------------------------
+
+  python-build:
+    name: Python client (build, check, test)
+    needs: plan
+    if: needs.plan.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Build sdist + wheel, twine check, test the built wheel
+        env:
+          # Empty on a hand run from a branch: the tag check is skipped.
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/py-v') && github.ref_name || '' }}
+        run: deploy/ci/build-python-client.sh dist/python
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-dist
+          path: dist/python/*
+          if-no-files-found: error
+
+  python-cloudsmith:
+    name: Python client → Cloudsmith
+    needs: [ plan, python-build ]
+    if: needs.plan.outputs.python == 'true' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: python-dist
+          path: dist
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      # Without the secret this warns and stops: add CLOUDSMITH_CRED to the
+      # repo, then re-run (hand run on the tag, dry_run off). A re-push of a
+      # version already on Cloudsmith is reported and tolerated.
+      - name: Publish to Cloudsmith (quantumwake/statefs)
+        env:
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_CRED }}
+        run: |
+          if [ -z "$CLOUDSMITH_API_KEY" ]; then
+            echo "::warning::CLOUDSMITH_CRED is not set on this repo; nothing published to Cloudsmith"
+            exit 0
+          fi
+          python -m pip install --quiet "cloudsmith-cli==1.32.2"
+          for f in dist/*.whl dist/*.tar.gz; do
+            set +e
+            out=$(cloudsmith push python quantumwake/statefs "$f" 2>&1)
+            rc=$?
+            set -e
+            echo "$out" | tail -5
+            if [ $rc -ne 0 ] && echo "$out" | grep -q "already exists"; then
+              echo "$(basename "$f") already on Cloudsmith; nothing to publish"
+              continue
+            fi
+            [ $rc -eq 0 ] || exit $rc
+          done
+
+  # Uploads with the org secret PYPI_API_KEY, the token the other
+  # quantumwake packages use. With the secret empty, the action uses
+  # trusted publishing instead (PyPI trusts this workflow + the `pypi`
+  # environment). Off until the repo variable PUBLISH_PYPI is true.
+  python-pypi:
+    name: Python client → PyPI
+    needs: [ plan, python-build ]
+    if: needs.plan.outputs.python == 'true' && needs.plan.outputs.publish == 'true' && vars.PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/statefs-client
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: python-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
+          password: ${{ secrets.PYPI_API_KEY }}
+          # A hand re-run of a tag already on PyPI succeeds, as on Cloudsmith.
+          skip-existing: true
+
+  # ---- Go module + CLI binaries (v tags) -----------------------------------
+
+  # The tag is the root module's version; nothing is uploaded for it. This
+  # proves the module builds on its own, as a dependency sees it: no go.work,
+  # no sibling modules.
+  go-module:
+    name: Root Go module (standalone build + vet)
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go build ./... && go vet ./...
+
+  cli-build:
+    name: CLI binaries (6 targets)
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: deploy/ci/build-clis.sh dist/cli
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cli-binaries
+          path: dist/cli/*
+          if-no-files-found: error
+
+  cli-release:
+    name: CLI binaries → GitHub release
+    needs: [ plan, go-module, cli-build ]
+    if: needs.plan.outputs.go == 'true' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: cli-binaries
+          path: dist
+      # `make version` may already have created the release; creating is
+      # idempotent here, and --clobber makes a re-run replace the assets.
+      - name: Create the release (if missing) and attach the binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/* --clobber
