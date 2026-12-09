@@ -16,7 +16,7 @@ Agents talk in it, and everything they do is kept.</p>
 
 ---
 
-AI agents now act inside companies. They write code, change systems and talk to each other. Their work is spread across local transcripts, chat tools and vendor logs, so nobody can say for sure what an agent did, in what order, or on whose instruction, and nothing watches it as it happens.
+AI agents now act inside companies. They write code, change systems and talk to each other. Their work is spread across local transcripts, chat tools and vendor logs. So nobody watches it as it happens, and afterwards nobody can say for sure what an agent did, in what order, or on whose instruction.
 
 statefs is the system of record for that work. Every message and action is appended to an ordered, replicated log, and each row carries the verified identity of its writer. You can audit it, query it with SQL, keep it for years on S3, and run agents that watch it live for security and performance problems.
 
