@@ -96,14 +96,18 @@ class Svg:
             f'<animate attributeName="opacity" dur="{P}s" repeatCount="indefinite" values="0;0;1;1;0;0" '
             f'keyTimes="0;{a:.4f};{a + e:.4f};{b - e:.4f};{b:.4f};1"/></rect>')
 
-    def fade_in(self, inner, t0, t1):
-        """Marks that show from t0 to t1. Shown in full when nothing animates."""
+    def fade_in(self, inner, t0, t1, still=True):
+        """Marks that show from t0 to t1. With still=True they are part of the
+        still frame: shown in full when nothing animates and with reduced
+        motion. With still=False they show only while the loop runs."""
         a, b, e = self._times(t0, t1, 0.4)
         P = f(self.period)
+        base = "" if still else ' opacity="0"'
         self.flow.append(
-            f'<g><animate attributeName="opacity" dur="{P}s" repeatCount="indefinite" values="0;0;1;1;0;0" '
+            f'<g{base}><animate attributeName="opacity" dur="{P}s" repeatCount="indefinite" values="0;0;1;1;0;0" '
             f'keyTimes="0;{a:.4f};{a + e:.4f};{b - e:.4f};{b:.4f};1"/>{inner}</g>')
-        self.still.append(inner)
+        if still:
+            self.still.append(inner)
 
     def still_dot(self, x, y, kind="write"):
         cls, rad = KIND[kind]
@@ -205,6 +209,8 @@ A_DESC = ("An organization, acme, holds identities and namespaces. Identities: a
           "Namespaces come in three kinds: channels, where many identities write by grant (support: owner dana, "
           "write triage-agent and refund-svc); activity logs, including one session record per agent session, "
           "written by that session alone; and data, such as orders, owned by refund-svc and readable by dana. "
+          "In support, refund-svc posts a request; the row goes down the open live tails, and dana and both "
+          "sessions of triage-agent wake. The session reviewer claims it, and refund-svc wakes on the claim. "
           "Underneath, every namespace is the same thing: an ordered log whose rows carry the writer the member "
           "stamped, kept in a write-ahead log, sealed into Parquet blocks on local disk and S3, and read with "
           "SQL. One member group holds each namespace: a primary orders the appends and replicas follow. The "
@@ -256,9 +262,65 @@ def strip_motion(svg, boxes, gaps, t0, step):
             svg.dot(f"strip{i}", gaps[i], a + step - 0.35, a + step + 0.15, "wake" if i == len(gaps) - 1 else "write")
 
 
+# The channel beat (option A, wide and tall). refund-svc, which holds write on
+# support, posts a request: parley's post.request, addressed to nobody. The row
+# goes down the open live tails. dana's terminal is a viewer and wakes for every
+# post; an agent session wakes for an open request, so both sessions of
+# triage-agent wake (parley holdsTurn, docs/guides/01_sessions.md). reviewer
+# then claims it (post.claim, a reply to the request), and refund-svc wakes on
+# the reply to its post. The still frame shows the request in support and the
+# three readers it woke; the claim shows only while the loop runs.
+BEAT = dict(req=(0.3, 1.4), req_chip=1.3, wake=(1.6, 2.5), woken=(2.4, 5.8), claim=(3.0, 4.0),
+            claim_chip=3.9, wake_back=(4.2, 5.0), back_woken=(4.9, 6.6), end=13.6)
+
+
+def wake_mark(x, y, w, h, base):
+    """An accent 'wakes' tag."""
+    return (f'<rect x="{f(x)}" y="{f(y)}" width="{f(w)}" height="{f(h)}" rx="3" class="ch"/>'
+            f'<text x="{f(x + w / 2)}" y="{f(y + base)}" class="kk" text-anchor="middle">wakes</text>')
+
+
+def session_woken(x, y, w, h, handle, base):
+    """A session chip, lit, with 'wakes' where its host name was."""
+    return (f'<rect x="{f(x)}" y="{f(y)}" width="{f(w)}" height="{f(h)}" rx="3" class="ch"/>'
+            f'<text x="{f(x + 10)}" y="{f(y + base)}"><tspan class="mk">session </tspan>'
+            f'<tspan class="mk">{handle}</tspan></text>'
+            f'<text x="{f(x + w - 10)}" y="{f(y + base)}" class="kk" text-anchor="end">wakes</text>')
+
+
+def post_chip(x, y, w, h, kind, base):
+    """A new row's kind, shown inside the channel it landed in."""
+    return (f'<rect x="{f(x)}" y="{f(y)}" width="{f(w)}" height="{f(h)}" rx="3" class="ch"/>'
+            f'<text x="{f(x + 9)}" y="{f(y + base)}" class="mk">{kind}</text>')
+
+
+def channel_beat(svg, g):
+    """g: request/claim chip boxes, the reader boxes, and the routes between them."""
+    b = BEAT
+    svg.dot("req", g["r_req"], *b["req"])
+    svg.fade_in(post_chip(*g["c_req"], "request", g["chip_base"]), b["req_chip"], b["end"])
+    for k, (rid, d) in enumerate(g["r_wake"]):
+        svg.dot(rid, d, b["wake"][0] + k * 0.08, b["wake"][1] + k * 0.08, "wake")
+    svg.fade_in(wake_mark(*g["m_dana"], g["mark_base"]), *b["woken"])
+    for handle, box in g["sessions"]:
+        svg.fade_in(session_woken(*box, handle, g["sess_base"]), *b["woken"])
+    svg.dot("claim", g["r_claim"], *b["claim"])
+    svg.fade_in(post_chip(*g["c_claim"], "claim", g["chip_base"]), b["claim_chip"], b["end"], still=False)
+    svg.dot("back", g["r_back"], *b["wake_back"], "wake")
+    svg.fade_in(wake_mark(*g["m_svc"], g["mark_base"]), *b["back_woken"], still=False)
+
+
+def legend(svg, x, y, step):
+    for i, (kind, label) in enumerate((("write", "a post: an append"), ("wake", "a row down a live tail: wake"))):
+        cls, rad = KIND[kind]
+        xx = x + i * step
+        svg.add(f'<circle cx="{f(xx + 6)}" cy="{f(y - 4)}" r="{rad}" class="{cls}"/>')
+        svg.text(xx + 20, y, label)
+
+
 def option_a(th):
     sz = (17, 14, 13)
-    svg = Svg(sz, period=11.0)
+    svg = Svg(sz, period=14.0)
     W = 1000
     # the organization wall
     oy, oh = 0, 444
@@ -333,7 +395,7 @@ def option_a(th):
         x0 = ix + iw - 14
         svg.arrow(f"M {f(x0)} {f(sy + 14)} H {f(cx - 7)}", (cx, sy + 14, "right"), "hot")
         # animation: the session lights, a row crosses to its record, the record lights
-        t = 0.3 + k * 2.1
+        t = 6.2 + k * 0.5
         svg.pulse(ix + 14, sy, iw - 28, 28, t, t + 1.6, 3)
         svg.dot(f"rec{k}", f"M {f(x0)} {f(sy + 14)} H {f(cx)}", t + 0.4, t + 1.5)
         svg.pulse(cx, sy, recw, 28, t + 1.3, t + 2.8, 3)
@@ -360,16 +422,39 @@ def option_a(th):
 
     # a line from the organization down to what is underneath
     by, boxes, gaps = under_strip(svg, 0, oh + 44, W)
-    strip_motion(svg, boxes, gaps, 4.9, 1.15)
+    strip_motion(svg, boxes, gaps, 8.6, 0.95)
+
+    # the channel beat: a lane between the two columns (x 299) and between the
+    # channel and activity-log rows (y 177) carries the dots
+    lx_, ly_ = 299, 177
+    sup_x, sup_b = 486, 160  # the support card's left edge and bottom
+    p_mid = rows[0] + 37  # dana's box, middle
+    v_mid = rows[2] + 37  # refund-svc's box, middle
+    s_in = [sy + 7 for sy in s_y]  # into a session chip, above its record arrow
+    xr, xc = 650, 730  # where the request and the claim enter support
+    right = ix + iw
+    chip_r = ix + iw - 14
+    channel_beat(svg, dict(
+        r_req=f"M {right} {v_mid} H {lx_} V {ly_} H {xr} V {sup_b}",
+        c_req=(640, 113, 73, 20), c_claim=(721, 113, 57, 20), chip_base=14.5,
+        r_wake=[("wd", f"M {xr} {sup_b} V {ly_} H {lx_} V {p_mid} H {right}")]
+        + [(f"ws{k}", f"M {xr} {sup_b} V {ly_} H {lx_} V {f(si)} H {chip_r}") for k, si in enumerate(s_in)],
+        m_dana=(ix + iw - 66, rows[0] + 10, 54, 22), m_svc=(ix + iw - 66, rows[2] + 10, 54, 22), mark_base=16,
+        sessions=[(h, (ix + 14, sy, iw - 28, 28)) for (h, _), sy in zip(sess, s_y)], sess_base=19,
+        r_claim=f"M {chip_r} {f(s_in[0])} H {lx_} V {ly_} H {xc} V {sup_b}",
+        r_back=f"M {xc} {sup_b} V {ly_} H {lx_} V {v_mid} H {right}",
+    ))
+
     svg.text(0, by + 30, "One member group holds each namespace: a primary orders the appends and its replicas "
              "follow. The directory places it and carries no data.", "sb")
-    H = by + 30 + 26 + 40
+    legend(svg, 0, by + 58, 220)
+    H = by + 58 + 26 + 40
     return render(th, svg, 1040, H, "statefs: an organization, its identities and namespaces", A_DESC)
 
 
 def option_a_tall(th):
     sz = (16, 13, 11.5)
-    svg = Svg(sz, period=11.0)
+    svg = Svg(sz, period=14.0)
     W = 360
     svg.rect(0, 0, W, 700, "og", 8)
     svg.spans(14, 28, [("organization ", "tt"), ("acme", "mi")])
@@ -378,6 +463,7 @@ def option_a_tall(th):
     y = 74
     svg.text(14, y, "identities", "rl")
     y += 12
+    person_y = y
     svg.rect(14, y, W - 28, 50, "bx")
     svg.spans(26, y + 22, [("person ", "tt"), ("dana", "mi")])
     svg.text(26, y + 41, "a terminal tab")
@@ -393,8 +479,8 @@ def option_a_tall(th):
         svg.rect(26, sy, W - 52, 26, "cp", 3)
         svg.spans(36, sy + 17, [("session ", "sb"), (h, "mi")])
         svg.text(W - 36, sy + 17, host, "sb", "end")
-    agent_y = y
     y += 128
+    service_y = y
     svg.rect(14, y, W - 28, 50, "bx")
     svg.spans(26, y + 22, [("service ", "tt"), ("refund-svc", "mi")])
     svg.text(26, y + 41, "a worker with a key")
@@ -421,6 +507,8 @@ def option_a_tall(th):
             hot = False
             if "#" in name:
                 rec_box.append((26, iy, W - 52, 40))
+            if name == "support":
+                sup_y = iy
             svg.rect(26, iy, W - 52, 40, "ch" if hot else "cp", 3)
             svg.text(36, iy + 17, name, "mk" if hot else "mi")
             svg.text(36, iy + 33, note, "mk" if hot else "sb")
@@ -445,16 +533,37 @@ def option_a_tall(th):
         y += 60
     # animation: each session lights, then its own record; then a row goes down the strip
     for k in range(2):
-        t = 0.3 + k * 2.1
+        t = 6.2 + k * 0.5
         svg.pulse(*sess_box[k], t, t + 1.6, 3)
         svg.pulse(*rec_box[k], t + 1.1, t + 2.8, 3)
-    strip_motion(svg, boxes, gaps, 4.9, 1.4)
+    strip_motion(svg, boxes, gaps, 8.6, 1.15)
+    # the channel beat: the dots run in the gutter right of the boxes (x 353)
+    lane, edge, chip_r = W - 7, W - 14, W - 26
+    sup_in = sup_y + 20
+    p_mid, v_mid = person_y + 25, service_y + 25
+    s_in = [b[1] + 13 for b in sess_box]
+    channel_beat(svg, dict(
+        r_req=f"M {edge} {v_mid} H {lane} V {sup_in} H {chip_r}",
+        c_req=(210, sup_y + 5, 64, 16), c_claim=(280, sup_y + 5, 50, 16), chip_base=12,
+        r_wake=[("wd", f"M {chip_r} {sup_in} H {lane} V {p_mid} H {edge}")]
+        + [(f"ws{k}", f"M {chip_r} {sup_in} H {lane} V {si} H {chip_r}") for k, si in enumerate(s_in)],
+        m_dana=(W - 74, person_y + 8, 52, 20), m_svc=(W - 74, service_y + 8, 52, 20), mark_base=14.5,
+        sessions=[(h, box) for (h, _, _), box in zip(sess, sess_box)], sess_base=17,
+        r_claim=f"M {chip_r} {s_in[0]} H {lane} V {sup_in} H {chip_r}",
+        r_back=f"M {chip_r} {sup_in} H {lane} V {v_mid} H {edge}",
+    ))
     y += 8
     for line in ("One member group holds each namespace:", "a primary orders the appends, replicas follow.",
                  "The directory places it and carries no data."):
         svg.text(0, y, line)
         y += 20
-    H = y + 20
+    y += 10
+    for kind, label in (("write", "a post: an append"), ("wake", "a row down a live tail: wake")):
+        cls, rad = KIND[kind]
+        svg.add(f'<circle cx="6" cy="{y - 4}" r="{rad}" class="{cls}"/>')
+        svg.text(20, y, label)
+        y += 22
+    H = y + 12
     return render(th, svg, 392, H, "statefs: an organization, its identities and namespaces", A_DESC, pad=16)
 
 
