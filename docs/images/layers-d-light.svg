@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-20 -20 1040 538" width="1040" height="538" role="img" aria-labelledby="t d"><title id="t">statefs: from an organization to one namespace to its storage</title><desc id="d">Three zoom levels. First, an organization holds many namespaces, grouped as the console groups them: shared channels, private session records (one per agent session), and data. Second, one channel, support, is an ordered log of rows; each row carries its position and its writer, _by, stamped by the member; readers hold a live tail and wake when a row lands. Third, one member group holds the namespace: the primary orders the appends and ships them to two replicas; rows go to a write-ahead log, then Parquet blocks on local disk and S3, which SQL reads.</desc><style>
+.bg{fill:#fbfbf8;stroke:#d9d9d2;stroke-width:1}
+.bx{fill:#fbfbf8;stroke:#cfcfc7;stroke-width:1}
+.bs{fill:#fbfbf8;stroke:#161614;stroke-width:1.25}
+.tn{fill:#f1f1ea;stroke:#cfcfc7;stroke-width:1}
+.og{fill:none;stroke:#161614;stroke-width:1.25;stroke-dasharray:6 4}
+.cp{fill:#fbfbf8;stroke:#cfcfc7;stroke-width:1}
+.ch{fill:#e1f038;stroke:#161614;stroke-width:1}
+.nw{fill:#e1f038}
+text{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+.tt{fill:#161614;font-size:17px;font-weight:700}
+.sb{fill:#5b5b55;font-size:14px}
+.rl{fill:#161614;font-size:14px;font-weight:700}
+.kk{fill:#161614;font-size:14px;font-weight:700}
+.mn{fill:#5b5b55;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mi{fill:#161614;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mk{fill:#161614;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ln{stroke:#5b5b55;stroke-width:1;fill:none}
+.dl{stroke:#5b5b55;stroke-width:1;fill:none;stroke-dasharray:4 4}
+.ht{stroke:#b8c800;stroke-width:2.5;fill:none}
+.ar{fill:#5b5b55}
+.ah{fill:#b8c800}
+.dw{fill:#e1f038;stroke:#161614;stroke-width:1}
+.dr{fill:#fbfbf8;stroke:#161614;stroke-width:1.5}
+.hl{fill:none;stroke:#b8c800;stroke-width:2.5}
+.still{display:none}
+@media (prefers-reduced-motion:reduce){.flow{display:none}.still{display:inline}}
+</style><defs><path id="w-z1" d="M 286 121 L 356 254"/><path id="w-z2" d="M 644 254 L 714 101"/><path id="w-rep0" d="M 779.5 116 V 140"/><path id="w-rep1" d="M 920.5 116 V 140"/></defs><rect x="-19.5" y="-19.5" width="1039" height="537" rx="12" class="bg"/>
+<text x="0" y="22"><tspan class="mn">1  </tspan><tspan class="tt">an organization</tspan></text>
+<text x="342" y="22"><tspan class="mn">2  </tspan><tspan class="tt">one namespace</tspan></text>
+<text x="700" y="22"><tspan class="mn">3  </tspan><tspan class="tt">what holds it</tspan></text>
+<rect x="0" y="44" width="300" height="400" rx="8" class="og"/>
+<text x="14" y="70"><tspan class="mi">acme</tspan><tspan class="sb">  a tenant</tspan></text>
+<text x="14" y="98"><tspan class="rl">Shared</tspan><tspan class="sb">  channels</tspan></text>
+<rect x="14" y="108" width="85.33" height="26" rx="3" class="cp"/>
+<text x="22" y="125.5" class="mi">incidents</text>
+<rect x="107.33" y="108" width="85.33" height="26" rx="3" class="cp"/>
+<text x="115.33" y="125.5" class="mi">releases</text>
+<rect x="200.67" y="108" width="85.33" height="26" rx="3" class="ch"/>
+<text x="208.67" y="125.5" class="mk">support</text>
+<text x="14" y="168"><tspan class="rl">Private</tspan><tspan class="sb">  session records</tspan></text>
+<rect x="14" y="178" width="85.33" height="26" rx="3" class="cp"/>
+<text x="22" y="195.5" class="mi">#6f1c2a4e</text>
+<rect x="107.33" y="178" width="85.33" height="26" rx="3" class="cp"/>
+<text x="115.33" y="195.5" class="mi">#9b3d4c2e</text>
+<rect x="200.67" y="178" width="85.33" height="26" rx="3" class="cp"/>
+<text x="208.67" y="195.5" class="mi">#3e7a91c0</text>
+<rect x="14" y="212" width="85.33" height="26" rx="3" class="cp"/>
+<text x="22" y="229.5" class="mi">#c41d08aa</text>
+<rect x="107.33" y="212" width="85.33" height="26" rx="3" class="cp"/>
+<text x="115.33" y="229.5" class="mi">#77b2e5f3</text>
+<rect x="200.67" y="212" width="85.33" height="26" rx="3" class="cp"/>
+<text x="208.67" y="229.5" class="mi">#0a5f62d1</text>
+<text x="14" y="272"><tspan class="rl">Data</tspan><tspan class="sb">  anything else</tspan></text>
+<rect x="14" y="282" width="85.33" height="26" rx="3" class="cp"/>
+<text x="22" y="299.5" class="mi">orders</text>
+<rect x="107.33" y="282" width="85.33" height="26" rx="3" class="cp"/>
+<text x="115.33" y="299.5" class="mi">metrics</text>
+<text x="14" y="384" class="sb">one session record per agent</text>
+<text x="14" y="404" class="sb">session, one writer each, named</text>
+<text x="14" y="424" class="mn">&lt;identity&gt;/…/&lt;project&gt;#&lt;session&gt;</text>
+<rect x="342" y="44" width="316" height="400" rx="4" class="bs"/>
+<text x="356" y="70"><tspan class="mi">support</tspan><tspan class="sb">  channel</tspan></text>
+<text x="356" y="100" class="rl">rows, oldest first</text>
+<text x="366" y="126" class="mn">pos</text>
+<text x="412" y="126" class="mn">_by</text>
+<text x="634" y="126" class="mn" text-anchor="end">kind</text>
+<text x="366" y="157" class="mn">211</text>
+<text x="412" y="157" class="mi">refund-svc</text>
+<text x="634" y="157" class="mn" text-anchor="end">report</text>
+<text x="366" y="191" class="mn">212</text>
+<text x="412" y="191" class="mi">dana</text>
+<text x="634" y="191" class="mn" text-anchor="end">comment</text>
+<text x="366" y="225" class="mn">213</text>
+<text x="412" y="225" class="mi">triage-agent</text>
+<text x="634" y="225" class="mn" text-anchor="end">question</text>
+<rect x="356" y="240" width="288" height="28" rx="3" class="nw"/>
+<text x="366" y="259" class="mk">214</text>
+<text x="412" y="259" class="mk">dana</text>
+<text x="634" y="259" class="mk" text-anchor="end">answer</text>
+<text x="356" y="300" class="sb">one order for every writer</text>
+<text x="356" y="322" class="mn">_by: the writer, stamped by</text>
+<text x="356" y="344" class="sb">the member from the ticket</text>
+<text x="356" y="388" class="sb">readers hold a live tail</text>
+<text x="356" y="410" class="sb">and wake when a row lands</text>
+<rect x="700" y="44" width="300" height="400" rx="4" class="bx"/>
+<text x="714" y="70"><tspan class="rl">member group </tspan><tspan class="mi">group-a</tspan></text>
+<rect x="714" y="86" width="272" height="30" rx="3" class="ch"/>
+<text x="724" y="106" class="mk">group-a-0</text>
+<text x="976" y="106" class="kk" text-anchor="end">primary</text>
+<rect x="714" y="140" width="131" height="30" rx="3" class="cp"/>
+<text x="724" y="160" class="mi">group-a-1</text>
+<path d="M 779.5 116 V 134" class="ht"/>
+<polygon points="779.5,140 775.5,133 783.5,133" class="ah"/>
+<rect x="855" y="140" width="131" height="30" rx="3" class="cp"/>
+<text x="865" y="160" class="mi">group-a-2</text>
+<path d="M 920.5 116 V 134" class="ht"/>
+<polygon points="920.5,140 916.5,133 924.5,133" class="ah"/>
+<text x="714" y="192" class="sb">the primary orders appends;</text>
+<text x="714" y="212" class="sb">replicas follow, in order</text>
+<rect x="714" y="232" width="272" height="46" rx="3" class="bx"/>
+<text x="724" y="252" class="rl">write-ahead log</text>
+<text x="724" y="270" class="sb">fsync on a sync append</text>
+<path d="M 850 278 V 288" class="ht"/>
+<polygon points="850,294 846,287 854,287" class="ah"/>
+<rect x="714" y="294" width="272" height="46" rx="3" class="bx"/>
+<text x="724" y="314" class="rl">Parquet blocks</text>
+<text x="724" y="332" class="sb">local disk · S3</text>
+<path d="M 850 340 V 350" class="ln"/>
+<polygon points="850,356 846,349 854,349" class="ar"/>
+<rect x="714" y="356" width="272" height="46" rx="3" class="bx"/>
+<text x="724" y="376" class="rl">SQL</text>
+<text x="724" y="394" class="sb">DuckDB over blocks + tail</text>
+<path d="M 286 108 L 342 44" class="dl"/>
+<path d="M 286 134 L 342 444" class="dl"/>
+<path d="M 658 44 L 700 44" class="dl"/>
+<path d="M 658 444 L 700 444" class="dl"/>
+<text x="0" y="478" class="sb">The directory places each namespace in a group and signs tickets; it carries no data.</text>
+<g class="still"><circle cx="321" cy="187.5" r="5" class="dw"/><circle cx="679" cy="177.5" r="5" class="dw"/></g><g class="flow"><rect x="200.67" y="108" width="85.33" height="26" rx="3" class="hl" opacity="0"><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.0222;0.0500;0.1278;0.1556;1"/></rect><circle r="5" class="dw" opacity="0"><animateMotion dur="9s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.0556;0.1778;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-z1"/></animateMotion><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.0556;0.0689;0.1644;0.1778;1"/></circle><rect x="342" y="44" width="316" height="400" rx="4" class="hl" opacity="0"><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.1556;0.1833;0.2833;0.3111;1"/></rect><circle r="5" class="dw" opacity="0"><animateMotion dur="9s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.2667;0.3889;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-z2"/></animateMotion><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.2667;0.2800;0.3756;0.3889;1"/></circle><rect x="714" y="86" width="272" height="30" rx="3" class="hl" opacity="0"><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.3667;0.3944;0.4722;0.5000;1"/></rect><circle r="5" class="dw" opacity="0"><animateMotion dur="9s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.4333;0.5000;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-rep0"/></animateMotion><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.4333;0.4467;0.4867;0.5000;1"/></circle><circle r="5" class="dw" opacity="0"><animateMotion dur="9s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.4333;0.5000;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-rep1"/></animateMotion><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.4333;0.4467;0.4867;0.5000;1"/></circle><rect x="714" y="232" width="272" height="46" rx="3" class="hl" opacity="0"><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.5111;0.5389;0.6333;0.6611;1"/></rect><rect x="714" y="294" width="272" height="46" rx="3" class="hl" opacity="0"><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.6389;0.6667;0.7611;0.7889;1"/></rect><rect x="714" y="356" width="272" height="46" rx="3" class="hl" opacity="0"><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.7667;0.7944;0.8889;0.9167;1"/></rect></g></svg>

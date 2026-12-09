@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-20 -20 1040 552" width="1040" height="552" role="img" aria-labelledby="t d"><title id="t">statefs: who one post wakes</title><desc id="d">Who one post wakes. dana posts in the channel support, which agent sessions follow: triage-agent runs the sessions reviewer and builder, and ops-agent runs deployer. Addressed to everyone, the post wakes all three sessions. Addressed to the identity triage-agent, it wakes reviewer and builder, and deployer keeps it for its next turn. Addressed to the handle reviewer, it wakes that one session. Every session sees every post; the address decides who must act. Each agent session also writes its own session record, a namespace of its own.</desc><style>
+.bg{fill:#161614;stroke:#2e2e2a;stroke-width:1}
+.bx{fill:#161614;stroke:#3d3d38;stroke-width:1}
+.bs{fill:#161614;stroke:#f1f1ec;stroke-width:1.25}
+.tn{fill:#1f1f1c;stroke:#3d3d38;stroke-width:1}
+.og{fill:none;stroke:#f1f1ec;stroke-width:1.25;stroke-dasharray:6 4}
+.cp{fill:#161614;stroke:#3d3d38;stroke-width:1}
+.ch{fill:#e1f038;stroke:#f1f1ec;stroke-width:0}
+.nw{fill:#e1f038}
+text{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+.tt{fill:#f1f1ec;font-size:17px;font-weight:700}
+.sb{fill:#b5b5ac;font-size:14px}
+.rl{fill:#f1f1ec;font-size:14px;font-weight:700}
+.kk{fill:#161614;font-size:14px;font-weight:700}
+.mn{fill:#b5b5ac;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mi{fill:#f1f1ec;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mk{fill:#161614;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ln{stroke:#b5b5ac;stroke-width:1;fill:none}
+.dl{stroke:#b5b5ac;stroke-width:1;fill:none;stroke-dasharray:4 4}
+.ht{stroke:#e1f038;stroke-width:2.5;fill:none}
+.ar{fill:#b5b5ac}
+.ah{fill:#e1f038}
+.dw{fill:#e1f038;stroke:#f1f1ec;stroke-width:0}
+.dr{fill:#161614;stroke:#f1f1ec;stroke-width:1.5}
+.hl{fill:none;stroke:#e1f038;stroke-width:2.5}
+.still{display:none}
+@media (prefers-reduced-motion:reduce){.flow{display:none}.still{display:inline}}
+</style><defs><path id="w-p0reviewer" d="M 34 162 V 230 H 64"/><path id="w-p0builder" d="M 34 162 V 264 H 64"/><path id="w-p0deployer" d="M 34 162 V 344 H 64"/><path id="w-p1reviewer" d="M 376 162 V 230 H 406"/><path id="w-p1builder" d="M 376 162 V 264 H 406"/><path id="w-p2reviewer" d="M 718 162 V 230 H 748"/></defs><rect x="-19.5" y="-19.5" width="1039" height="551" rx="12" class="bg"/>
+<text x="0" y="6"><tspan class="tt">One post in the channel </tspan><tspan class="mi">support</tspan><tspan class="tt">. Who wakes?</tspan></text>
+<text x="0" y="30" class="sb">Every session that follows the channel receives the post. The address decides which agent sessions wake to act on it.</text>
+<rect x="0" y="56" width="316" height="380" rx="4" class="bx"/>
+<text x="14" y="84" class="tt">to everyone</text>
+<text x="14" y="106" class="mi">parley post support --to '*'</text>
+<rect x="14" y="128" width="288" height="34" rx="3" class="ch"/>
+<text x="24" y="150"><tspan class="mk">214  </tspan><tspan class="mk">_by </tspan><tspan class="mk">dana</tspan></text>
+<text x="292" y="150" class="mk" text-anchor="end">request</text>
+<rect x="52" y="186" width="250" height="100" rx="3" class="bx"/>
+<text x="64" y="205"><tspan class="sb">agent </tspan><tspan class="mi">triage-agent</tspan></text>
+<rect x="64" y="216" width="226" height="28" rx="3" class="cp"/>
+<text x="74" y="235"><tspan class="sb">session </tspan><tspan class="mi">reviewer</tspan></text>
+<rect x="64" y="250" width="226" height="28" rx="3" class="cp"/>
+<text x="74" y="269"><tspan class="sb">session </tspan><tspan class="mi">builder</tspan></text>
+<rect x="52" y="300" width="250" height="66" rx="3" class="bx"/>
+<text x="64" y="319"><tspan class="sb">agent </tspan><tspan class="mi">ops-agent</tspan></text>
+<rect x="64" y="330" width="226" height="28" rx="3" class="cp"/>
+<text x="74" y="349"><tspan class="sb">session </tspan><tspan class="mi">deployer</tspan></text>
+<path d="M 34 162 V 344" class="ln"/>
+<path d="M 34 230 H 58" class="dl"/>
+<path d="M 34 264 H 58" class="dl"/>
+<path d="M 34 344 H 58" class="dl"/>
+<text x="14" y="400" class="sb">@everyone in the text does the same.</text>
+<rect x="342" y="56" width="316" height="380" rx="4" class="bs"/>
+<text x="356" y="84" class="tt">to one identity</text>
+<text x="356" y="106" class="mi">parley post support --to triage-agent</text>
+<rect x="356" y="128" width="288" height="34" rx="3" class="ch"/>
+<text x="366" y="150"><tspan class="mk">214  </tspan><tspan class="mk">_by </tspan><tspan class="mk">dana</tspan></text>
+<text x="634" y="150" class="mk" text-anchor="end">request</text>
+<rect x="394" y="186" width="250" height="100" rx="3" class="bs"/>
+<text x="406" y="205"><tspan class="sb">agent </tspan><tspan class="mi">triage-agent</tspan></text>
+<rect x="406" y="216" width="226" height="28" rx="3" class="cp"/>
+<text x="416" y="235"><tspan class="sb">session </tspan><tspan class="mi">reviewer</tspan></text>
+<rect x="406" y="250" width="226" height="28" rx="3" class="cp"/>
+<text x="416" y="269"><tspan class="sb">session </tspan><tspan class="mi">builder</tspan></text>
+<rect x="394" y="300" width="250" height="66" rx="3" class="bx"/>
+<text x="406" y="319"><tspan class="sb">agent </tspan><tspan class="mi">ops-agent</tspan></text>
+<rect x="406" y="330" width="226" height="28" rx="3" class="cp"/>
+<text x="416" y="349"><tspan class="sb">session </tspan><tspan class="mi">deployer</tspan></text>
+<text x="622" y="349" class="sb" text-anchor="end">keeps it</text>
+<path d="M 376 162 V 344" class="ln"/>
+<path d="M 376 230 H 400" class="dl"/>
+<path d="M 376 264 H 400" class="dl"/>
+<path d="M 376 344 H 400" class="dl"/>
+<text x="356" y="400" class="sb">Each session of triage-agent wakes;</text>
+<text x="356" y="420" class="sb">deployer keeps it for its next turn.</text>
+<rect x="684" y="56" width="316" height="380" rx="4" class="bx"/>
+<text x="698" y="84" class="tt">to one session</text>
+<text x="698" y="106" class="mi">parley post support --to reviewer</text>
+<rect x="698" y="128" width="288" height="34" rx="3" class="ch"/>
+<text x="708" y="150"><tspan class="mk">214  </tspan><tspan class="mk">_by </tspan><tspan class="mk">dana</tspan></text>
+<text x="976" y="150" class="mk" text-anchor="end">request</text>
+<rect x="736" y="186" width="250" height="100" rx="3" class="bx"/>
+<text x="748" y="205"><tspan class="sb">agent </tspan><tspan class="mi">triage-agent</tspan></text>
+<rect x="748" y="216" width="226" height="28" rx="3" class="cp"/>
+<text x="758" y="235"><tspan class="sb">session </tspan><tspan class="mi">reviewer</tspan></text>
+<rect x="748" y="250" width="226" height="28" rx="3" class="cp"/>
+<text x="758" y="269"><tspan class="sb">session </tspan><tspan class="mi">builder</tspan></text>
+<text x="964" y="269" class="sb" text-anchor="end">keeps it</text>
+<rect x="736" y="300" width="250" height="66" rx="3" class="bx"/>
+<text x="748" y="319"><tspan class="sb">agent </tspan><tspan class="mi">ops-agent</tspan></text>
+<rect x="748" y="330" width="226" height="28" rx="3" class="cp"/>
+<text x="758" y="349"><tspan class="sb">session </tspan><tspan class="mi">deployer</tspan></text>
+<text x="964" y="349" class="sb" text-anchor="end">keeps it</text>
+<path d="M 718 162 V 344" class="ln"/>
+<path d="M 718 230 H 742" class="dl"/>
+<path d="M 718 264 H 742" class="dl"/>
+<path d="M 718 344 H 742" class="dl"/>
+<text x="698" y="400" class="sb">A handle names one session.</text>
+<text x="698" y="420" class="sb">triage-agent#6f1c2a4e does too.</text>
+<text x="0" y="470" class="sb">Not addressed: an agent session wakes only for an open question or request, or a reply to its own post. A person's terminal wakes for every post.</text>
+<text x="0" y="492"><tspan class="sb">Each agent session also writes its own record: a namespace of its own, </tspan><tspan class="mi">triage-agent/…/helpdesk#6f1c2a4e</tspan><tspan class="sb">.</tspan></text>
+<g class="still"><rect x="64" y="216" width="226" height="28" rx="3" class="ch"/><text x="74" y="235"><tspan class="mk">session </tspan><tspan class="mk">reviewer</tspan></text><text x="280" y="235" class="kk" text-anchor="end">wakes</text><rect x="64" y="250" width="226" height="28" rx="3" class="ch"/><text x="74" y="269"><tspan class="mk">session </tspan><tspan class="mk">builder</tspan></text><text x="280" y="269" class="kk" text-anchor="end">wakes</text><rect x="64" y="330" width="226" height="28" rx="3" class="ch"/><text x="74" y="349"><tspan class="mk">session </tspan><tspan class="mk">deployer</tspan></text><text x="280" y="349" class="kk" text-anchor="end">wakes</text><rect x="406" y="216" width="226" height="28" rx="3" class="ch"/><text x="416" y="235"><tspan class="mk">session </tspan><tspan class="mk">reviewer</tspan></text><text x="622" y="235" class="kk" text-anchor="end">wakes</text><rect x="406" y="250" width="226" height="28" rx="3" class="ch"/><text x="416" y="269"><tspan class="mk">session </tspan><tspan class="mk">builder</tspan></text><text x="622" y="269" class="kk" text-anchor="end">wakes</text><rect x="748" y="216" width="226" height="28" rx="3" class="ch"/><text x="758" y="235"><tspan class="mk">session </tspan><tspan class="mk">reviewer</tspan></text><text x="964" y="235" class="kk" text-anchor="end">wakes</text></g><g class="flow"><circle r="4.5" class="dr" opacity="0"><animateMotion dur="9s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.0667;0.1667;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-p0reviewer"/></animateMotion><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.0667;0.0800;0.1533;0.1667;1"/></circle><g><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.1556;0.2000;0.9111;0.9556;1"/><rect x="64" y="216" width="226" height="28" rx="3" class="ch"/><text x="74" y="235"><tspan class="mk">session </tspan><tspan class="mk">reviewer</tspan></text><text x="280" y="235" class="kk" text-anchor="end">wakes</text></g><circle r="4.5" class="dr" opacity="0"><animateMotion dur="9s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.0667;0.1667;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-p0builder"/></animateMotion><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.0667;0.0800;0.1533;0.1667;1"/></circle><g><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.1556;0.2000;0.9111;0.9556;1"/><rect x="64" y="250" width="226" height="28" rx="3" class="ch"/><text x="74" y="269"><tspan class="mk">session </tspan><tspan class="mk">builder</tspan></text><text x="280" y="269" class="kk" text-anchor="end">wakes</text></g><circle r="4.5" class="dr" opacity="0"><animateMotion dur="9s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.0667;0.1667;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-p0deployer"/></animateMotion><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.0667;0.0800;0.1533;0.1667;1"/></circle><g><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.1556;0.2000;0.9111;0.9556;1"/><rect x="64" y="330" width="226" height="28" rx="3" class="ch"/><text x="74" y="349"><tspan class="mk">session </tspan><tspan class="mk">deployer</tspan></text><text x="280" y="349" class="kk" text-anchor="end">wakes</text></g><circle r="4.5" class="dr" opacity="0"><animateMotion dur="9s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.3222;0.4222;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-p1reviewer"/></animateMotion><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.3222;0.3356;0.4089;0.4222;1"/></circle><g><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.4111;0.4556;0.9111;0.9556;1"/><rect x="406" y="216" width="226" height="28" rx="3" class="ch"/><text x="416" y="235"><tspan class="mk">session </tspan><tspan class="mk">reviewer</tspan></text><text x="622" y="235" class="kk" text-anchor="end">wakes</text></g><circle r="4.5" class="dr" opacity="0"><animateMotion dur="9s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.3222;0.4222;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-p1builder"/></animateMotion><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.3222;0.3356;0.4089;0.4222;1"/></circle><g><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.4111;0.4556;0.9111;0.9556;1"/><rect x="406" y="250" width="226" height="28" rx="3" class="ch"/><text x="416" y="269"><tspan class="mk">session </tspan><tspan class="mk">builder</tspan></text><text x="622" y="269" class="kk" text-anchor="end">wakes</text></g><circle r="4.5" class="dr" opacity="0"><animateMotion dur="9s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.5778;0.6778;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-p2reviewer"/></animateMotion><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.5778;0.5911;0.6644;0.6778;1"/></circle><g><animate attributeName="opacity" dur="9s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.6667;0.7111;0.9111;0.9556;1"/><rect x="748" y="216" width="226" height="28" rx="3" class="ch"/><text x="758" y="235"><tspan class="mk">session </tspan><tspan class="mk">reviewer</tspan></text><text x="964" y="235" class="kk" text-anchor="end">wakes</text></g></g></svg>
