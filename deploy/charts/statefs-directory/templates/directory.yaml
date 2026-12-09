@@ -1,0 +1,265 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}
+spec:
+  selector:
+    app: {{ include "statefs-directory.fullname" . }}
+  # Pin each client to ONE directory replica: telemetry history lives in a
+  # per-pod in-memory ring, and round-robin would alternate between the two
+  # replicas' (slightly different) versions of the past on every poll.
+  sessionAffinity: ClientIP
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: 8090
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}
+spec:
+  # Several instances, one shared database: every instance serves the API;
+  # the advisory-lock winner runs the sweeps. Kill any pod — another takes
+  # over the sweeping by itself.
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      app: {{ include "statefs-directory.fullname" . }}
+  template:
+    metadata:
+      labels:
+        app: {{ include "statefs-directory.fullname" . }}
+      {{- if .Values.auth.oidc }}
+      annotations:
+        # The file is read once at startup: a change rolls the pods.
+        checksum/oidc: {{ toJson .Values.auth.oidc | sha256sum }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: directory
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: PORT
+              value: "8090"
+            {{- if .Values.coverage.hostPath }}
+            - { name: GOCOVERDIR, value: /coverage }
+            {{- end }}
+            {{- /* The one Secret the cluster's secrets come from ("" = none:
+                   every secret from its own setting, as before). Per key,
+                   the order is: that key's own secretName, then this
+                   Secret, then the literal value (the DEV form). */}}
+            {{- $shared := include "statefs-directory.secretName" . }}
+            {{- if and .Values.postgres.enabled $shared }}
+            # The bundled Postgres's password from the cluster's Secret;
+            # Kubernetes expands $(POSTGRES_PASSWORD) in DSN below.
+            - name: POSTGRES_PASSWORD
+              {{- include "statefs-directory.secretRef" (list $shared "postgresPassword") | nindent 14 }}
+            - name: DSN
+              value: "postgres://{{ .Values.postgres.user }}:$(POSTGRES_PASSWORD)@{{ include "statefs-directory.fullname" . }}-postgres:5432/{{ .Values.postgres.database }}?sslmode=disable"
+            {{- else }}
+            - name: DSN
+              {{- if .Values.postgres.enabled }}
+              value: "postgres://{{ .Values.postgres.user }}:{{ .Values.postgres.password }}@{{ include "statefs-directory.fullname" . }}-postgres:5432/{{ .Values.postgres.database }}?sslmode=disable"
+              {{- else if (.Values.externalDSNSecret | default dict).name }}
+              # Bring-your-own Postgres, its DSN from an EXISTING Secret.
+              {{- include "statefs-directory.secretRef" (list .Values.externalDSNSecret.name (.Values.externalDSNSecret.key | default "externalDSN")) | nindent 14 }}
+              {{- else }}
+              value: {{ .Values.externalDSN | quote }}
+              {{- end }}
+            {{- end }}
+            {{- $authSecret := .Values.auth.secretName | default $shared }}
+            {{- if $authSecret }}
+            # The HS256 signing secret from an EXISTING Secret, never a
+            # chart value (OPS-6): the chart carries the name, not the key.
+            - name: AUTH_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $authSecret }}
+                  key: {{ .Values.auth.secretKey | default "jwtSecret" }}
+                  optional: false
+            - name: AUTH_USERS
+              value: {{ .Values.auth.usersJSON | quote }}
+            {{- else if .Values.auth.jwtSecret }}
+            # DEV form: a literal. Production sets auth.secretName instead.
+            - name: AUTH_JWT_SECRET
+              value: {{ .Values.auth.jwtSecret | quote }}
+            - name: AUTH_USERS
+              value: {{ .Values.auth.usersJSON | quote }}
+            {{- end }}
+            {{- if .Values.auth.oidc }}
+            # Trusted id_token issuers (validate only; see values.yaml):
+            # the ConfigMap below, mounted read-only.
+            - name: AUTH_OIDC_CONFIG
+              value: /etc/statefs/oidc/config.json
+            {{- end }}
+            {{- if .Values.query.enabled }}
+            {{- $scheme := ternary "https" "http" .Values.ingress.tls.enabled }}
+            # tenants list ⇒ per-tenant hosts (query-<t>.<domain>); empty ⇒
+            # the ONE shared service (query.<domain>) — a verb-less pattern
+            # is served as-is by queryroute.Static.
+            {{- if .Values.query.tenants }}
+            - name: QUERY_URL_PATTERN
+              value: {{ printf "%s://query-%%s.%s%s" $scheme .Values.ingress.domain (include "statefs-directory.portSuffix" .) | quote }}
+            {{- else }}
+            - name: QUERY_URL_PATTERN
+              value: {{ printf "%s://query.%s%s" $scheme .Values.ingress.domain (include "statefs-directory.portSuffix" .) | quote }}
+            {{- end }}
+            - name: TENANT_CLAIM
+              value: {{ .Values.query.tenantClaim | quote }}
+            {{- end }}
+            {{- $admission := .Values.admission | default dict }}
+            {{- range $env, $key := dict "DIRECTORY_RATE_PER_IP" "perIP" "DIRECTORY_TRUSTED_PROXIES" "trustedProxies" }}
+            {{- $value := index $admission $key }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
+            - name: {{ $env }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+            - name: CLUSTER_DEV_MODE
+              value: {{ .Values.devMode | quote }}
+            # This installation's public directory address — enrollment URLs
+            # carry it so one string names the installation AND the token.
+            - name: PUBLIC_URL
+              value: {{ printf "%s://directory.%s%s" (ternary "https" "http" .Values.ingress.tls.enabled) .Values.ingress.domain (include "statefs-directory.portSuffix" .) | quote }}
+            - name: CLUSTER_ALLOW_PRIVATE_NODES
+              value: {{ .Values.allowPrivateNodes | quote }}
+            {{- if $shared }}
+            # The operator token from the cluster's Secret (registerToken).
+            # Reads are gated by it too, unless readToken names another.
+            - name: CLUSTER_REGISTER_TOKEN
+              {{- include "statefs-directory.secretRef" (list $shared "registerToken") | nindent 14 }}
+            - name: CLUSTER_READ_TOKEN
+              {{- if .Values.readToken }}
+              value: {{ .Values.readToken | quote }}
+              {{- else }}
+              {{- include "statefs-directory.secretRef" (list $shared "registerToken") | nindent 14 }}
+              {{- end }}
+            {{- else if .Values.registerToken }}
+            - name: CLUSTER_REGISTER_TOKEN
+              value: {{ .Values.registerToken | quote }}
+            # Reads are gated by the same operator token (or any valid
+            # bearer — authorizeRead) whenever the control plane is closed:
+            # a token-less deployment would serve metrics/telemetry/nodes
+            # to the open internet.
+            - name: CLUSTER_READ_TOKEN
+              value: {{ .Values.readToken | default .Values.registerToken | quote }}
+            {{- end }}
+            {{- $vaultSecret := .Values.vault.secretName | default $shared }}
+            {{- if $vaultSecret }}
+            # The service KEK (RFC-0011 vault): seals key material stored
+            # in the database (ticket signing key self-provisions on first
+            # boot). Setting it turns data-plane ticket enforcement ON —
+            # members fetch the verify key from the directory at boot. From
+            # an EXISTING Secret, never a chart value (OPS-6).
+            - name: CLUSTER_VAULT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $vaultSecret }}
+                  key: {{ .Values.vault.secretKey | default "vaultSecret" }}
+                  optional: false
+            {{- else if .Values.vault.secret }}
+            # DEV form: a literal KEK. Production sets vault.secretName.
+            - name: CLUSTER_VAULT_SECRET
+              value: {{ .Values.vault.secret | quote }}
+            {{- end }}
+            {{- if $shared }}
+            # The query pods' LIMITED credential (introspect + reads only —
+            # never the operator plane), from the cluster's Secret.
+            - name: CLUSTER_SERVICE_TOKEN
+              {{- include "statefs-directory.secretRef" (list $shared "queryClusterToken") | nindent 14 }}
+            {{- else if .Values.query.clusterToken }}
+            # The query pods' LIMITED credential (introspect + reads only —
+            # never the operator plane): least privilege for a pod that
+            # executes customer SQL.
+            - name: CLUSTER_SERVICE_TOKEN
+              value: {{ .Values.query.clusterToken | quote }}
+            {{- end }}
+            {{- if .Values.minClientVersions }}
+            # Per-client version floor (GET /api/v1/version's "min_clients"):
+            # comma-separated name=version pairs, e.g.
+            # "parley=0.3.17,acme-app=1.2.0". Unset = no floors — the
+            # route still answers, with an empty min_clients object.
+            - name: MIN_CLIENT_VERSIONS
+              value: {{ .Values.minClientVersions | quote }}
+            {{- end }}
+            {{- $consoleSecret := .Values.consoleCredential.secretName | default $shared }}
+            {{- if $consoleSecret }}
+            # The operator console's
+            # OWN credential, gating the namespace-move routes alone —
+            # from an EXISTING Secret only, never a chart value (see
+            # values.yaml's consoleCredential comment). Unset =
+            # authorizeConsole answers 503 (disabled), never open.
+            - name: CONSOLE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $consoleSecret }}
+                  key: {{ .Values.consoleCredential.secretKey | default "consoleToken" }}
+                  optional: false
+            {{- end }}
+            - name: SWEEP_INTERVAL
+              value: {{ .Values.sweepInterval | quote }}
+            - name: INSTANCE_SUSPECT_TTL
+              value: {{ .Values.instanceSuspectTTL | quote }}
+            - name: INSTANCE_DEAD_TTL
+              value: {{ .Values.instanceDeadTTL | quote }}
+            - name: DB_MAX_OPEN_CONNS
+              value: {{ .Values.dbMaxOpenConns | quote }}
+          {{- if or .Values.auth.oidc .Values.coverage.hostPath }}
+          volumeMounts:
+            {{- if .Values.auth.oidc }}
+            - name: oidc
+              mountPath: /etc/statefs/oidc
+              readOnly: true
+            {{- end }}
+            {{- if .Values.coverage.hostPath }}
+            - { name: coverage, mountPath: /coverage }
+            {{- end }}
+          {{- end }}
+          ports:
+            - containerPort: 8090
+          # Readiness is a store ping under a 2 s bound of its own (handleReadyz).
+          # timeoutSeconds 3 leaves room for it; failureThreshold 3 means one
+          # slow round trip does not pull the pod from the Service and reset
+          # every connection in flight to it.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8090
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8090
+            periodSeconds: 10
+            timeoutSeconds: 3
+      {{- if or .Values.auth.oidc .Values.coverage.hostPath }}
+      volumes:
+        {{- if .Values.auth.oidc }}
+        - name: oidc
+          configMap:
+            name: {{ include "statefs-directory.fullname" . }}-oidc
+        {{- end }}
+        {{- if .Values.coverage.hostPath }}
+        - name: coverage
+          hostPath: { path: {{ .Values.coverage.hostPath | quote }}, type: Directory }
+        {{- end }}
+      {{- end }}
+{{- if .Values.auth.oidc }}
+---
+# The id_token trust file (AUTH_OIDC_CONFIG). Holds no secret: issuers,
+# audiences and claim rules only.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}-oidc
+data:
+  config.json: |
+    {{- toPrettyJson .Values.auth.oidc | nindent 4 }}
+{{- end }}

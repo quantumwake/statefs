@@ -1,0 +1,139 @@
+// The statefs user console (RFC-0011 §6a; accounts RFC-0031) — one app
+// for a person and the organizations (tenants) they belong to:
+//
+//   /signin        sign in: the identity provider when one is configured,
+//                  otherwise password or API key
+//   /signin/key    sign in with a password or API key (never linked from
+//                  /signin when the identity provider is on)
+//   /sso/callback  back from the identity provider → the directory redeems
+//                  the code (POST /auth/oidc/code) → ensure the account →
+//                  an invitation waiting? redeem it → one organization?
+//                  enter it → otherwise the account screen
+//   /join#<token>  an invitation link: sign in (or sign up), then redeem
+//   /account       organizations: open, create, join, leave
+//   /o/<org>/…     inside one organization (OrgShell)
+//
+// The organization's screens are mounted KEYED BY THE ORGANIZATION and
+// the data cache is dropped on every switch and sign-out (lib/cache.js):
+// nothing read in one organization is ever shown in another.
+import { useCallback, useEffect, useState } from 'react'
+import { ThemeProvider, defaultTheme, TerminalContainer } from '@quantumwake/terminal-ux-components'
+import { api, session, signOut, onSessionEnd } from './api'
+import * as sso from './sso'
+import { load as loadConfig, DEFAULTS } from './lib/config'
+import { onClearing } from './lib/cache'
+import { useRoute, navigate, orgPath } from './lib/router'
+import { afterIdToken, holdJoin, pendingJoin, redeemAndEnter } from './auth/flow'
+import SignIn, { Card } from './auth/SignIn'
+import Account from './account/Account'
+import OrgShell from './org/OrgShell'
+import { errText, muted } from './ui/bits'
+
+// useActivity: the console's event log for this browser session — the header
+// flashes the newest, the overview lists them. It belongs to ONE
+// organization: a switch or a sign-out empties it.
+function useActivity() {
+  const [events, setEvents] = useState([])
+  const [flash, setFlash] = useState(null)
+  const log = useCallback((m) => {
+    setEvents((e) => [{ at: new Date(), m }, ...e].slice(0, 50))
+    setFlash(m); setTimeout(() => setFlash(null), 3500)
+  }, [])
+  useEffect(() => onClearing(() => { setEvents([]); setFlash(null) }), [])
+  return { events, flash, log }
+}
+
+function Waiting({ config, children }) {
+  return <Card product={config.product}><p className={`m-0 text-center ${muted}`}>{children}</p></Card>
+}
+
+export default function App() {
+  const [config, setConfig] = useState({ ...DEFAULTS, loaded: false })
+  const route = useRoute()
+  const [finishing, setFinishing] = useState(sso.isCallback())
+  const [, setTick] = useState(0) // the session lives in api.js; bump to re-read it
+  const [choices, setChoices] = useState(null)
+  const [signInError, setSignInError] = useState('')
+  const [accountNote, setAccountNote] = useState({})
+  const activity = useActivity()
+
+  useEffect(() => { loadConfig().then((c) => setConfig({ ...c, loaded: true })) }, [])
+  useEffect(() => onSessionEnd(() => { setTick((t) => t + 1); navigate('/signin', { replace: true }) }), [])
+
+  // apply routes a sign-in outcome (auth/flow.js).
+  const apply = useCallback((out) => {
+    setTick((t) => t + 1)
+    if (out.to === 'org') return navigate(orgPath(out.tenant || session.tenant()), { replace: true })
+    if (out.to === 'choose') { setChoices(out.memberships); return navigate('/signin', { replace: true }) }
+    setAccountNote({ notice: out.notice || '', error: out.error || '' })
+    return navigate('/account', { replace: true })
+  }, [])
+
+  // Back from the identity provider.
+  useEffect(() => {
+    if (!finishing) return
+    Promise.all([sso.finish(), loadConfig()])
+      .then(([signedIn, c]) => afterIdToken(signedIn.idToken, { configTenant: c.oidc?.tenant || '', exchanged: signedIn.exchanged }))
+      .then(apply)
+      .catch((e) => { setSignInError(errText(e)); navigate('/signin', { replace: true }) })
+      .finally(() => setFinishing(false))
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // An invitation link: keep the token for the sign-in round trip and
+  // take it out of the address bar at once.
+  useEffect(() => {
+    if (route.name !== 'join') return
+    const token = window.location.hash.replace(/^#/, '')
+    if (token) { holdJoin(token); window.history.replaceState(null, '', '/join') }
+    if (session.hasAccount() && pendingJoin()) redeemAndEnter(pendingJoin()).then(apply)
+  }, [route.name, apply])
+
+  const out = useCallback(() => { signOut(); setChoices(null); setTick((t) => t + 1); navigate('/signin') }, [])
+  const switchTo = useCallback(async (tenant) => {
+    try { await api.switchTenant(tenant); setTick((t) => t + 1); navigate(orgPath(tenant)) } catch (e) { activity.log('switch failed: ' + errText(e)) }
+  }, [activity])
+  const toAccount = useCallback(() => { setAccountNote({}); navigate('/account') }, [])
+
+  // Inside an organization, the address names the organization: one the
+  // token is not for is entered (when the credential is still held) or
+  // corrected back to the token's own.
+  const tenant = session.tenant()
+  useEffect(() => {
+    if (finishing || route.name !== 'org' || !session.active() || !tenant || route.org === tenant) return
+    api.enter(route.org).then(() => setTick((t) => t + 1)).catch(() => navigate(orgPath(tenant), { replace: true }))
+  }, [finishing, route.name, route.org, tenant])
+
+  // Where an address with no organization goes.
+  useEffect(() => {
+    if (finishing) return
+    if ((route.name === 'home' || route.name === 'signin') && session.active() && !choices) navigate(orgPath(session.tenant()), { replace: true })
+    else if (route.name === 'home') navigate('/signin', { replace: true })
+    else if (route.name === 'org' && !session.active()) navigate('/signin', { replace: true })
+  }, [finishing, route.name, choices])
+
+  let screen
+  if (!config.loaded || finishing) screen = <Waiting config={config}>{finishing ? 'Signing you in…' : 'Loading…'}</Waiting>
+  else if (route.name === 'org' && session.active() && route.org === tenant) {
+    screen = <OrgShell key={tenant} config={config} route={route} activity={activity} onSwitch={switchTo} onAccount={toAccount} onSignOut={out} />
+  } else if (route.name === 'account') {
+    screen = <Account key={session.idToken() ? 'in' : 'out'} config={config} notice={accountNote.notice} error={accountNote.error} onOutcome={apply} onSignOut={out} />
+  } else if (route.name === 'join') {
+    screen = session.hasAccount()
+      ? <Waiting config={config}>Joining…</Waiting>
+      : config.oidc
+        ? <SignIn config={config} joining onIn={apply} />
+        : <Waiting config={config}>Invitations need an identity provider, and this installation has none configured.</Waiting>
+  } else if (route.name === 'org') screen = <Waiting config={config}>Opening the organization…</Waiting>
+  else screen = <SignIn key={choices ? 'choose' : route.keys ? 'keys' : 'in'} keys={!!route.keys} config={config} choices={choices} error={signInError} onIn={(o) => { setChoices(null); apply(o) }} />
+
+  return (
+    // choice: the library's named themes (Graphite by default; the person
+    // picks another from the status bar or the sign-in card). Only the
+    // theme id is saved in the browser — never a token.
+    <ThemeProvider theme={defaultTheme} choice={{ storageKey: 'statefs.console.theme', allowSystem: true }}>
+      <TerminalContainer className="h-screen overflow-auto bg-studio-ground text-studio-text">
+        {screen}
+      </TerminalContainer>
+    </ThemeProvider>
+  )
+}

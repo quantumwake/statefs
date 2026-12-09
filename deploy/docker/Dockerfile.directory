@@ -1,0 +1,24 @@
+# The DIRECTORY service image. Build context = the REPO ROOT (the monorepo
+# modules reference each other with local replace directives):
+#   docker build -f deploy/docker/Dockerfile.directory -t statefs-directory .
+FROM golang:1.25-alpine AS build
+WORKDIR /src
+COPY . .
+# VERSION is the release tag this image is built from (the release
+# workflow passes the git tag; a plain `docker build` with no --build-arg
+# leaves it "dev" — see pkg/buildinfo and GET /api/v1/version).
+ARG VERSION=dev
+# COVER: any non-empty value builds the binary with coverage counters
+# (go build -cover) over every statefs package it links; with GOCOVERDIR
+# set, the binary writes them there on exit. Only make
+# coverage-integration sets it (deploy/kind/coverage.sh); release images
+# never do.
+ARG COVER=""
+RUN CGO_ENABLED=0 go build ${COVER:+-cover -covermode=atomic -coverpkg=github.com/quantumwake/statefs/...} -ldflags="-s -w -X github.com/quantumwake/statefs/pkg/buildinfo.Version=${VERSION}" -o /out/statefs-directory ./cluster/cmd/statefs-node-cluster
+
+FROM alpine:3
+RUN adduser -D -u 10001 app
+COPY --from=build /out/statefs-directory /usr/local/bin/statefs-directory
+USER app
+EXPOSE 8090
+ENTRYPOINT ["statefs-directory"]

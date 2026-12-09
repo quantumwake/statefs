@@ -1,0 +1,58 @@
+# Copy this file to terraform.tfvars and set your values.
+# Placeholders only: nothing here is a real value.
+
+# A domain you already delegated to DigitalOcean DNS.
+parent_domain = "inst.example.com"
+
+# The instance label. Leave it unset for three random words, for example red-beard-pelican.
+# instance = "demo"
+
+region = "nyc3"
+
+# Your statefs images (docs/guides/deploy-digitalocean.md, "Build and push the images").
+image_registry = "registry.digitalocean.com/your-registry"
+image_tag      = "v0.0.0"
+# The cluster pulls from your DigitalOcean Container Registry.
+registry_integration = true
+
+letsencrypt_email = "ops@example.com"
+# letsencrypt_staging = true   # trial runs: untrusted certificates, no rate limits
+
+# The directory's PostgreSQL. Leave it unset: Terraform makes a new
+# managed PostgreSQL. To use a PostgreSQL that you have:
+# database_source = "existing"
+# existing_database = {
+#   host = "db.example.net"
+#   port = 5432
+#   name = "statefs"
+#   user = "statefs"
+# }
+# The password is NOT set here: export TF_VAR_database_password=...
+# Or name a Secret in the statefs namespace that holds the whole
+# connection string:
+# existing_database = {
+#   dsn_secret = { name = "statefs-external-db", key = "externalDSN" }
+# }
+
+# Sizes (the defaults are the smallest that run a 3-member group).
+# node_size  = "s-2vcpu-4gb"
+# node_count = 3
+# db_size    = "db-s-1vcpu-1gb"
+# members    = 3
+
+# Sign-in with your identity provider. Leave it unset to start with
+# passwords and key pairs only.
+# oidc = {
+#   issuer    = "https://login.example.com"
+#   client_id = "statefs"
+#   signup    = "invite"   # open | invite | closed
+#   # cli_scope     = "openid profile email offline_access"   # the default
+#   # console_scope = "openid profile email"                  # the default
+# }
+
+# Secrets are NOT set here. Export them in your shell:
+#   export DIGITALOCEAN_ACCESS_TOKEN=...          # the provider
+#   export SPACES_ACCESS_KEY_ID=...        # the provider, for the bucket
+#   export SPACES_SECRET_ACCESS_KEY=...
+#   export TF_VAR_dns01_token=...          # cert-manager's DNS-01 token
+#   export TF_VAR_database_password=...    # only with existing_database.host

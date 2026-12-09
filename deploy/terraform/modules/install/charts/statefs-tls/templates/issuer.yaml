@@ -1,0 +1,30 @@
+{{- $do := .Values.solver.digitalocean | default dict }}
+{{- $r53 := .Values.solver.route53 | default dict }}
+{{- if and (not $do) (not $r53) }}
+{{- fail "set solver.digitalocean or solver.route53" }}
+{{- end }}
+{{- if and $do $r53 }}
+{{- fail "set only one of solver.digitalocean and solver.route53" }}
+{{- end }}
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: {{ .Values.issuer.name }}
+spec:
+  acme:
+    email: {{ required "issuer.email is required" .Values.issuer.email | quote }}
+    server: {{ .Values.issuer.server | quote }}
+    privateKeySecretRef:
+      name: {{ .Values.issuer.name }}-account-key
+    solvers:
+      - dns01:
+          {{- if $do }}
+          digitalocean:
+            tokenSecretRef:
+              name: {{ required "solver.digitalocean.secretName is required" $do.secretName }}
+              key: {{ $do.secretKey | default "access-token" }}
+          {{- else }}
+          route53:
+            region: {{ required "solver.route53.region is required" $r53.region | quote }}
+            hostedZoneID: {{ required "solver.route53.hostedZoneID is required" $r53.hostedZoneID | quote }}
+          {{- end }}

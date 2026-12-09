@@ -1,0 +1,89 @@
+// Overview — the organization at a glance: the counts that matter
+// (members, namespaces, credentials, live sessions), how the seats and
+// keys break down, the newest namespaces, who you are here, the next
+// things to do, and what happened in this session.
+import { PanelGrid, ContentPanel, StatTile, TerminalButton, ListRows, studio } from '@quantumwake/terminal-ux-components'
+// The view's own subpath: the overview pulls in the bar chart only, not
+// the whole dashboard package (pivot tables, every nivo chart).
+import { BarView } from '@quantumwake/terminal-ux-dashboard-components/views/BarView'
+import { Plus, UserPlus, MailPlus, KeyRound } from 'lucide-react'
+import { api, session } from '../../api'
+import { useResource } from '../../lib/cache'
+import { Page, Prop, Empty, Link, NamespaceRow, fmtDate, muted } from '../../ui/bits'
+
+// BAR: the overview's bar charts — counts, so whole-number ticks only, no
+// axis legends (the panel title says what is counted), the theme's first
+// series colour and text colours (docs/STYLE-GUIDE.md, data visualisation).
+const BAR = {
+  showXLegend: false, showYLegend: false, maxXTicks: 4, margin: { top: 8, right: 16, bottom: 28, left: 84 },
+  seriesColors: [studio.series[0]], textColor: studio.textFaint, gridColor: studio.line, background: 'transparent',
+  tooltipBg: studio.card, tooltipColor: studio.text,
+}
+const whole = (v) => (Number.isInteger(Number(v)) ? String(v) : '')
+
+// countBy: [{group, value}] for a bar chart, in a fixed order.
+export function countBy(list, key, order) {
+  const by = {}
+  for (const x of list) by[x[key]] = (by[x[key]] || 0) + 1
+  const keys = [...order, ...Object.keys(by).filter((k) => !order.includes(k))]
+  return keys.map((k) => ({ group: k.replace('_', ' '), value: by[k] || 0 }))
+}
+
+export default function Overview({ ctx }) {
+  const { g, people, go, select, openDialog, activity, loaded } = ctx
+  const everyone = people || g.members
+  const isAdmin = session.isAdmin()
+  const live = Object.values(g.session_counts || {}).reduce((a, b) => a + b, 0)
+  const recent = useResource('ns-recent', () => api.namespaces('', 5))
+  const t = g.tenant || {}
+
+  return (
+    <Page title={t.display_name || session.orgName(session.tenant())}
+      description={isAdmin ? 'You administer this organization: seat members, invite people, issue keys and share namespaces.' : 'Your seat in this organization: your namespaces, what is shared with you, and your keys.'}
+      actions={(
+        <>
+          <TerminalButton icon={<Plus className="h-4 w-4" />} onClick={() => openDialog('namespace')}>New namespace</TerminalButton>
+          {isAdmin && <TerminalButton variant="secondary" icon={<MailPlus className="h-4 w-4" />} onClick={() => openDialog('invite')}>Invite a person</TerminalButton>}
+        </>
+      )}>
+      <PanelGrid padding={0}>
+        <StatTile span={3} label="Members" value={loaded ? everyone.length : '…'} note="Seated here" onClick={() => go('members')} title="Open members" />
+        <StatTile span={3} label="Namespaces" value={loaded ? (g.namespace_count || 0).toLocaleString() : '…'} note={isAdmin ? 'In this organization' : 'Yours and shared with you'} onClick={() => go('namespaces')} title="Open namespaces" />
+        <StatTile span={3} label="Credentials" value={loaded ? g.authenticators.length : '…'} note={isAdmin ? 'Keys and passwords' : 'Yours'} onClick={() => go('credentials')} title="Open credentials" />
+        <StatTile span={3} label="Live sessions" value={loaded ? live : '…'} note="Unexpired tokens" onClick={() => go('sessions')} title="Open sessions" />
+
+        <ContentPanel span={4} title="Members by kind" padding={0}>
+          <div className="h-48">{everyone.length ? <BarView groupColumn="group" valueColumn="value" layout="horizontal" style={BAR} yFormat={whole} data={countBy(everyone, 'kind', ['person', 'service', 'agent'])} /> : <Empty>No members visible</Empty>}</div>
+        </ContentPanel>
+        <ContentPanel span={4} title="Credentials by kind" padding={0}>
+          <div className="h-48">{g.authenticators.length ? <BarView groupColumn="group" valueColumn="value" layout="horizontal" style={BAR} yFormat={whole} data={countBy(g.authenticators, 'kind', ['password', 'api_key', 'public_key'])} /> : <Empty>No credentials yet</Empty>}</div>
+        </ContentPanel>
+        <ContentPanel span={4} title="You here" padding={0}>
+          <Prop k="Signed in as" v={session.displayName()} />
+          {session.displayName() !== session.username() && <Prop k="Seat" v={session.username()} mono />}
+          <Prop k="Role" v={isAdmin ? 'Admin' : 'Member'} />
+          <Prop k="Capabilities" v={(session.claims().caps || []).join(' · ') || 'full'} />
+          <Prop k="Organization" v={session.tenant()} mono />
+          <Prop k="Created" v={fmtDate(t.created_at)} />
+          <div className="flex flex-wrap gap-2 px-4 py-3">
+            <TerminalButton size="small" variant="secondary" icon={<KeyRound className="h-4 w-4" />} onClick={() => go('credentials')}>My keys</TerminalButton>
+            {isAdmin && <TerminalButton size="small" variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => openDialog('seat')}>Seat a member</TerminalButton>}
+          </div>
+        </ContentPanel>
+
+        <ContentPanel span={6} title="Newest namespaces" actions={<Link onClick={() => go('namespaces')}>All namespaces</Link>}>
+          {(recent.data?.namespaces || []).length === 0
+            ? <Empty title={recent.loading ? 'Loading…' : 'No namespaces yet'}>{recent.loading ? null : 'Create one to start writing data.'}</Empty>
+            : <ListRows>{recent.data.namespaces.map((n) => <NamespaceRow key={n.namespace} n={n} onClick={() => select({ type: 'namespace', id: n.namespace })} />)}</ListRows>}
+        </ContentPanel>
+        <ContentPanel span={6} title="This session" padding={0}>
+          {activity.events.length === 0
+            ? <p className={`m-0 px-4 py-3 ${muted}`}>Nothing yet — what you do here (seat, invite, grant, query) is listed, newest first.</p>
+            : activity.events.slice(0, 8).map((e, i) => (
+              <div key={i} className="flex gap-3 border-b border-studio-rule px-4 py-2 text-[13px] last:border-b-0"><span className="flex-none font-mono text-xs text-studio-faint">{e.at.toLocaleTimeString()}</span><span className="text-studio-text">{e.m}</span></div>
+            ))}
+        </ContentPanel>
+      </PanelGrid>
+    </Page>
+  )
+}

@@ -1,0 +1,68 @@
+.env
+.env.dev
+.env.beta
+.env.prod
+
+.claude
+
+# Binaries
+/bin/
+/replication-demo
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test
+*.test
+*.out
+coverage.txt
+/coverage/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data (local dev)
+/data/
+/examples/go/data/
+follow-*.json
+*.db
+*.sqlite
+
+# Ephemeral benchmark run artifacts (curated results live in docs/evals/performance.md)
+bench-results/
+
+# compiled bench-compare binary
+/bench/compare/statefs-bench-compare
+demos/bin/
+
+# Dependencies + build output (built inside Docker; never tracked)
+node_modules/
+dist/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Local build and run output: the root binary a plain `go build` writes,
+# and run/coverage artefacts.
+/statefs
+/run*.csv
+cover.html
+cover.out
+
+# Local demo state: kubeconfigs and generated secrets (deploy/kind/up.sh)
+/.statefs/
+# Cloud cluster folders: Terraform state, tfvars, kubeconfigs (cmd/statefs-clusters)
+/statefs-clusters/
+/.cover/
+
+# Helm: the umbrella chart's packaged dependencies (helm dependency build)
+/deploy/charts/statefs/charts/

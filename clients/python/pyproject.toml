@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "statefs-client"
+version = "0.5.0"
+description = "Python client for statefs, the distributed database for state that only grows: append, read, SQL and indexes"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "Apache-2.0"}
+keywords = ["statefs", "database", "append-only", "event log", "parquet", "duckdb", "agents"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Topic :: Database :: Front-Ends",
+]
+dependencies = ["requests>=2.28"]
+
+[project.optional-dependencies]
+pandas = ["pandas>=1.5"]
+keypair = ["cryptography>=41"]
+
+[project.urls]
+Homepage = "https://github.com/quantumwake/statefs"
+Documentation = "https://github.com/quantumwake/statefs/tree/main/clients/python#readme"
+Repository = "https://github.com/quantumwake/statefs"
+Source = "https://github.com/quantumwake/statefs/tree/main/clients/python"
+Issues = "https://github.com/quantumwake/statefs/issues"
+Changelog = "https://github.com/quantumwake/statefs/blob/main/CHANGELOG.md"
+
+[tool.setuptools.packages.find]
+include = ["statefs_client*"]

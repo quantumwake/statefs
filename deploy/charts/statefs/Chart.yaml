@@ -1,0 +1,21 @@
+apiVersion: v2
+name: statefs
+description: >-
+  The whole statefs cluster in one release: the directory (with its
+  Postgres, the query service and the consoles), one or more replication
+  groups, and the cluster's secrets, which the chart generates once and
+  keeps. Local-development pieces (an S3 store, a mock OpenID Connect
+  provider, the demo tenant's password) are switches, off by default.
+type: application
+version: 0.1.0
+appVersion: "0.7.0"
+dependencies:
+  - name: statefs-directory
+    alias: directory
+    version: 0.2.0
+    repository: file://../statefs-directory
+  - name: statefs-group
+    alias: group
+    version: 0.2.0
+    repository: file://../statefs-group
+    condition: group.enabled

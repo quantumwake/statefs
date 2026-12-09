@@ -1,0 +1,74 @@
+# The stream proxy (RFC-0027). Stateless: install N replicas and put them
+# behind one host. Every knob mirrors the member's (PROXY_* for
+# MEMBER_EVENTS_*), and the whole tier is OFF unless upstreamMax and
+# downstreamMax are both set: with either at 0 the route is not served and
+# a client's 404 sends it to a member directly.
+
+replicas: 2
+
+# Where the directory lives (the statefs-directory release's service). The
+# proxy fetches the ticket verify key from it and REFUSES TO START on a
+# 404: there is no open mode (RFC-0027 §6.3.1 condition 3).
+directoryUrl: http://directory:8090
+
+image:
+  repository: statefs-proxy
+  tag: dev
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+httpPort: 8090
+
+# Dial members by their in-cluster control URL (the proxy runs inside the
+# cluster); false dials the external host the directory advertises.
+inCluster: true
+
+# Capacity (§6.3.5). upstreamMax = distinct (namespace, member) tails one
+# replica holds; downstreamMax = viewer connections one replica holds.
+# perNamespace mirrors the member's own fairness cap; perIdentity bounds one
+# verified ticket subject (0 = no bound). Empty leaves the binary's default.
+limits:
+  upstreamMax: 0
+  downstreamMax: 0
+  perNamespace: ""
+  perIdentity: ""
+  window: ""        # rows in the fan-out window per upstream (1024)
+  viewerBuffer: ""  # batches a viewer may have in flight (4)
+  rotation: ""      # how long before a ticket's expiry the upstream reopens under another (30s)
+  routeCacheMax: "" # namespaces whose member is remembered (4096)
+
+# Stream bounds (RFC-0025 I-5 one tier out).
+events:
+  writeTimeout: ""  # a viewer slower than this is dropped (10s)
+  heartbeat: ""     # idle head cadence (15s)
+  maxLife: ""       # the wall behind the ticket (5m)
+  sndbuf: ""        # SO_SNDBUF per viewer socket (64KiB)
+
+# Admission in front of the ticket check:
+# requests per second per forwarded client IP; "" = off, and the binary
+# warns at startup that the gate is off. trustedProxies MUST name the
+# ingress controller's pod CIDR (kind: 10.244.0.0/16; elsewhere: the
+# cluster's pod CIDR), or every client shares the ingress's one bucket.
+# The member's caution applies too: where the ingress does not preserve
+# client IPs, the forwarded value is a node IP.
+admission:
+  perIP: ""
+  trustedProxies: ""
+
+# Exact browser origins allowed to call the proxy cross-origin, comma
+# separated; "" = no CORS headers; "*" is dropped by the binary. List the
+# application's exact origin (e.g. https://app.example.com), nothing wider.
+corsOrigins: ""
+
+resources: {}
+
+# One host for the whole tier: proxy.<domain>. The same SSE annotations a
+# member's ingress carries, because the stream is the same stream.
+ingress:
+  enabled: true
+  className: nginx
+  domain: statefs.localhost
+  scheme: http
+  tls:
+    enabled: false
+    secretName: statefs-wildcard-tls

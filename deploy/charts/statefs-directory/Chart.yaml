@@ -1,0 +1,11 @@
+apiVersion: v2
+name: statefs-directory
+description: >-
+  The statefs DIRECTORY — the cluster's referee. One release per cluster:
+  it runs Postgres (dev-grade, optional) plus N directory instances that
+  share it; the instances elect one background sweeper among themselves
+  with a Postgres advisory lock, so every instance serves the API and
+  exactly one runs the reapers.
+type: application
+version: 0.2.0
+appVersion: "0.7.0"

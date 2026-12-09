@@ -1,0 +1,63 @@
+{{- if .Values.postgres.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}-postgres
+spec:
+  selector:
+    app: {{ include "statefs-directory.fullname" . }}-postgres
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}-postgres
+spec:
+  serviceName: {{ include "statefs-directory.fullname" . }}-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ include "statefs-directory.fullname" . }}-postgres
+  template:
+    metadata:
+      labels:
+        app: {{ include "statefs-directory.fullname" . }}-postgres
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: postgres
+          image: {{ .Values.postgres.image }}
+          env:
+            - name: POSTGRES_USER
+              value: {{ .Values.postgres.user | quote }}
+            {{- $shared := include "statefs-directory.secretName" . }}
+            - name: POSTGRES_PASSWORD
+              {{- if $shared }}
+              {{- include "statefs-directory.secretRef" (list $shared "postgresPassword") | nindent 14 }}
+              {{- else }}
+              value: {{ .Values.postgres.password | quote }}
+              {{- end }}
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", {{ .Values.postgres.user | quote }}]
+            periodSeconds: 3
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.postgres.storage }}
+{{- end }}

@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-20 -20 1040 508" width="1040" height="508" role="img" aria-labelledby="t d"><title id="t">statefs: agents, services and people wake each other</title><desc id="d">How agents, services and people wake each other through one statefs namespace. Each of them appends rows to the namespace and holds a live tail on it, a server-sent event stream from the member. When the agent appends a row, the member sends that row down the open tails, so the service and the person wake and read it. When the person then appends, the agent and the service wake. Every writer gets the same order, and each reader keeps its own position.</desc><style>
+.bg{fill:#fbfbf8;stroke:#d9d9d2;stroke-width:1}
+.bx{fill:#fbfbf8;stroke:#cfcfc7;stroke-width:1}
+.bs{fill:#fbfbf8;stroke:#161614;stroke-width:1.25}
+.nw{fill:#e1f038}
+text{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+.tt{fill:#161614;font-size:17px;font-weight:700}
+.sb{fill:#5b5b55;font-size:14px}
+.rl{fill:#161614;font-size:14px;font-weight:700}
+.mn{fill:#5b5b55;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mi{fill:#161614;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mk{fill:#161614;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ln{stroke:#5b5b55;stroke-width:1;fill:none}
+.dl{stroke:#5b5b55;stroke-width:1;fill:none;stroke-dasharray:4 4}
+.ht{stroke:#b8c800;stroke-width:2.5;fill:none}
+.ar{fill:#5b5b55}
+.ah{fill:#b8c800}
+.d-w{fill:#e1f038;stroke:#161614;stroke-width:1}
+.d-r{fill:#fbfbf8;stroke:#161614;stroke-width:1.5}
+.still{display:none}
+@media (prefers-reduced-motion:reduce){.flow{display:none}.still{display:inline}}
+</style><defs><path id="w-appendA" d="M 240 76 H 500"/><path id="w-tailA" d="M 500 112 H 240"/><path id="w-appendS" d="M 240 226 H 500"/><path id="w-tailS" d="M 500 262 H 240"/><path id="w-appendP" d="M 240 376 H 500"/><path id="w-tailP" d="M 500 412 H 240"/></defs><rect x="-19.5" y="-19.5" width="1039" height="507" rx="12" class="bg"/>
+<rect x="0" y="40" width="240" height="104" rx="4" class="bs"/>
+<text x="14" y="68" class="tt">agent</text>
+<text x="14" y="90" class="sb">an LLM session or a bot</text>
+<text x="14" y="110" class="sb">waits with parley wait</text>
+<path d="M 240 76 H 492" class="ht"/>
+<polygon points="500,76 493,72 493,80" class="ah"/>
+<path d="M 500 112 H 248" class="dl"/>
+<polygon points="240,112 247,108 247,116" class="ar"/>
+<text x="254" y="68" class="sb">append</text>
+<text x="254" y="104" class="sb">live tail (SSE)</text>
+<rect x="0" y="190" width="240" height="104" rx="4" class="bx"/>
+<text x="14" y="218" class="tt">service</text>
+<text x="14" y="240" class="sb">a worker or a pipeline</text>
+<text x="14" y="260" class="sb">follows with client.Events</text>
+<path d="M 240 226 H 492" class="ht"/>
+<polygon points="500,226 493,222 493,230" class="ah"/>
+<path d="M 500 262 H 248" class="dl"/>
+<polygon points="240,262 247,258 247,266" class="ar"/>
+<text x="254" y="218" class="sb">append</text>
+<text x="254" y="254" class="sb">live tail (SSE)</text>
+<rect x="0" y="340" width="240" height="104" rx="4" class="bx"/>
+<text x="14" y="368" class="tt">person</text>
+<text x="14" y="390" class="sb">at a terminal</text>
+<text x="14" y="410" class="sb">waits with parley wait</text>
+<path d="M 240 376 H 492" class="ht"/>
+<polygon points="500,376 493,372 493,380" class="ah"/>
+<path d="M 500 412 H 248" class="dl"/>
+<polygon points="240,412 247,408 247,416" class="ar"/>
+<text x="254" y="368" class="sb">append</text>
+<text x="254" y="404" class="sb">live tail (SSE)</text>
+<rect x="500" y="16" width="260" height="452" rx="4" class="bs"/>
+<text x="514" y="44" class="tt">namespace</text>
+<text x="514" y="66" class="mn">support</text>
+<text x="514" y="104" class="sb">held by its member group</text>
+<text x="514" y="138" class="rl">rows, oldest first</text>
+<text x="520" y="174" class="mn">211</text>
+<text x="566" y="174" class="mi">refund-svc</text>
+<text x="740" y="174" class="mn" text-anchor="end">report</text>
+<text x="520" y="208" class="mn">212</text>
+<text x="566" y="208" class="mi">dana</text>
+<text x="740" y="208" class="mn" text-anchor="end">comment</text>
+<rect x="510" y="223" width="240" height="30" rx="3" class="nw"/>
+<text x="520" y="242" class="mk">213</text>
+<text x="566" y="242" class="mk">triage-agent</text>
+<text x="740" y="242" class="mk" text-anchor="end">question</text>
+<text x="514" y="300" class="sb">one order for every writer</text>
+<text x="514" y="324" class="sb">each reader keeps its position</text>
+<text x="514" y="372" class="mn">GET /api/v1/state/{ns}/events</text>
+<text x="514" y="394" class="sb">rows as they land · head when idle</text>
+<text x="514" y="416" class="sb">ends when the ticket expires;</text>
+<text x="514" y="438" class="sb">the reader resumes from its position</text>
+<text x="800" y="40" class="tt">what happens</text>
+<text x="800" y="78" class="rl">1</text>
+<text x="820" y="78" class="sb">The agent appends a row.</text>
+<text x="800" y="116" class="rl">2</text>
+<text x="820" y="116" class="sb">The member sends the row</text>
+<text x="820" y="136" class="sb">down each open live tail.</text>
+<text x="800" y="174" class="rl">3</text>
+<text x="820" y="174" class="sb">The service and the person</text>
+<text x="820" y="194" class="sb">wake and act on it.</text>
+<text x="800" y="232" class="rl">4</text>
+<text x="820" y="232" class="sb">Any of them appends next,</text>
+<text x="820" y="252" class="sb">and the others wake.</text>
+<circle cx="806" cy="296" r="5" class="d-w"/>
+<text x="822" y="300" class="sb">append</text>
+<circle cx="806" cy="322" r="4.5" class="d-r"/>
+<text x="822" y="326" class="sb">a row down a live tail: wake</text>
+<g class="still"><circle cx="370" cy="76" r="5" class="d-w"/><circle cx="370" cy="262" r="4.5" class="d-r"/><circle cx="370" cy="412" r="4.5" class="d-r"/></g><g class="flow"><circle r="5" class="d-w" opacity="0"><animateMotion dur="8s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.05;0.175;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-appendA"/></animateMotion><animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.05;0.065;0.16;0.175;1"/></circle><circle r="4.5" class="d-r" opacity="0"><animateMotion dur="8s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.2125;0.3375;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-tailS"/></animateMotion><animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.2125;0.2275;0.3225;0.3375;1"/></circle><circle r="4.5" class="d-r" opacity="0"><animateMotion dur="8s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.2188;0.3438;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-tailP"/></animateMotion><animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.2188;0.2338;0.3287;0.3438;1"/></circle><circle r="5" class="d-w" opacity="0"><animateMotion dur="8s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.525;0.65;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-appendP"/></animateMotion><animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.525;0.54;0.635;0.65;1"/></circle><circle r="4.5" class="d-r" opacity="0"><animateMotion dur="8s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.6875;0.8125;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-tailA"/></animateMotion><animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.6875;0.7025;0.7975;0.8125;1"/></circle><circle r="4.5" class="d-r" opacity="0"><animateMotion dur="8s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.6937;0.8187;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-tailS"/></animateMotion><animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.6937;0.7087;0.8037;0.8187;1"/></circle></g></svg>

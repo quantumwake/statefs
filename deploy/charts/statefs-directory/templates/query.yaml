@@ -1,0 +1,122 @@
+{{- if .Values.query.enabled }}
+{{- /*
+  Per-firm query services (RFC-0008 tenant isolation): one Deployment +
+  Service per entry in .Values.query.tenants — each pinned to its firm
+  (QUERY_TENANT), so a breakout or runaway query is contained to that
+  tenant. With an empty firms list, a single SHARED multi-tenant service
+  is deployed instead (the scope gate still isolates per namespace).
+*/}}
+{{- $svcs := .Values.query.tenants }}
+{{- if not $svcs }}{{- $svcs = (list "") }}{{- end }}
+{{- $root := . }}
+{{- $shared := include "statefs-directory.secretName" . }}
+{{- range $tenant := $svcs }}
+{{- $suffix := ternary "" (printf "-%s" $tenant) (eq $tenant "") }}
+{{- $name := printf "%s-query%s" (include "statefs-directory.fullname" $root) $suffix }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: {{ $root.Values.query.replicas }}
+  selector:
+    matchLabels: { app: {{ $name }} }
+  template:
+    metadata:
+      labels: { app: {{ $name }}, component: query {{- if $tenant }}, tenant: {{ $tenant }}{{- end }} }
+    spec:
+      {{- if $root.Values.query.gvisor }}
+      runtimeClassName: gvisor
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: query
+          image: {{ $root.Values.query.image }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          ports: [{ containerPort: 8091 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            {{- toYaml $root.Values.query.resources | nindent 12 }}
+          volumeMounts:
+            - { name: scratch, mountPath: /tmp }
+            {{- if $root.Values.coverage.hostPath }}
+            - { name: coverage, mountPath: /coverage }
+            {{- end }}
+            {{- if $root.Values.query.cacheDir }}
+            - { name: block-cache, mountPath: {{ $root.Values.query.cacheDir | quote }} }
+            {{- end }}
+          env:
+            - { name: PORT, value: "8091" }
+            {{- if $root.Values.query.cacheDir }}
+            # P14 access layer: cached Parquet blocks + WAL tail replace the
+            # per-query scan. emptyDir v1 (cache re-warms on pod restart);
+            # the PVC upgrade is the persistent-cache slice.
+            - { name: QUERY_CACHE_DIR, value: {{ $root.Values.query.cacheDir | quote }} }
+            {{- end }}
+            - { name: DIRECTORY_URL, value: "http://{{ (include "statefs-directory.fullname" $root) }}:{{ $root.Values.service.port }}" }
+            {{- if $shared }}
+            - name: CLUSTER_TOKEN
+              {{- include "statefs-directory.secretRef" (list $shared "queryClusterToken") | nindent 14 }}
+            {{- else }}
+            - { name: CLUSTER_TOKEN, value: {{ $root.Values.query.clusterToken | quote }} }
+            {{- end }}
+            - { name: QUERY_TENANT, value: {{ $tenant | quote }} }
+            - { name: TENANT_CLAIM, value: {{ $root.Values.query.tenantClaim | quote }} }
+            # SR-20: browser CORS allowlist for the query service, comma
+            # separated scheme://host[:port] origins; empty = no CORS
+            # headers at all (today's default, unchanged).
+            - { name: QUERY_CORS_ORIGINS, value: {{ $root.Values.query.corsOrigins | default "" | quote }} }
+            {{- if $root.Values.coverage.hostPath }}
+            - { name: GOCOVERDIR, value: /coverage }
+            {{- end }}
+      volumes:
+        - name: scratch
+          emptyDir: { sizeLimit: 2Gi }
+        {{- if $root.Values.coverage.hostPath }}
+        - name: coverage
+          hostPath: { path: {{ $root.Values.coverage.hostPath | quote }}, type: Directory }
+        {{- end }}
+        {{- if $root.Values.query.cacheDir }}
+        - name: block-cache
+          emptyDir: { sizeLimit: {{ $root.Values.query.cacheSize | default "8Gi" | quote }} }
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector: { app: {{ $name }} }
+  ports: [{ port: 8091, targetPort: 8091 }]
+{{- if $root.Values.query.networkPolicy }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels: { app: {{ $name }} }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app: {{ (include "statefs-directory.fullname" $root) }} } } }]
+      ports: [{ port: {{ $root.Values.service.port }} }]
+    # Member HTTP (tail scan) + replica-feed gRPC (manifest/block fetch —
+    # the P14 access layer).
+    - to: [{ podSelector: {} }]
+      ports: [{ port: 8080 }, { port: 9001 }]
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+{{- end }}
+{{- end }}
+{{- end }}

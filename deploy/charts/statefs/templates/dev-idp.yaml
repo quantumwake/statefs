@@ -1,0 +1,220 @@
+{{- if .Values.devIdp.enabled }}
+{{- /*
+LOCAL DEVELOPMENT ONLY: the OpenID Connect provider for the kind demo
+(cmd/statefs-localdev-idp), so "Sign in with SSO" on the tenant console
+works with no real provider. Its pages are a MOCK, but only a REGISTERED
+user signs in, with their password; an unknown username and a wrong
+password get the same refusal. A real deployment points
+directory.userConsole.oidc and directory.auth.oidc at its own provider.
+
+Values:
+  devIdp.issuer       the browser-facing URL, http://idp.statefs.localhost[:port]
+                      (every token's iss; the directory checks it exactly)
+  devIdp.redirectUri  the console's callback, http://home.statefs.localhost[:port]/sso/callback
+  devIdp.loginTTL     a sign-in's id_token lifetime (default 1h)
+  devIdp.seedUser     the one seeded user (deploy/kind/check.py signs in as
+                      it); the only user that carries a demo seat scope.
+                      Its password is generated into the Secret
+                      statefs-localdev-idp-seed (key password) and kept.
+  devIdp.seedUsers    more seed users, in the seed file's format (the admin
+                      page's export: passwords as bcrypt password_hash);
+                      seedUser wins over an entry of the same name.
+  devIdp.admin        enabled: the admin page at <issuer>/admin (-dev-admin),
+                      HTTP Basic as admin with a password generated into
+                      the Secret statefs-localdev-idp-admin (key password)
+                      and kept; tokens: it may sign a test id_token
+                      (-admin-tokens). The Ingress below already routes
+                      /admin on the provider's host.
+
+Who signs in:
+  - -allow-signup is ON for the demo: the sign-in pages link to /signup
+    (username, email, password). A signed-up user carries scope "openid"
+    only, so the directory seats it nowhere: it arrives as an account and
+    creates an organization or redeems an invitation.
+  - the seed user, written into the store on every start.
+  - users added by hand:
+      kubectl exec -i deploy/statefs-localdev-idp -- statefs-localdev-idp user add -db /data/users.db -email <address> <username>
+    (the password is the first line of stdin).
+  -allow-mint is OFF: the mint form (POST /token with no grant_type, which
+  signs any claims asked for) is 404 through the ingress.
+
+Users live in /data/users.db on the PersistentVolumeClaim below (kind's
+local-path provisioner), so they survive a pod restart, and so does the
+signing key (/data/idp-key.pem, created 0600 on first start): an id_token
+signed before a restart still verifies, and the directory has no new kid
+to wait for (it refetches a JWKS at most once per 30 s per issuer).
+Strategy Recreate keeps one writer on the file.
+
+Two clients: "statefs", the tenant console (a browser client, exact
+redirect URI), and "parley", a NATIVE public client for a CLI: loopback
+redirects http://127.0.0.1/callback or http://[::1]/callback on any port,
+the device grant (/device_authorization, the /device page), and a
+rotating refresh token for a sign-in that asks for offline_access. Its
+id_tokens carry aud [parley, statefs], so the directory's one trusted
+audience (statefs) accepts them.
+
+One replica: the codes and refresh tokens live in its memory, so a
+restart signs every CLI out (its refresh answers invalid_grant); the users
+and the key stay.
+*/}}
+{{- $existing := include "statefs.existing" (list $ "statefs-localdev-idp-seed") | fromJson }}
+{{- $seed := .Values.devIdp.seedUser }}
+{{- $password := randAlphaNum 20 }}
+{{- with $existing.password }}{{ $password = b64dec . }}{{ end }}
+{{- /* seedUsers first, then seedUser over any entry of its name, whole: a
+deep merge would give it both a password and an exported password_hash,
+which the provider refuses. */}}
+{{- $seedFile := dict }}
+{{- range $name, $u := (.Values.devIdp.seedUsers | default dict) }}{{ $_ := set $seedFile $name $u }}{{ end }}
+{{- $_ := set $seedFile $seed.username (dict "user" $seed.username "password" $password "scope" $seed.scope "claims" (dict "email" $seed.email)) }}
+{{- $admin := .Values.devIdp.admin | default dict }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: statefs-localdev-idp-seed
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  seed.json: {{ toJson $seedFile | b64enc | quote }}
+  username: {{ $seed.username | b64enc | quote }}
+  password: {{ $password | b64enc | quote }}
+{{- if $admin.enabled }}
+{{- $existingAdmin := include "statefs.existing" (list $ "statefs-localdev-idp-admin") | fromJson }}
+{{- $adminPassword := randAlphaNum 24 }}
+{{- with $existingAdmin.password }}{{ $adminPassword = b64dec . }}{{ end }}
+---
+# The admin page's sign-in (HTTP Basic, user admin). Read the password:
+#   kubectl get secret statefs-localdev-idp-admin -o jsonpath='{.data.password}' | base64 --decode
+apiVersion: v1
+kind: Secret
+metadata:
+  name: statefs-localdev-idp-admin
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  username: {{ "admin" | b64enc | quote }}
+  password: {{ $adminPassword | b64enc | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: statefs-localdev-idp-users
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 64Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: statefs-localdev-idp
+spec:
+  replicas: 1
+  # Recreate: one writer on the user store.
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: statefs-localdev-idp }
+  template:
+    metadata:
+      labels: { app: statefs-localdev-idp }
+      annotations:
+        # A changed seed (devIdp.seedUser, devIdp.seedUsers) restarts the
+        # pod: the provider reads the seed only at start.
+        checksum/seed: {{ toJson $seedFile | sha256sum | quote }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      volumes:
+        - name: users
+          persistentVolumeClaim: { claimName: statefs-localdev-idp-users }
+        - name: seed
+          secret:
+            secretName: statefs-localdev-idp-seed
+            defaultMode: 0440
+            items: [{ key: seed.json, path: seed.json }]
+        {{- if $admin.enabled }}
+        - name: admin
+          secret:
+            secretName: statefs-localdev-idp-admin
+            defaultMode: 0440
+            items: [{ key: password, path: password }]
+        {{- end }}
+      containers:
+        - name: idp
+          image: {{ .Values.devIdp.image }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - -issuer={{ required "devIdp.issuer is required" .Values.devIdp.issuer }}
+            - -audience=statefs
+            - -client=statefs={{ required "devIdp.redirectUri is required" .Values.devIdp.redirectUri }}
+            - -client=parley=native
+            - -login-ttl={{ .Values.devIdp.loginTTL | default "1h" }}
+            - -db=/data/users.db
+            - -key-file=/data/idp-key.pem
+            - -seed=/etc/statefs-localdev-idp/seed.json
+            # Sign-up on for the demo; the mint form stays off (no -allow-mint).
+            - -allow-signup
+            # ingress-nginx overwrites any X-Forwarded-For a client sends, so
+            # /device's wrong-entry limit counts per browser, not per ingress pod.
+            - -trust-forwarded-for
+            {{- if $admin.enabled }}
+            # LOCAL DEVELOPMENT ONLY: the admin page at /admin (Basic as admin).
+            - -dev-admin
+            - -admin-password-file=/etc/statefs-localdev-idp-admin/password
+            {{- if $admin.tokens }}
+            - -admin-tokens
+            {{- end }}
+            {{- end }}
+          env:
+            # Reachable from the directory pod and the ingress, not just loopback.
+            - { name: STATEFS_LOCALDEV_IDP_LISTEN, value: "0.0.0.0:5556" }
+          volumeMounts:
+            - { name: users, mountPath: /data }
+            - { name: seed, mountPath: /etc/statefs-localdev-idp, readOnly: true }
+            {{- if $admin.enabled }}
+            - { name: admin, mountPath: /etc/statefs-localdev-idp-admin, readOnly: true }
+            {{- end }}
+          ports:
+            - { name: http, containerPort: 5556 }
+          readinessProbe:
+            httpGet: { path: /.well-known/openid-configuration, port: 5556 }
+            periodSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 500m, memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: statefs-localdev-idp
+spec:
+  selector: { app: statefs-localdev-idp }
+  ports:
+    - { name: http, port: 5556, targetPort: 5556 }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: statefs-localdev-idp
+spec:
+  ingressClassName: {{ .Values.devIdp.ingressClassName | default "nginx" }}
+  rules:
+    - host: {{ .Values.devIdp.host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: statefs-localdev-idp
+                port: { number: 5556 }
+{{- end }}

@@ -1,0 +1,126 @@
+// Stats v1 — per-component observability face. EVERY component (a primary
+// node, each replica, later the cluster) owns one of these: same snapshot over
+// gRPC (Get / Watch stream) and HTTP (GET /stats, ?watch=1 for ndjson).
+//
+// Numbers come from three real sources: the Go runtime + OS (process), the
+// engine's own WALMetrics (engine), and the replication layer (replication).
+syntax = "proto3";
+
+package statefs.stats.v1;
+
+option go_package = "github.com/quantumwake/statefs/stats/statspb";
+
+service Stats {
+  // Get returns one snapshot.
+  rpc Get (GetRequest) returns (Snapshot);
+
+  // Watch streams a snapshot every interval_ms (default 1000).
+  rpc Watch (WatchRequest) returns (stream Snapshot);
+}
+
+message GetRequest {}
+
+message WatchRequest {
+  uint32 interval_ms = 1;
+}
+
+message Snapshot {
+  string component = 1;  // e.g. "primary", "replica-1"
+  string role = 2;       // "primary" | "replica"
+  int64 at_unix_nanos = 3;
+
+  ProcessStats process = 4;
+  EngineStats engine = 5;
+  ReplicationStats replication = 6;
+
+  // diagnostics_enabled reports whether capture is on. When off, snapshots
+  // carry identity only — the component answers, but samples nothing.
+  bool diagnostics_enabled = 7;
+
+  // latencies are named seam measurements the host records into the
+  // collector (e.g. "append_ack" on a primary): full distribution per
+  // snapshot window plus a damped mean across windows.
+  map<string, LatencyStats> latencies = 8;
+
+  // distributions are named UNITLESS value distributions (batch sizes, queue
+  // depths, ...) — same shape as latencies, host-defined units.
+  map<string, Distribution> distributions = 9;
+}
+
+// Distribution summarizes named value samples over the window since the
+// previous snapshot, plus a damped mean across windows.
+message Distribution {
+  int64 count = 1;
+  double mean = 2;
+  double stddev = 3;
+  double p50 = 4;
+  double p90 = 5;
+  double p95 = 6;
+  double p99 = 7;
+  double max = 8;
+  double ewma = 9;
+}
+
+// LatencyStats summarizes one seam's duration samples over the window since
+// the previous snapshot (count..max_us), plus an EWMA of the window means
+// across snapshots (ewma_us) so spikes read against a smoothed baseline.
+message LatencyStats {
+  int64 count = 1;      // samples in this window
+  double mean_us = 2;
+  double stddev_us = 3;
+  double p50_us = 4;
+  double p90_us = 5;
+  double p95_us = 6;
+  double p99_us = 7;
+  double max_us = 8;
+  double ewma_us = 9;   // damped mean across windows (τ ≈ 10s)
+}
+
+// ProcessStats: Go runtime + OS process reality.
+message ProcessStats {
+  int32 pid = 1;
+  int64 uptime_ms = 2;
+  int32 goroutines = 3;
+  uint64 heap_alloc_bytes = 4;
+  uint64 heap_sys_bytes = 5;
+  uint32 num_gc = 6;
+  double gc_pause_total_ms = 7;
+  double cpu_percent = 8;  // process CPU over the sample window; 100 = one core
+  int32 num_cpu = 9;
+}
+
+// EngineStats: the statefs engine's own counters + windowed rates.
+message EngineStats {
+  int64 appends_total = 1;
+  int64 rows_total = 2;
+  double append_tps = 3;  // windowed ops/s since the previous snapshot
+  double row_tps = 4;     // windowed rows/s since the previous snapshot
+  int64 seals_total = 5;
+  int64 seal_failures = 6;
+  int64 resident_bytes = 7;    // unsealed memtable bytes (memory pressure)
+  int64 pending_segments = 8;
+  int64 active_segments = 9;
+  double engine_cpu_1m = 10;   // engine's own EWMA (fraction of one core)
+  double engine_mem_1m = 11;   // engine's own EWMA of resident bytes
+
+  map<string, NamespaceStats> namespaces = 12;
+
+  // EWMA-smoothed rates (τ ≈ 10s) alongside the instantaneous windows above.
+  double append_tps_ewma = 13;
+  double row_tps_ewma = 14;
+}
+
+message NamespaceStats {
+  int64 head = 1;
+  int64 floor = 2;
+  bool floor_set = 3;
+  double row_tps = 4;  // windowed per-namespace ingestion rate (head delta/s)
+}
+
+// ReplicationStats: filled by the host per role.
+message ReplicationStats {
+  uint64 term = 1;
+  map<string, int64> member_marks = 2;  // primary: believed written mark per member
+  string state = 3;                     // replica: FOLLOW | OUTAGE | ...
+  double tail_freshness_ms = 4;         // replica: age of its newest applied row
+}

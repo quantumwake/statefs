@@ -1,0 +1,144 @@
+// ReplicaFeed v1 — the WAL-ship wire contract (P3).
+//
+// Deviations from docs/rfcs/cluster/RFC-0006-replicafeed-grpc-protocol.md, recorded in the
+// P3 phase doc:
+//   - streams are NAMESPACE-scoped (P3-D2); per-node_id multiplexing is a later
+//     aggregation layer.
+//   - positions are a single absolute int64 (offset ≡ global row number), not
+//     (segment_id, seq) pairs.
+//   - records ship as WAL TLV payloads (wal.EncodeRecord) inside AppendBatch
+//     (P3-D1/D3): schema-exact by construction, positions implicit
+//     (start_position + index, 1 record = 1 row).
+//
+// Position convention throughout: "head"/"written"/"from" are COUNT-style —
+// head == total rows == next position to be assigned/needed.
+syntax = "proto3";
+
+package statefs.replicafeed.v1;
+
+option go_package = "github.com/quantumwake/statefs/replication/replicafeedpb";
+
+service ReplicaFeed {
+  // (Re)join: agree where to resume before streaming.
+  rpc Handshake (HandshakeRequest) returns (HandshakeResponse);
+  // Follower pulls the ordered log from a position; leader server-streams.
+  rpc Subscribe (SubscribeRequest) returns (stream FeedEntry);
+  // Follower streams progress marks; drives the retention floor. Ends with a
+  // single ack (stale term ends the stream with an error instead).
+  // Namespaces is the discovery digest: every namespace the primary holds
+  // and its head. Followers poll this (cheap, no stream) to learn of NEW
+  // namespaces and of fresh rows in namespaces whose idle streams were
+  // evicted - streams stay open only where data is flowing.
+  rpc Namespaces(NamespacesRequest) returns (NamespacesResponse);
+
+  rpc ReportMarks (stream MarkReport) returns (MarkAck);
+
+  // P10 bootstrap-from-blocks: a follower below the retained WAL fetches
+  // the SEALED history as block files (the blocks ARE the history; the
+  // feed only ever holds the WAL tail), lands at the snapshot watermark,
+  // then subscribes from there. SnapshotManifest answers the settled
+  // block list + watermark; FetchBlock streams one immutable file.
+  rpc SnapshotManifest (SnapshotManifestRequest) returns (SnapshotManifestResponse);
+  rpc FetchBlock (FetchBlockRequest) returns (stream BlockChunk);
+}
+
+message SnapshotManifestRequest {
+  string namespace = 1;
+}
+
+message BlockMeta {
+  string id        = 1;
+  string namespace = 2;
+  string path      = 3;  // tier-relative path (install target)
+  int64  row_start = 4;
+  int64  row_end   = 5;  // inclusive
+  int32  row_count = 6;
+}
+
+message SnapshotManifestResponse {
+  int64  watermark        = 1;  // first row NOT covered by the blocks below
+  repeated BlockMeta blocks = 2;
+}
+
+message FetchBlockRequest {
+  string namespace = 1;
+  string id        = 2;
+}
+
+message BlockChunk {
+  bytes data = 1;
+}
+
+message HandshakeRequest {
+  string namespace = 1;
+  string member    = 2;  // follower instance id
+  uint64 term      = 3;  // last term the follower knows (0 = none)
+  int64  head      = 4;  // follower's durable head (next position it needs)
+}
+
+message HandshakeResponse {
+  uint64 term            = 1;  // leader's current term
+  int64  head            = 2;  // leader's current head
+  bool   needs_bootstrap = 3;  // follower's head is below the leader's retained WAL
+}
+
+message SubscribeRequest {
+  string namespace = 1;
+  string member    = 2;
+  uint64 term      = 3;
+  int64  from      = 4;  // first position wanted
+}
+
+message FeedEntry {
+  uint64 term = 1;             // stamps every entry (fencing)
+  // Group replication floor for this namespace (0 = none yet). In-band
+  // because the floor is NAMESPACE-scoped authority, primary to replica -
+  // signals travel on the channel whose scope they share. Replicas apply it
+  // locally so the whole group retains the identical WAL window [floor, head]
+  // and a promoted replica can always stream to lagging peers.
+  int64 floor = 4;
+  oneof kind {
+    AppendBatch batch     = 2;
+    Heartbeat   heartbeat = 3; // emitted at idle so the follower can see it is at head
+  }
+}
+
+message AppendBatch {
+  string namespace        = 1;
+  int64  start_position   = 2;
+  repeated bytes records  = 3; // WAL TLV payloads; row k is at start_position + k
+  bool   sync             = 4; // RESERVED (2026-08-08 design correction): sync
+                               // mode acks on REPLICA CONFIRMATION; whether that
+                               // implies fsync is the replica's own WAL-mode
+                               // dial — orthogonal, never coupled per batch.
+                               // Field kept for a future per-batch posture
+                               // override; currently always false.
+}
+
+message Heartbeat {
+  int64 head = 1; // leader head at idle (lag observability)
+}
+
+message MarkReport {
+  string namespace = 1;
+  string member    = 2;
+  uint64 term      = 3;
+  int64  written   = 4; // durable disk-ack (anchors the floor)
+  int64  heard     = 5; // in-memory position (observability only — NEVER the floor)
+}
+
+message MarkAck {
+  uint64 term = 1;
+}
+
+message NamespacesRequest {}
+
+message NamespacesResponse {
+  uint64 term = 1;
+  repeated NamespaceHead namespaces = 2;
+}
+
+message NamespaceHead {
+  string namespace = 1;
+  int64 head = 2;
+}

@@ -1,0 +1,148 @@
+# Deploying statefs on Kubernetes
+
+One umbrella chart that installs the whole cluster, the charts it is made of, and a one-command demo on a local kind cluster.
+
+| Piece | Chart | How many releases |
+|---|---|---|
+| **statefs**: the directory and every group in one release, plus the cluster's generated secrets | [`charts/statefs`](charts/statefs) | one per cluster |
+| **directory**: Postgres, N directory instances, the query service, the consoles | [`charts/statefs-directory`](charts/statefs-directory) | one per cluster (or inside `statefs`) |
+| **group**: a set of members (engine and node per pod) | [`charts/statefs-group`](charts/statefs-group) | one per group, or one for a list of groups (or inside `statefs`) |
+| **proxy**: the stream proxy for many live viewers (optional) | [`charts/statefs-proxy`](charts/statefs-proxy) | zero or one |
+
+## Secrets belong to the charts
+
+The charts make and keep the cluster's secrets; nobody runs `openssl` or `kubectl create secret` to install statefs. On its first install the `statefs` chart generates one Secret, `statefs-secrets` (the operator token, the JWT signing secret, the query service's token, the vault secret, the operator console's credential, the bundled Postgres's password), plus the operator console's sign-in. Every upgrade reads them back with Helm `lookup` and writes them unchanged, and `helm uninstall` leaves them in place, because the vault secret seals the directory's signing key and a new one would orphan it. Values that come from outside (S3 keys, an external Postgres DSN, the identity provider's settings) are set as values or read from a Secret someone else manages (`existingSecret`, `externalDSNSecret`, `s3.secretName`). The [statefs chart's README](charts/statefs/README.md#secrets) has the table.
+
+`helm template` can't read the cluster, so it renders generated Secrets with new random values every time: read its output, never apply it.
+
+The directory and group charts on their own still default to the old behaviour (every secret from its own setting or a Secret made outside the chart), so an existing install renders exactly as before until its values turn `secrets.create` or `secrets.existingSecret` on.
+
+## The kind demo
+
+```bash
+make install             # deploy/kind/up.sh, deploy/kind/check.sh, then "What to run next": cluster "statefs-demo" on 127.0.0.1:80
+make install PORT=8480   # when port 80 is taken
+make down                # deploy/kind/down.sh: delete the cluster and its state
+make show                # deploy/kind/show.sh: the cluster, its URLs and their status, its configuration, where each password is
+make show PASSWORDS=1    # the same, with the local development passwords (deploy/kind/show.sh --show-passwords)
+```
+
+[`show.sh`](kind/show.sh) changes nothing. It prints the passwords only for a local kind demo that `up.sh` made from this checkout, with its API server on 127.0.0.1 and only kind nodes. For any other cluster, `--show-passwords` stops with an error and prints no password.
+
+The demo also serves a start page at http://start.statefs.localhost (add `:<port>`). The page links to each part of the demo and gives commands to copy. It shows no password: for each one, it shows the `kubectl` command that reads it. The chart's `startPage` value makes it: off by default, on in `values-kind.yaml`.
+
+`make install` and `make show` end with a "What to run next" block from [`next-steps.sh`](kind/next-steps.sh). It gives commands to copy: the consoles, `statefs login` and some CLI verbs, a parley profile and a first channel, and the Python client. It uses the demo's port. It prints no password; it tells you to run `make show PASSWORDS=1`.
+
+[`up.sh`](kind/up.sh) creates the kind cluster, applies ingress-nginx and builds the images, then installs everything else as one release:
+
+```bash
+helm upgrade --install statefs deploy/charts/statefs -f deploy/charts/statefs/values-kind.yaml \
+  -f .statefs/<name>/values-port.yaml -f .statefs/<name>/values-directory.yaml -f .statefs/<name>/values-idp.yaml
+```
+
+The three small files carry what depends on the demo's port and environment (`STATEFS_DEMO_PORT`, `STATEFS_DEMO_SIGNUP` and the rest); on port 80 with the default environment, `values-kind.yaml` alone is the same demo.
+
+What `up.sh` builds on your machine:
+
+```mermaid
+flowchart LR
+  you["your browser, curl, SDK"] -->|"*.statefs.localhost<br/>127.0.0.1:80 (or STATEFS_DEMO_PORT)"| ing
+  subgraph kind["kind cluster statefs-demo (kubeconfig: .statefs/statefs-demo/kubeconfig)"]
+    direction LR
+    ing["ingress-nginx"] --> dir["directory ×2"]
+    ing --> con["operator console · tenant console"]
+    ing --> q["query service"]
+    ing --> m0["group-a-0"]
+    ing --> m1["group-a-1"]
+    dir --> pg[("Postgres")]
+    m0 <-->|"log ship"| m1
+    m0 --> minio[("SeaweedFS bucket statefs")]
+    m1 --> minio
+    m0 -.->|"register · lease"| dir
+    m1 -.-> dir
+    ing --> idp["mock identity provider"]
+    sec[("statefs-secrets and the others<br/>generated by the chart, kept")] -.-> dir
+    sec -.-> m0
+  end
+  sec -.->|"copied for the checks"| env[".statefs/statefs-demo/secrets.env<br/>0600"]
+```
+
+`up.sh` creates the kind cluster with its own kubeconfig (`.statefs/<name>/kubeconfig`), builds the images from this checkout, installs the `statefs` chart (SeaweedFS as the S3 tier, the mock identity provider, the directory and one group of two members), and creates a `demo` tenant. It prints two generated sign-ins: `admin` for the tenant console and `ops` for the operator console. The chart generates every secret on its first install and keeps it in the cluster; `up.sh` copies the ones the checks need to `.statefs/<name>/secrets.env`. Re-running it rebuilds the images, upgrades the release (the secrets stay the same) and restarts what runs a `:dev` image.
+
+A demo made by the `up.sh` before the umbrella chart (two releases, `directory` and `group-a`) can't be upgraded in place, because its vault secret lived in `secrets.env`: `up.sh` says so and stops. Start it over with `make down` and `make install`.
+
+It never reads or changes your default kube context: every `kubectl` and `helm` call is pinned to the demo's own kubeconfig. Use the same file yourself:
+
+```bash
+export KUBECONFIG=$PWD/.statefs/statefs-demo/kubeconfig   # in this shell only
+kubectl get pods
+```
+
+## Have a look around
+
+ingress-nginx routes by hostname, so nothing needs a port-forward. Browsers resolve `*.localhost` to 127.0.0.1 on their own; for curl, add the names to `/etc/hosts` or use `--resolve`. Add `:<port>` to every URL if you started the demo on another port.
+
+```bash
+open http://home.statefs.localhost/signin/key   # the tenant console: sign in as admin
+open http://console.statefs.localhost       # the operator console
+
+. .statefs/statefs-demo/secrets.env         # the cluster token, for the operator routes below
+curl -H "X-Cluster-Token: $CLUSTER_TOKEN" http://directory.statefs.localhost/api/v1/cluster/nodes                     # the groups
+curl -H "X-Cluster-Token: $CLUSTER_TOKEN" http://directory.statefs.localhost/api/v1/cluster/groups/<group>/instances  # members, roles, term, sizes
+curl http://group-a-0.statefs.localhost/status                                                                       # one member: role, lease, sizes
+```
+
+Each member is published as `<pod>.statefs.localhost` and advertises that name as its URL, so the directory's routes and a non-leader's redirects work from outside the cluster.
+
+Break things: `kubectl delete pod <leader-pod>` and watch the group fail over (`…/instances` shows the new primary within the dead timer). The pod comes back as the same member, with its own volume, and rejoins as a replica.
+
+## Identity rules (worth knowing)
+
+- **Directory instances are interchangeable** — all serve the API against
+  one Postgres; a Postgres advisory lock elects the ONE that runs the
+  background sweeps. Kill any directory pod; another takes over sweeping.
+- **Member identity survives pod rotation**: StatefulSet pod names are
+  stable ordinals, and each member's volume binds to its ordinal — a
+  restarted pod comes back as the same member with the same data.
+- **Identities are k8s-namespace-qualified**: the statefs group id defaults
+  to `<k8s-namespace>.<release>` and instance ids to
+  `<k8s-namespace>.<pod>`, because the directory is shared cluster-wide —
+  the same release installed twice in different k8s namespaces registers
+  as two different statefs groups, never one.
+
+## Production notes
+
+- Install the `statefs` chart with `devMode: false` (its default) and let
+  it generate and keep the secrets, or point `directory.secrets.existingSecret`
+  and `group.clusterTokenSecret.name` at a Secret your platform manages
+  (External Secrets, a cloud secret manager). Never pass a secret as a
+  chart value: Helm stores values in its release record. The charts on
+  their own also take each secret from an existing Secret
+  (`auth.secretName`, `vault.secretName`, `consoleCredential.secretName`).
+  [`deploy/charts/statefs/values-kind.yaml`](charts/statefs/values-kind.yaml) shows the shape.
+- Data-plane tickets: give the directory its vault key (`vault.secretName`)
+  and it advertises the ticket verify key members check. The group chart's
+  `requireTickets: true` (the default) makes a member that gets no key
+  refuse to start rather than serve every namespace with no ticket. Set it
+  `false` only on a dev rig whose directory runs without a vault key (the
+  directory chart's dev default).
+- The replica feed port (`feedPort`, default 9001, gRPC between members)
+  has no authentication and no TLS. Isolate it with a NetworkPolicy, so
+  that only the members of the same group and the query service can reach
+  it. The charts do not make this policy.
+- Members call the directory at `directoryUrl` over plain HTTP by default.
+  Run that connection on a trusted network, or put TLS on it.
+- The operator console's pod sends the cluster credential on every request
+  it proxies. Set `directory.console.networkPolicy.enabled: true` (with a
+  CNI that enforces NetworkPolicy), so that only the ingress controller
+  can reach it.
+- The directory chart's ingress (`ingress.enabled`, on by default) routes
+  every path on `directory.<domain>` to the directory, the cluster plane
+  (`/api/v1/cluster/`) included. That plane is token-gated, but
+  it is reachable from wherever the ingress is. To restrict it, block
+  `/api/v1/cluster/` at your ingress controller, or allow only trusted
+  source addresses there.
+- Bring your own Postgres: `postgres.enabled: false` + `externalDSNSecret.name`
+  (an existing Secret, key `externalDSN`), or the literal `externalDSN`.
+- The member lease TTL (36s default) must stay below the directory's
+  `instanceDeadTTL` (45s default) — that gap is the two-leaders protection.

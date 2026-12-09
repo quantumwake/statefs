@@ -1,0 +1,103 @@
+name: Images
+
+# Builds the five statefs images for linux/amd64 and pushes them to the
+# GitHub Container Registry: ghcr.io/<owner>/statefs-<name>. A package is
+# private until an org owner makes it public in the package settings.
+#
+# Tags:
+#   every build      <commit>             7 characters, the built commit
+#   main             main
+#   a v* tag         the tag, for example v0.7.1
+#   a pull request   pr-<number>-<run>    for example pr-27-4
+#
+# The statefs-clusters setup's default image_tag is the checkout's v* tag,
+# else its 7-character commit (cmd/statefs-clusters checkoutImageTag).
+# A checkout of main or of a pull request's branch therefore names the
+# images this workflow built from it, with no edit.
+#
+# A pull request builds the head of its branch, not GitHub's merge
+# commit, so the commit tag matches a checkout of that branch. Pull
+# requests from forks do not build: their GITHUB_TOKEN cannot write
+# packages.
+#
+# Sign-in: the workflow's own GITHUB_TOKEN with packages: write. No other
+# secret. The org.opencontainers.image.source label links each package to
+# this repository, so the package takes the repository's access.
+on:
+  push:
+    branches: [ "main" ]
+    tags: [ "v*" ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: directory,    dockerfile: deploy/docker/Dockerfile.directory, context: ".",     version: true }
+          - { name: member,       dockerfile: deploy/docker/Dockerfile.member,    context: ".",     version: true }
+          - { name: query,        dockerfile: deploy/docker/Dockerfile.query,     context: ".",     version: true }
+          - { name: console,      dockerfile: "",                                  context: ui,      version: false }
+          - { name: user-console, dockerfile: "",                                  context: user-ui, version: false }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Tags
+        id: tags
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN: ${{ github.run_number }}
+        run: |
+          commit=$(git rev-parse --short=7 HEAD)
+          tags="$commit"
+          case "$EVENT/$REF_TYPE/$REF_NAME" in
+            pull_request/*)  tags="$tags pr-$PR-$RUN" ;;
+            */tag/v*)        tags="$tags $REF_NAME" ;;
+            */branch/main)   tags="$tags main" ;;
+          esac
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "tags: $tags"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push statefs-${{ matrix.name }}
+        env:
+          REGISTRY: ghcr.io/${{ github.repository_owner }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          CONTEXT: ${{ matrix.context }}
+          VERSION_ARG: ${{ matrix.version }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+          COMMIT: ${{ steps.tags.outputs.commit }}
+        run: |
+          image="$REGISTRY/statefs-$NAME"
+          args=(--platform linux/amd64 --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --label "org.opencontainers.image.source=$SOURCE")
+          for t in $TAGS; do args+=(-t "$image:$t"); done
+          [ -n "$DOCKERFILE" ] && args+=(-f "$DOCKERFILE")
+          [ "$VERSION_ARG" = "true" ] && args+=(--build-arg "VERSION=$COMMIT")
+          docker build "${args[@]}" "$CONTEXT"
+          for t in $TAGS; do docker push "$image:$t"; done
+          {
+            echo "### statefs-$NAME"
+            for t in $TAGS; do echo "- \`$image:$t\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"

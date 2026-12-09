@@ -1,0 +1,23 @@
+# statefs docs
+
+| Doc | What it covers |
+|---|---|
+| [developers/](developers/README.md) | Start here to build on statefs: the ways in, the [FAQ](developers/FAQ.md) and the [demos](developers/demos.md). |
+| [architecture.md](architecture.md) | How statefs works in pictures, the live tail, the repository layout and screenshots. |
+| [cluster/ARCHITECTURE.md](cluster/ARCHITECTURE.md) | How the directory, the groups and the members fit together. |
+| [cluster/SCENARIOS.md](cluster/SCENARIOS.md) | What happens to writes, replicas and clients when the primary moves. |
+| [guides/quickstart-digitalocean.md](guides/quickstart-digitalocean.md) | The shortest path to a DigitalOcean instance with the guided setup: tokens, images, setup, plan, apply, check. |
+| [guides/deploy-digitalocean.md](guides/deploy-digitalocean.md) | Run statefs on DigitalOcean, step by step: tokens, sign-in (WorkOS or another OpenID Connect provider), the database, first sign-in. |
+| [guides/self-host.md](guides/self-host.md) | Run statefs in your own cloud account: the overview for DigitalOcean and AWS, and the AWS steps. |
+| [guides/local-dev-idp.md](guides/local-dev-idp.md) | The development identity provider for local sign-in. |
+| [cluster/ARCHITECTURE-C4.md](cluster/ARCHITECTURE-C4.md) | The platform architecture, from one picture (C0) to code (C4). |
+| [cluster/GETTING-STARTED.md](cluster/GETTING-STARTED.md) | A statefs cluster on your machine, step by step. |
+| [cluster/PERMISSIONS.md](cluster/PERMISSIONS.md) | Who may do what to a namespace, and where the check is. |
+| [cluster/ENROLLMENT.md](cluster/ENROLLMENT.md) | How a service or an agent registers its own public key. |
+| [rfcs/](rfcs) | The design records (RFCs) that code comments cite. |
+| [phases/](phases) | Two phase records that code comments cite: replication (P3) and indexing (P15). |
+| [evals/performance.md](evals/performance.md) | Performance results and how to reproduce them. |
+| [archive/](archive) | Early design records that later RFCs replaced. |
+
+An SR-NN ID in these docs or in code comments names a security review that
+is not public. See [Security review IDs](../SECURITY.md#security-review-ids).

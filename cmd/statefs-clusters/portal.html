@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>statefs clusters</title>
+<style>
+  :root {
+    --base: #f4f5f7; --surface: #ffffff; --elevated: #eceef2;
+    --line: #dde0e6; --text: #1b1e24; --muted: #646b78; --accent: #3a5bd9;
+    --up: #1f8a4c; --warn: #b7791f; --down: #c53030; --idle: #9aa1ad;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --base: #0f1115; --surface: #171a21; --elevated: #20242d;
+      --line: #2a2f3a; --text: #e6e8ec; --muted: #949bab; --accent: #8aa4ff;
+      --up: #4ade80; --warn: #f6c453; --down: #f87171; --idle: #5b6270;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--base); color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline;
+    justify-content: space-between; padding: 20px 24px 8px; }
+  header h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+  header .where { color: var(--muted); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+  main { padding: 8px 24px 40px; max-width: 1180px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+    margin: 22px 0 10px; font-weight: 600; }
+  h2 .count { color: var(--text); margin-left: 6px; }
+  button { font: inherit; font-size: 12px; color: var(--text); background: var(--elevated);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+    padding: 16px 18px; margin-bottom: 14px; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .head .name { font-size: 16px; font-weight: 650; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--elevated);
+    color: var(--muted); border: 1px solid var(--line); }
+  .pill.applied { color: var(--up); }
+  .pill.problem { color: var(--down); }
+  .head .domain { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .head .spacer { flex: 1; }
+  .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 18px;
+    margin: 12px 0 4px; }
+  .meta div span { display: block; font-size: 11px; color: var(--muted); }
+  .meta div b { font-weight: 500; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; margin-top: 12px; }
+  @media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
+  .panel { background: var(--elevated); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+  .panel h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 5px 4px; vertical-align: top; border-top: 1px solid var(--line); }
+  tr:first-child td { border-top: 0; }
+  td.label { color: var(--muted); white-space: nowrap; width: 1%; padding-right: 12px; }
+  td a { color: var(--accent); text-decoration: none; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+  td a:hover { text-decoration: underline; }
+  td.mono { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+  td.health { text-align: right; font-size: 12px; color: var(--muted); width: 24%; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--idle);
+    margin-right: 6px; vertical-align: 1px; }
+  .dot.up { background: var(--up); } .dot.warn { background: var(--warn); } .dot.down { background: var(--down); }
+  .cmd { margin: 0 0 8px; }
+  .cmd .what { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .cmd pre { margin: 3px 0 0; padding: 7px 9px; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 6px; font: 12px/1.4 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .problem { color: var(--down); font-size: 12.5px; margin-top: 8px; }
+  .empty { color: var(--muted); }
+  .empty pre { display: inline-block; margin: 6px 0 0; padding: 6px 9px; background: var(--elevated);
+    border-radius: 6px; font: 12px var(--mono); color: var(--text); }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 10px; }
+  footer { color: var(--muted); font-size: 12px; padding: 0 24px 24px; max-width: 1180px; }
+  @media (max-width: 600px) {
+    header, main, footer { padding-left: 16px; padding-right: 16px; }
+    .card { padding: 12px; }
+    td.label { white-space: normal; }
+    tr { display: grid; grid-template-columns: 1fr; border-top: 1px solid var(--line); padding: 4px 0; }
+    tr:first-child { border-top: 0; }
+    td { border-top: 0; padding: 1px 0; width: auto !important; text-align: left !important; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>statefs clusters</h1>
+    <div class="where" id="where"></div>
+  </div>
+  <div><span class="where" id="checked"></span> <button id="refresh" type="button">Check again</button></div>
+</header>
+<main>
+  <h2>Cloud clusters <span class="count" id="cloud-count"></span></h2>
+  <div id="cloud"></div>
+  <h2>Local kind clusters <span class="count" id="kind-count"></span></h2>
+  <div id="kind"></div>
+</main>
+<footer>
+  Read-only. The page reads each folder's state file and shows only the outputs that are not marked sensitive.
+  It runs no command; copy a command to run it yourself. Every kubectl command names the cluster's own kubeconfig and context.
+</footer>
+<script>
+"use strict";
+// Every value on this page comes from local files that anyone could
+// have copied in, so the page builds DOM nodes with textContent only
+// and links only http(s) URLs.
+const $ = (id) => document.getElementById(id);
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") n.className = v; else n.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return n;
+}
+function safeURL(u) {
+  try { const x = new URL(u); return (x.protocol === "http:" || x.protocol === "https:") ? x.href : null; }
+  catch { return null; }
+}
+function when(t) {
+  if (!t) return "-";
+  const d = new Date(t);
+  const secs = (Date.now() - d.getTime()) / 1000;
+  const ago = secs < 90 ? "just now" : secs < 5400 ? Math.round(secs / 60) + " min ago"
+    : secs < 129600 ? Math.round(secs / 3600) + " h ago" : Math.round(secs / 86400) + " d ago";
+  return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) + " (" + ago + ")";
+}
+function metaItem(label, value) { return el("div", null, el("span", null, label), el("b", null, value == null || value === "" ? "-" : value)); }
+
+function linksPanel(links, key) {
+  const panel = el("div", { class: "panel" }, el("h3", null, "Links and live health"));
+  if (!links.length) { panel.append(el("div", { class: "note" }, "No URLs in the state yet.")); return panel; }
+  const t = el("table");
+  for (const l of links) {
+    const href = safeURL(l.url);
+    const health = el("td", { class: "health", "data-health": key + "|" + l.role }, el("span", { class: "dot" }), "…");
+    t.append(el("tr", null,
+      el("td", { class: "label" }, l.label),
+      el("td", null, href ? el("a", { href, target: "_blank", rel: "noopener noreferrer" }, l.url) : l.url),
+      health));
+  }
+  panel.append(t);
+  return panel;
+}
+
+function commandsPanel(cmds, title) {
+  const panel = el("div", { class: "panel" }, el("h3", null, title || "Commands (copy them; run them from the repository root)"));
+  if (!cmds.length) { panel.append(el("div", { class: "note" }, "None yet.")); return panel; }
+  for (const c of cmds) {
+    const copy = el("button", { type: "button" }, "Copy");
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(c.text); copy.textContent = "Copied"; }
+      catch { copy.textContent = "Select it"; }
+      setTimeout(() => (copy.textContent = "Copy"), 1500);
+    });
+    panel.append(el("div", { class: "cmd" }, el("div", { class: "what" }, c.label, copy), el("pre", null, c.text)));
+  }
+  return panel;
+}
+
+function cloudCard(c) {
+  const status = el("span", { class: "pill " + (c.status === "applied" ? "applied" : c.problem ? "problem" : "") }, c.status);
+  const head = el("div", { class: "head" },
+    el("span", { class: "name" }, c.name),
+    el("span", { class: "pill" }, c.cloud || "unknown cloud"),
+    status,
+    c.copied_in ? el("span", { class: "pill" }, "copied-in state") : null,
+    el("span", { class: "spacer" }),
+    c.domain ? el("span", { class: "domain" }, c.domain) : null);
+  const meta = el("div", { class: "meta" },
+    metaItem("Region", c.region),
+    metaItem("Created", when(c.created)),
+    metaItem("Last changed (state)", when(c.changed)),
+    metaItem("Resources in state", String(c.resources)),
+    metaItem("Source commit", c.source_commit),
+    metaItem("Sensitive outputs", c.hidden_outputs + " hidden"));
+  const card = el("div", { class: "card" }, head, meta);
+  if (c.problem) card.append(el("div", { class: "problem" }, c.problem));
+  card.append(el("div", { class: "grid2" }, linksPanel(c.links, "c:" + c.name), commandsPanel(c.commands)));
+  const facts = Object.keys(c.facts || {}).sort();
+  if (facts.length) {
+    const t = el("table");
+    for (const k of facts) t.append(el("tr", null, el("td", { class: "label" }, k), el("td", { class: "mono" }, c.facts[k])));
+    card.append(el("details", null, el("summary", null, "Other outputs (" + facts.length + ")"), el("div", { class: "panel", style: "margin-top:8px" }, t)));
+  }
+  card.append(el("div", { class: "note" }, "Folder: " + c.dir));
+  return card;
+}
+
+function kindCard(k) {
+  const head = el("div", { class: "head" },
+    el("span", { class: "name" }, k.name),
+    el("span", { class: "pill" }, "kind"),
+    el("span", { class: "pill" }, k.port ? "127.0.0.1:" + k.port : "port unknown"),
+    el("span", { class: "spacer" }),
+    el("span", { class: "domain" }, k.from_here ? "made from this checkout" : "made from another checkout"));
+  return el("div", { class: "card" }, head,
+    el("div", { class: "grid2" }, linksPanel(k.links, "k:" + k.name), commandsPanel(k.commands)));
+}
+
+function emptyCloud(dir) {
+  return el("div", { class: "card empty" },
+    "No cluster folders in " + dir + ". Make one, or copy a state file into a folder of its own:",
+    el("br"), el("pre", null, "bin/statefs-clusters new demo --cloud digitalocean"));
+}
+
+async function checkHealth(name, isKind) {
+  const key = (isKind ? "k:" : "c:") + name;
+  try {
+    const r = await fetch("/api/health?name=" + encodeURIComponent(name) + (isKind ? "&kind=1" : ""));
+    if (!r.ok) throw new Error(await r.text());
+    const body = await r.json();
+    for (const res of body.results) {
+      const cell = document.querySelector('[data-health="' + CSS.escape(key + "|" + res.role) + '"]');
+      if (!cell) continue;
+      cell.replaceChildren(el("span", { class: "dot " + (res.state === "skipped" ? "" : res.state) }),
+        res.state === "skipped" ? "not checked"
+          : res.code ? res.code + " · " + res.ms + " ms" + (res.detail ? " · " + res.detail : "")
+          : res.detail || res.state);
+      if (res.detail) cell.title = res.detail;
+    }
+  } catch (e) {
+    for (const cell of document.querySelectorAll('[data-health^="' + CSS.escape(key + "|") + '"]'))
+      cell.replaceChildren(el("span", { class: "dot down" }), "check failed");
+  }
+}
+
+async function load() {
+  const r = await fetch("/api/clusters");
+  const data = await r.json();
+  $("where").textContent = data.dir;
+  $("cloud-count").textContent = data.clusters.length;
+  $("cloud").replaceChildren(...(data.clusters.length ? data.clusters.map(cloudCard) : [emptyCloud(data.dir)]));
+  const kind = data.kind;
+  $("kind-count").textContent = kind.installed ? kind.clusters.length : "";
+  let kindBody;
+  if (!kind.installed) kindBody = [el("div", { class: "card empty" }, "kind is not installed.")];
+  else if (kind.error) kindBody = [el("div", { class: "card problem" }, kind.error)];
+  else if (!kind.clusters.length) kindBody = [el("div", { class: "card empty" }, "No kind clusters. Make one: ", el("pre", null, "deploy/kind/up.sh"))];
+  else kindBody = kind.clusters.map(kindCard);
+  $("kind").replaceChildren(...kindBody);
+  $("checked").textContent = "checked " + new Date().toLocaleTimeString();
+  await Promise.all([
+    ...data.clusters.map((c) => checkHealth(c.name, false)),
+    ...(kind.clusters || []).map((k) => checkHealth(k.name, true)),
+  ]);
+}
+$("refresh").addEventListener("click", load);
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>
