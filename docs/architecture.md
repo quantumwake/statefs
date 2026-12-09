@@ -11,6 +11,14 @@ How statefs is built: the parts, how a write and a read move through them, and w
   </picture>
 </p>
 
+## Guarantees
+
+- **Order.** One primary per namespace orders the appends from every writer. Each row gets a position, and every reader sees the same order.
+- **Durability.** You choose it per call. A `sync` append returns after an fsync and a replica's acknowledgement. Otherwise replication is asynchronous.
+- **Failover.** The primary ships its log to its replicas. If it fails, the directory promotes a replica, and the old primary is fenced so it cannot write.
+- **Identity.** The directory signs short-lived tickets and stays out of the data path. Members check each ticket and stamp each row with its writer.
+- **Storage.** Rows go to a write-ahead log, then seal into Parquet blocks on disk or S3. DuckDB answers SQL over the blocks and the log tail.
+
 ## Namespaces in layers
 
 Every namespace is an ordered log, but an organization holds many, for different jobs. These four figures show the layers, each from a different side. [make-layers.py](images/make-layers.py) draws them.

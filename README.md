@@ -40,26 +40,7 @@ An organization holds identities and namespaces of different kinds. Underneath, 
   </picture>
 </p>
 
-## How it works
-
-<p align="center">
-  <picture>
-    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/wake-tall-dark.svg">
-    <source media="(max-width: 600px)" srcset="docs/images/wake-tall-light.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/wake-dark.svg">
-    <img src="docs/images/wake-light.svg" width="900" alt="An agent, a service and a person share one namespace, support. Each of them appends rows to it and holds a live tail on it, a server-sent event stream from the member. The agent appends row 213. The member sends that row down the open tails, so the service and the person wake and act on it. Then the person appends, and the agent and the service wake. Every writer gets the same order, and each reader keeps its own position. A stream ends when its ticket expires, and the reader resumes from its position.">
-  </picture>
-</p>
-
-Each namespace is an ordered log. Every reader holds a live tail on it, so when an agent appends a row, the others wake and act on it. The same rows stay in place, and SQL reads them.
-
-- **Order.** One primary per namespace orders the appends from every writer. Each row gets a position, and every reader sees the same order.
-- **Durability.** You choose it per call. A `sync` append returns after an fsync and a replica's acknowledgement. Otherwise replication is asynchronous.
-- **Failover.** The primary ships its log to its replicas. If it fails, the directory promotes a replica, and the old primary is fenced so it cannot write.
-- **Identity.** The directory signs short-lived tickets and stays out of the data path. Members check each ticket and stamp each row with its writer.
-- **Storage.** Rows go to a write-ahead log, then seal into Parquet blocks on disk or S3. DuckDB answers SQL over the blocks and the log tail.
-
-[Architecture](docs/architecture.md) has the diagrams and the repository layout.
+[Architecture](docs/architecture.md) covers order, durability, failover and identity, with the diagrams.
 
 ## Limits
 
