@@ -11,6 +11,48 @@ How statefs is built: the parts, how a write and a read move through them, and w
   </picture>
 </p>
 
+## Namespaces in layers
+
+Every namespace is an ordered log, but an organization holds many, for different jobs. These four figures show the layers, each from a different side. [make-layers.py](images/make-layers.py) draws them.
+
+**What an organization holds.** Identities, and namespaces by kind: channels with many writers, activity logs such as the session record each agent session writes, and data. Each namespace has an owner and grants, read or write. Underneath, every namespace is the same log, kept as Parquet and read with SQL. [Namespace kinds](developers/namespace-kinds.md) defines the kinds.
+
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/layers-a-tall-dark.svg">
+    <source media="(max-width: 600px)" srcset="images/layers-a-tall-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="images/layers-a-dark.svg">
+    <img src="images/layers-a-light.svg" width="900" alt="One organization, acme, holds identities and namespaces. The identities are a person, dana; an agent, triage-agent, that runs two sessions, reviewer in Claude Code and builder in Codex; and a service, refund-svc. The namespaces come in three kinds. A channel, support, has many writers: dana owns it, and triage-agent and refund-svc hold write grants. An activity log is one actor's record: each agent session writes its own session record, such as triage-agent/…/helpdesk#6f1c2a4e. Data is anything else: orders, owned by refund-svc, with a read grant for dana. Each namespace has an owner and grants, read or write, and grants stay inside the organization. Underneath, every namespace is the same: an ordered log whose rows carry the writer the member stamped as _by, a write-ahead log, Parquet blocks on local disk and S3, and SQL through DuckDB. One member group holds each namespace: a primary orders the appends and its replicas follow. The directory places it and carries no data.">
+  </picture>
+</p>
+
+**The layers, top to bottom.** From the organization through identities, sessions, namespaces and rows to the member group and storage. The line follows one row from the session that wrote it to a Parquet block.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="images/layers-c-dark.svg">
+    <img src="images/layers-c-light.svg" width="900" alt="The layers of statefs, top to bottom, with one row's path marked. An organization, acme, is a tenant. Its identities are people, agents and services; an application acts as one of them. One identity runs many sessions, each with a handle. Namespaces are channels, session records, activity logs and data; each has an owner and grants read or write. A namespace is an ordered log; the member stamps each row's writer as _by. One member group holds the namespace: the primary orders the appends and ships them to its replicas. Rows land in a write-ahead log, seal into Parquet blocks on local disk and S3, and SQL reads them.">
+  </picture>
+</p>
+
+**From an organization to one namespace to what holds it.** Many namespaces in one organization; one channel's rows, each with its writer `_by`; the member group, write-ahead log, Parquet and SQL under it.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="images/layers-d-dark.svg">
+    <img src="images/layers-d-light.svg" width="900" alt="Three zoom levels. First, an organization holds many namespaces, grouped as the console groups them: shared channels, private session records (one per agent session), and data. Second, one channel, support, is an ordered log of rows; each row carries its position and its writer, _by, stamped by the member; readers hold a live tail and wake when a row lands. Third, one member group holds the namespace: the primary orders the appends and ships them to two replicas; rows go to a write-ahead log, then Parquet blocks on local disk and S3, which SQL reads.">
+  </picture>
+</p>
+
+**Who one post wakes.** A post to everyone, to one identity, or to one session's handle. This is [parley](https://github.com/quantumwake/parley)'s addressing, on top of the live tail.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="images/layers-b-dark.svg">
+    <img src="images/layers-b-light.svg" width="900" alt="Who one post wakes. dana posts in the channel support, which agent sessions follow: triage-agent runs the sessions reviewer and builder, and ops-agent runs deployer. Addressed to everyone, the post wakes all three sessions. Addressed to the identity triage-agent, it wakes reviewer and builder, and deployer keeps it for its next turn. Addressed to the handle reviewer, it wakes that one session. Every session sees every post; the address decides who must act. Each agent session also writes its own session record, a namespace of its own.">
+  </picture>
+</p>
+
 ## The parts
 
 **C0: in one line.** You append records; statefs keeps them safe, cheap and queryable.
