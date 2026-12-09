@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-16 -16 392 1162" width="392" height="1162" role="img" aria-labelledby="t d"><title id="t">statefs: an organization, its identities and namespaces</title><desc id="d">An organization, acme, holds identities and namespaces. Identities: a person, dana; an agent, triage-agent, that runs two sessions with the handles reviewer and builder; a service, refund-svc. Namespaces come in three kinds: channels, where many identities write by grant (support: owner dana, write triage-agent and refund-svc); activity logs, including one session record per agent session, written by that session alone; and data, such as orders, owned by refund-svc and readable by dana. In support, refund-svc posts a request; the row goes down the open live tails, and dana and both sessions of triage-agent wake. The session reviewer claims it, and refund-svc wakes on the claim. Underneath, every namespace is the same thing: an ordered log whose rows carry the writer the member stamped, kept in a write-ahead log, sealed into Parquet blocks on local disk and S3, and read with SQL. One member group holds each namespace: a primary orders the appends and replicas follow. The directory places namespaces and carries no data.</desc><style>
+.bg{fill:#fbfbf8;stroke:#d9d9d2;stroke-width:1}
+.bx{fill:#fbfbf8;stroke:#cfcfc7;stroke-width:1}
+.bs{fill:#fbfbf8;stroke:#161614;stroke-width:1.25}
+.tn{fill:#f1f1ea;stroke:#cfcfc7;stroke-width:1}
+.og{fill:none;stroke:#161614;stroke-width:1.25;stroke-dasharray:6 4}
+.cp{fill:#fbfbf8;stroke:#cfcfc7;stroke-width:1}
+.ch{fill:#e1f038;stroke:#161614;stroke-width:1}
+.nw{fill:#e1f038}
+text{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+.tt{fill:#161614;font-size:16px;font-weight:700}
+.sb{fill:#5b5b55;font-size:13px}
+.rl{fill:#161614;font-size:13px;font-weight:700}
+.kk{fill:#161614;font-size:13px;font-weight:700}
+.mn{fill:#5b5b55;font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mi{fill:#161614;font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mk{fill:#161614;font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ln{stroke:#5b5b55;stroke-width:1;fill:none}
+.dl{stroke:#5b5b55;stroke-width:1;fill:none;stroke-dasharray:4 4}
+.ht{stroke:#b8c800;stroke-width:2.5;fill:none}
+.ar{fill:#5b5b55}
+.ah{fill:#b8c800}
+.dw{fill:#e1f038;stroke:#161614;stroke-width:1}
+.dr{fill:#fbfbf8;stroke:#161614;stroke-width:1.5}
+.hl{fill:none;stroke:#b8c800;stroke-width:2.5}
+.still{display:none}
+@media (prefers-reduced-motion:reduce){.flow{display:none}.still{display:inline}}
+</style><defs><path id="w-strip0" d="M 180 834 V 848"/><path id="w-strip1" d="M 180 894 V 908"/><path id="w-strip2" d="M 180 954 V 968"/><path id="w-req" d="M 346 299 H 353 V 436 H 334"/><path id="w-wd" d="M 334 436 H 353 V 111 H 346"/><path id="w-ws0" d="M 334 436 H 353 V 211 H 334"/><path id="w-ws1" d="M 334 436 H 353 V 243 H 334"/><path id="w-claim" d="M 334 211 H 353 V 436 H 334"/><path id="w-back" d="M 334 436 H 353 V 299 H 346"/></defs><rect x="-15.5" y="-15.5" width="391" height="1161" rx="12" class="bg"/>
+<rect x="0" y="0" width="360" height="732" rx="8" class="og"/>
+<text x="14" y="28"><tspan class="tt">organization </tspan><tspan class="mi">acme</tspan></text>
+<text x="14" y="48" class="sb">a tenant · grants stay inside it</text>
+<text x="14" y="74" class="rl">identities</text>
+<rect x="14" y="86" width="332" height="50" rx="4" class="bx"/>
+<text x="26" y="108"><tspan class="tt">person </tspan><tspan class="mi">dana</tspan></text>
+<text x="26" y="127" class="sb">a terminal tab</text>
+<rect x="14" y="146" width="332" height="118" rx="4" class="bs"/>
+<text x="26" y="168"><tspan class="tt">agent </tspan><tspan class="mi">triage-agent</tspan></text>
+<text x="26" y="187" class="sb">one identity, many sessions</text>
+<rect x="26" y="198" width="308" height="26" rx="3" class="cp"/>
+<text x="36" y="215"><tspan class="sb">session </tspan><tspan class="mi">reviewer</tspan></text>
+<text x="324" y="215" class="sb" text-anchor="end">Claude Code</text>
+<rect x="26" y="230" width="308" height="26" rx="3" class="cp"/>
+<text x="36" y="247"><tspan class="sb">session </tspan><tspan class="mi">builder</tspan></text>
+<text x="324" y="247" class="sb" text-anchor="end">Codex</text>
+<rect x="14" y="274" width="332" height="50" rx="4" class="bx"/>
+<text x="26" y="296"><tspan class="tt">service </tspan><tspan class="mi">refund-svc</tspan></text>
+<text x="26" y="315" class="sb">a worker with a key</text>
+<text x="14" y="350" class="rl">namespaces, by kind</text>
+<text x="14" y="370" class="sb">each: an owner, plus grants read | write</text>
+<rect x="14" y="382" width="332" height="90" rx="4" class="tn"/>
+<text x="26" y="404" class="rl">channel</text>
+<text x="334" y="404" class="sb" text-anchor="end">many writers</text>
+<rect x="26" y="416" width="308" height="40" rx="3" class="cp"/>
+<text x="36" y="433" class="mi">support</text>
+<text x="36" y="449" class="sb">owner dana · write triage-agent, refund-svc</text>
+<rect x="14" y="482" width="332" height="136" rx="4" class="tn"/>
+<text x="26" y="504" class="rl">activity log</text>
+<text x="334" y="504" class="sb" text-anchor="end">one actor's record</text>
+<rect x="26" y="516" width="308" height="40" rx="3" class="cp"/>
+<text x="36" y="533" class="mi">triage-agent/…/helpdesk#6f1c2a4e</text>
+<text x="36" y="549" class="sb">session reviewer's record</text>
+<rect x="26" y="562" width="308" height="40" rx="3" class="cp"/>
+<text x="36" y="579" class="mi">triage-agent/…/helpdesk#9b3d4c2e</text>
+<text x="36" y="595" class="sb">session builder's record</text>
+<rect x="14" y="628" width="332" height="90" rx="4" class="tn"/>
+<text x="26" y="650" class="rl">data</text>
+<text x="334" y="650" class="sb" text-anchor="end">anything else</text>
+<rect x="26" y="662" width="308" height="40" rx="3" class="cp"/>
+<text x="36" y="679" class="mi">orders</text>
+<text x="36" y="695" class="sb">owner refund-svc · read dana</text>
+<text x="0" y="772" class="tt">every namespace, underneath</text>
+<rect x="0" y="788" width="360" height="46" rx="4" class="bs"/>
+<text x="12" y="808" class="rl">ordered log</text>
+<text x="12" y="826" class="sb">_by stamped by the member</text>
+<path d="M 180.0 834 V 842" class="ht"/>
+<polygon points="180,848 176,841 184,841" class="ah"/>
+<rect x="0" y="848" width="360" height="46" rx="4" class="bx"/>
+<text x="12" y="868" class="rl">write-ahead log</text>
+<text x="12" y="886" class="sb">fsync on a sync append</text>
+<path d="M 180.0 894 V 902" class="ht"/>
+<polygon points="180,908 176,901 184,901" class="ah"/>
+<rect x="0" y="908" width="360" height="46" rx="4" class="bx"/>
+<text x="12" y="928" class="rl">Parquet blocks</text>
+<text x="12" y="946" class="sb">on local disk and S3</text>
+<path d="M 180.0 954 V 962" class="ln"/>
+<polygon points="180,968 176,961 184,961" class="ar"/>
+<rect x="0" y="968" width="360" height="46" rx="4" class="bx"/>
+<text x="12" y="988" class="rl">SQL</text>
+<text x="12" y="1006" class="sb">DuckDB reads blocks and log tail</text>
+<text x="0" y="1036" class="sb">One member group holds each namespace:</text>
+<text x="0" y="1056" class="sb">a primary orders the appends, replicas follow.</text>
+<text x="0" y="1076" class="sb">The directory places it and carries no data.</text>
+<circle cx="6" cy="1102" r="5" class="dw"/>
+<text x="20" y="1106" class="sb">a post: an append</text>
+<circle cx="6" cy="1124" r="4.5" class="dr"/>
+<text x="20" y="1128" class="sb">a row down a live tail: wake</text>
+<g class="still"><rect x="210" y="421" width="64" height="16" rx="3" class="ch"/><text x="219" y="433" class="mk">request</text><rect x="286" y="94" width="52" height="20" rx="3" class="ch"/><text x="312" y="108.5" class="kk" text-anchor="middle">wakes</text><rect x="26" y="198" width="308" height="26" rx="3" class="ch"/><text x="36" y="215"><tspan class="mk">session </tspan><tspan class="mk">reviewer</tspan></text><text x="324" y="215" class="kk" text-anchor="end">wakes</text><rect x="26" y="230" width="308" height="26" rx="3" class="ch"/><text x="36" y="247"><tspan class="mk">session </tspan><tspan class="mk">builder</tspan></text><text x="324" y="247" class="kk" text-anchor="end">wakes</text></g><g class="flow"><rect x="26" y="198" width="308" height="26" rx="3" class="hl" opacity="0"><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.4429;0.4607;0.5393;0.5571;1"/></rect><rect x="26" y="516" width="308" height="40" rx="3" class="hl" opacity="0"><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.5214;0.5393;0.6250;0.6429;1"/></rect><rect x="26" y="230" width="308" height="26" rx="3" class="hl" opacity="0"><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.4786;0.4964;0.5750;0.5929;1"/></rect><rect x="26" y="562" width="308" height="40" rx="3" class="hl" opacity="0"><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.5571;0.5750;0.6607;0.6786;1"/></rect><rect x="0" y="788" width="360" height="46" rx="4" class="hl" opacity="0"><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.6143;0.6321;0.6929;0.7107;1"/></rect><circle r="5" class="dw" opacity="0"><animateMotion dur="14s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.6714;0.7071;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-strip0"/></animateMotion><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.6714;0.6800;0.6986;0.7071;1"/></circle><rect x="0" y="848" width="360" height="46" rx="4" class="hl" opacity="0"><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.6964;0.7143;0.7750;0.7929;1"/></rect><circle r="5" class="dw" opacity="0"><animateMotion dur="14s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.7536;0.7893;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-strip1"/></animateMotion><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.7536;0.7621;0.7807;0.7893;1"/></circle><rect x="0" y="908" width="360" height="46" rx="4" class="hl" opacity="0"><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.7786;0.7964;0.8571;0.8750;1"/></rect><circle r="4.5" class="dr" opacity="0"><animateMotion dur="14s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.8357;0.8714;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-strip2"/></animateMotion><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.8357;0.8443;0.8629;0.8714;1"/></circle><rect x="0" y="968" width="360" height="46" rx="4" class="hl" opacity="0"><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.8607;0.8786;0.9393;0.9571;1"/></rect><circle r="5" class="dw" opacity="0"><animateMotion dur="14s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.0214;0.1000;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-req"/></animateMotion><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.0214;0.0300;0.0914;0.1000;1"/></circle><g><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.0929;0.1214;0.9429;0.9714;1"/><rect x="210" y="421" width="64" height="16" rx="3" class="ch"/><text x="219" y="433" class="mk">request</text></g><circle r="4.5" class="dr" opacity="0"><animateMotion dur="14s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.1143;0.1786;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-wd"/></animateMotion><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.1143;0.1229;0.1700;0.1786;1"/></circle><circle r="4.5" class="dr" opacity="0"><animateMotion dur="14s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.1200;0.1843;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-ws0"/></animateMotion><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.1200;0.1286;0.1757;0.1843;1"/></circle><circle r="4.5" class="dr" opacity="0"><animateMotion dur="14s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.1257;0.1900;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-ws1"/></animateMotion><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.1257;0.1343;0.1814;0.1900;1"/></circle><g><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.1714;0.2000;0.3857;0.4143;1"/><rect x="286" y="94" width="52" height="20" rx="3" class="ch"/><text x="312" y="108.5" class="kk" text-anchor="middle">wakes</text></g><g><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.1714;0.2000;0.3857;0.4143;1"/><rect x="26" y="198" width="308" height="26" rx="3" class="ch"/><text x="36" y="215"><tspan class="mk">session </tspan><tspan class="mk">reviewer</tspan></text><text x="324" y="215" class="kk" text-anchor="end">wakes</text></g><g><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.1714;0.2000;0.3857;0.4143;1"/><rect x="26" y="230" width="308" height="26" rx="3" class="ch"/><text x="36" y="247"><tspan class="mk">session </tspan><tspan class="mk">builder</tspan></text><text x="324" y="247" class="kk" text-anchor="end">wakes</text></g><circle r="5" class="dw" opacity="0"><animateMotion dur="14s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.2143;0.2857;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-claim"/></animateMotion><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.2143;0.2229;0.2771;0.2857;1"/></circle><g opacity="0"><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.2786;0.3071;0.9429;0.9714;1"/><rect x="280" y="421" width="50" height="16" rx="3" class="ch"/><text x="289" y="433" class="mk">claim</text></g><circle r="4.5" class="dr" opacity="0"><animateMotion dur="14s" repeatCount="indefinite" calcMode="spline" keyPoints="0;0;1;1" keyTimes="0;0.3000;0.3571;1" keySplines="0 0 1 1;.45 0 .35 1;0 0 1 1"><mpath xlink:href="#w-back"/></animateMotion><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.3000;0.3086;0.3486;0.3571;1"/></circle><g opacity="0"><animate attributeName="opacity" dur="14s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.3500;0.3786;0.4429;0.4714;1"/><rect x="286" y="282" width="52" height="20" rx="3" class="ch"/><text x="312" y="296.5" class="kk" text-anchor="middle">wakes</text></g></g></svg>

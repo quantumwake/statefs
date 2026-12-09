@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="-20 -20 1040 542" width="1040" height="542" role="img" aria-labelledby="t d"><title id="t">statefs: the layers, from organization to disk</title><desc id="d">The layers of statefs, top to bottom, with one row's path marked. An organization, acme, is a tenant. Its identities are people, agents and services; an application acts as one of them. One identity runs many sessions, each with a handle. Namespaces are channels, session records, activity logs and data; each has an owner and grants read or write. A namespace is an ordered log; the member stamps each row's writer as _by. One member group holds the namespace: the primary orders the appends and ships them to its replicas. Rows land in a write-ahead log, seal into Parquet blocks on local disk and S3, and SQL reads them.</desc><style>
+.bg{fill:#161614;stroke:#2e2e2a;stroke-width:1}
+.bx{fill:#161614;stroke:#3d3d38;stroke-width:1}
+.bs{fill:#161614;stroke:#f1f1ec;stroke-width:1.25}
+.tn{fill:#1f1f1c;stroke:#3d3d38;stroke-width:1}
+.og{fill:none;stroke:#f1f1ec;stroke-width:1.25;stroke-dasharray:6 4}
+.cp{fill:#161614;stroke:#3d3d38;stroke-width:1}
+.ch{fill:#e1f038;stroke:#f1f1ec;stroke-width:0}
+.nw{fill:#e1f038}
+text{font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+.tt{fill:#f1f1ec;font-size:17px;font-weight:700}
+.sb{fill:#b5b5ac;font-size:14px}
+.rl{fill:#f1f1ec;font-size:14px;font-weight:700}
+.kk{fill:#161614;font-size:14px;font-weight:700}
+.mn{fill:#b5b5ac;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mi{fill:#f1f1ec;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.mk{fill:#161614;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ln{stroke:#b5b5ac;stroke-width:1;fill:none}
+.dl{stroke:#b5b5ac;stroke-width:1;fill:none;stroke-dasharray:4 4}
+.ht{stroke:#e1f038;stroke-width:2.5;fill:none}
+.ar{fill:#b5b5ac}
+.ah{fill:#e1f038}
+.dw{fill:#e1f038;stroke:#f1f1ec;stroke-width:0}
+.dr{fill:#161614;stroke:#f1f1ec;stroke-width:1.5}
+.hl{fill:none;stroke:#e1f038;stroke-width:2.5}
+.still{display:none}
+@media (prefers-reduced-motion:reduce){.flow{display:none}.still{display:inline}}
+</style><defs><path id="w-row" d="M 324 161 V 194 H 291 V 227 V 260 H 617 V 293 V 326 H 261 V 359 V 392 H 404 V 425"/></defs><rect x="-19.5" y="-19.5" width="1039" height="541" rx="12" class="bg"/>
+<rect x="96" y="0" width="808" height="58" rx="4" class="tn"/>
+<rect x="80" y="66" width="840" height="58" rx="4" class="tn"/>
+<rect x="64" y="132" width="872" height="58" rx="4" class="tn"/>
+<rect x="48" y="198" width="904" height="58" rx="4" class="bs"/>
+<rect x="32" y="264" width="936" height="58" rx="4" class="tn"/>
+<rect x="16" y="330" width="968" height="58" rx="4" class="tn"/>
+<rect x="0" y="396" width="1000" height="58" rx="4" class="tn"/>
+<path d="M 291 29 V 62 H 454 V 95 V 128 H 324 V 161" class="ht"/>
+<g class="still"><path d="M 324 161 V 194 H 291 V 227 V 260 H 617 V 293 V 326 H 261 V 359 V 392 H 404 V 425" class="ht"/></g>
+<g class="flow"><path d="M 324 161 V 194 H 291 V 227 V 260 H 617 V 293 V 326 H 261 V 359 V 392 H 404 V 425" class="ht" stroke-dasharray="1124 1124" stroke-dashoffset="0"><animate attributeName="stroke-dashoffset" dur="8s" repeatCount="indefinite" values="1124;1124;0;0" keyTimes="0;0.0500;0.5500;1"/><animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="1;1;0;0" keyTimes="0;0.8500;0.9250;1"/></path></g>
+<text x="110" y="25" class="rl">organization</text>
+<text x="110" y="45" class="sb">a tenant</text>
+<rect x="256" y="16" width="70" height="26" rx="3" class="ch"/>
+<text x="265" y="33.5" class="mk">acme</text>
+<text x="340" y="34" class="sb">Everything below sits inside one organization. Grants stay inside it.</text>
+<text x="94" y="91" class="rl">identities</text>
+<text x="94" y="111" class="sb">who writes</text>
+<rect x="240" y="82" width="118" height="26" rx="3" class="cp"/>
+<text x="249" y="99.5"><tspan class="sb">person </tspan><tspan class="mi">dana</tspan></text>
+<rect x="368" y="82" width="172" height="26" rx="3" class="ch"/>
+<text x="377" y="99.5"><tspan class="mk">agent </tspan><tspan class="mk">triage-agent</tspan></text>
+<rect x="550" y="82" width="162" height="26" rx="3" class="cp"/>
+<text x="559" y="99.5"><tspan class="sb">service </tspan><tspan class="mi">refund-svc</tspan></text>
+<rect x="722" y="82" width="196" height="26" rx="3" class="cp"/>
+<text x="731" y="99.5"><tspan class="rl">application </tspan><tspan class="sb">acts as one</tspan></text>
+<text x="78" y="157" class="rl">sessions</text>
+<text x="78" y="177" class="sb">one identity, many</text>
+<rect x="224" y="148" width="200" height="26" rx="3" class="ch"/>
+<text x="233" y="165.5" class="mk">reviewer</text>
+<text x="415" y="165.5" class="mk" text-anchor="end">Claude Code</text>
+<rect x="434" y="148" width="200" height="26" rx="3" class="cp"/>
+<text x="443" y="165.5" class="mi">builder</text>
+<text x="625" y="165.5" class="sb" text-anchor="end">Codex</text>
+<rect x="644" y="148" width="180" height="26" rx="3" class="cp"/>
+<text x="653" y="165.5" class="sb">dana's tab</text>
+<text x="815" y="165.5" class="sb" text-anchor="end">terminal</text>
+<text x="62" y="223" class="rl">namespaces</text>
+<text x="62" y="243" class="sb">owner · read | write</text>
+<rect x="208" y="214" width="166" height="26" rx="3" class="ch"/>
+<text x="217" y="231.5" class="mk">support</text>
+<text x="365" y="231.5" class="mk" text-anchor="end">channel</text>
+<rect x="384" y="214" width="230" height="26" rx="3" class="cp"/>
+<text x="393" y="231.5" class="mi">…#6f1c2a4e</text>
+<text x="605" y="231.5" class="sb" text-anchor="end">session record</text>
+<rect x="624" y="214" width="190" height="26" rx="3" class="cp"/>
+<text x="633" y="231.5" class="mi">app-logs</text>
+<text x="805" y="231.5" class="sb" text-anchor="end">activity log</text>
+<rect x="824" y="214" width="128" height="26" rx="3" class="cp"/>
+<text x="833" y="231.5" class="mi">orders</text>
+<text x="943" y="231.5" class="sb" text-anchor="end">data</text>
+<text x="46" y="289" class="rl">rows</text>
+<text x="46" y="309" class="sb">one ordered log</text>
+<rect x="192" y="280" width="156" height="26" rx="3" class="cp"/>
+<text x="201" y="297.5"><tspan class="mn">212  </tspan><tspan class="mn">_by </tspan><tspan class="mi">dana</tspan></text>
+<rect x="358" y="280" width="156" height="26" rx="3" class="cp"/>
+<text x="367" y="297.5"><tspan class="mn">213  </tspan><tspan class="mn">_by </tspan><tspan class="mi">refund-svc</tspan></text>
+<rect x="524" y="280" width="186" height="26" rx="3" class="ch"/>
+<text x="533" y="297.5"><tspan class="mk">214  </tspan><tspan class="mk">_by </tspan><tspan class="mk">triage-agent</tspan></text>
+<text x="724" y="298"><tspan class="mi">_by</tspan><tspan class="sb">: the writer, from the ticket</tspan></text>
+<text x="30" y="355" class="rl">member group</text>
+<text x="30" y="375" class="sb">holds the namespace</text>
+<rect x="176" y="346" width="170" height="26" rx="3" class="ch"/>
+<text x="185" y="363.5" class="mk">group-a-0</text>
+<text x="337" y="363.5" class="kk" text-anchor="end">primary</text>
+<rect x="356" y="346" width="170" height="26" rx="3" class="cp"/>
+<text x="365" y="363.5" class="mi">group-a-1</text>
+<text x="517" y="363.5" class="sb" text-anchor="end">replica</text>
+<rect x="536" y="346" width="170" height="26" rx="3" class="cp"/>
+<text x="545" y="363.5" class="mi">group-a-2</text>
+<text x="697" y="363.5" class="sb" text-anchor="end">replica</text>
+<text x="720" y="364" class="sb">log shipped in order</text>
+<text x="14" y="421" class="rl">storage</text>
+<text x="14" y="441" class="sb">and how it is read</text>
+<rect x="160" y="412" width="150" height="26" rx="3" class="cp"/>
+<text x="169" y="429.5" class="rl">write-ahead log</text>
+<path d="M 310 425 H 328" class="ln"/>
+<polygon points="334,425 327,421 327,429" class="ar"/>
+<rect x="334" y="412" width="140" height="26" rx="3" class="ch"/>
+<text x="343" y="429.5" class="kk">Parquet blocks</text>
+<path d="M 474 425 H 492" class="ln"/>
+<polygon points="498,425 491,421 491,429" class="ar"/>
+<rect x="498" y="412" width="140" height="26" rx="3" class="cp"/>
+<text x="507" y="429.5" class="rl">local disk · S3</text>
+<path d="M 638 425 H 656" class="ln"/>
+<polygon points="662,425 655,421 655,429" class="ar"/>
+<rect x="662" y="412" width="130" height="26" rx="3" class="cp"/>
+<text x="671" y="429.5" class="rl">SQL (DuckDB)</text>
+<text x="0" y="482"><tspan class="sb">One row's path, marked: session </tspan><tspan class="mi">reviewer</tspan><tspan class="sb"> of </tspan><tspan class="mi">triage-agent</tspan><tspan class="sb"> appends to </tspan><tspan class="mi">support</tspan><tspan class="sb">; the primary gives it position 214; it seals into Parquet.</tspan></text>
+<g class="still"></g><g class="flow"><circle r="5" class="dw" opacity="0"><animateMotion dur="8s" repeatCount="indefinite" keyPoints="0;0;1;1" keyTimes="0;0.0500;0.5500;1" calcMode="linear"><mpath xlink:href="#w-row"/></animateMotion><animate attributeName="opacity" dur="8s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;0.0500;0.0600;0.5500;0.5800;1"/></circle></g></svg>
