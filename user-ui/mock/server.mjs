@@ -21,6 +21,8 @@
 //                     invitation; every other account route answers 403
 //                     signup_closed with the policy
 //   MOCK_CLUSTERS:    the "Clusters" entry, off (default) or soon
+//   MOCK_PLUGINS:     plugin service URLs, comma separated (the Plugins
+//                     section; mock/plugin.mjs is a fake one). Default none.
 //   MOCK_REFUSE_CREDENTIALS: identity_provider_session or
 //                     identity_provider_only — every API key and public
 //                     key mint answers that 403, as the directory does for
@@ -124,6 +126,11 @@ const nTrades = ns('acme', 'Trades 2026', aAlice, ['finance', 'daily'], 30)
 const nEvents = ns('acme', 'Clickstream', aBob, ['web'], 60)
 ns('acme', 'Sensor readings', aIngest, ['iot'], 90)
 ns('acme', 'Experiments', aCarol, [], 120)
+// Shared channels (conversations a chat product labels shared), for the Plugins page's channel picker.
+for (const [i, name] of ['support', 'design-review', 'release-notes'].entries()) {
+  const n = ns('acme', name, aAlice, [], 40 + i)
+  n.scope = { kind: 'conversation', mode: 'shared', name, class: ['shared'] }
+}
 for (let i = 0; i < 40; i++) ns('acme', `batch-${String(i).padStart(3, '0')}`, aIngest, ['batch'], 200 + i)
 ns('lab', 'LAB-ONLY spectra', lAlice, ['lab'], 10)
 ns('lab', 'LAB-ONLY runs', lAlice, ['lab'], 20)
@@ -266,6 +273,7 @@ async function route(req, res) {
       product: { name: process.env.MOCK_PRODUCT || '', tagline: '', docs: '', support: '' },
       oidc: process.env.MOCK_OIDC_ISSUER ? { issuer: process.env.MOCK_OIDC_ISSUER, client_id: process.env.MOCK_OIDC_CLIENT || 'statefs', tenant: '', label: 'Sign in with the identity provider', scope: 'openid email' } : { issuer: '', client_id: '' },
       clusters: process.env.MOCK_CLUSTERS || 'off',
+      plugins: (process.env.MOCK_PLUGINS || '').split(',').filter(Boolean),
     })
   }
   if (p === '/api/v1/version') return json(res, 200, { version: 'v0.0.0-mock', min_clients: {} })
@@ -388,6 +396,15 @@ async function route(req, res) {
   if (p === '/api/v1/tenant/members' && M === 'POST') {
     if (!admin) return fail(res, 403, 'admin_required')
     const b = await readBody(req)
+    // create_only: a name that exists is refused, never seated (the
+    // directory's rule); an organization's own names are prefixed <slug>.
+    if (b.create_only) {
+      const wanted = `${T}.${b.username}`
+      if (identities.has(b.username) || identities.has(wanted)) return fail(res, 409, 'identity_exists', 'that name is already used by another identity')
+      identity(wanted, b.kind || 'person', { password: b.password })
+      seat(T, wanted, !!b.is_admin, 0)
+      return json(res, 200, { ok: true, username: wanted })
+    }
     if (!identities.has(b.username)) identity(b.username, b.kind || 'person', { password: b.password })
     if (inTenant(T).some((m) => m.username === b.username)) return fail(res, 409, 'already_member')
     seat(T, b.username, !!b.is_admin, 0)

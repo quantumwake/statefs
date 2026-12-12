@@ -8,22 +8,38 @@
 //   {
 //     "product":  { "name": "", "tagline": "", "docs": "", "support": "" },
 //     "oidc":     { "issuer", "client_id", "tenant", "label", "scope" },
-//     "clusters": "off" | "soon"
+//     "clusters": "off" | "soon",
+//     "plugins":  ["https://plugin.example.com"]
 //   }
 //
 // clusters: the side menu's "Clusters" entry (OrgShell). "off" (the
 // default, and any value but "soon") shows nothing. "soon" shows the
 // entry disabled, with the note "Coming soon": no page, no route, no
 // API call. It is a placeholder for a feature this console does not have.
+//
+// plugins: the URLs of plugin services (docs/user-console-plugins.md). Each
+// serves GET <url>/v1/plugin, a description the console draws a screen
+// from. With none, the Plugins section is hidden. A list of strings, or one
+// string with the URLs separated by commas or spaces (what the container's
+// CONSOLE_PLUGINS gives). Only http(s) URLs count; a repeat is dropped.
 
 export const DEFAULTS = {
   product: { name: 'statefs', tagline: 'Your organizations, namespaces, queries and credentials.', docs: '', support: '' },
   oidc: null,
   clusters: 'off',
+  plugins: [],
 }
 
 // CLUSTERS are the values the clusters setting accepts.
 export const CLUSTERS = ['off', 'soon']
+
+// pluginURLs reads the plugins setting: a list, or a comma/space separated
+// string; keeps http(s) URLs, without a trailing slash, once each.
+export function pluginURLs(v) {
+  const items = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[\s,]+/) : []
+  const urls = items.filter((u) => typeof u === 'string' && /^https?:\/\/[^\s]+$/.test(u.trim())).map((u) => u.trim().replace(/\/+$/, ''))
+  return [...new Set(urls)]
+}
 
 // normalize fills the defaults in and drops an incomplete oidc block.
 export function normalize(raw) {
@@ -39,6 +55,7 @@ export function normalize(raw) {
     },
     oidc: o,
     clusters: CLUSTERS.includes(c.clusters) ? c.clusters : DEFAULTS.clusters,
+    plugins: pluginURLs(c.plugins),
   }
 }
 

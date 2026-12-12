@@ -30,6 +30,18 @@ JSON, and an issuer without a scheme would render a broken CSP origin. */}}
 {{- $u := urlParse $oidc.issuer }}
 {{- $csp = trim (printf "%s %s://%s %s" $csp $u.scheme $u.host ($oidc.connectSrc | default "")) }}
 {{- end }}
+{{- /* userConsole.plugins: URLs of plugin services (user-ui/src/lib/plugins.js).
+The browser calls each one directly, so each origin joins the CSP
+connect-src. They land in the same nginx-rendered JSON as the values above,
+so the same characters are refused, and a comma or space would split a URL. */}}
+{{- $plugins := .Values.userConsole.plugins | default list }}
+{{- range $p := $plugins }}
+{{- if not (regexMatch "^https?://[^/'\"\\\\$, ]+[^'\"\\\\$, ]*$" (toString $p)) }}
+{{- fail "userConsole.plugins entries must be http:// or https:// URLs with no quote, backslash, $, comma or space" }}
+{{- end }}
+{{- $pu := urlParse $p }}
+{{- $csp = trim (printf "%s %s://%s" $csp $pu.scheme $pu.host) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -60,6 +72,7 @@ spec:
             - { name: PRODUCT_DOCS_URL, value: {{ $product.docsUrl | default "" | quote }} }
             - { name: PRODUCT_SUPPORT_URL, value: {{ $product.supportUrl | default "" | quote }} }
             - { name: CONSOLE_CLUSTERS, value: {{ ternary "soon" "off" (eq (toString .Values.userConsole.clusters) "soon") | quote }} }
+            - { name: CONSOLE_PLUGINS, value: {{ join "," $plugins | quote }} }
             {{- if $oidc.issuer }}
             # "Sign in with SSO": a generic OIDC public client (user-ui/src/sso.js).
             - { name: OIDC_ISSUER, value: {{ $oidc.issuer | quote }} }

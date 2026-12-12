@@ -380,6 +380,10 @@ userConsole:
   # shows it disabled, with the note "Coming soon": no page and no API
   # call. The chart passes any other value as "off".
   clusters: "off"
+  # Plugin services the console's Plugins section draws (docs/user-console-plugins.md):
+  # a list of http(s) URLs. Each serves GET <url>/v1/plugin. Empty (the
+  # default) hides the section. Each origin joins the CSP connect-src.
+  plugins: []
 
 # Per-caller admission control: one caller must not
 # saturate the directory, and the pre-auth routes (/auth/login, /auth/token,
