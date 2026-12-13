@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import Plugins from './Plugins'
 import { api, signOut } from '../../api'
-import { clear } from '../../lib/cache'
+import { clear, invalidate } from '../../lib/cache'
 import * as P from '../../lib/plugins'
 import { CHAT, RELAY, HOSTED } from '../../test/pluginFixtures'
 
@@ -141,6 +141,32 @@ describe('Plugins page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
     expect((await screen.findByRole('alert')).textContent).toBe('Live mode is off: turn it on in the app settings.')
     expect(screen.getByLabelText(/^Bot token/).value).toBe('')
+  })
+
+  it('a plugin service that is not running shows as Unavailable, and Retry reads it again', async () => {
+    await signIn(base())
+    const real = global.fetch
+    let down = true
+    global.fetch = vi.fn(async (url, init) => { if (down && String(url).startsWith(CHAT_URL)) throw new TypeError('Failed to fetch'); return real(url, init) })
+    show([CHAT_URL])
+    expect(await screen.findByText('Unavailable')).toBeTruthy()
+    expect(screen.getByText(/could not be reached: it may not be running yet/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull()
+    down = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('button', { name: 'Open' })).toBeTruthy()
+    expect(screen.queryByText('Unavailable')).toBeNull()
+  })
+
+  it('a re-read that fails hides Open, even when an earlier read succeeded', async () => {
+    await signIn(base())
+    const real = global.fetch
+    show([CHAT_URL])
+    expect(await screen.findByRole('button', { name: 'Open' })).toBeTruthy()
+    global.fetch = vi.fn(async (url, init) => { if (String(url).startsWith(CHAT_URL)) throw new TypeError('Failed to fetch'); return real(url, init) })
+    invalidate('') // what the shell's refresh does after a dialog
+    expect(await screen.findByText('Unavailable')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull()
   })
 
   it('a plugin that cannot be reached is a sentence, not a stack', async () => {

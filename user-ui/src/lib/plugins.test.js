@@ -155,6 +155,7 @@ describe('validation and error words', () => {
     expect(P.errorWords(d, new ApiError('that workspace is another organization\'s', 409, 'team_taken'))).toBe('that workspace is another organization\'s')
     expect(P.errorWords(d, new ApiError('', 502, ''))).toBe('The request failed (HTTP 502).')
     expect(P.errorWords(d, new ApiError('x', 0, 'network'))).toMatch(/could not be reached/)
+    expect(P.errorWords(null, new ApiError('x', 403, 'plugin_not_enabled'))).toMatch(/not enabled for this organization/)
   })
   it('never puts what was sent into an error', async () => {
     const { api } = fakeApi()
