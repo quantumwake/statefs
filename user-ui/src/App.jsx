@@ -25,7 +25,7 @@ import { ThemeProvider, defaultTheme, TerminalContainer } from '@quantumwake/ter
 import { api, session, signOut, onSessionEnd } from './api'
 import * as sso from './sso'
 import { captureReturn, heldReturn } from './lib/plugins'
-import { connectCode, holdConnect, heldConnect, connectPath } from './lib/pluginPeople'
+import { connectLink, holdConnect, heldConnect, connectPath } from './lib/pluginPeople'
 import { load as loadConfig, DEFAULTS } from './lib/config'
 import { onClearing } from './lib/cache'
 import { useRoute, navigate, orgPath } from './lib/router'
@@ -111,11 +111,19 @@ export default function App() {
 
   // A plugin's connect link: hold the code for the sign-in round trip and
   // take it out of the address bar at once.
+  // A link pasted into a tab already on this page changes only the
+  // fragment: hashchange catches it, and the card opens again for it.
+  const [linkRound, setLinkRound] = useState(0)
   useEffect(() => {
-    if (route.name !== 'connect') return
-    const code = connectCode(window.location.hash)
-    if (code) holdConnect({ plugin: route.plugin, code })
-    if (window.location.hash) window.history.replaceState(null, '', connectPath(route.plugin))
+    if (route.name !== 'connect') return undefined
+    const take = () => {
+      const { code, org } = connectLink(window.location.hash)
+      if (code) { holdConnect({ plugin: route.plugin, code, org }); setLinkRound((n) => n + 1) }
+      if (window.location.hash) window.history.replaceState(null, '', connectPath(route.plugin))
+    }
+    take()
+    window.addEventListener('hashchange', take)
+    return () => window.removeEventListener('hashchange', take)
   }, [route.name, route.plugin])
 
   const out = useCallback(() => { signOut(); setChoices(null); setTick((t) => t + 1); navigate('/signin') }, [])
@@ -125,6 +133,14 @@ export default function App() {
   // enterFor: into the organization a plugin's connect link names (the
   // connect card reads the link again there).
   const enterFor = useCallback(async (tenant) => { await api.enter(tenant); setTick((t) => t + 1) }, [])
+  // signInFor: sign in again for a held connect link (no credential is
+  // held after a page load): sign-out drops the link, so it is held again.
+  const signInFor = useCallback(() => {
+    const h = heldConnect()
+    signOut(); setChoices(null)
+    if (h) holdConnect({ plugin: h.plugin, code: h.code, org: h.org })
+    setTick((t) => t + 1); navigate('/signin')
+  }, [])
   const toAccount = useCallback(() => { setAccountNote({}); navigate('/account') }, [])
 
   // Inside an organization, the address names the organization: one the
@@ -160,7 +176,7 @@ export default function App() {
         ? <SignIn config={config} joining onIn={apply} />
         : <Waiting config={config}>Invitations need an identity provider, and this installation has none configured.</Waiting>
   } else if (route.name === 'connect' && session.active()) {
-    screen = <PluginConnect key={tenant} config={config} plugin={route.plugin} onLeave={() => navigate(orgPath(session.tenant()), { replace: true })} onEnter={enterFor} />
+    screen = <PluginConnect key={`${tenant}|${linkRound}`} config={config} plugin={route.plugin} onLeave={() => navigate(orgPath(session.tenant()), { replace: true })} onEnter={enterFor} onSignIn={signInFor} />
   } else if (route.name === 'org' || route.name === 'connect') screen = <Waiting config={config}>Opening the organization…</Waiting>
   else screen = <SignIn key={choices ? 'choose' : route.keys ? 'keys' : 'in'} keys={!!route.keys} config={config} choices={choices} error={signInError} onIn={(o) => { setChoices(null); apply(o) }} />
 

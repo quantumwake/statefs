@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import PluginConnect from './PluginConnect'
-import { api, signOut } from '../api'
+import { api, signOut, session } from '../api'
 import { clear } from '../lib/cache'
 import * as People from '../lib/pluginPeople'
 import { TALK } from '../test/pluginFixtures'
@@ -74,16 +74,64 @@ describe('PluginConnect', () => {
     expect(People.heldConnect()).toBeNull()
   })
 
-  it('enters the organization the code names, once', async () => {
-    await signIn(base({ [`POST ${URL_}/v1/slack/people/lookup`]: [200, { ...CARD, organization: 'globex' }] }))
-    People.holdConnect({ plugin: 'slack', code: CODE })
-    const onEnter = vi.fn(async () => {})
+  it('enters the organization the link names before lookup, once', async () => {
+    const calls = await signIn(base())
+    People.holdConnect({ plugin: 'slack', code: CODE, org: 'globex' })
+    const onEnter = vi.fn(async () => {}) // a plugin that keeps naming globex
     show({ onEnter })
     await vi.waitFor(() => expect(onEnter).toHaveBeenCalledWith('globex'))
+    expect(calls.some((c) => c.key.includes('/people/lookup'))).toBe(false)
     cleanup()
     show({ onEnter })
     expect(await screen.findByText(/This link is for another organization/)).toBeTruthy()
     expect(onEnter).toHaveBeenCalledTimes(1)
+  })
+
+  it('after a page load (no credential held) asks to sign in again, and keeps the link', async () => {
+    await signIn(base())
+    People.holdConnect({ plugin: 'slack', code: CODE, org: 'globex' })
+    const spy = vi.spyOn(session, 'canEnter').mockReturnValue(false)
+    const onSignIn = vi.fn()
+    show({ onSignIn })
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in again' }))
+    expect(onSignIn).toHaveBeenCalled()
+    expect(People.heldConnect()).toMatchObject({ code: CODE })
+    spy.mockRestore()
+  })
+
+  it('a 403 on entering says not a member, with no retry', async () => {
+    await signIn(base())
+    People.holdConnect({ plugin: 'slack', code: CODE, org: 'globex' })
+    show({ onEnter: vi.fn(async () => { throw Object.assign(new Error('no'), { status: 403, code: 'forbidden' }) }) })
+    expect(await screen.findByText(/not a member of/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('refuses a lookup answer for another organization, with no switch', async () => {
+    await signIn(base({ [`POST ${URL_}/v1/slack/people/lookup`]: [200, { ...CARD, organization: 'globex' }] }))
+    People.holdConnect({ plugin: 'slack', code: CODE })
+    const onEnter = vi.fn()
+    show({ onEnter })
+    expect(await screen.findByText(/This link is for another organization/)).toBeTruthy()
+    expect(onEnter).not.toHaveBeenCalled()
+  })
+
+  it('a temporary lookup failure offers Try again', async () => {
+    let n = 0
+    await signIn(base({ [`POST ${URL_}/v1/slack/people/lookup`]: () => (n++ === 0 ? [429, { error: 'slow', code: 'rate_limited' }] : [200, CARD]) }))
+    People.holdConnect({ plugin: 'slack', code: CODE })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('U07DANA')).toBeTruthy()
+  })
+
+  it('a temporary confirm failure keeps Connect', async () => {
+    await signIn(base({ [`POST ${URL_}/v1/slack/people`]: [429, { error: 'slow', code: 'rate_limited' }] }))
+    People.holdConnect({ plugin: 'slack', code: CODE })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }))
+    expect(await screen.findByText(/Too many tries/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Connect' }).disabled).toBe(false)
   })
 
   it('a refused connect keeps the card and says why', async () => {

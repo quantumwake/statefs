@@ -14,6 +14,7 @@
 // "Organization" is the console's word for a tenant.
 import * as cache from './lib/cache'
 import { clearHandoff } from './lib/plugins'
+import { clearConnect } from './lib/pluginPeople'
 
 const DIR = '' // same-origin; nginx proxies /api and /auth to the directory
 const enc = encodeURIComponent
@@ -74,6 +75,7 @@ export function signOut() {
   dropActing()
   LAST_TENANT = ''
   clearHandoff()
+  clearConnect() // a plugin's connect code belongs to the person who opened it
   CREDENTIAL = null; ID_TOKEN = ''; ACCOUNT = null
   sessionStorage.removeItem('statefs_join')
   cache.clear()
@@ -118,6 +120,9 @@ export const session = {
   // hasAccount: signed in through the identity provider — the account
   // screen (organizations, create, join) is open to this person.
   hasAccount: () => !!ID_TOKEN,
+  // canEnter: a credential is held in memory, so another organization can
+  // be entered without a new sign-in (it is gone after a page load).
+  canEnter: () => !!CREDENTIAL || !!ID_TOKEN,
   idToken: () => ID_TOKEN,
   account: () => ACCOUNT,
   // displayName: who the person is, in words — the account's email when

@@ -10,10 +10,14 @@
 //   people.list / remove / search     admin
 //   link_permissions.get / set        admin, on one link ({conversation})
 //
-// The connect link is <home>/plugins/<name>/connect#code=<code>. The code
-// is in the fragment, so no server log has it; home takes it out of the
-// address at once, holds it in this tab across the sign-in, and sends it
-// only in the body of the two connect calls, never in a path.
+// The connect link is <home>/plugins/<name>/connect#code=<code>&org=<slug>.
+// The code is in the fragment, so no server log has it; home takes it out
+// of the address at once, holds it in this tab across the sign-in, and
+// sends it only in the body of the two connect calls, never in a path.
+// `org` only helps home choose the organization to enter before lookup;
+// it is never shown and never trusted (the plugin checks the token's
+// organization, and home shows the organization lookup answers). Sign-out
+// drops the held code (api.js).
 //
 // Trust: the plugin decides who a person is from their own token (the
 // directory accepts it or not); home sends no member name. home shows
@@ -41,29 +45,44 @@ const CONNECT_KEY = 'statefs.console.plugin-connect'
 export const CONNECT_MS = 10 * 60 * 1000
 const CODE = /^[A-Za-z0-9_-]{16,256}$/
 const PLUGIN = /^[a-z0-9][a-z0-9-]{0,63}$/
+const ORG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const orgOf = (v) => (ORG.test(str(v)) ? v : '')
 
-// connectCode reads the code from the fragment of a connect link
-// ("#code=<code>"), or '' when there is none or it is not a code.
-export function connectCode(hash) {
+// connectLink reads {code, org} from the fragment of a connect link
+// ("#code=<code>&org=<slug>"); code is '' when there is none or it is not
+// a code, org '' when absent or not a slug.
+export function connectLink(hash) {
   const h = str(hash).replace(/^#/, '')
-  if (!h) return ''
-  const code = new URLSearchParams(h).get('code') || ''
-  return CODE.test(code) ? code : ''
+  if (!h) return { code: '', org: '' }
+  const q = new URLSearchParams(h)
+  const code = q.get('code') || ''
+  return { code: CODE.test(code) ? code : '', org: orgOf(q.get('org')) }
 }
 
-export function holdConnect({ plugin, code }) {
+// holdConnect keeps the link for this tab. `tried` is the organization
+// home already entered once for it, so a plugin cannot loop the page.
+export function holdConnect({ plugin, code, org = '', tried = '' }) {
   if (!PLUGIN.test(str(plugin)) || !CODE.test(str(code))) return
-  try { sessionStorage.setItem(CONNECT_KEY, JSON.stringify({ plugin, code, at: Date.now() })) } catch { /* private window: the link is opened again */ }
+  try { sessionStorage.setItem(CONNECT_KEY, JSON.stringify({ plugin, code, org: orgOf(org), tried: orgOf(tried), at: Date.now() })) } catch { /* private window: the link is opened again */ }
 }
 
-// heldConnect answers {plugin, code} while it is fresh, else null (and
-// drops a stale one).
+// heldConnect answers {plugin, code, org, tried} while it is fresh, else
+// null (and drops a stale one).
 export function heldConnect(now = Date.now()) {
   let v = null
   try { v = JSON.parse(sessionStorage.getItem(CONNECT_KEY) || 'null') } catch { v = null }
   if (!v) return null
   if (!(now - v.at < CONNECT_MS) || !PLUGIN.test(str(v.plugin)) || !CODE.test(str(v.code))) { clearConnect(); return null }
-  return { plugin: v.plugin, code: v.code }
+  return { plugin: v.plugin, code: v.code, org: orgOf(v.org), tried: orgOf(v.tried) }
+}
+
+// markTried records (or, with '', forgets) the organization entered for
+// the held link, and keeps its time.
+export function markTried(org) {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(CONNECT_KEY) || 'null')
+    if (v) sessionStorage.setItem(CONNECT_KEY, JSON.stringify({ ...v, tried: orgOf(org) }))
+  } catch { /* nothing held */ }
 }
 
 export function clearConnect() {
@@ -134,7 +153,9 @@ export async function removePerson(desc, base, slackUser, deps) {
 // searchUsers: at most 20 people whose name has q. An empty q asks
 // nothing.
 export async function searchUsers(desc, base, q, deps) {
-  const t = str(q).trim()
+  // A slash or a backslash would be refused as an address (safePath), and
+  // no name needs one.
+  const t = str(q).replace(/[/\\]+/g, ' ').trim()
   if (!t) return []
   return people(await call(deps, base, need(desc?.people?.search, 'search'), { q: t.slice(0, 64) })).slice(0, 20)
 }
@@ -206,6 +227,10 @@ export async function savePermissions(desc, base, conversation, perms, deps) {
 }
 
 // ── words ────────────────────────────────────────────────────────────────
+
+// TERMINAL: connect errors that a new try of the same link cannot fix.
+export const TERMINAL = Object.freeze(['code_expired', 'wrong_tenant', 'not_a_person', 'member_taken', 'bad_answer', 'not_offered'])
+export const isTerminal = (e) => TERMINAL.includes(str(e?.code))
 
 // The connect errors of the contract, in words for the person. A
 // description's own `errors` still win (errorWords).

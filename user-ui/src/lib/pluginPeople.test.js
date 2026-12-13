@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import * as P from './plugins'
 import * as People from './pluginPeople'
 import { parse } from './router'
+import { signOut } from '../api'
 import { TALK, HOSTED } from '../test/pluginFixtures'
 
 const CODE = 'c0de_ABCDEFGHIJKLMNOP'
@@ -57,16 +58,29 @@ describe('the connect link', () => {
     expect(parse('/plugins/Slack/connect')).toEqual({ name: 'home' })
     expect(parse('/plugins/slack/connect/x')).toEqual({ name: 'home' })
   })
-  it('reads the code from the fragment only, and only a code', () => {
-    expect(People.connectCode(`#code=${CODE}`)).toBe(CODE)
-    expect(People.connectCode(`code=${CODE}&x=1`)).toBe(CODE)
-    expect(People.connectCode('#code=short')).toBe('')
-    expect(People.connectCode('#code=has space in it xxxxx')).toBe('')
-    expect(People.connectCode('')).toBe('')
+  it('reads the code and the organization from the fragment, and only good values', () => {
+    expect(People.connectLink(`#code=${CODE}&org=acme-6d57a2`)).toEqual({ code: CODE, org: 'acme-6d57a2' })
+    expect(People.connectLink(`code=${CODE}&x=1`)).toEqual({ code: CODE, org: '' })
+    expect(People.connectLink(`#code=${CODE}&org=../x`).org).toBe('')
+    expect(People.connectLink('#code=short').code).toBe('')
+    expect(People.connectLink('#code=has space in it xxxxx').code).toBe('')
+    expect(People.connectLink('')).toEqual({ code: '', org: '' })
+  })
+  it('records the organization tried for the held link', () => {
+    People.holdConnect({ plugin: 'slack', code: CODE, org: 'globex' })
+    People.markTried('globex')
+    expect(People.heldConnect()).toMatchObject({ org: 'globex', tried: 'globex' })
+    People.markTried('')
+    expect(People.heldConnect().tried).toBe('')
+  })
+  it('sign-out drops the held link', () => {
+    People.holdConnect({ plugin: 'slack', code: CODE })
+    signOut()
+    expect(People.heldConnect()).toBeNull()
   })
   it('holds the code for 10 minutes, then drops it', () => {
     People.holdConnect({ plugin: 'slack', code: CODE })
-    expect(People.heldConnect()).toEqual({ plugin: 'slack', code: CODE })
+    expect(People.heldConnect()).toEqual({ plugin: 'slack', code: CODE, org: '', tried: '' })
     expect(People.heldConnect(Date.now() + People.CONNECT_MS + 1)).toBeNull()
     expect(sessionStorage.getItem('statefs.console.plugin-connect')).toBeNull()
   })
@@ -113,6 +127,9 @@ describe('people', () => {
     expect(await People.searchUsers(d(), BASE, '  ', deps)).toEqual([])
     expect(calls).toEqual([])
     expect(await People.searchUsers(d(), BASE, 'dana s', deps)).toHaveLength(1)
+    // a slash would be refused as an address: it is read as a space
+    expect(await People.searchUsers(d(), BASE, 'dana/s', deps)).toHaveLength(1)
+    expect(await People.searchUsers(d(), BASE, '/', deps)).toEqual([])
   })
 })
 

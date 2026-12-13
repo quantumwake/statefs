@@ -31,7 +31,7 @@ try {
     const shot = (name) => page.screenshot({ path: path.join(out, `${name}-${scheme}.png`) })
     // The link from /statefs connect: home holds the code, signs in, then
     // shows the card.
-    await page.goto(`http://localhost:${VITE}/plugins/slack/connect#code=c0de_ABCDEFGHIJKLMNOP`)
+    await page.goto(`http://localhost:${VITE}/plugins/slack/connect#code=c0de_ABCDEFGHIJKLMNOP&org=acme`)
     await page.getByPlaceholder('username').fill('alice')
     await page.getByPlaceholder('password').fill('demo')
     await page.getByRole('button', { name: 'Sign in' }).click()

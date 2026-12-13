@@ -285,12 +285,13 @@ Description `version: 3`. A plugin may let each person connect their own user in
 }
 ```
 
-**Connect (any person).** The plugin gives the person a private link: `<home>/plugins/<name>/connect#code=<code>`.
+**Connect (any person).** The plugin gives the person a private link: `<home>/plugins/<name>/connect#code=<code>&org=<organization>`.
 
-1. home takes the code out of the address at once and holds it in the tab for 10 minutes, across the sign-in.
-2. home calls `lookup` with `{"code"}` in the body (never in a path, so no server log has it). The answer names the user, the workspace, the organization and the member. When the organization is not the one the person is in, home enters it once (the person must be a member of it) and reads again.
-3. home shows only what the plugin answered, and calls `confirm` only when the person clicks **Connect**. The person's own token says who they are: home sends no member name. The plugin checks the token with the directory.
-4. home drops the code when it is used, refused as expired (`code_expired`), or cancelled.
+1. home takes the link out of the address at once and holds it in the tab for 10 minutes, across the sign-in. Sign-out drops it.
+2. `org` only chooses the organization. When it is not the one the person is in, home enters it once, before any call to the plugin. After a page load home holds no credential, so the person signs in again and the link is kept. home never shows `org`.
+3. home calls `lookup` with `{"code"}` in the body (never in a path, so no server log has it). The answer names the user, the workspace, the organization and the member. The plugin refuses a token of another organization (`wrong_tenant`), and home refuses an answer that names another organization.
+4. home shows only what the plugin answered, and calls `confirm` only when the person clicks **Connect**. The person's own token says who they are: home sends no member name. The plugin checks the token with the directory.
+5. home drops the code when it is used, refused as expired (`code_expired`), or cancelled. After a temporary error (`rate_limited`, the network) the person can try again.
 
 ![The connect card](images/user-console-plugins/13-connect-light.png)
 
