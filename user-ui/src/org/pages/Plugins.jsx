@@ -36,12 +36,12 @@ const useDescription = (url) => useResource(descKey(url), () => P.describe(api, 
 // not deployed, is down, or this console may not call it. The plugin shows
 // as Unavailable, with the reason in plain words and Retry, and offers no
 // other action.
-function Unavailable({ error, onRetry }) {
+function Unavailable({ error, onRetry, busy }) {
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center gap-3">
         <Tag tone="warn">Unavailable</Tag>
-        <TerminalButton size="small" variant="ghost" onClick={onRetry}>Retry</TerminalButton>
+        <TerminalButton size="small" variant="ghost" disabled={busy} onClick={onRetry}>Retry</TerminalButton>
       </div>
       <ErrorLine error={`This plugin could not be read: ${P.errorWords(null, error)}`} />
     </div>
@@ -97,11 +97,11 @@ function Overview({ url, onOpen }) {
   const d = desc.data
   return (
     <ContentPanel span={6} title={d ? d.title : 'Plugin'} subtitle={d?.description || ''}
-      actions={d && <TerminalButton size="small" variant="ghost" onClick={onOpen}>Open</TerminalButton>}>
+      actions={d && !desc.error && <TerminalButton size="small" variant="ghost" onClick={onOpen}>Open</TerminalButton>}>
       <div className="grid gap-2">
         <span className={`font-mono ${muted}`}>{hostOf(url)}</span>
         {!d && !desc.error && <p className={`m-0 ${muted}`}>Loading…</p>}
-        {desc.error && <Unavailable error={desc.error} onRetry={desc.reload} />}
+        {desc.error && <Unavailable error={desc.error} onRetry={desc.reload} busy={desc.loading} />}
       </div>
     </ContentPanel>
   )
@@ -439,10 +439,12 @@ export function PluginScreen({ entry, onBack, log, ret }) {
   const [err, setErr] = useState('')
   const [settled, setSettled] = useState(!ret)
   const back = <TerminalButton size="small" variant="ghost" icon={<ArrowLeft className="h-4 w-4" aria-hidden />} onClick={onBack}>All plugins</TerminalButton>
-  if (!d) {
+  // A read that failed wins over a description the cache kept from an
+  // earlier read: the plugin shows as Unavailable, with no other action.
+  if (!d || desc.error) {
     return (
       <Page title={hostOf(url)} actions={back}>
-        {desc.error ? <Unavailable error={desc.error} onRetry={desc.reload} /> : <Empty>Loading…</Empty>}
+        {desc.error ? <Unavailable error={desc.error} onRetry={desc.reload} busy={desc.loading} /> : <Empty>Loading…</Empty>}
       </Page>
     )
   }
