@@ -107,6 +107,25 @@ describe('PluginConnect', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
+  it('a failed enter is not recorded: the next try enters again', async () => {
+    await signIn(base())
+    People.holdConnect({ plugin: 'slack', code: CODE, org: 'globex' })
+    const onEnter = vi.fn(async () => { throw Object.assign(new Error('down'), { status: 0, code: 'network' }) })
+    show({ onEnter })
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await vi.waitFor(() => expect(onEnter).toHaveBeenCalledTimes(2))
+    expect(People.heldConnect().tried).toBe('')
+  })
+
+  it('a description that cannot be read offers Try again', async () => {
+    let n = 0
+    await signIn(base({ [`GET ${URL_}/v1/plugin`]: () => (n++ === 0 ? [502, { error: 'restarting', code: 'internal' }] : [200, TALK]) }))
+    People.holdConnect({ plugin: 'slack', code: CODE })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('U07DANA')).toBeTruthy()
+  })
+
   it('refuses a lookup answer for another organization, with no switch', async () => {
     await signIn(base({ [`POST ${URL_}/v1/slack/people/lookup`]: [200, { ...CARD, organization: 'globex' }] }))
     People.holdConnect({ plugin: 'slack', code: CODE })

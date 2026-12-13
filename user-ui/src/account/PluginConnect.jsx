@@ -25,14 +25,17 @@ import { ErrorLine, muted } from '../ui/bits'
 
 const words = People.peopleWords
 
-// findPlugin: the configured plugin with this name that offers connect.
+// findPlugin: the configured plugin with this name that offers connect,
+// or {failed} when it was not found and a description could not be read
+// (the service may be down for a moment: a new try can find it).
 async function findPlugin(config, name) {
+  let failed = null
   for (const e of pluginEntries(config?.plugins)) {
     let d
-    try { d = await P.describe(api, e.url) } catch { continue }
+    try { d = await P.describe(api, e.url) } catch (err) { failed = err || new Error('unreadable'); continue }
     if (d.name === name && d.people?.connect) return { url: e.url, d }
   }
-  return null
+  return { failed }
 }
 
 // failure: the error view; `retry` when a new try of the same link can work.
@@ -58,10 +61,11 @@ export default function PluginConnect({ config, plugin, onLeave, onEnter, onSign
       if (link.org && link.org !== tenant) {
         if (People.heldConnect()?.tried === link.org) return setView(failure(People.CONNECT_ERRORS.wrong_tenant))
         if (!session.canEnter()) return setView({ is: 'signin' })
-        People.markTried(link.org)
         setView({ is: 'loading', text: 'Opening the organization of this link…' })
-        try { await onEnter(link.org) } catch (e) {
-          People.markTried('')
+        // `tried` is written only once the enter worked: a failed or
+        // interrupted enter (a reload, a second effect run) can be tried
+        // again, and the card that opens in the entered organization reads it.
+        try { await onEnter(link.org); People.markTried(link.org) } catch (e) {
           if (!live) return
           if (e?.status === 403) return setView(failure('This link is for an organization that you are not a member of.'))
           if (e?.status === 401) return setView({ is: 'signin' })
@@ -71,7 +75,10 @@ export default function PluginConnect({ config, plugin, onLeave, onEnter, onSign
       }
       const found = await findPlugin(config, plugin)
       if (!live) return
-      if (!found) return setView(failure(`This console has no plugin named ${plugin} that connects people.`))
+      if (!found.d) {
+        if (found.failed) return setView(failure(P.errorWords(null, found.failed), found.failed))
+        return setView(failure(`This console has no plugin named ${plugin} that connects people.`))
+      }
       try {
         const c = await People.lookupConnect(found.d, found.url, code, { api })
         if (!live) return
