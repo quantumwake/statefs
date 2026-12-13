@@ -123,3 +123,24 @@ export const HOSTED_ID_FIELD = {
     },
   },
 }
+
+// TALK: the hosted Slack description with people and link permissions
+// (version 3, SPEC-0005; statefs-slack docs/api-talk-to-agents.md).
+export const TALK = {
+  ...HOSTED,
+  version: 3,
+  people: {
+    connect: {
+      lookup: { method: 'POST', path: '/v1/slack/people/lookup', body: ['code'] },
+      confirm: { method: 'POST', path: '/v1/slack/people', body: ['code'] },
+    },
+    list: { method: 'GET', path: '/v1/slack/people' },
+    remove: { method: 'DELETE', path: '/v1/slack/people/{slack_user}' },
+    search: { method: 'GET', path: '/v1/slack/users?q={q}' },
+  },
+  link_permissions: {
+    get: { method: 'GET', path: '/v1/slack/links/{conversation}/permissions' },
+    set: { method: 'PUT', path: '/v1/slack/links/{conversation}/permissions' },
+    items: [{ name: 'talk', label: 'Talk', help: 'Address an agent: a thread reply or a typed name.' }],
+  },
+}

@@ -10,6 +10,10 @@
 //                  an invitation waiting? redeem it → one organization?
 //                  enter it → otherwise the account screen
 //   /join#<token>  an invitation link: sign in (or sign up), then redeem
+//   /plugins/<name>/connect#code=<code>
+//                  a plugin's connect link (a Slack user to this person's
+//                  member): the code is held across the sign-in, then the
+//                  person confirms (account/PluginConnect.jsx)
 //   /account       organizations: open, create, join, leave
 //   /o/<org>/…     inside one organization (OrgShell)
 //
@@ -21,6 +25,7 @@ import { ThemeProvider, defaultTheme, TerminalContainer } from '@quantumwake/ter
 import { api, session, signOut, onSessionEnd } from './api'
 import * as sso from './sso'
 import { captureReturn, heldReturn } from './lib/plugins'
+import { connectCode, holdConnect, heldConnect, connectPath } from './lib/pluginPeople'
 import { load as loadConfig, DEFAULTS } from './lib/config'
 import { onClearing } from './lib/cache'
 import { useRoute, navigate, orgPath } from './lib/router'
@@ -28,6 +33,7 @@ import { afterIdToken, holdJoin, pendingJoin, redeemAndEnter } from './auth/flow
 import SignIn, { Card } from './auth/SignIn'
 import Account from './account/Account'
 import OrgShell from './org/OrgShell'
+import PluginConnect from './account/PluginConnect'
 import { errText, muted } from './ui/bits'
 
 // useActivity: the console's event log for this browser session — the header
@@ -48,9 +54,14 @@ function Waiting({ config, children }) {
   return <Card product={config.product}><p className={`m-0 text-center ${muted}`}>{children}</p></Card>
 }
 
-// landing: where a signed-in person enters an organization: the Plugins
-// page when a plugin's install just sent them back, else the overview.
-const landing = (tenant) => (heldReturn() ? orgPath(tenant, 'plugins') : orgPath(tenant))
+// landing: where a signed-in person enters an organization: a plugin's
+// connect card when its link is held, the Plugins page when a plugin's
+// install just sent them back, else the overview.
+const landing = (tenant) => {
+  const c = heldConnect()
+  if (c) return connectPath(c.plugin)
+  return heldReturn() ? orgPath(tenant, 'plugins') : orgPath(tenant)
+}
 
 export default function App() {
   const [config, setConfig] = useState({ ...DEFAULTS, loaded: false })
@@ -98,10 +109,22 @@ export default function App() {
     if (session.hasAccount() && pendingJoin()) redeemAndEnter(pendingJoin()).then(apply)
   }, [route.name, apply])
 
+  // A plugin's connect link: hold the code for the sign-in round trip and
+  // take it out of the address bar at once.
+  useEffect(() => {
+    if (route.name !== 'connect') return
+    const code = connectCode(window.location.hash)
+    if (code) holdConnect({ plugin: route.plugin, code })
+    if (window.location.hash) window.history.replaceState(null, '', connectPath(route.plugin))
+  }, [route.name, route.plugin])
+
   const out = useCallback(() => { signOut(); setChoices(null); setTick((t) => t + 1); navigate('/signin') }, [])
   const switchTo = useCallback(async (tenant) => {
     try { await api.switchTenant(tenant); setTick((t) => t + 1); navigate(orgPath(tenant)) } catch (e) { activity.log('switch failed: ' + errText(e)) }
   }, [activity])
+  // enterFor: into the organization a plugin's connect link names (the
+  // connect card reads the link again there).
+  const enterFor = useCallback(async (tenant) => { await api.enter(tenant); setTick((t) => t + 1) }, [])
   const toAccount = useCallback(() => { setAccountNote({}); navigate('/account') }, [])
 
   // Inside an organization, the address names the organization: one the
@@ -118,7 +141,10 @@ export default function App() {
     if (finishing) return
     if ((route.name === 'home' || route.name === 'signin') && session.active() && !choices) navigate(landing(session.tenant()), { replace: true })
     else if (route.name === 'home') navigate('/signin', { replace: true })
-    else if (route.name === 'org' && !session.active()) navigate('/signin', { replace: true })
+    else if ((route.name === 'org' || route.name === 'connect') && !session.active()) navigate('/signin', { replace: true })
+    // A held connect link wins once the person is inside an organization,
+    // however they got there (a choice, the account screen, a switch).
+    else if (route.name === 'org' && session.active() && heldConnect()) navigate(connectPath(heldConnect().plugin), { replace: true })
   }, [finishing, route.name, choices])
 
   let screen
@@ -133,7 +159,9 @@ export default function App() {
       : config.oidc
         ? <SignIn config={config} joining onIn={apply} />
         : <Waiting config={config}>Invitations need an identity provider, and this installation has none configured.</Waiting>
-  } else if (route.name === 'org') screen = <Waiting config={config}>Opening the organization…</Waiting>
+  } else if (route.name === 'connect' && session.active()) {
+    screen = <PluginConnect key={tenant} config={config} plugin={route.plugin} onLeave={() => navigate(orgPath(session.tenant()), { replace: true })} onEnter={enterFor} />
+  } else if (route.name === 'org' || route.name === 'connect') screen = <Waiting config={config}>Opening the organization…</Waiting>
   else screen = <SignIn key={choices ? 'choose' : route.keys ? 'keys' : 'in'} keys={!!route.keys} config={config} choices={choices} error={signInError} onIn={(o) => { setChoices(null); apply(o) }} />
 
   return (

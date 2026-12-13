@@ -15,18 +15,30 @@
 //                      that redirects back to home with ?plugin=slack&finish=
 //                      <handle> (or result=cancelled|error&code=); home then
 //                      calls POST /v1/slack/install/finish {finish: handle}
+//                      talk: hosted, plus people and link permissions
+//                      (version 3): the connect calls, the people, the
+//                      Slack user search, and Talk on each link
 import http from 'node:http'
-import { CHAT, RELAY, HOSTED } from '../src/test/pluginFixtures.js'
+import { CHAT, RELAY, HOSTED, TALK } from '../src/test/pluginFixtures.js'
 
 const PORT = Number(process.env.MOCK_PLUGIN_PORT || 9151)
 const kind = process.env.MOCK_PLUGIN_KIND || 'chat'
 const relay = kind === 'relay'
-const hosted = kind === 'hosted'
+const talk = kind === 'talk'
+const hosted = kind === 'hosted' || talk
 const V = hosted ? '/v1/slack' : '/v1/chat' // the service's own path prefix
 const HOME = process.env.MOCK_HOME_URL || 'http://localhost:5184'
 const rooms = [{ id: 'C1', name: '#general', member: true }, { id: 'C2', name: '#design', member: true }, { id: 'C3', name: '#support', member: false }, { id: 'C4', name: '#help', member: true }]
 let st = { state: 'disconnected', team_name: hosted ? 'acme.slack.com' : 'acme.chat.example.com', links: [], fail: false, finishDelayMs: 0 }
 let handle = '' // the one pending finish handle
+// talk: the Slack people, who connected, and the permissions of each link.
+const users = [
+  { slack_user: 'U07DANA', name: 'Dana', real_name: 'Dana Smith' }, { slack_user: 'U08EVE', name: 'Eve', real_name: 'Eve Park' },
+  { slack_user: 'U09ANN', name: 'Ann', real_name: 'Ann Lee' }, { slack_user: 'U10DAN', name: 'Dan', real_name: 'Dan Ito' },
+]
+let people = [{ slack_user: 'U08EVE', name: 'Eve', member: 'eve', connected_at: '2026-12-12T09:30:00Z' }, { slack_user: 'U10DAN', name: 'Dan', member: 'mallory', connected_at: '2026-12-13T08:00:00Z' }]
+const perms = new Map([['support', { mode: 'selected', users: [{ slack_user: 'U08EVE', member: 'eve' }, { slack_user: 'U09ANN', member: null }, { slack_user: 'U10DAN', member: 'dan' }], changed_by: 'alice', changed_at: '2026-12-13T09:00:00Z' }]])
+const connectedTo = (id) => people.find((x) => x.slack_user === id)?.member || null
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const send = (res, code, body) => {
@@ -40,7 +52,7 @@ http.createServer(async (req, res) => {
   const p = url.pathname
   const M = req.method
   if (M === 'OPTIONS') return send(res, 204)
-  if (p === '/v1/plugin') return send(res, 200, relay ? RELAY : hosted ? HOSTED : CHAT)
+  if (p === '/v1/plugin') return send(res, 200, relay ? RELAY : talk ? TALK : hosted ? HOSTED : CHAT)
   if (p === '/__state' && M === 'POST') { st = { ...st, ...(await body(req)) }; return send(res, 200, st) }
   // The fake authorize page: what the service's real one does after Allow or
   // Cancel is a redirect back to home. ?result=connected|cancelled|error&code=
@@ -83,6 +95,33 @@ http.createServer(async (req, res) => {
   }
   const one = new RegExp('^' + V + '/links/([^/]+)$').exec(p)
   if (one && M === 'DELETE') { st.links = st.links.filter((l) => l.conversation !== decodeURIComponent(one[1])); return send(res, 204) }
+  if (talk && p === '/v1/slack/people/lookup' && M === 'POST') {
+    const b = await body(req)
+    if (b.code === 'expired-code-0000000') return send(res, 410, { error: 'gone', code: 'code_expired' })
+    return send(res, 200, { slack_user: 'U07DANA', name: 'Dana', team: 'T1', team_name: 'Acme', organization: 'acme', member: 'alice', expires_at: new Date(Date.now() + 6e5).toISOString() })
+  }
+  if (talk && p === '/v1/slack/people' && M === 'POST') {
+    people = [...people.filter((x) => x.slack_user !== 'U07DANA'), { slack_user: 'U07DANA', name: 'Dana', member: 'alice', connected_at: new Date().toISOString() }]
+    return send(res, 200, { slack_user: 'U07DANA', member: 'alice' })
+  }
+  if (talk && p === '/v1/slack/people' && M === 'GET') return send(res, 200, people)
+  const person = /^\/v1\/slack\/people\/([A-Z0-9]+)$/.exec(p)
+  if (talk && person && M === 'DELETE') { people = people.filter((x) => x.slack_user !== person[1]); return send(res, 204) }
+  if (talk && p === '/v1/slack/users') {
+    const q = (url.searchParams.get('q') || '').toLowerCase()
+    return send(res, 200, users.filter((u) => u.name.toLowerCase().includes(q) || u.real_name.toLowerCase().includes(q)).map((u) => ({ ...u, member: connectedTo(u.slack_user) })))
+  }
+  const perm = /^\/v1\/slack\/links\/([^/]+)\/permissions$/.exec(p)
+  if (talk && perm && M === 'GET') {
+    const t = perms.get(perm[1]) || { mode: 'nobody', users: [] }
+    const name = (id) => users.find((u) => u.slack_user === id)?.name || id
+    return send(res, 200, { talk: { ...t, users: t.users.map((u) => ({ ...u, name: name(u.slack_user), connected: connectedTo(u.slack_user) })) } })
+  }
+  if (talk && perm && M === 'PUT') {
+    const b = (await body(req)).talk || {}
+    perms.set(perm[1], { mode: b.mode, users: b.users || [], changed_by: 'alice', changed_at: new Date().toISOString() })
+    return send(res, 200, {})
+  }
   if (p === '/v1/relay') return send(res, 200, { connected: false })
   return send(res, 404, { error: 'no such route in the mock', code: 'not_found' })
 }).listen(PORT, () => console.log(`mock plugin on :${PORT}`))

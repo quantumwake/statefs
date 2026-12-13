@@ -10,11 +10,15 @@
 //   /join#<token>                  an invitation link (the token stays in the
 //                                  fragment, so it never reaches a server log)
 //   /account                       the person: organizations, create, redeem
+//   /plugins/<name>/connect#code=  a plugin's connect link: a person connects
+//                                  their user in the plugin's tool to their
+//                                  member (the code stays in the fragment)
 //   /o/<org>/<section>[/<id>]      inside one organization
 //
 // parse() is pure (tested); useRoute() re-renders on navigation.
 import { useSyncExternalStore } from 'react'
 
+const CONNECT = /^\/plugins\/([a-z0-9][a-z0-9-]{0,63})\/connect$/
 const ORG = /^\/o\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/
 
 // parse(pathname) → { name, org?, section?, id? }
@@ -25,6 +29,8 @@ export function parse(pathname) {
   if (p === '/sso/callback') return { name: 'callback' }
   if (p === '/join') return { name: 'join' }
   if (p === '/account') return { name: 'account' }
+  const c = CONNECT.exec(p)
+  if (c) return { name: 'connect', plugin: c[1] }
   const m = ORG.exec(p)
   if (m) return { name: 'org', org: decodeURIComponent(m[1]), section: m[2] ? decodeURIComponent(m[2]) : 'overview', id: m[3] ? decodeURIComponent(m[3]) : '' }
   return { name: 'home' }
