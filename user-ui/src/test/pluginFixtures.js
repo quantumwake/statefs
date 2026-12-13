@@ -54,10 +54,15 @@ export const RELAY = {
 // bring-your-own way is `advanced`. Shaped like the description of a chat
 // gateway that owns one app for every organization. `install` answers the
 // address of the service's own authorize page; the service sends the admin
-// back to home with ?plugin=<name>&result=connected|cancelled|error.
+// back to home with ?plugin=<name>&finish=<handle> (or result=cancelled|
+// error&code=), and home calls `install.finish` with the handle.
 export const HOSTED = {
   name: 'slack', title: 'Slack', description: 'Show statefs channels in public Slack channels, and carry replies back.', version: 2,
-  install: { label: 'Add to Slack', method: 'POST', path: '/v1/slack/install', body: ['enroll_url', 'username'], redirect: 'authorize_url' },
+  install: {
+    label: 'Add to Slack', method: 'POST', path: '/v1/slack/install', body: ['enroll_url', 'username'], redirect: 'authorize_url',
+    help: 'Allow statefs in Slack. You come back here when it is done.',
+    finish: { method: 'POST', path: '/v1/slack/install/finish', param: 'finish' },
+  },
   advanced: {
     label: 'Use your own Slack app',
     settings: [
@@ -96,5 +101,7 @@ export const HOSTED = {
     identity_exists: 'The name slack-bridge-{tenant} is already used by another identity. Remove it or ask an operator.',
     invalid_state: 'This install link was used or has expired. Click Add to Slack again.',
     oauth_failed: 'Slack did not give statefs the key. Click Add to Slack again.',
+    install_not_yours: 'This install was started by another admin. Click Add to Slack again.',
+    finish_expired: 'This install waited too long. Click Add to Slack again.',
   },
 }
