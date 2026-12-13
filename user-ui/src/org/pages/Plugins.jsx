@@ -277,7 +277,8 @@ function Links({ d, url, answer, reload, log }) {
   const add = d.links.add
   const conv = P.channelField(d)
   const picker = useChannelPicker(!!add && !!conv)
-  const choices = (add?.fields || []).filter((f) => f.source && f.source !== 'statefs_channels')
+  const pickers = P.pickerFields(d)
+  const choices = pickers.filter((f) => f.source && f.source !== 'statefs_channels')
   const [picked, setPicked] = useState({})
   const [lists, setLists] = useState({})
   const [err, setErr] = useState('')
@@ -305,14 +306,14 @@ function Links({ d, url, answer, reload, log }) {
 
   const show = async () => {
     setErr(''); setNote('')
-    const missing = add.fields.find((f) => !picked[f.name])
+    const missing = pickers.find((f) => !picked[f.name])
     if (missing) return setErr(`Choose a ${missing.label.toLowerCase()}.`)
     const channel = conv ? picker.byId(picked[conv]) : null
     setBusy(true)
     try {
       const out = await P.addLink(d, url, picked, channel, await memberName(d), deps())
       const nameOf = (f) => (f.name === conv ? channel.display_name || channel.namespace : String((lists[f.source] || []).find((x) => String(x.id ?? x.name) === picked[f.name])?.name ?? picked[f.name]))
-      const item = Object.fromEntries(add.fields.map((f) => [f.name + '_name', nameOf(f)]))
+      const item = Object.fromEntries(pickers.map((f) => [f.name + '_name', nameOf(f)]))
       if (out?.state === 'refused') setNote(P.reasonText(d, out.reason, { ...picked, ...item }))
       log(`${d.title}: link added`)
       setPicked({})
@@ -367,7 +368,7 @@ function Links({ d, url, answer, reload, log }) {
             </div>
           )}
           <div className="grid gap-3 sm:grid-cols-2">
-            {add.fields.map((f) => (
+            {pickers.map((f) => (
               <Field key={f.name} title={f.label}>
                 <TerminalSelect size="small" value={picked[f.name] || ''} onChange={(v) => setPicked({ ...picked, [f.name]: v })}
                   options={[{ value: '', label: `Choose…` }, ...optionsOf(f)]} />

@@ -105,3 +105,21 @@ export const HOSTED = {
     finish_expired: 'This install waited too long. Click Add to Slack again.',
   },
 }
+
+// The link body as the hosted gateway names it: the statefs channel's id
+// as a field of its own (source statefs_channel_id), filled by home from
+// the channel the admin picks; never a picker of its own.
+export const HOSTED_ID_FIELD = {
+  ...HOSTED,
+  link_actions: {
+    ...HOSTED.link_actions,
+    add: {
+      ...HOSTED.link_actions.add,
+      body: [
+        { name: 'conversation', label: 'statefs channel', source: 'statefs_channels' },
+        { name: 'conversation_id', label: 'statefs channel id', source: 'statefs_channel_id' },
+        { name: 'channel', label: 'Slack channel', source: '/v1/slack/channels' },
+      ],
+    },
+  },
+}

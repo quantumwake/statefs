@@ -236,11 +236,11 @@ home never shows "connected" from the address alone. A `result=connected` (from 
 
 ### Links
 
-A link ties a statefs channel to something in the plugin. `add.body` lists the fields of the new link. Each field has a `source`: `statefs_channels` lists the organization's channels; a path (one of the `choices`) lists the plugin's own. `notice` shows beside the form.
+A link ties a statefs channel to something in the plugin. `add.body` lists the fields of the new link. Each field has a `source`: `statefs_channels` lists the organization's channels and sends the picked channel's name; `statefs_channel_id` sends the id of that same channel (home fills it, the admin does not pick it); a path (one of the `choices`) lists the plugin's own. `notice` shows beside the form.
 
 ![Show a channel: the statefs channel found by name, picked by id](images/user-console-plugins/8-show-a-channel-light.png)
 
-The statefs channels are searched on the server by name (**Find a channel**), 50 at a time (**More channels**), so an organization with any number of channels can pick one. The admin picks a channel by its id. home sends the plugin the channel's name in the field (`conversation`) and its id in `<field>_id` (`conversation_id`). A channel that is not found stops the step with a plain error.
+The statefs channels are searched on the server by name (**Find a channel**), 50 at a time (**More channels**), so an organization with any number of channels can pick one. The admin picks a channel by its id. home sends the plugin the channel's name in the field (`conversation`), and its id in `<field>_id` (`conversation_id`) and in any field with the source `statefs_channel_id`. A channel that is not found stops the step with a plain error.
 
 `grant` and `revoke` are `read` or `write`; any other value is ignored. home grants only to the plugin's member found by the rules of [Connect](#connect).
 
@@ -248,7 +248,7 @@ The statefs channels are searched on the server by name (**Find a channel**), 50
 - **Remove**: home calls the plugin first. Then, when `remove.revoke` is set, home revokes the member's grant on the channel only when no other link of this plugin uses that channel, and only when the grant is the access home gives (`revoke`). In `remove.path`, `{conversation}` and any other name in the link's fields are replaced and URL-encoded.
 - **Disconnect**: after the plugin's disconnect call, home revokes the member's grants that it made for the plugin's links (the access `add.grant` names). `disconnect.revoke: false` keeps them.
 
-home finds a link's channel by its `<field>_id` when the state answer has it, else by its exact name.
+home finds a link's channel by its `<field>_id` (or its `statefs_channel_id` field) when the state answer has it, else by its exact name.
 
 The plugin-side list (`choices`) shows every item the plugin answers. A channel with `member: false` shows as "not joined yet" and is still selectable.
 

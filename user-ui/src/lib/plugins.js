@@ -622,14 +622,23 @@ export function invalidField(fields, values) {
 
 // ── links ────────────────────────────────────────────────────────────────
 
+// The add body's sources home fills itself: statefs_channels (the picked
+// statefs channel's name) and statefs_channel_id (that channel's id).
+const CHANNEL_NAME = 'statefs_channels'
+const CHANNEL_ID = 'statefs_channel_id'
+
 // channelField: the name of the add body's statefs channel field, or ''.
-export const channelField = (desc) => desc.links.add?.fields.find((f) => f.source === 'statefs_channels')?.name || ''
+export const channelField = (desc) => desc.links.add?.fields.find((f) => f.source === CHANNEL_NAME)?.name || ''
+
+// pickerFields: the add body's fields the admin picks (a statefs_channel_id
+// field is filled from the picked channel, never picked).
+export const pickerFields = (desc) => (desc.links.add?.fields || []).filter((f) => f.source !== CHANNEL_ID)
 
 // linkLabel: one link of the state answer as a line, from the fields of the
 // description's add action: each field's value (the `<name>_name` one when
 // the plugin gives it), joined with an arrow.
 export function linkLabel(desc, item) {
-  const fields = desc.links.add?.fields || []
+  const fields = pickerFields(desc)
   const parts = fields.map((f) => str(own(item, f.name + '_name')) || str(own(item, f.name))).filter(Boolean)
   return parts.join(' → ')
 }
@@ -647,12 +656,14 @@ export async function findChannels(api, q = '', offset = 0, limit = CHANNEL_PAGE
 }
 
 // channelIdOf: the statefs channel (namespace id) a link of the state
-// answer is on: its `<field>_id` when the plugin gives it, else the one
+// answer is on: its `<field>_id` (or its statefs_channel_id field) when the
+// plugin gives it, else the one
 // channel whose name is exactly the link's; '' when there is not one.
 export async function channelIdOf(desc, item, deps) {
   const field = channelField(desc)
   if (!field) return ''
-  const id = str(own(item, field + '_id'))
+  const idField = desc.links.add.fields.find((f) => f.source === CHANNEL_ID)?.name
+  const id = str(own(item, field + '_id')) || (idField ? str(own(item, idField)) : '')
   if (id) return id
   const name = str(own(item, field))
   if (!name) return ''
@@ -670,7 +681,8 @@ const covers = (have, need) => have === need || (have === 'write' && need === 'r
 
 // addLink makes a link. The statefs channel is picked by id: the plugin
 // gets its name AND its id (<field> and <field>_id), and a channel that was
-// not found stops the step. When the description names a grant, home reads
+// not found stops the step. A field with the source statefs_channel_id gets
+// the same id. When the description names a grant, home reads
 // the member's grant on the channel, gives the access if it is not there,
 // then calls the plugin; if the plugin refuses the link, the grant is put
 // back as it was (revoked, or the old access).
@@ -681,8 +693,11 @@ export async function addLink(desc, base, picked, channel, memberName, deps) {
   if (conv && !(channel && str(channel.namespace))) throw new StepError('The statefs channel was not found. Choose it again.', 'channel_not_found', 'link')
   const path = actionPath(a, { tenant: deps.tenant })
   const body = {}
+  if (conv) body[conv + '_id'] = channel.namespace
   for (const f of a.fields) {
-    if (f.name === conv) { body[f.name] = channel.display_name || channel.namespace; body[f.name + '_id'] = channel.namespace } else body[f.name] = own(picked, f.name)
+    if (f.name === conv) body[f.name] = channel.display_name || channel.namespace
+    else if (f.source === CHANNEL_ID) body[f.name] = channel ? channel.namespace : undefined
+    else body[f.name] = own(picked, f.name)
   }
   let undo = null
   if (a.grant && memberName && conv) {
@@ -700,7 +715,7 @@ export async function addLink(desc, base, picked, channel, memberName, deps) {
   }
 }
 
-const sameLink = (desc, x, y) => (desc.links.add?.fields || []).every((f) => own(x, f.name) === own(y, f.name))
+const sameLink = (desc, x, y) => pickerFields(desc).every((f) => own(x, f.name) === own(y, f.name))
 
 // revokeOurs takes back the member's grant on a channel, but only the one
 // home makes (the access the add action grants), read first.

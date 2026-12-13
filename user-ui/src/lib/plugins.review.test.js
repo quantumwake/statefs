@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import * as P from './plugins'
 import { normalize, pluginURL, pluginEntries } from './config'
 import { ApiError } from '../api'
-import { CHAT, HOSTED, RELAY } from '../test/pluginFixtures'
+import { CHAT, HOSTED, RELAY, HOSTED_ID_FIELD } from '../test/pluginFixtures'
 
 const BASE = 'https://p.example.com'
 const ENROLL = 'https://dir.example.com/enroll#en_abc'
@@ -262,6 +262,15 @@ describe('B4: channels by id', () => {
     const { api, calls } = fakeApi()
     await P.addLink(d, BASE, { conversation: 'ns-1', channel: 'C1' }, conv(), 'acme.bridge-acme', { api, tenant: 'acme' })
     expect(calls.find((c) => c[0] === 'addGrant')).toEqual(['addGrant', 'acme.bridge-acme', 'ns-1', 'write'])
+    expect(calls.find((c) => c[0] === 'plugin.call')[4]).toEqual({ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' })
+  })
+
+  it('fills a statefs_channel_id field with the picked channel id; it is not a picker and not in the label', async () => {
+    const h = desc(HOSTED_ID_FIELD)
+    expect(P.pickerFields(h).map((f) => f.name)).toEqual(['conversation', 'channel'])
+    expect(P.linkLabel(h, { conversation: 'support', conversation_id: 'ns-1', channel: 'C1', channel_name: '#help' })).toBe('support → #help')
+    const { api, calls } = fakeApi()
+    await P.addLink(h, BASE, { conversation: 'ns-1', channel: 'C1' }, conv(), 'acme.slack-bridge-acme', { api, tenant: 'acme' })
     expect(calls.find((c) => c[0] === 'plugin.call')[4]).toEqual({ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' })
   })
 

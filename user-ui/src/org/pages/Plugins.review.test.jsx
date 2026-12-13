@@ -7,7 +7,7 @@ import Plugins, { PluginScreen } from './Plugins'
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
 import * as P from '../../lib/plugins'
-import { CHAT, HOSTED } from '../../test/pluginFixtures'
+import { CHAT, HOSTED, HOSTED_ID_FIELD } from '../../test/pluginFixtures'
 
 const CHAT_URL = 'https://chat-gw.example.com'
 const SLACK_URL = 'https://slack-gw.example.com'
@@ -200,6 +200,27 @@ describe('Plugins page: review fixes', () => {
       await waitFor(() => expect(calls.some((c) => c.key === `POST ${CHAT_URL}/v1/chat/links`)).toBe(true))
       expect(calls.find((c) => c.key === `POST ${CHAT_URL}/v1/chat/links`).body).toEqual({ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' })
       expect(calls.find((c) => c.key === 'POST /api/v1/tenant/grants').body).toEqual({ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'write' })
+    })
+
+    it('the gateway shape (conversation_id as its own field): two pickers, and the id is sent', async () => {
+      const calls = await signIn(base({
+        [`GET ${SLACK_URL}/v1/plugin`]: [200, HOSTED_ID_FIELD],
+        [`GET ${SLACK_URL}/v1/slack`]: [200, { connected: true, team_name: 'acme.slack.com', links: [] }],
+        'GET /api/v1/tenant/members': [200, { members: [{ username: 'acme.slack-bridge-acme', kind: 'service', is_admin: false }] }],
+        'POST /api/v1/tenant/grants': [200, {}],
+        [`POST ${SLACK_URL}/v1/slack/links`]: [200, { state: 'running' }],
+      }))
+      show([SLACK_URL])
+      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      await screen.findByRole('option', { name: 'support' })
+      await screen.findByRole('option', { name: '#support' })
+      const selects = screen.getAllByRole('combobox')
+      expect(selects.length).toBe(2)
+      fireEvent.change(selects[0], { target: { value: 'ns-1' } })
+      fireEvent.change(selects[1], { target: { value: 'C1' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Show a channel' }))
+      await waitFor(() => expect(calls.some((c) => c.key === `POST ${SLACK_URL}/v1/slack/links`)).toBe(true))
+      expect(calls.find((c) => c.key === `POST ${SLACK_URL}/v1/slack/links`).body).toEqual({ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' })
     })
 
     it('searches the channels on the server, and pages past the first page', async () => {
