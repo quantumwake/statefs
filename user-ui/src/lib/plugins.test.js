@@ -100,7 +100,9 @@ describe('connect sequence', () => {
   it('does not add a member that is already seated, under either name', async () => {
     const { api, calls } = fakeApi({ members: async () => ({ members: [{ username: 'acme.bridge-acme', kind: 'service' }] }) })
     const enroll = vi.spyOn(api, 'enrollToken')
-    await P.runAction(d, 'connect', 'https://p.example.com', secrets, { api, tenant: 'acme' })
+    const confirmReuse = vi.fn(async () => true)
+    await P.runAction(d, 'connect', 'https://p.example.com', secrets, { api, tenant: 'acme', confirmReuse })
+    expect(confirmReuse).toHaveBeenCalledWith('acme.bridge-acme')
     expect(enroll).toHaveBeenCalledWith('acme.bridge-acme', ['read', 'write'])
     expect(calls).not.toContain('addMember')
   })
@@ -124,7 +126,7 @@ describe('connect sequence', () => {
   it('reconnect enrolls afresh and sends only what its body names, no secrets', async () => {
     const { api } = fakeApi({ members: async () => ({ members: [{ username: 'bridge-acme', kind: 'service' }] }) })
     const call = vi.spyOn(api.plugin, 'call')
-    await P.runAction(d, 'reconnect', 'https://p.example.com', secrets, { api, tenant: 'acme' })
+    await P.runAction(d, 'reconnect', 'https://p.example.com', secrets, { api, tenant: 'acme', confirmReuse: async () => true })
     expect(call).toHaveBeenCalledWith('https://p.example.com', 'POST', '/v1/chat/reconnect', { enroll_url: 'https://dir.example.com/enroll#en_abc', username: 'bridge-acme' })
     expect(P.neededSettings(d, d.reconnect)).toEqual([])
     expect(P.neededSettings(d, d.connect).map((f) => f.name)).toEqual(['bot_token', 'app_token'])

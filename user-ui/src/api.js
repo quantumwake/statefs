@@ -13,6 +13,7 @@
 //     acting token for one organization.
 // "Organization" is the console's word for a tenant.
 import * as cache from './lib/cache'
+import { clearHandoff } from './lib/plugins'
 
 const DIR = '' // same-origin; nginx proxies /api and /auth to the directory
 const enc = encodeURIComponent
@@ -35,7 +36,15 @@ const ENDED = new Set() // listeners told when the session ends on its own
 
 if (CLAIMS && CLAIMS.tenant) cache.setScope(CLAIMS.tenant)
 
+// LAST_TENANT: the organization this tab last acted in (kept across a
+// leaveActing, dropped on sign-out). Entering another one drops a plugin
+// install started in the first (lib/plugins.js clearHandoff).
+let LAST_TENANT = (CLAIMS && CLAIMS.tenant) || ''
+
 function remember(out) {
+  const tenant = (out.claims && out.claims.tenant) || out.tenant || ''
+  if (LAST_TENANT && tenant && tenant !== LAST_TENANT) clearHandoff()
+  if (tenant) LAST_TENANT = tenant
   TOKEN = out.token || ''
   TOKEN_EXP = out.expires_in > 0 ? Date.now() + out.expires_in * 1000 : 0
   sessionStorage.setItem('statefs_token_exp', String(TOKEN_EXP))
@@ -63,6 +72,8 @@ function dropActing() {
 // read.
 export function signOut() {
   dropActing()
+  LAST_TENANT = ''
+  clearHandoff()
   CREDENTIAL = null; ID_TOKEN = ''; ACCOUNT = null
   sessionStorage.removeItem('statefs_join')
   cache.clear()

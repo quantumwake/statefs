@@ -45,11 +45,11 @@ The console's runtime configuration (`/config.json`) has a `plugins` key: a list
 | Key | Meaning |
 |---|---|
 | `url` | The plugin service. `https://` only; `http://` only on `localhost` or `127.0.0.1`, for development. No user name or password, no query, no fragment. A path is allowed. |
-| `redirectOrigins` | The https origins that this plugin's install may send the admin to. Default: `["https://slack.com"]`. See [Install](#install). |
+| `redirectOrigins` | The https origins that this plugin's install may send the admin to. Without the key: `["https://slack.com"]`. An empty list, or a list with no valid https origin, allows none. See [Install](#install). |
 
 An entry may also be a plain URL string: it gets the default `redirectOrigins`. An entry with a URL that fails the rules is dropped, a `redirectOrigins` entry that is not an https origin is dropped, and a repeated URL is dropped. An empty list, or no key, hides the section.
 
-In the container, `CONSOLE_PLUGINS` holds the entries, separated by commas. Each entry is a URL, optionally followed by its redirect origins, each after a `|`:
+In the container, `CONSOLE_PLUGINS` holds the entries, separated by commas. Each entry is a URL, optionally followed by its redirect origins, each after a `|`. A URL alone gets the default; a URL followed by a single `|` (`https://a.example.com|`) allows no redirect:
 
 ```
 CONSOLE_PLUGINS="https://slack-gw.example.com|https://slack.com,https://relay.example.com"
@@ -93,10 +93,10 @@ One JSON object. Every key except `name` is optional. home ignores keys it does 
     "steps": ["Create the app.", "Turn on live mode.", "Install it."]
   },
   "member": {
-    "username_template": "bridge-{tenant}",
+    "username_template": "chat-bridge-{tenant}",
     "kind": "service",
     "caps": ["read", "write"],
-    "on_exists": "the name bridge-{tenant} is already used by another identity"
+    "on_exists": "the name chat-bridge-{tenant} is already used by another identity"
   },
   "settings": [
     { "name": "bot_token", "label": "Bot token", "type": "secret", "pattern": "^xoxb-", "help": "It starts with xoxb-.", "required": true }
@@ -158,14 +158,14 @@ When the admin clicks **Connect** (or **Reconnect**), home does these steps in o
 
 1. Check the member the description asks for, before any call. home refuses the action when:
    - `kind` is not `service` or `agent` (the default is `service`);
-   - `username_template` does not hold `{tenant}`, or the name it makes has characters other than letters, digits, `.`, `_` and `-`;
+   - `username_template` is not `<name>-{tenant}` or `<name>-<word>-{tenant}` (more words allowed, each `[a-z0-9]+`), where `<name>` is the description's `name` in lowercase with every other character than `a-z`, `0-9` and `-` made a `-`, at most 30 characters. For the plugin `slack`, `slack-bridge-{tenant}` gives the member `slack-bridge-acme` in the organization `acme`. A template that names another member (for example `{tenant}.ci-agent`) is refused;
    - `caps` holds anything but `read` and `write` (the default is both).
-2. Look for the plugin's member in the organization. home derives two names: `username_template` with `{tenant}` filled in, and the directory's `<slug>.` form of that name (for example `bridge-acme` and `acme.bridge-acme`). A member with one of those names is reused only when it has the description's `kind` and is not an admin. Any other member with one of those names stops the action: home never gives an admin, a person or another kind of member to a plugin.
+2. Look for the plugin's member in the organization. home derives two names: `username_template` with `{tenant}` filled in, and the directory's `<slug>.` form of that name (for example `chat-bridge-acme` and `acme.chat-bridge-acme`). A member with one of those names is reused only when it has the description's `kind`, is not an admin, and the admin confirms it in a dialog ("Use the existing member acme.chat-bridge-acme for Chat gateway?"). Discard stops the action before any enrollment. Any other member with one of those names stops the action: home never gives an admin, a person or another kind of member to a plugin. A member the action has just added is not confirmed again.
 3. If there is no member, add the derived name, always with `create_only`. A name that another identity holds is refused (`identity_exists`): home stops and shows `on_exists`. It never seats an identity that exists elsewhere.
 4. Take the username the directory answered (it must be one of the two names). Mint an enrollment URL for it with `caps`.
 5. Call the action. The `body` lists the names to send. home knows the values of the `settings`, `enroll_url` and `username`, and sends those the body names.
 
-When the action fails, home revokes the enrollment URL it minted.
+When the action fails, home revokes the enrollment it minted (by its token, which the directory answers beside the URL).
 
 Secret fields are cleared as soon as their values are sent. They are never logged and never shown again. A plugin without a `member` skips steps 1 to 4.
 
@@ -222,11 +222,15 @@ The plugin sends the admin back to home when the install ends, with one of these
 /?plugin=<name>&result=cancelled|error[&code=<code>]
 ```
 
-When home loads with one of them, it takes the query out of the address (`history.replaceState`) and holds it in this browser tab for 5 minutes. If no admin is signed in, home keeps it and goes on after the sign-in. Then home opens that plugin's page. `name` is the description's `name`; when two configured plugins have the same name, home opens the one the install started from.
+When home loads with one of them, it takes the query out of the address (`history.replaceState`) and holds it in this browser tab for 5 minutes. If no admin is signed in, home keeps it and goes on after the sign-in. Then home opens that plugin's page. `name` is the description's `name`; when two configured plugins have the same name, home opens the one the install started from. A return for a name that no configured plugin has is dropped.
 
-- `finish`: home calls `install.finish` with the acting token and the body `{"<param>": "<handle>"}`, and shows "Finishing the install…" while it runs. Then it reads the state. It says the install is finished, with the subject (for example the workspace), only when the state it read after the call says connected. When the finish call fails, home shows the plugin's words for the error code (`errors[<code>]`, for example `install_not_yours` or `finish_expired`) and revokes the enrollment URL of the install.
+When the admin clicks the install button, home keeps the install in this tab for 15 minutes: the plugin URL, the organization, and the enrollment token. Signing out, or entering another organization, drops it and any held return.
+
+- `finish`: home calls `install.finish` only for an install started in this tab, for the same plugin URL and the same organization, within 15 minutes. Any other handle is dropped, and home shows "This install was not started here." home calls `install.finish` with the acting token and the body `{"<param>": "<handle>"}`, and shows "Finishing the install…" while it runs. Then it reads the state. It says the install is finished, with the subject (for example the workspace), only when the state it read after the call says connected. When the finish call fails, home shows the plugin's words for the error code (`errors[<code>]`, for example `install_not_yours` or `finish_expired`) and revokes the enrollment URL of the install.
 - `result=cancelled`: home shows `states.cancelled.text` and revokes the enrollment URL.
 - `result=error`: home shows `errors[<code>]` and revokes the enrollment URL.
+
+The plugin must bind the finish handle to the organization and the admin of the install call, and refuse a finish from another organization or another admin. home's check above is not enough on its own: the handle comes from an address anyone can make.
 
 home never shows "connected" from the address alone. A `result=connected` (from an older plugin) is confirmed by reading the state, like a finish. A `plugin`, `finish` or `result` that does not match this form is ignored. A return is used once: opening the page again does not repeat it.
 
@@ -244,9 +248,9 @@ The statefs channels are searched on the server by name (**Find a channel**), 50
 
 `grant` and `revoke` are `read` or `write`; any other value is ignored. home grants only to the plugin's member found by the rules of [Connect](#connect).
 
-- **Add**: when `grant` is set, home reads the member's grant on the channel. If it does not already give that access, home grants it, then calls the plugin. If the plugin refuses the link, home puts the grant back as it was.
+- **Add**: when `grant` is set, home reads the member's grant on the channel. With no grant, home grants the access, then calls the plugin; if the plugin refuses the link, home revokes it again. A grant that already gives the access is used as it is. A narrower grant (read, when the link needs write) stops the step: home never raises a grant it did not make, because it could not tell later that it raised it.
 - **Remove**: home calls the plugin first. Then, when `remove.revoke` is set, home revokes the member's grant on the channel only when no other link of this plugin uses that channel, and only when the grant is the access home gives (`revoke`). In `remove.path`, `{conversation}` and any other name in the link's fields are replaced and URL-encoded.
-- **Disconnect**: after the plugin's disconnect call, home revokes the member's grants that it made for the plugin's links (the access `add.grant` names). `disconnect.revoke: false` keeps them.
+- **Disconnect**: after the plugin's disconnect call, home revokes the member's grants that it made for the plugin's links (the access `add.grant` names). A failure on one channel does not stop the others; home lists every channel it could not revoke. `disconnect.revoke: false` keeps them.
 
 home finds a link's channel by its `<field>_id` (or its `statefs_channel_id` field) when the state answer has it, else by its exact name.
 

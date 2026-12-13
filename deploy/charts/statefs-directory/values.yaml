@@ -388,7 +388,8 @@ userConsole:
   #   - url: https://slack-gw.example.com   # https only (http only on localhost/127.0.0.1);
   #                                          # no user name, query or fragment
   #     redirectOrigins: [https://slack.com] # where its install may send the admin;
-  #                                          # https origins; default https://slack.com
+  #                                          # https origins; absent: https://slack.com;
+  #                                          # [] allows none
   # Each url's origin joins the CSP connect-src.
   plugins: []
 

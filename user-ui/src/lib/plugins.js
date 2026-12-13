@@ -18,6 +18,7 @@
 // tests drive each sequence with fakes and never touch the network.
 import { KIND_CHANNEL, kindOf } from './kinds'
 import { DEFAULT_REDIRECT_ORIGINS } from './config'
+import { fragmentToken } from './invite'
 
 // ── safe reading ─────────────────────────────────────────────────────────
 // Every lookup keyed by something a plugin or an address chose (a state
@@ -262,16 +263,23 @@ export class StepError extends Error {
 // ── the plugin's member: rules a description cannot loosen ──────────────
 // home seats one member for a plugin, and only one shaped like this:
 //   - its kind is service or agent (never a person, never an admin);
-//   - its name is username_template with {tenant} filled with the
-//     organization's slug, or the directory's "<slug>." form of that name;
-//     the template must hold {tenant}, and the name only [A-Za-z0-9._-];
+//   - its name starts with the plugin's own name: username_template must
+//     be <prefix>[-word...]-{tenant}, where <prefix> is the description's
+//     name cleaned to [a-z0-9-] (at most 30 characters) and each word is
+//     [a-z0-9]+; for the plugin "slack", "slack-bridge-{tenant}" gives
+//     slack-bridge-acme. The member is that name, or the directory's
+//     "<slug>." form of it (acme.slack-bridge-acme);
 //   - it is added with create_only, always, so a name another identity
 //     holds is refused (identity_exists) and never seated here;
 //   - an existing member is reused only when it has one of those names,
-//     that kind, and is not an admin;
+//     that kind, is not an admin, AND the admin confirms it
+//     (deps.confirmReuse); the member a flow has just added is not asked;
 //   - its enrollment carries read and/or write, nothing more.
 
 const MEMBER_KINDS = ['service', 'agent']
+
+// memberPrefix: a description name as the start of its member's name.
+export const memberPrefix = (name) => str(name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30).replace(/-+$/, '')
 const USERNAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
 // memberRules answers {names, wanted, kind, caps} for an organization, or
@@ -280,8 +288,10 @@ export function memberRules(desc, tenant) {
   const m = desc.member
   const bad = (why) => new StepError(`This plugin asks for a member that this console will not add: ${why}.`, 'bad_member', 'member')
   if (!MEMBER_KINDS.includes(m.kind)) throw bad(`its kind must be service or agent, not ${m.kind}`)
-  if (!m.template.includes('{tenant}')) throw bad('its name must hold the organization ({tenant})')
-  const wanted = m.template.split('{tenant}').join(str(tenant))
+  const prefix = memberPrefix(desc.name)
+  if (m.template.length > 100) throw bad('its name is too long')
+  if (!prefix || !new RegExp(`^${prefix}(-[a-z0-9]+)*-\\{tenant\\}$`).test(m.template)) throw bad(`its name must be ${prefix || 'the plugin name'}-{tenant} or ${prefix || 'the plugin name'}-<word>-{tenant}`)
+  const wanted = m.template.replace('{tenant}', str(tenant))
   if (!USERNAME.test(wanted) || wanted.includes('..')) throw bad(`the name ${wanted} is not a username`)
   const caps = m.caps.length ? m.caps : ['read', 'write']
   if (!caps.every((c) => ACCESS.includes(c))) throw bad('it may hold read and write, nothing more')
@@ -303,7 +313,11 @@ export function memberOf(desc, members, tenant) {
 async function seatMember(desc, rules, deps) {
   const members = list((await deps.api.members())?.members)
   const found = members.find((x) => fits(rules, x))
-  if (found) return found.username
+  if (found) {
+    const yes = deps.confirmReuse ? await deps.confirmReuse(found.username) : false
+    if (!yes) throw new StepError(`The member ${found.username} was not used. Nothing changed.`, 'cancelled', 'member')
+    return found.username
+  }
   const clash = members.find((x) => rules.names.includes(x?.username))
   if (clash) throw new StepError(`The member ${clash.username} exists, but it is ${clash.is_admin ? 'an admin' : `a ${clash.kind || 'member'} of another kind`}. This console will not give it to a plugin.`, 'member_refused', 'member')
   try {
@@ -321,7 +335,7 @@ async function seatMember(desc, rules, deps) {
 // (found or added), then an enrollment for the username the directory
 // answered. The rules are checked before any call.
 async function prepare(desc, deps) {
-  if (!desc.member) return { username: '', enroll_url: '' }
+  if (!desc.member) return { username: '', enroll_url: '', enroll_token: '' }
   const rules = memberRules(desc, deps.tenant)
   const step = deps.onStep || (() => {})
   step('member')
@@ -330,14 +344,16 @@ async function prepare(desc, deps) {
   const enrolled = await deps.api.enrollToken(username, rules.caps)
   const enroll_url = str(enrolled?.enroll_url)
   if (!enroll_url) throw new StepError('The directory did not answer an enrollment URL.', 'enroll_failed', 'enroll')
-  return { username, enroll_url }
+  // The directory revokes by the token (it keeps only its hash), never by
+  // the URL: the answer's token, else the URL's fragment.
+  return { username, enroll_url, enroll_token: str(enrolled?.token) || fragmentToken(enroll_url) }
 }
 
-// revokeEnroll: an enrollment URL minted for a flow that did not finish
-// dies now. Best effort: it also expires on its own.
-async function revokeEnroll(deps, enrollURL) {
-  if (!enrollURL || !deps.api.revokeEnrollToken) return
-  try { await deps.api.revokeEnrollToken(enrollURL) } catch { /* it expires on its own */ }
+// revokeEnroll: the enrollment token minted for a flow that did not
+// finish dies now. Best effort: it also expires on its own.
+async function revokeEnroll(deps, token) {
+  if (!token || !deps.api.revokeEnrollToken) return
+  try { await deps.api.revokeEnrollToken(token) } catch { /* it expires on its own */ }
 }
 
 const bodyOf = (act, known) => {
@@ -356,7 +372,7 @@ export async function runAction(desc, which, base, values, deps) {
   const act = desc[which]
   if (!act || !['connect', 'reconnect'].includes(which)) throw new StepError('This plugin does not offer that.', 'not_offered', which)
   const path = actionPath(act, { tenant: deps.tenant })
-  const { username, enroll_url } = await prepare(desc, deps)
+  const { username, enroll_url, enroll_token } = await prepare(desc, deps)
   const body = bodyOf(act, { ...values, enroll_url, username })
   const step = deps.onStep || (() => {})
   step(which)
@@ -364,7 +380,7 @@ export async function runAction(desc, which, base, values, deps) {
   try {
     return await deps.api.plugin.call(base, act.method, path, body)
   } catch (e) {
-    await revokeEnroll(deps, enroll_url)
+    await revokeEnroll(deps, enroll_token)
     throw e
   }
 }
@@ -393,7 +409,7 @@ export async function runInstall(desc, base, deps) {
   const act = desc.install
   if (!act) throw new StepError('This plugin does not offer that.', 'not_offered', 'install')
   const path = actionPath(act, { tenant: deps.tenant })
-  const { username, enroll_url } = await prepare(desc, deps)
+  const { username, enroll_url, enroll_token } = await prepare(desc, deps)
   const step = deps.onStep || (() => {})
   step('install')
   let target
@@ -402,10 +418,10 @@ export async function runInstall(desc, base, deps) {
     target = safeRedirect(deps.redirectOrigins || DEFAULT_REDIRECT_ORIGINS, own(obj(answer), act.redirect))
     if (!target) throw new StepError('The plugin answered an address that this console will not open.', 'bad_redirect', 'install')
   } catch (e) {
-    await revokeEnroll(deps, enroll_url)
+    await revokeEnroll(deps, enroll_token)
     throw e
   }
-  holdPending({ plugin: desc.name, url: base, enroll_url })
+  holdPending({ plugin: desc.name, url: base, tenant: deps.tenant, enroll_token })
   step('redirect')
   deps.navigate(target)
   return target
@@ -413,22 +429,25 @@ export async function runInstall(desc, base, deps) {
 
 // ── the pending install ──────────────────────────────────────────────────
 // Between the install call and the return, this tab holds which plugin URL
-// started it (two configured plugins may share a name) and the enrollment
-// URL, so a return that is cancelled, an error or a refused finish revokes
-// it. Held 15 minutes, the life of an enrollment URL.
+// and which organization started it, and the enrollment token. A finish is
+// called only for an install held here, for the same plugin URL and the
+// same organization; a return that is cancelled, an error or a refused
+// finish revokes the token. Held 15 minutes, the life of an enrollment
+// URL; an expired record is removed. Sign-out and an organization switch
+// drop it (clearHandoff).
 
 const PENDING_KEY = 'statefs.console.plugin-pending'
 const PENDING_MS = 15 * 60 * 1000
 
 export function holdPending(p) {
-  try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ plugin: str(p.plugin), url: str(p.url), enroll_url: str(p.enroll_url), at: Date.now() })) } catch { /* private window */ }
+  try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ plugin: str(p.plugin), url: str(p.url), tenant: str(p.tenant), enroll_token: str(p.enroll_token), at: Date.now() })) } catch { /* private window */ }
 }
 export function heldPending(plugin) {
-  try {
-    const v = JSON.parse(sessionStorage.getItem(PENDING_KEY) || 'null')
-    if (v && v.plugin === plugin && Date.now() - v.at < PENDING_MS) return { plugin: v.plugin, url: v.url, enroll_url: v.enroll_url }
-  } catch { /* nothing held */ }
-  return null
+  let v = null
+  try { v = JSON.parse(sessionStorage.getItem(PENDING_KEY) || 'null') } catch { v = null }
+  if (!v) return null
+  if (!(Date.now() - v.at < PENDING_MS)) { clearPending(); return null }
+  return v.plugin === plugin ? { plugin: v.plugin, url: v.url, tenant: v.tenant, enroll_token: v.enroll_token } : null
 }
 export function clearPending() {
   try { sessionStorage.removeItem(PENDING_KEY) } catch { /* nothing held */ }
@@ -499,6 +518,10 @@ export function clearReturn() {
   try { sessionStorage.removeItem(RETURN_KEY) } catch { /* nothing held */ }
 }
 
+// clearHandoff drops the pending install and the held return: the session
+// that started them ended, or moved to another organization.
+export function clearHandoff() { clearPending(); clearReturn() }
+
 // returnTarget: which configured plugin a return is for. entries are
 // [{url, name}] (the names from their descriptions). The pending install
 // decides between two plugins of one name; else the first with the name.
@@ -525,11 +548,14 @@ export function returnWords(desc, r) {
 //              token as Bearer), then read the state (deps.readState);
 //   connected  (an older plugin) read the state;
 //   cancelled, error  say so.
-// "connected" is true only when the state read after it says so. A return
-// that did not finish revokes the held enrollment URL.
+// "connected" is true only when the state read after it says so. A finish
+// is called only for an install started here: a pending install of this
+// plugin URL, in this organization, not expired; any other handle is
+// dropped. A return that did not finish revokes the held enrollment token.
 export async function settleReturn(desc, base, ret, deps) {
-  const pending = heldPending(desc.name)
-  const drop = async () => { if (pending) await revokeEnroll(deps, pending.enroll_url); clearPending() }
+  const p = heldPending(desc.name)
+  const pending = p && p.url === base && p.tenant === deps.tenant ? p : null
+  const drop = async () => { if (pending) { await revokeEnroll(deps, pending.enroll_token); clearPending() } }
   const confirm = async () => {
     let state
     try { state = await deps.readState() } catch (e) { return { tone: 'bad', connected: false, text: errorWords(desc, e) } }
@@ -539,6 +565,7 @@ export async function settleReturn(desc, base, ret, deps) {
   }
 
   if (ret.finish) {
+    if (!pending) return { tone: 'bad', connected: false, text: 'This install was not started here.' }
     const f = desc.install?.finish
     if (!f) { await drop(); return { tone: 'bad', connected: false, text: 'This plugin has no finish step for an install. Try again.' } }
     try {
@@ -683,9 +710,9 @@ const covers = (have, need) => have === need || (have === 'write' && need === 'r
 // gets its name AND its id (<field> and <field>_id), and a channel that was
 // not found stops the step. A field with the source statefs_channel_id gets
 // the same id. When the description names a grant, home reads
-// the member's grant on the channel, gives the access if it is not there,
-// then calls the plugin; if the plugin refuses the link, the grant is put
-// back as it was (revoked, or the old access).
+// the member's grant on the channel: none, home grants it, calls the
+// plugin, and revokes it again if the plugin refuses the link; one that
+// covers the access is used as it is; a narrower one stops the step.
 export async function addLink(desc, base, picked, channel, memberName, deps) {
   const a = desc.links.add
   if (!a) throw new StepError('This plugin does not offer that.', 'not_offered', 'link')
@@ -702,9 +729,12 @@ export async function addLink(desc, base, picked, channel, memberName, deps) {
   let undo = null
   if (a.grant && memberName && conv) {
     const prev = await grantOn(deps, memberName, channel.namespace)
-    if (!covers(prev?.access, a.grant)) {
+    // A narrower grant home did not make is never raised: home could not
+    // tell later that it raised it, and an unlink would revoke it.
+    if (prev && !covers(prev.access, a.grant)) throw new StepError(`The plugin's member already has ${prev.access} access to this channel. This console will not change it: change it in Grants, or pick another channel.`, 'grant_conflict', 'link')
+    if (!prev) {
       await deps.api.addGrant(memberName, channel.namespace, a.grant)
-      undo = prev ? () => deps.api.addGrant(memberName, channel.namespace, prev.access) : () => deps.api.revokeGrant(memberName, channel.namespace)
+      undo = () => deps.api.revokeGrant(memberName, channel.namespace)
     }
   }
   try {
@@ -743,7 +773,8 @@ export async function removeLink(desc, base, item, channelId, memberName, links,
 
 // disconnect calls the plugin's disconnect, then (unless the description
 // says disconnect.revoke: false) takes back the member's grants that home
-// made for the plugin's links.
+// made for the plugin's links. A failure on one channel does not stop the
+// others; every failure is reported at the end.
 export async function disconnect(desc, base, links, memberName, deps) {
   const d = desc.disconnect
   if (!d) throw new StepError('This plugin does not offer that.', 'not_offered', 'disconnect')
@@ -751,10 +782,15 @@ export async function disconnect(desc, base, links, memberName, deps) {
   const access = desc.links.add?.grant
   if (!d.revoke || !memberName || !access) return
   const done = new Set()
+  const failed = []
   for (const l of list(links)) {
-    const id = await channelIdOf(desc, l, deps)
-    if (!id || done.has(id)) continue
-    done.add(id)
-    await revokeOurs(deps, memberName, id, access)
+    const name = str(own(l, channelField(desc))) || '?'
+    try {
+      const id = await channelIdOf(desc, l, deps)
+      if (!id || done.has(id)) continue
+      done.add(id)
+      await revokeOurs(deps, memberName, id, access)
+    } catch { failed.push(name) }
   }
+  if (failed.length) throw new StepError(`Disconnected, but the access on ${failed.length} ${failed.length === 1 ? 'channel' : 'channels'} could not be taken back: ${failed.join(', ')}. Review it in Grants.`, 'revoke_failed', 'disconnect')
 }

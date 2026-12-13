@@ -38,7 +38,8 @@ sends each plugin the admin's acting token, so:
   optional :port; an optional path of [A-Za-z0-9._~/-]; no user name,
   password, query or fragment.
 - redirectOrigins: the https origins an install of this plugin may send the
-  admin to (same host rule, no path). Default: https://slack.com.
+  admin to (same host rule, no path). Absent: https://slack.com. An empty
+  list allows none (rendered "url|").
 The browser calls each url directly, so its origin joins the CSP
 connect-src. The entries reach the console as CONSOLE_PLUGINS, entries
 separated by commas, each "url|origin|origin" (user-ui/src/lib/config.js). */}}
@@ -52,13 +53,16 @@ separated by commas, each "url|origin|origin" (user-ui/src/lib/config.js). */}}
 {{- if not (regexMatch $pluginURL $url) }}
 {{- fail (printf "userConsole.plugins: %q is not a plugin URL: https only (http only on localhost or 127.0.0.1), a host of [A-Za-z0-9.-] or [IPv6], an optional :port and path, and no user name, query or fragment" $url) }}
 {{- end }}
-{{- $origins := $e.redirectOrigins | default (list "https://slack.com") }}
+{{- $origins := ternary $e.redirectOrigins (list "https://slack.com") (hasKey $e "redirectOrigins") }}
+{{- if not (kindIs "slice" $origins) }}
+{{- fail (printf "userConsole.plugins: redirectOrigins of %q must be a list" $url) }}
+{{- end }}
 {{- range $o := $origins }}
 {{- if not (regexMatch $pluginOrigin (toString $o)) }}
 {{- fail (printf "userConsole.plugins: redirectOrigins entry %q must be an https origin (https://host[:port], no path)" (toString $o)) }}
 {{- end }}
 {{- end }}
-{{- $pluginEntries = append $pluginEntries (join "|" (prepend $origins $url)) }}
+{{- $pluginEntries = append $pluginEntries (ternary (join "|" (prepend $origins $url)) (printf "%s|" $url) (gt (len $origins) 0)) }}
 {{- $pu := urlParse $url }}
 {{- $csp = trim (printf "%s %s://%s" $csp $pu.scheme $pu.host) }}
 {{- end }}

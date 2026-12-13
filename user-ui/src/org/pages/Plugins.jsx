@@ -121,6 +121,20 @@ function useBusy() {
   return [busy, setBusy]
 }
 
+// useConfirmReuse: before an action reuses a member that already exists
+// (one it did not just add), the admin confirms it. Answers the dialog to
+// render and ask(name) → Promise<boolean>.
+function useConfirmReuse(d) {
+  const [asking, setAsking] = useState(null) // {name, answer}
+  const ask = (name) => new Promise((answer) => setAsking({ name, answer }))
+  const done = (yes) => { asking?.answer(yes); setAsking(null) }
+  const dialog = (
+    <TerminalDialogConfirmation isOpen={!!asking} onClose={() => done(false)} title="Use an existing member"
+      content={asking ? `Use the existing member ${asking.name} for ${d.title}?` : ''} onCancel={() => done(false)} onAccept={() => done(true)} />
+  )
+  return [dialog, ask]
+}
+
 // Access: the secret fields and Connect / Reconnect.
 function Access({ d, url, which, onDone, log, intro }) {
   const act = d[which]
@@ -128,6 +142,7 @@ function Access({ d, url, which, onDone, log, intro }) {
   const [values, setValues] = useState({})
   const [busy, setBusy] = useBusy()
   const [err, setErr] = useState('')
+  const [dialog, confirmReuse] = useConfirmReuse(d)
   const go = async () => {
     const bad = P.invalidField(fields, values)
     if (bad) return setErr(bad)
@@ -135,7 +150,7 @@ function Access({ d, url, which, onDone, log, intro }) {
     setBusy(STEP_WORDS.member)
     try {
       await P.runAction(d, which, url, values, {
-        api, tenant: session.tenant(),
+        api, tenant: session.tenant(), confirmReuse,
         onStep: (s) => setBusy(stepWords(s)),
         onSent: () => setValues({}), // the secrets are used: gone from the screen
       })
@@ -155,6 +170,7 @@ function Access({ d, url, which, onDone, log, intro }) {
         <TerminalButton size="small" disabled={!!busy} onClick={go}>{act.label || which}</TerminalButton>
         {busy && <span className={muted} role="status">{busy}</span>}
       </div>
+      {dialog}
     </div>
   )
 }
@@ -166,11 +182,12 @@ function Install({ d, entry, log }) {
   const act = d.install
   const [busy, setBusy] = useBusy()
   const [err, setErr] = useState('')
+  const [dialog, confirmReuse] = useConfirmReuse(d)
   const go = async () => {
     setErr('')
     setBusy(STEP_WORDS.member)
     try {
-      await P.runInstall(d, entry.url, { api, tenant: session.tenant(), redirectOrigins: entry.redirectOrigins, onStep: (s) => setBusy(stepWords(s)), navigate: (u) => P.nav.to(u) })
+      await P.runInstall(d, entry.url, { api, tenant: session.tenant(), confirmReuse, redirectOrigins: entry.redirectOrigins, onStep: (s) => setBusy(stepWords(s)), navigate: (u) => P.nav.to(u) })
       log(`${d.title}: install started`)
     } catch (e) { setErr(P.errorWords(d, e)); setBusy('') }
   }
@@ -181,6 +198,7 @@ function Install({ d, entry, log }) {
         <TerminalButton size="small" disabled={!!busy} onClick={go}>{act.label || 'Install'}</TerminalButton>
         {busy && <span className={muted} role="status">{busy}</span>}
       </div>
+      {dialog}
     </div>
   )
 }
@@ -483,8 +501,8 @@ export default function Plugins({ ctx, config }) {
     Promise.all(entries.map((e) => P.describe(api, e.url).then((d) => ({ url: e.url, name: d.name }), () => ({ url: e.url, name: '' })))).then((named) => {
       if (!live) return // a remount reads the return again: it is held until used
       const u = P.returnTarget(named, r)
+      P.clearReturn() // used, or for no plugin configured here: dropped
       if (!u) return
-      P.clearReturn()
       setRet(r); setOpen(u)
     })
     return () => { live = false }

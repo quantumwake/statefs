@@ -23,11 +23,13 @@
 //   url              https only (http only on localhost or 127.0.0.1, for
 //                    development); no user name, password, query or fragment
 //   redirectOrigins  the https origins an install of this plugin may send
-//                    the admin to; default ["https://slack.com"]. This is the
-//                    operator's choice: a plugin's description cannot add one.
+//                    the admin to. Absent: ["https://slack.com"]; [] (or only
+//                    bad origins): none. This is the operator's choice: a
+//                    plugin's description cannot add one.
 // Also read: a plain URL string for an entry; and one string (what the
 // container's CONSOLE_PLUGINS gives) with the entries separated by commas
-// or spaces, each "url" or "url|origin|origin". A bad URL drops its entry;
+// or spaces, each "url", "url|origin|origin", or "url|" (no origin). A bad
+// URL drops its entry;
 // a bad origin is dropped; a repeated URL is dropped.
 
 export const DEFAULTS = {
@@ -78,9 +80,11 @@ function entryOf(item) {
   if (!item || typeof item !== 'object') return null
   const url = pluginURL(item.url)
   if (!url) return null
-  const given = Array.isArray(item.redirectOrigins) ? item.redirectOrigins : Array.isArray(item.redirect_origins) ? item.redirect_origins : null
-  const origins = given ? [...new Set(given.map(redirectOrigin).filter(Boolean))] : []
-  return { url, redirectOrigins: origins.length ? origins : [...DEFAULT_REDIRECT_ORIGINS] }
+  // Only an absent key means the default; [] (or only bad origins) allows none.
+  const key = Object.hasOwn(item, 'redirectOrigins') ? 'redirectOrigins' : Object.hasOwn(item, 'redirect_origins') ? 'redirect_origins' : ''
+  if (!key || item[key] === undefined) return { url, redirectOrigins: [...DEFAULT_REDIRECT_ORIGINS] }
+  const given = Array.isArray(item[key]) ? item[key] : []
+  return { url, redirectOrigins: [...new Set(given.map(redirectOrigin).filter(Boolean))] }
 }
 
 // pluginEntries reads the plugins setting into [{url, redirectOrigins}].

@@ -67,10 +67,17 @@ try {
     await page.waitForSelector('text=Create the Slack app')
     await shot('3-advanced')
 
+    // Add to Slack; once the member exists (after the first install),
+    // home asks before it reuses it, and the admin confirms.
+    const addToSlack = async () => {
+      await page.getByRole('button', { name: 'Add to Slack' }).click()
+      await page.getByRole('button', { name: 'Confirm' }).click({ timeout: 1500 }).catch(() => {})
+    }
+
     // Cancelled: the admin clicks Add to Slack, then Cancel in Slack.
     result = 'cancelled'
     await page.getByRole('button', { name: 'Use your own Slack app' }).click()
-    await page.getByRole('button', { name: 'Add to Slack' }).click()
+    await addToSlack()
     await page.waitForSelector('text=You did not allow statefs in Slack')
     await page.waitForTimeout(400)
     await shot('4-returned-cancelled')
@@ -79,7 +86,7 @@ try {
     // (held 3 s by the mock, to show it), then reads the state.
     result = 'connected'
     await setState({ finishDelayMs: 3000 })
-    await page.getByRole('button', { name: 'Add to Slack' }).click()
+    await addToSlack()
     await page.waitForSelector('text=Finishing the install')
     await page.waitForTimeout(300)
     await shot('5-finishing')
