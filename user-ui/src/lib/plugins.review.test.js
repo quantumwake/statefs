@@ -8,6 +8,7 @@ import { CHAT, HOSTED, RELAY, HOSTED_ID_FIELD } from '../test/pluginFixtures'
 
 const BASE = 'https://p.example.com'
 const ENROLL = 'https://dir.example.com/enroll#en_abc'
+const TOKEN = 'en_abc'
 const secrets = { bot_token: 'xoxb-SECRET-1', app_token: 'xapp-SECRET-2' }
 const conv = (over = {}) => ({ namespace: 'ns-1', display_name: 'support', scope: { kind: 'conversation', mode: 'shared' }, ...over })
 
@@ -18,8 +19,8 @@ function fakeApi(over = {}) {
   const api = {
     members: rec('members', () => ({ members: [] })),
     addMember: rec('addMember', (b) => ({ username: 'acme.' + b.username })),
-    enrollToken: rec('enrollToken', () => ({ enroll_url: ENROLL })),
-    revokeEnrollToken: rec('revokeEnrollToken', () => ({})),
+    enrollToken: rec('enrollToken', () => ({ enroll_url: ENROLL, token: TOKEN })),
+    revokeEnrollToken: rec('revokeEnrollToken', (t) => { if (!/^en_\w+$/.test(t)) throw new Error('the directory takes the token, not ' + t); return {} }),
     grants: rec('grants', () => ({ grants: [] })),
     addGrant: rec('addGrant', () => ({})),
     revokeGrant: rec('revokeGrant', () => ({})),
@@ -40,7 +41,7 @@ describe('A2: the description cannot choose the directory writes', () => {
     for (const kind of ['person', 'human', 'admin']) {
       const d = desc({ ...CHAT, member: { ...CHAT.member, kind } })
       const { api, names } = fakeApi()
-      const err = await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme' }).catch((e) => e)
+      const err = await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme', confirmReuse: async () => true }).catch((e) => e)
       expect(err, kind).toBeInstanceOf(P.StepError)
       expect(err.code).toBe('bad_member')
       expect(names()).toEqual([])
@@ -50,14 +51,14 @@ describe('A2: the description cannot choose the directory writes', () => {
   it('accepts an agent member', async () => {
     const d = desc({ ...CHAT, member: { ...CHAT.member, kind: 'agent' } })
     const { api, calls } = fakeApi()
-    await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme' })
+    await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme', confirmReuse: async () => true })
     expect(calls.find((c) => c[0] === 'addMember')[1]).toMatchObject({ kind: 'agent' })
   })
 
   it('reuses only the derived name or its <slug>. form: the description names list cannot add another', async () => {
     const d = desc({ ...CHAT, member: { ...CHAT.member, names: ['alice', 'ops-bot', 'bridge-{tenant}'] } })
     const { api, calls } = fakeApi({ members: async () => ({ members: [{ username: 'alice', kind: 'service', is_admin: false }, { username: 'ops-bot', kind: 'service', is_admin: false }] }) })
-    await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme' })
+    await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme', confirmReuse: async () => true })
     expect(calls.find((c) => c[0] === 'addMember')[1]).toEqual({ username: 'bridge-acme', kind: 'service', is_admin: false, create_only: true })
     expect(P.memberOf(d, [{ username: 'alice', kind: 'service', is_admin: false }], 'acme')).toBeNull()
     expect(P.memberOf(d, [{ username: 'acme.bridge-acme', kind: 'service', is_admin: false }], 'acme')?.username).toBe('acme.bridge-acme')
@@ -67,7 +68,7 @@ describe('A2: the description cannot choose the directory writes', () => {
     for (const m of [{ username: 'acme.bridge-acme', kind: 'service', is_admin: true }, { username: 'bridge-acme', kind: 'person', is_admin: false }]) {
       const d = desc(CHAT)
       const { api, names } = fakeApi({ members: async () => ({ members: [m] }) })
-      const err = await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme' }).catch((e) => e)
+      const err = await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme', confirmReuse: async () => true }).catch((e) => e)
       expect(err, JSON.stringify(m)).toBeInstanceOf(P.StepError)
       expect(err.code).toBe('member_refused')
       expect(names()).toEqual(['members'])
@@ -79,7 +80,7 @@ describe('A2: the description cannot choose the directory writes', () => {
     for (const t of ['alice', 'bridge-{tenant}/x', '../{tenant}', '']) {
       const d = desc({ ...CHAT, member: { ...CHAT.member, username_template: t } })
       const { api, names } = fakeApi()
-      const err = await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme' }).catch((e) => e)
+      const err = await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme', confirmReuse: async () => true }).catch((e) => e)
       expect(err, t).toBeInstanceOf(P.StepError)
       expect(err.code).toBe('bad_member')
       expect(names()).toEqual([])
@@ -89,7 +90,7 @@ describe('A2: the description cannot choose the directory writes', () => {
   it('caps must be a subset of read and write', async () => {
     const d = desc({ ...CHAT, member: { ...CHAT.member, caps: ['read', 'manage'] } })
     const { api, names } = fakeApi()
-    const err = await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme' }).catch((e) => e)
+    const err = await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme', confirmReuse: async () => true }).catch((e) => e)
     expect(err.code).toBe('bad_member')
     expect(names()).toEqual([])
     const ro = desc({ ...CHAT, member: { ...CHAT.member, caps: ['read'] } })
@@ -101,7 +102,7 @@ describe('A2: the description cannot choose the directory writes', () => {
   it('always sends create_only, whatever the description says', async () => {
     const d = desc({ ...CHAT, member: { ...CHAT.member, create_only: false } })
     const { api, calls } = fakeApi()
-    await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme' })
+    await P.runAction(d, 'connect', BASE, secrets, { api, tenant: 'acme', confirmReuse: async () => true })
     expect(calls.find((c) => c[0] === 'addMember')[1].create_only).toBe(true)
   })
 
@@ -115,14 +116,14 @@ describe('A2: the description cannot choose the directory writes', () => {
   it('revokes the minted enrollment URL when the plugin call fails (C7)', async () => {
     const { api, calls } = fakeApi()
     api.plugin.call = async () => { throw new ApiError('no', 400, 'token_invalid') }
-    await expect(P.runAction(desc(CHAT), 'connect', BASE, secrets, { api, tenant: 'acme' })).rejects.toBeTruthy()
-    expect(calls.filter((c) => c[0] === 'revokeEnrollToken')).toEqual([['revokeEnrollToken', ENROLL]])
+    await expect(P.runAction(desc(CHAT), 'connect', BASE, secrets, { api, tenant: 'acme', confirmReuse: async () => true })).rejects.toBeTruthy()
+    expect(calls.filter((c) => c[0] === 'revokeEnrollToken')).toEqual([['revokeEnrollToken', TOKEN]])
   })
 
   it('revokes the minted enrollment URL when an install answers an address it will not open (C7)', async () => {
     const { api, calls } = fakeApi({ plugin: { call: async () => ({ authorize_url: 'https://evil.example.com/x' }) } })
     await expect(P.runInstall(desc(HOSTED), BASE, { api, tenant: 'acme', navigate: vi.fn() })).rejects.toBeTruthy()
-    expect(calls.filter((c) => c[0] === 'revokeEnrollToken')).toEqual([['revokeEnrollToken', ENROLL]])
+    expect(calls.filter((c) => c[0] === 'revokeEnrollToken')).toEqual([['revokeEnrollToken', TOKEN]])
     expect(P.heldPending('slack')).toBeNull()
   })
 
@@ -135,7 +136,7 @@ describe('A2: the description cannot choose the directory writes', () => {
       expect(P.heldPending('slack')).toMatchObject({ url: BASE })
       const back = fakeApi()
       await P.settleReturn(d, BASE, ret, { api: back.api, tenant: 'acme', readState: async () => ({ connected: false }) })
-      expect(back.calls.filter((c) => c[0] === 'revokeEnrollToken'), ret.result).toEqual([['revokeEnrollToken', ENROLL]])
+      expect(back.calls.filter((c) => c[0] === 'revokeEnrollToken'), ret.result).toEqual([['revokeEnrollToken', TOKEN]])
       expect(P.heldPending('slack')).toBeNull()
     }
   })
@@ -209,6 +210,7 @@ describe('B3: the finish step, and never "connected" from the address', () => {
 
   it('finish: calls the finish path with {param: handle} and the token, then confirms with the state', async () => {
     const d = desc(HOSTED)
+    P.holdPending({ plugin: 'slack', url: BASE, tenant: 'acme', enroll_token: TOKEN })
     const { api, calls } = fakeApi({ plugin: { call: async (...a) => { calls.push(['plugin.call', ...a]); return { connected: true, team_name: 'acme.slack.com' } } } })
     const readState = vi.fn(async () => ({ connected: true, team_name: 'acme.slack.com' }))
     const out = await P.settleReturn(d, BASE, { plugin: 'slack', finish: 'h1' }, { api, tenant: 'acme', readState })
@@ -220,6 +222,7 @@ describe('B3: the finish step, and never "connected" from the address', () => {
 
   it('finish answered, but the state does not say connected: no "connected"', async () => {
     const d = desc(HOSTED)
+    P.holdPending({ plugin: 'slack', url: BASE, tenant: 'acme', enroll_token: TOKEN })
     const { api } = fakeApi({ plugin: { call: async () => ({ connected: true, team_name: 'acme.slack.com' }) } })
     const out = await P.settleReturn(d, BASE, { plugin: 'slack', finish: 'h1' }, { api, tenant: 'acme', readState: async () => ({ connected: false }) })
     expect(out.connected).toBe(false)
@@ -228,11 +231,11 @@ describe('B3: the finish step, and never "connected" from the address', () => {
 
   it('finish refused: the description words for the code, and the held enrollment is revoked', async () => {
     const d = desc(HOSTED)
-    P.holdPending({ plugin: 'slack', url: BASE, enroll_url: ENROLL })
+    P.holdPending({ plugin: 'slack', url: BASE, tenant: 'acme', enroll_token: TOKEN })
     const { api, calls } = fakeApi({ plugin: { call: async () => { throw new ApiError('not yours', 403, 'install_not_yours') } } })
     const out = await P.settleReturn(d, BASE, { plugin: 'slack', finish: 'h1' }, { api, tenant: 'acme', readState: async () => ({ connected: false }) })
     expect(out).toMatchObject({ tone: 'bad', connected: false, text: 'This install was started by another admin. Click Add to Slack again.' })
-    expect(calls.filter((c) => c[0] === 'revokeEnrollToken')).toEqual([['revokeEnrollToken', ENROLL]])
+    expect(calls.filter((c) => c[0] === 'revokeEnrollToken')).toEqual([['revokeEnrollToken', TOKEN]])
   })
 
   it('a ?result=connected (an old plugin) is confirmed by the state, never by the address', async () => {
@@ -246,7 +249,7 @@ describe('B3: the finish step, and never "connected" from the address', () => {
   })
 
   it('the pending install chooses between two plugins of one name (C8)', () => {
-    P.holdPending({ plugin: 'slack', url: 'https://two.example.com', enroll_url: ENROLL })
+    P.holdPending({ plugin: 'slack', url: 'https://two.example.com', tenant: 'acme', enroll_token: TOKEN })
     const entries = [{ url: 'https://one.example.com', name: 'slack' }, { url: 'https://two.example.com', name: 'slack' }]
     expect(P.returnTarget(entries, { plugin: 'slack', finish: 'h' })).toBe('https://two.example.com')
     P.clearPending()
@@ -260,7 +263,7 @@ describe('B4: channels by id', () => {
 
   it('sends the display name AND the id, and grants by id', async () => {
     const { api, calls } = fakeApi()
-    await P.addLink(d, BASE, { conversation: 'ns-1', channel: 'C1' }, conv(), 'acme.bridge-acme', { api, tenant: 'acme' })
+    await P.addLink(d, BASE, { conversation: 'ns-1', channel: 'C1' }, conv(), 'acme.bridge-acme', { api, tenant: 'acme', confirmReuse: async () => true })
     expect(calls.find((c) => c[0] === 'addGrant')).toEqual(['addGrant', 'acme.bridge-acme', 'ns-1', 'write'])
     expect(calls.find((c) => c[0] === 'plugin.call')[4]).toEqual({ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' })
   })
@@ -270,13 +273,13 @@ describe('B4: channels by id', () => {
     expect(P.pickerFields(h).map((f) => f.name)).toEqual(['conversation', 'channel'])
     expect(P.linkLabel(h, { conversation: 'support', conversation_id: 'ns-1', channel: 'C1', channel_name: '#help' })).toBe('support → #help')
     const { api, calls } = fakeApi()
-    await P.addLink(h, BASE, { conversation: 'ns-1', channel: 'C1' }, conv(), 'acme.slack-bridge-acme', { api, tenant: 'acme' })
+    await P.addLink(h, BASE, { conversation: 'ns-1', channel: 'C1' }, conv(), 'acme.slack-bridge-acme', { api, tenant: 'acme', confirmReuse: async () => true })
     expect(calls.find((c) => c[0] === 'plugin.call')[4]).toEqual({ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' })
   })
 
   it('stops with a plain error when the channel is not found', async () => {
     const { api, names } = fakeApi()
-    const err = await P.addLink(d, BASE, { conversation: 'ns-404', channel: 'C1' }, null, 'acme.bridge-acme', { api, tenant: 'acme' }).catch((e) => e)
+    const err = await P.addLink(d, BASE, { conversation: 'ns-404', channel: 'C1' }, null, 'acme.bridge-acme', { api, tenant: 'acme', confirmReuse: async () => true }).catch((e) => e)
     expect(err).toBeInstanceOf(P.StepError)
     expect(err.message).toMatch(/channel was not found/)
     expect(names()).toEqual([])
@@ -306,28 +309,29 @@ describe('B5: grants', () => {
   it('rolls the grant back when the link call fails', async () => {
     const { api, names } = fakeApi()
     api.plugin.call = async () => { throw new ApiError('taken', 409, 'channel_taken') }
-    await expect(P.addLink(d, BASE, picked, conv(), 'acme.bridge-acme', { api, tenant: 'acme' })).rejects.toBeTruthy()
+    await expect(P.addLink(d, BASE, picked, conv(), 'acme.bridge-acme', { api, tenant: 'acme', confirmReuse: async () => true })).rejects.toBeTruthy()
     expect(names()).toEqual(['grants', 'addGrant', 'revokeGrant'])
   })
 
-  it('restores a read grant it raised to write, when the link call fails', async () => {
-    const { api, calls } = fakeApi({ grants: async () => ({ grants: [{ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'read' }] }) })
-    api.plugin.call = async () => { throw new ApiError('taken', 409, 'channel_taken') }
-    await expect(P.addLink(d, BASE, picked, conv(), 'acme.bridge-acme', { api, tenant: 'acme' })).rejects.toBeTruthy()
-    expect(calls.filter((c) => /Grant$/.test(c[0]))).toEqual([['addGrant', 'acme.bridge-acme', 'ns-1', 'write'], ['addGrant', 'acme.bridge-acme', 'ns-1', 'read']])
+  it('never raises a read grant it did not make (N4): it stops, and calls nothing', async () => {
+    const { api, names } = fakeApi({ grants: async () => ({ grants: [{ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'read' }] }) })
+    const err = await P.addLink(d, BASE, picked, conv(), 'acme.bridge-acme', { api, tenant: 'acme' }).catch((e) => e)
+    expect(err).toBeInstanceOf(P.StepError)
+    expect(err.code).toBe('grant_conflict')
+    expect(names()).toEqual(['grants'])
   })
 
   it('does not grant again, or roll back, a write grant that was there before', async () => {
     const { api, names } = fakeApi({ grants: async () => ({ grants: [{ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'write' }] }) })
     api.plugin.call = async () => { throw new ApiError('taken', 409, 'channel_taken') }
-    await expect(P.addLink(d, BASE, picked, conv(), 'acme.bridge-acme', { api, tenant: 'acme' })).rejects.toBeTruthy()
+    await expect(P.addLink(d, BASE, picked, conv(), 'acme.bridge-acme', { api, tenant: 'acme', confirmReuse: async () => true })).rejects.toBeTruthy()
     expect(names()).toEqual(['grants'])
   })
 
   it('Stop showing revokes only when no other link of the plugin uses the channel', async () => {
     const links = [{ conversation: 'support', channel: 'C1' }, { conversation: 'support', channel: 'C2' }]
     const { api, names } = fakeApi({ grants: async () => ({ grants: [{ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'write' }] }) })
-    await P.removeLink(d, BASE, links[0], 'ns-1', 'acme.bridge-acme', links, { api, tenant: 'acme' })
+    await P.removeLink(d, BASE, links[0], 'ns-1', 'acme.bridge-acme', links, { api, tenant: 'acme', confirmReuse: async () => true })
     expect(names()).toEqual(['plugin.call'])
   })
 
@@ -348,7 +352,7 @@ describe('B5: grants', () => {
     const links = [{ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' }, { conversation: 'support', conversation_id: 'ns-1', channel: 'C2' }, { conversation: 'ops', conversation_id: 'ns-2', channel: 'C3' }]
     const g = { grants: [{ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'write' }, { username: 'acme.bridge-acme', namespace: 'ns-2', access: 'write' }] }
     const { api, calls } = fakeApi({ grants: async (ns, user) => ({ grants: g.grants.filter((x) => x.namespace === ns && x.username === user) }) })
-    await P.disconnect(d, BASE, links, 'acme.bridge-acme', { api, tenant: 'acme' })
+    await P.disconnect(d, BASE, links, 'acme.bridge-acme', { api, tenant: 'acme', confirmReuse: async () => true })
     expect(calls[0]).toEqual(['plugin.call', BASE, 'DELETE', '/v1/chat'])
     expect(calls.filter((c) => c[0] === 'revokeGrant')).toEqual([['revokeGrant', 'acme.bridge-acme', 'ns-1'], ['revokeGrant', 'acme.bridge-acme', 'ns-2']])
     const keep = desc({ ...CHAT, disconnect: { ...CHAT.disconnect, revoke: false } })
@@ -429,7 +433,7 @@ describe('C5: paths', () => {
   it('a filled path with a .. value is refused before any call', async () => {
     const d = desc(CHAT)
     const { api, names } = fakeApi()
-    const err = await P.removeLink(d, BASE, { conversation: '..' }, '', 'm', [], { api, tenant: 'acme' }).catch((e) => e)
+    const err = await P.removeLink(d, BASE, { conversation: '..' }, '', 'm', [], { api, tenant: 'acme', confirmReuse: async () => true }).catch((e) => e)
     expect(err).toBeInstanceOf(P.StepError)
     expect(names()).toEqual([])
   })
@@ -442,5 +446,133 @@ describe('C8: an install and a top-level connect with no advanced', () => {
     expect(d.connect.path).toBe('/v1/chat/connect')
     expect(d.advanced).toBeNull()
     expect(desc(RELAY).install).toBeNull()
+  })
+})
+
+// The re-check of c35034e: N1-N4, written first.
+describe('N1: the member name is the plugin\'s own', () => {
+  const agentTemplate = { ...CHAT, name: 'ci', member: { ...CHAT.member, username_template: '{tenant}.ci-agent', kind: 'agent' } }
+
+  it('refuses a template that does not start with the description name (no adopting acme.ci-agent)', async () => {
+    const { api, names } = fakeApi({ members: async () => ({ members: [{ username: 'acme.ci-agent', kind: 'agent', is_admin: false }] }) })
+    const err = await P.runAction(desc(agentTemplate), 'connect', BASE, secrets, { api, tenant: 'acme', confirmReuse: async () => true }).catch((e) => e)
+    expect(err).toBeInstanceOf(P.StepError)
+    expect(err.code).toBe('bad_member')
+    expect(names()).toEqual([])
+    expect(P.memberOf(desc(agentTemplate), [{ username: 'acme.ci-agent', kind: 'agent', is_admin: false }], 'acme')).toBeNull()
+  })
+
+  it('takes <name>[-word...]-{tenant}: slack-bridge-{tenant} for the plugin slack', () => {
+    expect(P.memberRules(desc(HOSTED), 'acme').names).toEqual(['slack-bridge-acme', 'acme.slack-bridge-acme'])
+    expect(P.memberRules(desc({ ...HOSTED, member: { ...HOSTED.member, username_template: 'slack-{tenant}' } }), 'acme').wanted).toBe('slack-acme')
+    for (const t of ['bridge-{tenant}', 'slackbridge-{tenant}', 'slack-bridge', 'slack-{tenant}-x', 'slack-{tenant}.x', '{tenant}-slack', 'slack--{tenant}', 'slack-Bridge-{tenant}']) {
+      expect(() => P.memberRules(desc({ ...HOSTED, member: { ...HOSTED.member, username_template: t } }), 'acme'), t).toThrow(P.StepError)
+    }
+  })
+
+  it('cleans the description name to [a-z0-9-], at most 30 characters', () => {
+    expect(P.memberPrefix('Slack Gateway!')).toBe('slack-gateway')
+    expect(P.memberPrefix('a'.repeat(40))).toBe('a'.repeat(30))
+    const d = desc({ ...HOSTED, name: 'Slack', member: { ...HOSTED.member, username_template: 'slack-bridge-{tenant}' } })
+    expect(P.memberRules(d, 'acme').wanted).toBe('slack-bridge-acme')
+  })
+
+  it('asks before it reuses an existing member; a no stops before the enrollment', async () => {
+    const seated = { members: async () => ({ members: [{ username: 'acme.slack-bridge-acme', kind: 'service', is_admin: false }] }) }
+    const asked = []
+    const no = fakeApi(seated)
+    const err = await P.runInstall(desc(HOSTED), BASE, { api: no.api, tenant: 'acme', navigate: vi.fn(), confirmReuse: async (n) => { asked.push(n); return false } }).catch((e) => e)
+    expect(asked).toEqual(['acme.slack-bridge-acme'])
+    expect(err).toBeInstanceOf(P.StepError)
+    expect(err.code).toBe('cancelled')
+    expect(no.names()).toEqual(['members'])
+    const none = fakeApi(seated)
+    const err2 = await P.runInstall(desc(HOSTED), BASE, { api: none.api, tenant: 'acme', navigate: vi.fn() }).catch((e) => e)
+    expect(err2.code).toBe('cancelled')
+    expect(none.names()).toEqual(['members'])
+  })
+
+  it('does not ask for the member this flow just added', async () => {
+    const confirmReuse = vi.fn(async () => true)
+    const { api } = fakeApi({ plugin: { call: async () => ({ authorize_url: 'https://slack.com/oauth' }) } })
+    await P.runInstall(desc(HOSTED), BASE, { api, tenant: 'acme', navigate: vi.fn(), confirmReuse })
+    expect(confirmReuse).not.toHaveBeenCalled()
+  })
+})
+
+describe('N2: the revoke sends the token, not the URL', () => {
+  it('uses the token of the enroll answer', async () => {
+    const { api, calls } = fakeApi()
+    api.plugin.call = async () => { throw new ApiError('no', 400, 'token_invalid') }
+    await P.runAction(desc(CHAT), 'connect', BASE, secrets, { api, tenant: 'acme' }).catch(() => {})
+    expect(calls.filter((c) => c[0] === 'revokeEnrollToken')).toEqual([['revokeEnrollToken', 'en_abc']])
+  })
+  it('takes the token from the URL fragment when the answer has none', async () => {
+    const { api, calls } = fakeApi({ enrollToken: async () => ({ enroll_url: 'https://dir.example.com/enroll#en_frag' }) })
+    api.plugin.call = async () => { throw new ApiError('no', 400, 'token_invalid') }
+    await P.runAction(desc(CHAT), 'connect', BASE, secrets, { api, tenant: 'acme' }).catch(() => {})
+    expect(calls.filter((c) => c[0] === 'revokeEnrollToken')).toEqual([['revokeEnrollToken', 'en_frag']])
+  })
+  it('the pending install holds the token, never the URL', async () => {
+    const { api } = fakeApi({ plugin: { call: async () => ({ authorize_url: 'https://slack.com/oauth' }) } })
+    await P.runInstall(desc(HOSTED), BASE, { api, tenant: 'acme', navigate: vi.fn() })
+    expect(P.heldPending('slack')).toEqual({ plugin: 'slack', url: BASE, tenant: 'acme', enroll_token: 'en_abc' })
+    expect(JSON.stringify(sessionStorage)).not.toMatch(/dir\.example\.com/)
+  })
+})
+
+describe('N3: finish only for an install started here', () => {
+  const d = desc(HOSTED)
+  const readState = async () => ({ connected: true })
+  const notHere = async (setup) => {
+    P.clearPending()
+    setup()
+    const { api, names } = fakeApi()
+    const out = await P.settleReturn(d, BASE, { plugin: 'slack', finish: 'forged' }, { api, tenant: 'acme', readState })
+    expect(out).toMatchObject({ tone: 'bad', connected: false, text: 'This install was not started here.' })
+    expect(names()).not.toContain('plugin.call')
+  }
+  it('a forged ?finish with no pending install', () => notHere(() => {}))
+  it('a pending install of another organization', () => notHere(() => P.holdPending({ plugin: 'slack', url: BASE, tenant: 'lab', enroll_token: TOKEN })))
+  it('a pending install of another plugin URL', () => notHere(() => P.holdPending({ plugin: 'slack', url: 'https://other.example.com', tenant: 'acme', enroll_token: TOKEN })))
+  it('an expired pending install, which is removed (N4)', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+    P.holdPending({ plugin: 'slack', url: BASE, tenant: 'acme', enroll_token: TOKEN })
+    now.mockReturnValue(1_000_000 + 16 * 60 * 1000)
+    expect(P.heldPending('slack')).toBeNull()
+    expect(sessionStorage.getItem('statefs.console.plugin-pending')).toBeNull()
+    now.mockRestore()
+  })
+  it('clearHandoff drops the pending install and the held return', () => {
+    P.holdPending({ plugin: 'slack', url: BASE, tenant: 'acme', enroll_token: TOKEN })
+    P.captureReturn({ search: '?plugin=slack&finish=h', pathname: '/', hash: '' }, { replaceState: vi.fn() })
+    P.clearHandoff()
+    expect(P.heldPending('slack')).toBeNull()
+    expect(P.heldReturn()).toBeNull()
+  })
+})
+
+describe('N4', () => {
+  it('Disconnect keeps revoking after a failure, and reports every failure', async () => {
+    const d = desc(CHAT)
+    const links = [{ conversation: 'a', conversation_id: 'ns-1', channel: 'C1' }, { conversation: 'b', conversation_id: 'ns-2', channel: 'C2' }, { conversation: 'c', conversation_id: 'ns-3', channel: 'C3' }]
+    const { api, calls } = fakeApi({
+      grants: async (ns, user) => ({ grants: [{ username: user, namespace: ns, access: 'write' }] }),
+      revokeGrant: async (user, ns) => { if (ns !== 'ns-2') throw new ApiError('boom', 500, 'internal') },
+    })
+    const err = await P.disconnect(d, BASE, links, 'acme.bridge-acme', { api, tenant: 'acme' }).catch((e) => e)
+    expect(calls.filter((c) => c[0] === 'revokeGrant').map((c) => c[2])).toEqual(['ns-1', 'ns-2', 'ns-3'])
+    expect(err).toBeInstanceOf(P.StepError)
+    expect(err.message).toMatch(/a/)
+    expect(err.message).toMatch(/c/)
+    expect(err.message).toMatch(/2 channels/)
+  })
+
+  it('redirectOrigins: [] or only bad origins allow none; only an absent key means the default', () => {
+    expect(pluginEntries([{ url: 'https://a.example.com', redirectOrigins: [] }])[0].redirectOrigins).toEqual([])
+    expect(pluginEntries([{ url: 'https://a.example.com', redirectOrigins: ['http://x.example.com'] }])[0].redirectOrigins).toEqual([])
+    expect(pluginEntries([{ url: 'https://a.example.com' }])[0].redirectOrigins).toEqual(['https://slack.com'])
+    expect(pluginEntries('https://a.example.com|')[0].redirectOrigins).toEqual([])
+    expect(pluginEntries('https://a.example.com')[0].redirectOrigins).toEqual(['https://slack.com'])
   })
 })

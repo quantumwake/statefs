@@ -4,7 +4,7 @@
 // entirely (a webhook relay), to show the console needs no code per plugin.
 
 export const CHAT = {
-  name: 'chat', title: 'Chat gateway', description: 'Show statefs channels in public chat rooms, and carry replies back.', version: 1,
+  name: 'bridge', title: 'Chat gateway', description: 'Show statefs channels in public chat rooms, and carry replies back.', version: 1,
   create_app: {
     label: 'Create the chat app', url: 'https://chat.example.com/apps/new?manifest=abc',
     steps: ['Create: pick your workspace and click Create.', 'Turn on live mode and generate the app token.', 'Install the app to the workspace.'],

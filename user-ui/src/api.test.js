@@ -158,3 +158,36 @@ describe('api: a plugin 401', () => {
     expect(calls.map((c) => c.key)).toEqual(['GET /v1/chat', 'POST /auth/token', 'GET /v1/chat'])
   })
 })
+
+// N3 (re-check of PR #5): a pending plugin install and a held return
+// belong to the signed-in organization: sign-out and an organization
+// switch drop them; the first sign-in after a return keeps them.
+describe('api: the plugin hand-off is dropped on sign-out and on a switch', () => {
+  beforeEach(() => { trapStorage(); signOut(); sessionStorage.clear() })
+  const hold = async () => {
+    const P = await import('./lib/plugins')
+    P.holdPending({ plugin: 'slack', url: 'https://p.example.com', tenant: 'acme', enroll_token: 'en_1' })
+    P.captureReturn({ search: '?plugin=slack&finish=h', pathname: '/', hash: '' }, { replaceState: () => {} })
+    return P
+  }
+
+  it('the first sign-in keeps it; sign-out drops it', async () => {
+    fetchStub({ 'POST /auth/token': tokenFor('acme') })
+    const P = await hold()
+    await api.login('alice', 'demo', 'acme')
+    expect(P.heldPending('slack')).not.toBeNull()
+    expect(P.heldReturn()).not.toBeNull()
+    signOut()
+    expect(P.heldPending('slack')).toBeNull()
+    expect(P.heldReturn()).toBeNull()
+  })
+
+  it('switching organization drops it', async () => {
+    fetchStub({ 'POST /auth/token': (init) => tokenFor(JSON.parse(init.body).tenant || 'acme') })
+    await api.login('alice', 'demo', 'acme')
+    const P = await hold()
+    await api.switchTenant('lab')
+    expect(P.heldPending('slack')).toBeNull()
+    expect(P.heldReturn()).toBeNull()
+  })
+})

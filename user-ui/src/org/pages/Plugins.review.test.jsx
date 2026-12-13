@@ -118,6 +118,7 @@ describe('Plugins page: review fixes', () => {
     it('?finish=: opens the plugin, calls finish with the token and {finish: handle}, confirms with the state', async () => {
       let connected = false
       const calls = await signIn(finishRoutes(() => { connected = true; return [200, { connected: true, team_name: 'acme.slack.com' }] }, () => [200, connected ? { connected: true, team_name: 'acme.slack.com', links: [] } : { connected: false }]))
+      P.holdPending({ plugin: 'slack', url: SLACK_URL, tenant: 'acme', enroll_token: 'en_held' })
       const hist = { replaceState: vi.fn() }
       P.captureReturn({ search: '?plugin=slack&finish=h_123', pathname: '/o/acme/plugins', hash: '' }, hist)
       expect(hist.replaceState).toHaveBeenCalledWith(null, '', '/o/acme/plugins')
@@ -136,6 +137,7 @@ describe('Plugins page: review fixes', () => {
     it('shows "Finishing…" while the finish call runs', async () => {
       let release
       await signIn(finishRoutes(() => new Promise((r) => { release = () => r([200, { connected: true }]) }), [200, { connected: false }]))
+      P.holdPending({ plugin: 'slack', url: SLACK_URL, tenant: 'acme', enroll_token: 'en_held' })
       P.captureReturn({ search: '?plugin=slack&finish=h1', pathname: '/', hash: '' }, { replaceState: vi.fn() })
       show([SLACK_URL])
       expect(await screen.findByText(/Finishing the install/)).toBeTruthy()
@@ -145,12 +147,12 @@ describe('Plugins page: review fixes', () => {
 
     it('a refused finish shows the description words, no "Connected", and revokes the held enrollment', async () => {
       const calls = await signIn(finishRoutes([403, { error: 'not yours', code: 'install_not_yours' }], [200, { connected: false }]))
-      P.holdPending({ plugin: 'slack', url: SLACK_URL, enroll_url: 'https://dir.example.com/enroll#en_held' })
+      P.holdPending({ plugin: 'slack', url: SLACK_URL, tenant: 'acme', enroll_token: 'en_held' })
       P.captureReturn({ search: '?plugin=slack&finish=h-refused', pathname: '/', hash: '' }, { replaceState: vi.fn() })
       show([SLACK_URL])
       expect(await screen.findByText('This install was started by another admin. Click Add to Slack again.')).toBeTruthy()
       expect(screen.queryByText('Connected')).toBeNull()
-      await waitFor(() => expect(calls.find((c) => c.key === 'POST /api/v1/tenant/enroll-tokens/revoke')?.body).toEqual({ token: 'https://dir.example.com/enroll#en_held' }))
+      await waitFor(() => expect(calls.find((c) => c.key === 'POST /api/v1/tenant/enroll-tokens/revoke')?.body).toEqual({ token: 'en_held' }))
     })
 
     it('?result=connected never shows "Connected" when the state does not say so', async () => {
@@ -168,12 +170,50 @@ describe('Plugins page: review fixes', () => {
         [`GET ${SLACK_2}/v1/slack`]: [200, { connected: false }],
         [`POST ${SLACK_2}/v1/slack/install/finish`]: [200, { connected: true }],
       }))
-      P.holdPending({ plugin: 'slack', url: SLACK_2, enroll_url: 'https://dir.example.com/enroll#en_2' })
+      P.holdPending({ plugin: 'slack', url: SLACK_2, tenant: 'acme', enroll_token: 'en_2' })
       P.captureReturn({ search: '?plugin=slack&finish=h2', pathname: '/', hash: '' }, { replaceState: vi.fn() })
       show([SLACK_URL, SLACK_2])
       await waitFor(() => expect(calls.some((c) => c.key === `POST ${SLACK_2}/v1/slack/install/finish`)).toBe(true))
       expect(calls.some((c) => c.key === `POST ${SLACK_URL}/v1/slack/install/finish`)).toBe(false)
       expect(screen.getAllByText('slack-two.example.com').length).toBeGreaterThan(0)
+    })
+  })
+
+  describe('N1, N3, N4 (re-check)', () => {
+    it('a forged ?finish (no install started here) calls no finish and says so', async () => {
+      const calls = await signIn(base({ [`POST ${SLACK_URL}/v1/slack/install/finish`]: [200, { connected: true }] }))
+      P.captureReturn({ search: '?plugin=slack&finish=forged', pathname: '/', hash: '' }, { replaceState: vi.fn() })
+      show([SLACK_URL])
+      expect(await screen.findByText('This install was not started here.')).toBeTruthy()
+      expect(calls.some((c) => c.key === `POST ${SLACK_URL}/v1/slack/install/finish`)).toBe(false)
+    })
+
+    it('a return for a plugin that is not configured is dropped', async () => {
+      await signIn(base())
+      P.captureReturn({ search: '?plugin=nope&result=cancelled', pathname: '/', hash: '' }, { replaceState: vi.fn() })
+      show([SLACK_URL])
+      expect(await screen.findByText('Slack')).toBeTruthy()
+      await waitFor(() => expect(P.heldReturn()).toBeNull())
+    })
+
+    it('asks before it reuses an existing member; Confirm goes on, Discard stops', async () => {
+      const calls = await signIn(base({
+        'GET /api/v1/tenant/members': [200, { members: [{ username: 'acme.slack-bridge-acme', kind: 'service', is_admin: false }] }],
+        'POST /api/v1/tenant/enroll-tokens': [200, { enroll_url: 'https://dir.example.com/enroll#en_abc', token: 'en_abc' }],
+        [`POST ${SLACK_URL}/v1/slack/install`]: [200, { authorize_url: 'https://slack.com/oauth/v2/authorize?state=s' }],
+      }))
+      show([SLACK_URL])
+      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Add to Slack' }))
+      expect(await screen.findByText('Use the existing member acme.slack-bridge-acme for Slack?')).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+      expect((await screen.findByRole('alert')).textContent).toMatch(/not used/)
+      expect(calls.some((c) => c.key === 'POST /api/v1/tenant/enroll-tokens')).toBe(false)
+      fireEvent.click(screen.getByRole('button', { name: 'Add to Slack' }))
+      await screen.findByText('Use the existing member acme.slack-bridge-acme for Slack?')
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+      await waitFor(() => expect(to).toHaveBeenCalled())
+      expect(calls.find((c) => c.key === 'POST /api/v1/tenant/enroll-tokens').body).toMatchObject({ username: 'acme.slack-bridge-acme' })
     })
   })
 
