@@ -143,6 +143,21 @@ describe('Plugins page', () => {
     expect(screen.getByLabelText(/^Bot token/).value).toBe('')
   })
 
+  it('a plugin service that is not running shows as Unavailable, and Retry reads it again', async () => {
+    await signIn(base())
+    const real = global.fetch
+    let down = true
+    global.fetch = vi.fn(async (url, init) => { if (down && String(url).startsWith(CHAT_URL)) throw new TypeError('Failed to fetch'); return real(url, init) })
+    show([CHAT_URL])
+    expect(await screen.findByText('Unavailable')).toBeTruthy()
+    expect(screen.getByText(/could not be reached: it may not be running yet/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull()
+    down = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('button', { name: 'Open' })).toBeTruthy()
+    expect(screen.queryByText('Unavailable')).toBeNull()
+  })
+
   it('a plugin that cannot be reached is a sentence, not a stack', async () => {
     await signIn(base())
     global.fetch = vi.fn(async (url) => { if (String(url).startsWith(CHAT_URL)) throw new TypeError('Failed to fetch'); return { ok: true, status: 200, json: async () => ({ members: [] }) } })

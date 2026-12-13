@@ -234,8 +234,13 @@ const COMMON = bare(Object.entries({
   too_large: 'That request was too large.',
   directory_unavailable: 'The plugin could not reach statefs. Try again in a moment.',
   internal: 'The plugin had a problem of its own. Try again in a moment.',
-  network: 'The plugin service could not be reached. Check that it is running and that this console may call it.',
+  network: 'The plugin service could not be reached: it may not be running yet. Try again later.',
   session_expired: 'Your session ended. Sign in again.',
+  // Placeholder for the per-tenant gate (not built; docs/user-console-plugins.md,
+  // "Later: a per-tenant gate"): the operator turns a plugin on for a tenant
+  // with a tenant tag, and the plugin service refuses other tenants with
+  // this code. The words are here so the console needs no change then.
+  plugin_not_enabled: 'This plugin is not enabled for this organization. Ask the operator to turn it on.',
 }))
 
 // errorWords: any error of a plugin step, in plain words. The text the

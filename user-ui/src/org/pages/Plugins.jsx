@@ -32,6 +32,28 @@ const STATE_EVERY_MS = 30000
 // useDescription: one plugin's public description (no token).
 const useDescription = (url) => useResource(descKey(url), () => P.describe(api, url))
 
+// Unavailable: a plugin whose description cannot be read. Its service is
+// not deployed, is down, or this console may not call it. The plugin shows
+// as Unavailable, with the reason in plain words and Retry, and offers no
+// other action.
+function Unavailable({ error, onRetry }) {
+  return (
+    <div className="grid gap-2">
+      <div className="flex flex-wrap items-center gap-3">
+        <Tag tone="warn">Unavailable</Tag>
+        <TerminalButton size="small" variant="ghost" onClick={onRetry}>Retry</TerminalButton>
+      </div>
+      <ErrorLine error={`This plugin could not be read: ${P.errorWords(null, error)}`} />
+    </div>
+  )
+}
+
+// Later, the per-tenant gate (docs/user-console-plugins.md): a plugin that
+// is not enabled for this tenant answers plugin_not_enabled. Today that
+// error shows on the Status panel in its words (lib/plugins.js COMMON); a
+// "Not enabled" tag in place of the connect panels goes here when the gate
+// is built.
+
 // useVisiblePoll runs fn every `ms` while the page is visible, and when it
 // becomes visible again after at least `ms`. Never more often than `ms`.
 function useVisiblePoll(fn, ms, on) {
@@ -79,7 +101,7 @@ function Overview({ url, onOpen }) {
       <div className="grid gap-2">
         <span className={`font-mono ${muted}`}>{hostOf(url)}</span>
         {!d && !desc.error && <p className={`m-0 ${muted}`}>Loading…</p>}
-        {desc.error && <ErrorLine error={`This plugin could not be read: ${P.errorWords(null, desc.error)}`} />}
+        {desc.error && <Unavailable error={desc.error} onRetry={desc.reload} />}
       </div>
     </ContentPanel>
   )
@@ -420,7 +442,7 @@ export function PluginScreen({ entry, onBack, log, ret }) {
   if (!d) {
     return (
       <Page title={hostOf(url)} actions={back}>
-        {desc.error ? <ErrorLine error={`This plugin could not be read: ${P.errorWords(null, desc.error)}`} /> : <Empty>Loading…</Empty>}
+        {desc.error ? <Unavailable error={desc.error} onRetry={desc.reload} /> : <Empty>Loading…</Empty>}
       </Page>
     )
   }

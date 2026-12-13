@@ -32,6 +32,10 @@ home shows Connect, the install button, the links and Disconnect only when it kn
 
 ![The state cannot be read: the error and Retry](images/user-console-plugins/11-state-error-light.png)
 
+When home cannot read a plugin's description (the plugin service is not deployed, is down, or this console may not call it), the card and the page show the plugin as **Unavailable**, with the reason and **Retry**, and no other action:
+
+![A listed plugin service that is not running: Unavailable and Retry](images/user-console-plugins/12-unavailable-light.png)
+
 Only admins see the section, and only when at least one plugin is configured.
 
 ## Configure the plugins
@@ -263,6 +267,14 @@ A link in the state `refused` shows the text for its `reason` and a **Check agai
 - `states` maps a state word to `{label, tone, text}`. `cancelled` is also the word of the [return](#the-return). `tone` is one of `ok`, `warn`, `bad`, `info`, `faint`. home knows `connected`, `running`, `paused`, `pending`, `refused` and `disconnected`. An unknown word shows as itself, with dashes and underscores read as spaces.
 - `reasons` maps a reason to a sentence. `{name}` is replaced from the link's fields. Without an entry, the reason shows as words.
 - `errors` maps an error code to a sentence. An error from a plugin is `{"error": "<plain words>", "code": "<code>"}`. home shows, in this order: the `errors` entry for the code; a sentence for a common code (`unauthorized`, `forbidden`, `too_large`, `directory_unavailable`, `internal`); the plugin's own `error` text.
+
+## Later: a per-tenant gate
+
+Not built. Today every organization may use each configured plugin. The planned design:
+
+- The operator turns a plugin on for one organization with a **tag on the tenant** in the statefs directory (for example `plugin:slack`), from the operator console. Without the tag, the plugin is off. Tenants have no tags today; the directory needs them first.
+- The **plugin service enforces it**, not home: an admin can call the service directly with their own token. The service reads the tenant's tags where it already checks the caller (for example the Slack gateway's call to `GET /api/v1/tenant/members`), and refuses an untagged tenant with the error code `plugin_not_enabled`.
+- home already has words for `plugin_not_enabled` ("This plugin is not enabled for this organization"). Later it can show a **Not enabled** tag in place of the connect panels.
 
 ## Try it without a cluster
 
