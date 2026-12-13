@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import * as P from './plugins'
 import { normalize } from './config'
 import { ApiError } from '../api'
-import { CHAT, RELAY } from '../test/pluginFixtures'
+import { CHAT, RELAY, HOSTED } from '../test/pluginFixtures'
 
 // fakeApi records every call in order; each can be overridden.
 function fakeApi(over = {}) {
@@ -183,5 +183,100 @@ describe('links', () => {
   it('words a refusal with the description text and the channel name', () => {
     expect(P.reasonText(d, 'not_member', { channel_name: '#support' })).toBe('In the chat app, type /invite @statefs in #support')
     expect(P.reasonText(d, 'private')).toBe('Private')
+  })
+})
+
+describe('install action (Add to Slack)', () => {
+  const d = P.normalizeDescription(HOSTED)
+  const AUTH = 'https://slack.com/oauth/v2/authorize?client_id=x&state=y'
+  const hostedApi = (over = {}) => fakeApi({ plugin: { call: async () => ({ authorize_url: AUTH }) }, ...over })
+
+  it('reads install and advanced, and keeps the old keys working', () => {
+    expect(d.install).toMatchObject({ label: 'Add to Slack', method: 'POST', path: '/v1/slack/install', body: ['enroll_url', 'username'], redirect: 'authorize_url' })
+    expect(d.advanced.label).toBe('Use your own Slack app')
+    expect(d.settings.map((f) => f.name)).toEqual(['bot_token', 'app_token'])
+    expect(d.connect.path).toBe('/v1/slack/connect')
+    expect(d.create.url).toMatch(/^https:\/\/api\.slack\.com/)
+    const old = P.normalizeDescription(CHAT)
+    expect(old.install).toBeNull()
+    expect(old.advanced).toBeNull()
+    expect(old.connect.path).toBe('/v1/chat/connect')
+  })
+  it('drops an install with no redirect field or a path off the plugin host', () => {
+    expect(P.normalizeDescription({ ...HOSTED, install: { ...HOSTED.install, redirect: '' } }).install).toBeNull()
+    expect(P.normalizeDescription({ ...HOSTED, install: { ...HOSTED.install, path: 'https://evil.example.com/x' } }).install).toBeNull()
+  })
+
+  it('runs member (create_only) -> enroll -> install -> navigate, in that order', async () => {
+    const order = []
+    const { api } = hostedApi({
+      members: async () => { order.push('members'); return { members: [] } },
+      addMember: async (b) => { order.push('addMember'); expect(b).toMatchObject({ username: 'slack-bridge-acme', create_only: true }); return { username: 'acme.slack-bridge-acme' } },
+      enrollToken: async (u) => { order.push('enroll ' + u); return { enroll_url: 'https://dir.example.com/enroll#en_1' } },
+      plugin: { call: async (base, method, path, body) => { order.push('install'); expect([base, method, path, body]).toEqual(['https://s.example.com', 'POST', '/v1/slack/install', { enroll_url: 'https://dir.example.com/enroll#en_1', username: 'acme.slack-bridge-acme' }]); return { authorize_url: AUTH } } },
+    })
+    const navigate = (u) => order.push('navigate ' + u)
+    await P.runInstall(d, 'https://s.example.com', { api, tenant: 'acme', navigate })
+    expect(order).toEqual(['members', 'addMember', 'enroll acme.slack-bridge-acme', 'install', 'navigate ' + AUTH])
+  })
+
+  it('stops on identity_exists: no enrollment, no install, no navigation', async () => {
+    const { api, calls } = hostedApi({ addMember: async () => { throw new ApiError('exists', 409, 'identity_exists') } })
+    const navigate = vi.fn()
+    const err = await P.runInstall(d, 'https://s.example.com', { api, tenant: 'acme', navigate }).catch((e) => e)
+    expect(err).toBeInstanceOf(P.StepError)
+    expect(err.message).toBe('the name slack-bridge-acme is already used by another identity; remove it or ask an operator')
+    expect(calls).toEqual(['members'])
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('refuses to navigate to http, another origin, a lookalike, credentials or a non-URL', async () => {
+    for (const bad of ['http://slack.com/oauth', 'https://evil.example.com/oauth', 'https://slack.com.evil.example.com/x', 'https://slack.com@evil.example.com/x', 'https://user:pw@slack.com/x', 'javascript:alert(1)', 'https://slack.com:8443/x', '', undefined]) {
+      const { api } = fakeApi({ plugin: { call: async () => ({ authorize_url: bad }) } })
+      const navigate = vi.fn()
+      const err = await P.runInstall(d, 'https://s.example.com', { api, tenant: 'acme', navigate }).catch((e) => e)
+      expect(err, String(bad)).toBeInstanceOf(P.StepError)
+      expect(err.code).toBe('bad_redirect')
+      expect(navigate).not.toHaveBeenCalled()
+    }
+  })
+  it('allows an origin the description lists in redirect_origins (https only)', async () => {
+    const listed = P.normalizeDescription({ ...HOSTED, redirect_origins: ['https://auth.example.com', 'http://plain.example.com', 'nonsense'] })
+    expect(listed.redirectOrigins).toEqual(['https://auth.example.com'])
+    expect(P.safeRedirect(listed, 'https://auth.example.com/authorize?x=1')).toBeTruthy()
+    expect(P.safeRedirect(listed, 'http://auth.example.com/authorize')).toBe('')
+    expect(P.safeRedirect(listed, 'http://plain.example.com/')).toBe('')
+    expect(P.safeRedirect(d, 'https://auth.example.com/authorize')).toBe('')
+  })
+})
+
+describe('the return from an install', () => {
+  const d = P.normalizeDescription(HOSTED)
+  it('parses ?plugin&result[&code] and nothing else', () => {
+    expect(P.parseReturn('?plugin=slack&result=connected')).toEqual({ plugin: 'slack', result: 'connected' })
+    expect(P.parseReturn('?plugin=slack&result=error&code=invalid_state')).toEqual({ plugin: 'slack', result: 'error', code: 'invalid_state' })
+    expect(P.parseReturn('?plugin=slack&result=weird')).toBeNull()
+    expect(P.parseReturn('?result=connected')).toBeNull()
+    expect(P.parseReturn('?plugin=<b>&result=connected')).toBeNull()
+    expect(P.parseReturn('')).toBeNull()
+  })
+  it('says connected, cancelled and an error in the description words', () => {
+    expect(P.returnWords(d, { plugin: 'slack', result: 'connected' })).toEqual({ tone: 'ok', text: 'Slack is connected.' })
+    expect(P.returnWords(d, { plugin: 'slack', result: 'cancelled' })).toEqual({ tone: 'info', text: 'You did not allow statefs in Slack. Nothing changed.' })
+    expect(P.returnWords(d, { plugin: 'slack', result: 'error', code: 'oauth_failed' })).toEqual({ tone: 'bad', text: 'Slack did not give statefs the key. Click Add to Slack again.' })
+    expect(P.returnWords(d, { plugin: 'slack', result: 'error', code: 'zzz' }).text).toMatch(/zzz/)
+  })
+  it('captureReturn holds the return and removes the query, keeping path and fragment', () => {
+    P.clearReturn()
+    const replaceState = vi.fn()
+    const r = P.captureReturn({ search: '?plugin=slack&result=cancelled', pathname: '/o/acme/plugins', hash: '#x' }, { replaceState })
+    expect(r).toEqual({ plugin: 'slack', result: 'cancelled' })
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/o/acme/plugins#x')
+    expect(P.heldReturn()).toEqual({ plugin: 'slack', result: 'cancelled' })
+    P.clearReturn()
+    expect(P.heldReturn()).toBeNull()
+    const other = vi.fn()
+    expect(P.captureReturn({ search: '?q=1', pathname: '/', hash: '' }, { replaceState: other })).toBeNull()
+    expect(other).not.toHaveBeenCalled()
   })
 })

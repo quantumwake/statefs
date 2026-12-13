@@ -8,8 +8,10 @@ home never loads code from a plugin: no iframe, no remote script. It renders the
 
 ![The plugin list](images/user-console-plugins/1-list-light.png)
 
+![Add to Slack, with the own-app form collapsed](images/user-console-plugins/2-not-connected-light.png)
+
 1. **Plugins** lists one card for each configured plugin: its name, what it does and its state.
-2. **Open** shows the plugin's screen. Not connected: the set-up steps and link, the settings, and **Connect**.
+2. **Open** shows the plugin's screen. Not connected: the set-up steps and link, the settings, and **Connect**. A plugin that offers an [install action](#install) shows one button instead (for example **Add to Slack**), and keeps the settings form collapsed under an [advanced](#advanced) label.
 3. Connected: the state, the links the plugin keeps between statefs channels and its own, **Disconnect**, and, when the plugin is paused, **Reconnect**.
 
 Only admins see the section, and only when at least one plugin is configured.
@@ -86,6 +88,9 @@ One JSON object. Every key except `name` is optional. home ignores keys it does 
 | Key | Meaning |
 |---|---|
 | `name`, `title`, `description`, `version` | Shown on the card and the page. `title` defaults to `name`. |
+| `install` | A redirect action: one button that installs the plugin by sending the admin to the service's own page. See [Install](#install). |
+| `redirect_origins` | Extra origins (https only) that `install` may send the admin to. See [Install](#install). |
+| `advanced` | `{label, settings, connect, create_app}`: the bring-your-own way, collapsed under `label` when there is an `install`. See [Advanced](#advanced). |
 | `create_app` | The set-up help. `url` (http or https only) shows as a button labelled `label`. `steps` is an ordered list. |
 | `settings[]` | The fields the admin fills in. `type` is `secret` (a password field) or `text`. `pattern` is a regular expression checked before anything is sent. `help` shows under the field. |
 | `member` | The statefs identity the plugin acts as. See [Connect](#connect). `{tenant}` is the organization's slug. |
@@ -117,17 +122,73 @@ When the admin clicks **Connect** (or **Reconnect**), home does these steps in o
 
 Secret fields are cleared as soon as their values are sent. They are never logged and never shown again. A plugin without a `member` skips steps 1 and 2.
 
+### Install
+
+`install` is `{label, method, path, body, redirect}`: a call, like `connect`, whose answer holds an address. It is the main button of a plugin that does not need the admin to paste anything.
+
+```json
+"install": { "label": "Add to Slack", "method": "POST", "path": "/v1/slack/install", "body": ["enroll_url", "username"], "redirect": "authorize_url" },
+"redirect_origins": ["https://auth.example.com"]
+```
+
+When the admin clicks the button, home does these steps in order and stops at the first that fails:
+
+1. The member and the enrollment, exactly as for [Connect](#connect): find the member by `names`, else add it with `create_only` and stop on `identity_exists` (showing `on_exists`); then mint the enrollment URL for the username the directory answered.
+2. Call `path` with the fields `body` names (`enroll_url`, `username`) and the acting token as Bearer.
+3. Read the field that `redirect` names from the answer, check it, and navigate the top window to it.
+
+home navigates only to an address that passes all of these: the scheme is `https`, the URL has no user name or password, and its origin is `https://slack.com` or is listed in `redirect_origins`. `redirect_origins` is a list of https origins (for example `https://auth.example.com`); entries that are not https origins are dropped. An address that fails the check is not opened: home shows "the plugin answered an address that this console will not open". A plugin that sends the admin elsewhere must list that origin.
+
+The install button is shown only when `install` has a path on the plugin's host and a `redirect` field name.
+
+### Advanced
+
+`advanced` holds the way where the admin brings their own app and settings:
+
+```json
+"advanced": {
+  "label": "Use your own Slack app",
+  "settings": [ ... ],
+  "connect": { "label": "Connect", "method": "POST", "path": "/v1/slack/connect", "body": ["bot_token", "app_token", "enroll_url", "username"] },
+  "create_app": { "label": "Create the Slack app", "url": "https://api.slack.com/apps?new_app=1", "steps": ["..."] }
+}
+```
+
+- With an `install`, home shows the form collapsed under `label`. The admin opens it to see the set-up steps, the settings and **Connect**.
+- Without an `install`, the form is the main view, as before, and `label` is not shown.
+- `settings`, `connect` and `create_app` are the same keys as at the top. A description without `advanced` keeps them at the top and works as before. When both are present, `advanced` wins.
+
+### The return
+
+The plugin sends the admin back to home when the install ends, with a query:
+
+```
+/?plugin=<name>&result=connected|cancelled|error[&code=<code>]
+```
+
+home reads it when it loads, takes the query out of the address (`history.replaceState`), signs the admin in first if the session ended, and opens that plugin's page (`name` is the description's `name`). It shows:
+
+| `result` | Words |
+|---|---|
+| `connected` | `states.connected.text` |
+| `cancelled` | `states.cancelled.text` |
+| `error` | `errors[<code>]` (the plugin's words for the code) |
+
+A `result` or `plugin` that does not match this form is ignored. The result is shown once: opening the page again does not show it.
+
 ### Links
 
 A link ties a statefs channel to something in the plugin. `add.body` lists the fields of the new link. Each field has a `source`: `statefs_channels` lists the organization's channels; a path (one of the `choices`) lists the plugin's own. `notice` shows beside the form. When `grant` is set, home first gives the plugin's member that access on the statefs channel, then calls the plugin. `remove` calls the plugin first, then takes the grant back. In `remove.path`, `{conversation}` and any other name in the link's fields are replaced and URL-encoded.
 
 For the statefs side, home sends the channel's name as the value.
 
+The Slack-side list (`choices`) shows every channel the plugin answers. A plugin that joins public channels itself may omit `member`; a channel with `member: false` shows as "not joined yet" and is still selectable.
+
 A link in the state `refused` shows the text for its `reason` and a **Check again** button, which reads the state again.
 
 ### Words
 
-- `states` maps a state word to `{label, tone, text}`. `tone` is one of `ok`, `warn`, `bad`, `info`, `faint`. home knows `connected`, `running`, `paused`, `pending`, `refused` and `disconnected`. An unknown word shows as itself, with dashes and underscores read as spaces.
+- `states` maps a state word to `{label, tone, text}`. `connected` and `cancelled` are also the words of the [return](#the-return). `tone` is one of `ok`, `warn`, `bad`, `info`, `faint`. home knows `connected`, `running`, `paused`, `pending`, `refused` and `disconnected`. An unknown word shows as itself, with dashes and underscores read as spaces.
 - `reasons` maps a reason to a sentence. `{name}` is replaced from the link's fields. Without an entry, the reason shows as words.
 - `errors` maps an error code to a sentence. An error from a plugin is `{"error": "<plain words>", "code": "<code>"}`. home shows, in this order: the `errors` entry for the code; a sentence for a common code (`unauthorized`, `forbidden`, `too_large`, `directory_unavailable`, `internal`); the plugin's own `error` text.
 
@@ -141,5 +202,7 @@ MOCK_PLUGINS=http://localhost:9151 node mock/server.mjs &        # the fake dire
 node mock/plugin.mjs &                                           # the fake plugin, port 9151
 CLUSTER_PROXY=http://localhost:9100 npm run dev
 ```
+
+`MOCK_PLUGIN_KIND=hosted node mock/plugin.mjs` serves a description with an install action and a fake authorize page (`/fake-slack/authorize?result=connected|cancelled|error&code=`) that redirects back to home (`MOCK_HOME_URL`, default `http://localhost:5184`). Its install answers `https://slack.com/...`, which a browser cannot reach offline: `mock/screenshots.mjs` routes that address to the fake page.
 
 Sign in as `alice` with the password `demo`. `node mock/screenshots.mjs` makes the screenshots of this page, light and dark.

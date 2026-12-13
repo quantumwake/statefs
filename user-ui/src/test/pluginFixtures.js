@@ -49,3 +49,52 @@ export const RELAY = {
   connect: { name: 'connect', label: 'Start relaying', method: 'PUT', path: '/v1/relay', body: ['endpoint', 'secret'] },
   disconnect: { name: 'disconnect', label: 'Stop', method: 'DELETE', path: '/v1/relay', confirm: 'Stop relaying posts?' },
 }
+
+// A hosted plugin: one click installs it ("Add to Slack"), and the
+// bring-your-own way is `advanced`. Shaped like the description of a chat
+// gateway that owns one app for every organization. `install` answers the
+// address of the service's own authorize page; the service sends the admin
+// back to home with ?plugin=<name>&result=connected|cancelled|error.
+export const HOSTED = {
+  name: 'slack', title: 'Slack', description: 'Show statefs channels in public Slack channels, and carry replies back.', version: 2,
+  install: { label: 'Add to Slack', method: 'POST', path: '/v1/slack/install', body: ['enroll_url', 'username'], redirect: 'authorize_url' },
+  advanced: {
+    label: 'Use your own Slack app',
+    settings: [
+      { name: 'bot_token', label: 'Bot User OAuth Token', type: 'secret', pattern: '^xoxb-', help: 'From Install App, after you install it. It starts with xoxb-.', required: true },
+      { name: 'app_token', label: 'App-level token', type: 'secret', pattern: '^xapp-', help: 'From Basic Information, App-Level Tokens (scope connections:write). It starts with xapp-.', required: true },
+    ],
+    connect: { name: 'connect', label: 'Connect', method: 'POST', path: '/v1/slack/connect', body: ['bot_token', 'app_token', 'enroll_url', 'username'] },
+    create_app: {
+      label: 'Create the Slack app', url: 'https://api.slack.com/apps?new_app=1',
+      steps: ['Create: pick your workspace and click Create.', 'Settings, Socket Mode: turn it on, and generate the app-level token (scope connections:write).', 'Settings, Install App: Install to Workspace.'],
+    },
+  },
+  member: {
+    username_template: 'slack-bridge-{tenant}', names: ['slack-bridge-{tenant}', '{tenant}.slack-bridge-{tenant}'], kind: 'service', caps: ['read', 'write'],
+    create_only: true, on_exists: 'the name slack-bridge-{tenant} is already used by another identity; remove it or ask an operator',
+  },
+  state: { name: 'state', label: 'Status', method: 'GET', path: '/v1/slack', subject: 'team_name' },
+  reconnect: { name: 'reconnect', label: 'Reconnect', method: 'POST', path: '/v1/slack/reconnect', body: ['enroll_url', 'username'] },
+  disconnect: { name: 'disconnect', label: 'Disconnect', method: 'DELETE', path: '/v1/slack', confirm: 'This ends every link and deletes the stored Slack tokens.' },
+  choices: [{ name: 'channels', label: 'Slack channels', method: 'GET', path: '/v1/slack/channels' }],
+  link_actions: {
+    add: {
+      label: 'Show a channel', method: 'POST', path: '/v1/slack/links',
+      body: [{ name: 'conversation', label: 'statefs channel', source: 'statefs_channels' }, { name: 'channel', label: 'Slack channel', source: '/v1/slack/channels' }],
+      notice: 'Everything in this channel will be visible to everyone in your Slack workspace.', grant: 'write',
+    },
+    remove: { label: 'Stop showing', method: 'DELETE', path: '/v1/slack/links/{conversation}', revoke: 'write' },
+  },
+  states: {
+    connected: { label: 'Connected', tone: 'ok', text: 'Slack is connected.' },
+    paused: { label: 'Paused', tone: 'warn', text: 'Slack is paused. Click Reconnect to take it over.' },
+    cancelled: { label: 'Cancelled', tone: 'info', text: 'You did not allow statefs in Slack. Nothing changed.' },
+  },
+  reasons: { not_member: 'In Slack, type /invite @statefs in #{channel_name}' },
+  errors: {
+    identity_exists: 'The name slack-bridge-{tenant} is already used by another identity. Remove it or ask an operator.',
+    invalid_state: 'This install link was used or has expired. Click Add to Slack again.',
+    oauth_failed: 'Slack did not give statefs the key. Click Add to Slack again.',
+  },
+}

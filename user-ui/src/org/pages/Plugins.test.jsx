@@ -4,10 +4,12 @@ import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components
 import Plugins from './Plugins'
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
-import { CHAT, RELAY } from '../../test/pluginFixtures'
+import * as P from '../../lib/plugins'
+import { CHAT, RELAY, HOSTED } from '../../test/pluginFixtures'
 
 const CHAT_URL = 'https://chat-gw.example.com'
 const RELAY_URL = 'https://relay.example.com'
+const SLACK_URL = 'https://slack-gw.example.com'
 
 // A fake network: the directory (relative URLs) and two plugin services.
 // `routes` answers "METHOD url" with [status, body]; every call is kept.
@@ -219,5 +221,114 @@ describe('Plugins page', () => {
     await waitFor(() => expect(calls.some((c) => c.key === `PUT ${RELAY_URL}/v1/relay`)).toBe(true))
     expect(calls.some((c) => c.key === 'POST /api/v1/tenant/members')).toBe(false)
     expect(calls.find((c) => c.key === `PUT ${RELAY_URL}/v1/relay`).body).toEqual({ endpoint: 'https://hook.example.com', secret: 's3cret' })
+  })
+
+  describe('hosted install (Add to Slack)', () => {
+    const hosted = (over = {}) => base({
+      [`GET ${SLACK_URL}/v1/plugin`]: [200, HOSTED],
+      [`GET ${SLACK_URL}/v1/slack`]: [200, { connected: false }],
+      [`GET ${SLACK_URL}/v1/slack/channels`]: [200, [{ id: 'C1', name: '#support' }]],
+      ...over,
+    })
+    const install = {
+      'POST /api/v1/tenant/members': [200, { username: 'acme.slack-bridge-acme' }],
+      'POST /api/v1/tenant/enroll-tokens': [200, { enroll_url: 'https://dir.example.com/enroll#en_abc' }],
+    }
+    let to
+    beforeEach(() => { to = vi.spyOn(P.nav, 'to').mockImplementation(() => {}); P.clearReturn() })
+    afterEach(() => to.mockRestore())
+
+    it('shows Add to Slack as the main action, with the own-app form collapsed and expandable', async () => {
+      await signIn(hosted())
+      show([SLACK_URL])
+      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      expect(await screen.findByRole('button', { name: 'Add to Slack' })).toBeTruthy()
+      expect(screen.queryByLabelText(/^Bot User OAuth Token/)).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
+      const toggle = screen.getByRole('button', { name: 'Use your own Slack app' })
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      fireEvent.click(toggle)
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      expect(screen.getByLabelText(/^Bot User OAuth Token/).type).toBe('password')
+      expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
+      expect(screen.getByText('Create the Slack app')).toBeTruthy()
+    })
+
+    it('click: member create_only, enrollment, install call with the Bearer, then navigation', async () => {
+      const calls = await signIn(hosted({ ...install, [`POST ${SLACK_URL}/v1/slack/install`]: [200, { authorize_url: 'https://slack.com/oauth/v2/authorize?state=s' }] }))
+      show([SLACK_URL])
+      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      await screen.findByRole('button', { name: 'Add to Slack' })
+      calls.length = 0
+      fireEvent.click(screen.getByRole('button', { name: 'Add to Slack' }))
+      await waitFor(() => expect(to).toHaveBeenCalledWith('https://slack.com/oauth/v2/authorize?state=s'))
+      expect(calls.map((c) => c.key).filter((k) => /members|enroll-tokens|install/.test(k)))
+        .toEqual(['GET /api/v1/tenant/members', 'POST /api/v1/tenant/members', 'POST /api/v1/tenant/enroll-tokens', `POST ${SLACK_URL}/v1/slack/install`])
+      expect(calls.find((c) => c.key === 'POST /api/v1/tenant/members').body).toMatchObject({ username: 'slack-bridge-acme', create_only: true })
+      const call = calls.find((c) => c.key === `POST ${SLACK_URL}/v1/slack/install`)
+      expect(call.body).toEqual({ enroll_url: 'https://dir.example.com/enroll#en_abc', username: 'acme.slack-bridge-acme' })
+      expect(call.init.headers.Authorization).toBe('Bearer acting-token')
+    })
+
+    it('identity_exists stops it: the words, no enrollment, no install, no navigation', async () => {
+      const calls = await signIn(hosted({ 'POST /api/v1/tenant/members': [409, { error: 'exists', code: 'identity_exists' }] }))
+      show([SLACK_URL])
+      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Add to Slack' }))
+      expect((await screen.findByRole('alert')).textContent).toBe('the name slack-bridge-acme is already used by another identity; remove it or ask an operator')
+      expect(calls.some((c) => /enroll-tokens|install/.test(c.key))).toBe(false)
+      expect(to).not.toHaveBeenCalled()
+    })
+
+    it('does not navigate to http or another origin, and says so', async () => {
+      for (const url of ['http://slack.com/oauth', 'https://evil.example.com/oauth']) {
+        cleanup()
+        await signIn(hosted({ ...install, [`POST ${SLACK_URL}/v1/slack/install`]: [200, { authorize_url: url }] }))
+        show([SLACK_URL])
+        fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Add to Slack' }))
+        expect((await screen.findByRole('alert')).textContent).toMatch(/will not open/)
+        expect(to).not.toHaveBeenCalled()
+      }
+    })
+
+    for (const [result, code, shown] of [
+      ['connected', '', 'Slack is connected.'],
+      ['cancelled', '', 'You did not allow statefs in Slack. Nothing changed.'],
+      ['error', 'invalid_state', 'This install link was used or has expired. Click Add to Slack again.'],
+    ]) {
+      it(`the return ?result=${result} opens the plugin, shows the words, and is shown once`, async () => {
+        await signIn(hosted({ [`GET ${SLACK_URL}/v1/slack`]: [200, result === 'connected' ? { connected: true, team_name: 'acme.slack.com', links: [] } : { connected: false }] }))
+        const hist = { replaceState: vi.fn() }
+        P.captureReturn({ search: `?plugin=slack&result=${result}${code ? '&code=' + code : ''}`, pathname: '/', hash: '' }, hist)
+        expect(hist.replaceState).toHaveBeenCalledWith(null, '', '/')
+        show([SLACK_URL, RELAY_URL])
+        expect((await screen.findAllByText(shown)).length).toBeGreaterThan(0)
+        expect(screen.getByRole('button', { name: 'All plugins' })).toBeTruthy()
+        expect(P.heldReturn()).toBeNull()
+        cleanup()
+        show([SLACK_URL, RELAY_URL])
+        expect(await screen.findByText('Webhook relay')).toBeTruthy()
+        expect(screen.queryByText(shown)).toBeNull()
+      })
+    }
+
+    it('an old description without install or advanced still shows the own-app form as the main view', async () => {
+      await signIn(base())
+      show([CHAT_URL])
+      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      expect(await screen.findByLabelText(/^Bot token/)).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Add to Slack' })).toBeNull()
+    })
+
+    it('without an install action, a hosted description shows its advanced form as the main view', async () => {
+      const { install: _drop, ...noInstall } = HOSTED
+      await signIn(hosted({ [`GET ${SLACK_URL}/v1/plugin`]: [200, noInstall] }))
+      show([SLACK_URL])
+      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      expect(await screen.findByLabelText(/^Bot User OAuth Token/)).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Use your own Slack app' })).toBeNull()
+    })
   })
 })

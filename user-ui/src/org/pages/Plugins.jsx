@@ -13,7 +13,7 @@
 // cleared the moment they are sent, never written to the activity log.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { PanelGrid, ContentPanel, TerminalSelect, TerminalButton, TerminalInput, TerminalDialogConfirmation, Notice } from '@quantumwake/terminal-ux-components'
-import { ArrowLeft, ExternalLink } from 'lucide-react'
+import { ArrowLeft, ExternalLink, ChevronRight, ChevronDown } from 'lucide-react'
 import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
 import { KIND_CHANNEL, kindOf } from '../../lib/kinds'
@@ -77,7 +77,7 @@ function SettingFields({ fields, values, onChange, disabled }) {
   ))
 }
 
-const STEP_WORDS = { member: 'Checking the member…', enroll: 'Making its key…', connect: 'Connecting…', reconnect: 'Reconnecting…' }
+const STEP_WORDS = { member: 'Checking the member…', enroll: 'Making its key…', connect: 'Connecting…', reconnect: 'Reconnecting…', install: 'Starting…', redirect: 'Opening the sign-in page…' }
 
 // SetUp: the steps, the link, the secret fields and Connect / Reconnect.
 function Access({ d, url, which, onDone, log, intro }) {
@@ -115,6 +115,54 @@ function Access({ d, url, which, onDone, log, intro }) {
       </div>
     </div>
   )
+}
+
+// Install: the plugin's redirect action ("Add to Slack"). The same member
+// steps as connect, the plugin's call, then the top window goes to the
+// address the plugin answered (only an address lib/plugins.js allows).
+function Install({ d, url, log }) {
+  const act = d.install
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+  const go = async () => {
+    setErr('')
+    setBusy(STEP_WORDS.member)
+    try {
+      await P.runInstall(d, url, { api, tenant: session.tenant(), onStep: (s) => setBusy(STEP_WORDS[s] || ''), navigate: (u) => P.nav.to(u) })
+      log(`${d.title}: install started`)
+    } catch (e) { setErr(P.errorWords(d, e)); setBusy('') }
+  }
+  return (
+    <div className="grid gap-3 px-4 py-3">
+      <ErrorLine error={err} />
+      <div className="flex items-center gap-3">
+        <TerminalButton size="small" disabled={!!busy} onClick={go}>{act.label || 'Install'}</TerminalButton>
+        {busy && <span className={muted} role="status">{busy}</span>}
+      </div>
+    </div>
+  )
+}
+
+// Advanced: the bring-your-own way, collapsed under its label.
+function Advanced({ d, children }) {
+  const [open, setOpen] = useState(false)
+  const Icon = open ? ChevronDown : ChevronRight
+  return (
+    <div className="border-t border-studio-rule">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="flex w-full items-center gap-2 bg-transparent px-4 py-3 text-left text-[13px] text-studio-text hover:underline">
+        <Icon className="h-4 w-4" aria-hidden />{d.advanced.label}
+      </button>
+      {open && children}
+    </div>
+  )
+}
+
+// Returned: what the install ended with, in the description's words.
+function Returned({ d, ret }) {
+  const w = P.returnWords(d, ret)
+  if (w.tone === 'bad') return <div className="px-4 py-3"><ErrorLine error={w.text} /></div>
+  return <div className="px-4 py-3"><Notice lead={ret.result === 'connected' ? 'Connected' : 'Cancelled'}>{w.text}</Notice></div>
 }
 
 function Steps({ d }) {
@@ -237,7 +285,7 @@ function Links({ d, url, answer, reload, log }) {
   )
 }
 
-function Screen({ url, onBack, log }) {
+function Screen({ url, onBack, log, ret }) {
   const { d, state, reload } = usePlugin(url)
   const [confirm, setConfirm] = useState(false)
   const [err, setErr] = useState('')
@@ -267,13 +315,24 @@ function Screen({ url, onBack, log }) {
             )}
             <ErrorLine error={err} />
           </div>
+          {!down && ret && <Returned d={d} ret={ret} />}
           {canReconnect && <Access d={d} url={url} which="reconnect" onDone={reload} log={log} />}
           {!down && d.disconnect && (
             <div className="px-4 pb-3"><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>{d.disconnect.label || 'Disconnect'}</TerminalButton></div>
           )}
         </ContentPanel>
-        {down && d.connect && (
+        {down && d.install && (
+          <ContentPanel span={12} padding={0} title={`Connect ${d.title}`} subtitle="Allow statefs in the service. You come back here when it is done.">
+            {ret && <Returned d={d} ret={ret} />}
+            <Install d={d} url={url} log={log} />
+            {d.advanced && d.connect && (
+              <Advanced d={d}><Access d={d} url={url} which="connect" onDone={reload} log={log} intro={<Steps d={d} />} /></Advanced>
+            )}
+          </ContentPanel>
+        )}
+        {down && !d.install && d.connect && (
           <ContentPanel span={12} padding={0} title={`Connect ${d.title}`} subtitle="Follow the steps, then paste what the service gives you.">
+            {ret && <Returned d={d} ret={ret} />}
             <Access d={d} url={url} which="connect" onDone={reload} log={log} intro={<Steps d={d} />} />
           </ContentPanel>
         )}
@@ -288,7 +347,22 @@ function Screen({ url, onBack, log }) {
 export default function Plugins({ ctx, config }) {
   const urls = config?.plugins || []
   const [open, setOpen] = useState('')
-  if (open && urls.includes(open)) return <Screen url={open} onBack={() => setOpen('')} log={ctx.log} />
+  // Back from an install: open that plugin's page and show the result once.
+  const [ret, setRet] = useState(null)
+  useEffect(() => {
+    const r = P.heldReturn()
+    if (!r) return
+    let live = true
+    Promise.all(urls.map((u) => P.describe(api, u).then((d) => d.name === r.plugin ? u : '', () => ''))).then((hit) => {
+      if (!live) return // a remount reads the return again: it is held until shown
+      P.clearReturn()
+      const u = hit.find(Boolean)
+      if (!u) return
+      setRet(r); setOpen(u)
+    })
+    return () => { live = false }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  if (open && urls.includes(open)) return <Screen url={open} onBack={() => { setOpen(''); setRet(null) }} log={ctx.log} ret={ret} />
   return (
     <Page title="Plugins" description="Other tools that connect to this organization. Each is a service that describes itself; this page draws what it describes.">
       <Section title="Available" count={urls.length}>
