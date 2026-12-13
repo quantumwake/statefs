@@ -30,16 +30,36 @@ JSON, and an issuer without a scheme would render a broken CSP origin. */}}
 {{- $u := urlParse $oidc.issuer }}
 {{- $csp = trim (printf "%s %s://%s %s" $csp $u.scheme $u.host ($oidc.connectSrc | default "")) }}
 {{- end }}
-{{- /* userConsole.plugins: URLs of plugin services (user-ui/src/lib/plugins.js).
-The browser calls each one directly, so each origin joins the CSP
-connect-src. They land in the same nginx-rendered JSON as the values above,
-so the same characters are refused, and a comma or space would split a URL. */}}
-{{- $plugins := .Values.userConsole.plugins | default list }}
-{{- range $p := $plugins }}
-{{- if not (regexMatch "^https?://[^/'\"\\\\$, ]+[^'\"\\\\$, ]*$" (toString $p)) }}
-{{- fail "userConsole.plugins entries must be http:// or https:// URLs with no quote, backslash, $, comma or space" }}
+{{- /* userConsole.plugins: the plugin services (docs/user-console-plugins.md).
+Each entry is {url, redirectOrigins}, or a plain URL string. The console
+sends each plugin the admin's acting token, so:
+- url: https only (http only on localhost or 127.0.0.1, for development);
+  the host is letters, digits, dots and dashes, or [...] for IPv6, with an
+  optional :port; an optional path of [A-Za-z0-9._~/-]; no user name,
+  password, query or fragment.
+- redirectOrigins: the https origins an install of this plugin may send the
+  admin to (same host rule, no path). Default: https://slack.com.
+The browser calls each url directly, so its origin joins the CSP
+connect-src. The entries reach the console as CONSOLE_PLUGINS, entries
+separated by commas, each "url|origin|origin" (user-ui/src/lib/config.js). */}}
+{{- $pluginHost := "([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]{1,5})?" }}
+{{- $pluginURL := printf "^(https://%s|http://(localhost|127\\.0\\.0\\.1)(:[0-9]{1,5})?)(/[A-Za-z0-9._~/-]*)?$" $pluginHost }}
+{{- $pluginOrigin := printf "^https://%s$" $pluginHost }}
+{{- $pluginEntries := list }}
+{{- range $p := (.Values.userConsole.plugins | default list) }}
+{{- $e := ternary $p (dict "url" (toString $p)) (kindIs "map" $p) }}
+{{- $url := toString ($e.url | default "") }}
+{{- if not (regexMatch $pluginURL $url) }}
+{{- fail (printf "userConsole.plugins: %q is not a plugin URL: https only (http only on localhost or 127.0.0.1), a host of [A-Za-z0-9.-] or [IPv6], an optional :port and path, and no user name, query or fragment" $url) }}
 {{- end }}
-{{- $pu := urlParse $p }}
+{{- $origins := $e.redirectOrigins | default (list "https://slack.com") }}
+{{- range $o := $origins }}
+{{- if not (regexMatch $pluginOrigin (toString $o)) }}
+{{- fail (printf "userConsole.plugins: redirectOrigins entry %q must be an https origin (https://host[:port], no path)" (toString $o)) }}
+{{- end }}
+{{- end }}
+{{- $pluginEntries = append $pluginEntries (join "|" (prepend $origins $url)) }}
+{{- $pu := urlParse $url }}
 {{- $csp = trim (printf "%s %s://%s" $csp $pu.scheme $pu.host) }}
 {{- end }}
 apiVersion: apps/v1
@@ -72,7 +92,7 @@ spec:
             - { name: PRODUCT_DOCS_URL, value: {{ $product.docsUrl | default "" | quote }} }
             - { name: PRODUCT_SUPPORT_URL, value: {{ $product.supportUrl | default "" | quote }} }
             - { name: CONSOLE_CLUSTERS, value: {{ ternary "soon" "off" (eq (toString .Values.userConsole.clusters) "soon") | quote }} }
-            - { name: CONSOLE_PLUGINS, value: {{ join "," $plugins | quote }} }
+            - { name: CONSOLE_PLUGINS, value: {{ join "," $pluginEntries | quote }} }
             {{- if $oidc.issuer }}
             # "Sign in with SSO": a generic OIDC public client (user-ui/src/sso.js).
             - { name: OIDC_ISSUER, value: {{ $oidc.issuer | quote }} }

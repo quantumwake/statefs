@@ -40,9 +40,10 @@ server {
   # CONSOLE_CLUSTERS is the side menu's "Clusters" entry: "off" (the
   # default) hides it; "soon" shows it disabled, with "Coming soon". The
   # console reads any other value as "off" (src/lib/config.js).
-  # CONSOLE_PLUGINS is the Plugins section's list of plugin service URLs,
-  # separated by commas ("" = no Plugins section). Each origin must also be
-  # in CSP_CONNECT_SRC (the chart adds it): the browser calls them directly.
+  # CONSOLE_PLUGINS is the Plugins section's list of plugin services,
+  # separated by commas, each "url" or "url|redirect-origin|..." ("" = no
+  # Plugins section; src/lib/config.js). Each url's origin must also be in
+  # CSP_CONNECT_SRC (the chart adds it): the browser calls them directly.
   location = /config.json {
     default_type application/json;
     expires -1;

@@ -47,7 +47,7 @@ try {
     // it: the mock plugin's /fake-slack/authorize, which redirects back home.
     let result = 'connected'
     await page.route('https://slack.com/**', (route) => route.fulfill({ status: 302, headers: { Location: `http://localhost:${CHAT}/fake-slack/authorize?result=${result}` } }))
-    await setState({ state: 'disconnected', links: [] })
+    await setState({ state: 'disconnected', links: [], fail: false, finishDelayMs: 0 })
     await page.goto(`http://localhost:${VITE}/`)
     await page.getByPlaceholder('username').fill('alice')
     await page.getByPlaceholder('password').fill('demo')
@@ -75,35 +75,53 @@ try {
     await page.waitForTimeout(400)
     await shot('4-returned-cancelled')
 
-    // Connected: Add to Slack, Allow, back home with ?result=connected.
+    // Allowed: back home with ?finish=<handle>. home calls the finish step
+    // (held 3 s by the mock, to show it), then reads the state.
     result = 'connected'
+    await setState({ finishDelayMs: 3000 })
     await page.getByRole('button', { name: 'Add to Slack' }).click()
-    await page.waitForSelector('text=Slack is connected.')
-    await page.waitForSelector('text=acme.slack.com')
+    await page.waitForSelector('text=Finishing the install')
+    await page.waitForTimeout(300)
+    await shot('5-finishing')
+    await page.waitForSelector('text=Finished for acme.slack.com', { timeout: 10000 })
     await page.waitForTimeout(400)
-    await shot('5-returned-connected')
+    await shot('6-finished')
+    await setState({ finishDelayMs: 0 })
 
     await setState({ state: 'connected', links: LINKS })
     await page.getByRole('button', { name: 'All plugins' }).click()
     await page.getByRole('button', { name: 'Open' }).first().click()
     await page.waitForSelector('text=support → #help')
     await page.waitForTimeout(500)
-    await shot('6-connected')
+    await shot('7-connected')
 
-    // show a channel: choose a channel the bot has not joined, to show the refusal's words
+    // Show a channel: find the statefs channel by name (searched on the
+    // server), pick it (by id), and a Slack channel the bot has not joined,
+    // to show the refusal's words.
+    await page.getByLabel('Find a channel').fill('release')
+    await page.waitForSelector('text=1 shown')
     const [channel, room] = await page.locator('select').all()
-    await channel.selectOption('release-notes')
+    await channel.selectOption({ label: 'release-notes' })
     await room.selectOption({ label: '#support (not joined yet)' })
-    await shot('7-show-a-channel')
+    await shot('8-show-a-channel')
     await page.getByRole('button', { name: 'Show a channel' }).click()
     await page.waitForSelector('text=Not shown yet')
-    await shot('8-channel-refused')
+    await shot('9-channel-refused')
 
     await setState({ state: 'paused', links: LINKS })
     await page.getByRole('button', { name: 'All plugins' }).click()
     await page.getByRole('button', { name: 'Open' }).first().click()
     await page.waitForSelector('text=Reconnect')
-    await shot('9-paused')
+    await shot('10-paused')
+
+    // The state cannot be read: the error and Retry, and no Connect.
+    await setState({ fail: true })
+    await page.getByRole('button', { name: 'All plugins' }).click()
+    await page.getByRole('button', { name: 'Open' }).first().click()
+    await page.getByRole('button', { name: 'Retry' }).waitFor()
+    await page.waitForTimeout(300)
+    await shot('11-state-error')
+    await setState({ fail: false })
     await page.context().close()
   }
   await browser.close()

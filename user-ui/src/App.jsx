@@ -62,7 +62,7 @@ export default function App() {
   const [accountNote, setAccountNote] = useState({})
   const activity = useActivity()
 
-  // Back from a plugin's install (?plugin=…&result=…): hold it and take the
+  // Back from a plugin's install (?plugin=…&finish=… or &result=…): hold it and take the
   // query out of the address; the Plugins page shows it (lib/plugins.js).
   // Declared first, so it runs before the effects that route.
   useEffect(() => { captureReturn() }, [])

@@ -4,37 +4,78 @@ The user console, home, has a **Plugins** section for organization admins. A plu
 
 home never loads code from a plugin: no iframe, no remote script. It renders the description as text, fields and buttons, and makes the calls the description names.
 
+## Trust
+
+A plugin listed in the console's configuration is trusted as a tenant admin of each organization whose admin opens it. When an admin opens a plugin's page or acts on it, home sends the plugin that admin's acting token. The plugin can use the token as the admin can, until it expires.
+
+home limits where the token goes:
+
+- The Plugins list reads only each plugin's public description. It sends no token.
+- The token goes to a plugin only on that plugin's page: to read its state when the page opens, every 30 seconds while the page is visible (never while it is hidden), and for an action the admin starts.
+- Plugin URLs are https (see [Configure the plugins](#configure-the-plugins)).
+
+The description does not choose what home writes to the directory. The rules for the plugin's member, its capabilities and its grants are fixed in home (see [Connect](#connect) and [Links](#links)).
+
+A narrower token, valid only for the plugin's own calls, is planned.
+
 ## What an admin sees
 
 ![The plugin list](images/user-console-plugins/1-list-light.png)
 
 ![Add to Slack, with the own-app form collapsed](images/user-console-plugins/2-not-connected-light.png)
 
-1. **Plugins** lists one card for each configured plugin: its name, what it does and its state.
-2. **Open** shows the plugin's screen. Not connected: the set-up steps and link, the settings, and **Connect**. A plugin that offers an [install action](#install) shows one button instead (for example **Add to Slack**), and keeps the settings form collapsed under an [advanced](#advanced) label.
+1. **Plugins** lists one card for each configured plugin: its name, what it does, and its host. The list does not read the plugins' state.
+2. **Open** shows the plugin's page with its host and its state. Not connected: the set-up steps and link, the settings, and **Connect**. A plugin that offers an [install action](#install) shows one button instead (for example **Add to Slack**), and keeps the settings form collapsed under an [advanced](#advanced) label.
 3. Connected: the state, the links the plugin keeps between statefs channels and its own, **Disconnect**, and, when the plugin is paused, **Reconnect**.
+
+home shows Connect, the install button, the links and Disconnect only when it knows the state. When the state call fails, the page shows the error and **Retry**:
+
+![The state cannot be read: the error and Retry](images/user-console-plugins/11-state-error-light.png)
 
 Only admins see the section, and only when at least one plugin is configured.
 
 ## Configure the plugins
 
-The console's runtime configuration (`/config.json`) has a `plugins` key: a list of plugin service URLs.
+The console's runtime configuration (`/config.json`) has a `plugins` key: a list of entries.
 
 ```json
-{ "plugins": ["https://plugin.example.com"] }
+{ "plugins": [{ "url": "https://slack-gw.example.com", "redirectOrigins": ["https://slack.com"] }] }
 ```
 
 | Key | Meaning |
 |---|---|
-| `plugins` | A list of `http://` or `https://` URLs. Other values, and repeats, are dropped. An empty list, or no key, hides the section. |
+| `url` | The plugin service. `https://` only; `http://` only on `localhost` or `127.0.0.1`, for development. No user name or password, no query, no fragment. A path is allowed. |
+| `redirectOrigins` | The https origins that this plugin's install may send the admin to. Default: `["https://slack.com"]`. See [Install](#install). |
 
-In the container, `CONSOLE_PLUGINS` holds the URLs, separated by commas (`"https://a.example.com,https://b.example.com"`). In the Helm chart, set `userConsole.plugins`, a list. The chart also adds each plugin's origin to the console's `connect-src`, because the browser calls the plugin directly. With another deployment, add the origins to `CSP_CONNECT_SRC` yourself.
+An entry may also be a plain URL string: it gets the default `redirectOrigins`. An entry with a URL that fails the rules is dropped, a `redirectOrigins` entry that is not an https origin is dropped, and a repeated URL is dropped. An empty list, or no key, hides the section.
+
+In the container, `CONSOLE_PLUGINS` holds the entries, separated by commas. Each entry is a URL, optionally followed by its redirect origins, each after a `|`:
+
+```
+CONSOLE_PLUGINS="https://slack-gw.example.com|https://slack.com,https://relay.example.com"
+```
+
+In the Helm chart, set `userConsole.plugins`, a list of `{url, redirectOrigins}` or of URL strings:
+
+```yaml
+userConsole:
+  plugins:
+    - url: https://slack-gw.example.com
+      redirectOrigins: [https://slack.com]
+    - https://relay.example.com
+```
+
+The chart refuses a URL that is not https (except `http://localhost` and `http://127.0.0.1`), a host with characters other than letters, digits, dots and dashes (or `[...]` for an IPv6 address), and a user name, query or fragment. It refuses a redirect origin that is not `https://host[:port]`. It also adds each plugin's origin to the console's `connect-src`, because the browser calls the plugin directly. With another deployment, add the origins to `CSP_CONNECT_SRC` yourself.
 
 A plugin must also let the console call it from the browser: answer CORS for the console's origin, and allow the `Authorization` and `Content-Type` headers.
 
 ## What home calls
 
-`GET <url>/v1/plugin` needs no token and answers the description. Every other call carries the admin's acting token as `Authorization: Bearer <token>`. The plugin checks the token itself. home calls only the paths the description names, and refuses a path that is not on the plugin's own host (it must start with one `/`).
+`GET <url>/v1/plugin` needs no token and answers the description. Every other call carries the admin's acting token as `Authorization: Bearer <token>`, and is made only from the plugin's page (see [Trust](#trust)). The plugin checks the token itself.
+
+home calls only the paths the description names. A path must start with one `/`. home refuses a path with a `.` or `..` segment, a backslash, or an encoded dot, slash or backslash (`%2e`, `%2f`, `%5c`), before and after it fills in values.
+
+When a plugin answers `401`, home presents the admin's credential again only when the acting token expires within 60 seconds. Otherwise it shows the plugin's error.
 
 ## The description
 
@@ -53,10 +94,8 @@ One JSON object. Every key except `name` is optional. home ignores keys it does 
   },
   "member": {
     "username_template": "bridge-{tenant}",
-    "names": ["bridge-{tenant}", "{tenant}.bridge-{tenant}"],
     "kind": "service",
     "caps": ["read", "write"],
-    "create_only": true,
     "on_exists": "the name bridge-{tenant} is already used by another identity"
   },
   "settings": [
@@ -65,7 +104,7 @@ One JSON object. Every key except `name` is optional. home ignores keys it does 
   "state":      { "method": "GET",    "path": "/v1/chat", "subject": "team_name" },
   "connect":    { "label": "Connect",    "method": "POST",   "path": "/v1/chat/connect",   "body": ["bot_token", "enroll_url", "username"] },
   "reconnect":  { "label": "Reconnect",  "method": "POST",   "path": "/v1/chat/reconnect", "body": ["enroll_url", "username"] },
-  "disconnect": { "label": "Disconnect", "method": "DELETE", "path": "/v1/chat", "confirm": "This ends every link." },
+  "disconnect": { "label": "Disconnect", "method": "DELETE", "path": "/v1/chat", "confirm": "This ends every link.", "revoke": true },
   "choices": [{ "name": "rooms", "method": "GET", "path": "/v1/chat/rooms" }],
   "link_actions": {
     "add": {
@@ -88,17 +127,18 @@ One JSON object. Every key except `name` is optional. home ignores keys it does 
 | Key | Meaning |
 |---|---|
 | `name`, `title`, `description`, `version` | Shown on the card and the page. `title` defaults to `name`. |
-| `install` | A redirect action: one button that installs the plugin by sending the admin to the service's own page. See [Install](#install). |
-| `redirect_origins` | Extra origins (https only) that `install` may send the admin to. See [Install](#install). |
+| `install` | A redirect action: one button that installs the plugin by sending the admin to the service's own page, and a finish step. See [Install](#install). |
 | `advanced` | `{label, settings, connect, create_app}`: the bring-your-own way, collapsed under `label` when there is an `install`. See [Advanced](#advanced). |
 | `create_app` | The set-up help. `url` (http or https only) shows as a button labelled `label`. `steps` is an ordered list. |
-| `settings[]` | The fields the admin fills in. `type` is `secret` (a password field) or `text`. `pattern` is a regular expression checked before anything is sent. `help` shows under the field. |
+| `settings[]` | The fields the admin fills in. `type` is `secret` (a password field, with autocomplete off) or `text`. `pattern` is checked before anything is sent; see [Patterns](#patterns). `help` shows under the field. |
 | `member` | The statefs identity the plugin acts as. See [Connect](#connect). `{tenant}` is the organization's slug. |
 | `state` | The call that answers the plugin's state. `subject` names the field to show beside the state word (default: the first of `team_name`, `account`, `workspace`, `name`). |
-| `connect`, `reconnect`, `disconnect` | A call: `method`, `path`, `label`, and `body`, the names of the values to send. `confirm` is a question home asks before the call. A plugin without `reconnect` shows no Reconnect button. |
+| `connect`, `reconnect`, `disconnect` | A call: `method` (`GET`, `POST`, `PUT`, `PATCH` or `DELETE`), `path`, `label`, and `body`, the names of the values to send. `confirm` is a question home asks before the call. A plugin without `reconnect` shows no Reconnect button. `disconnect.revoke` (default `true`): see [Links](#links). |
 | `choices[]` | Lists the plugin serves for the pickers in `link_actions`. A list answers an array of `{id, name, member}`. |
 | `link_actions` | `add` and `remove`: how a link is made and ended. See [Links](#links). |
 | `states`, `reasons`, `errors` | Words for states, link refusals and error codes. See [Words](#words). |
+
+A description from an earlier version may hold `member.names`, `member.create_only` and `redirect_origins`. home ignores them: the rules below decide.
 
 ### The state call
 
@@ -110,36 +150,51 @@ One JSON object. Every key except `name` is optional. home ignores keys it does 
 | `state` | A state word. Without it, home uses `connected` or `disconnected`. |
 | `reason` | Why the plugin is in that state. |
 | the `subject` field | A name to show, for example the workspace. |
-| `links` | The plugin's links. Each is an object with the names of the `add` body (`conversation`, `channel`), an optional `<name>_name` for display (`channel_name`), `state` and `reason`. |
+| `links` | The plugin's links. Each is an object with the names of the `add` body (`conversation`, `channel`), optionally `conversation_id` (the statefs channel's id), an optional `<name>_name` for display (`channel_name`), `state` and `reason`. |
 
 ### Connect
 
 When the admin clicks **Connect** (or **Reconnect**), home does these steps in order and stops at the first that fails:
 
-1. Look for the plugin's member in the organization: a member of `kind` with one of `names`. If there is none, add `username_template` with `create_only` when the description says so. A name that another identity holds is refused (`identity_exists`): home stops and shows `on_exists`. It never seats an identity that exists elsewhere.
-2. Take the username the directory answered. It may differ from the template: in an organization made from an account, the directory prefixes it with the organization's slug. Mint an enrollment URL for that username with the capabilities in `caps`.
-3. Call the action. The `body` lists the names to send. home knows the values of the `settings`, `enroll_url` and `username`, and sends those the body names.
+1. Check the member the description asks for, before any call. home refuses the action when:
+   - `kind` is not `service` or `agent` (the default is `service`);
+   - `username_template` does not hold `{tenant}`, or the name it makes has characters other than letters, digits, `.`, `_` and `-`;
+   - `caps` holds anything but `read` and `write` (the default is both).
+2. Look for the plugin's member in the organization. home derives two names: `username_template` with `{tenant}` filled in, and the directory's `<slug>.` form of that name (for example `bridge-acme` and `acme.bridge-acme`). A member with one of those names is reused only when it has the description's `kind` and is not an admin. Any other member with one of those names stops the action: home never gives an admin, a person or another kind of member to a plugin.
+3. If there is no member, add the derived name, always with `create_only`. A name that another identity holds is refused (`identity_exists`): home stops and shows `on_exists`. It never seats an identity that exists elsewhere.
+4. Take the username the directory answered (it must be one of the two names). Mint an enrollment URL for it with `caps`.
+5. Call the action. The `body` lists the names to send. home knows the values of the `settings`, `enroll_url` and `username`, and sends those the body names.
 
-Secret fields are cleared as soon as their values are sent. They are never logged and never shown again. A plugin without a `member` skips steps 1 and 2.
+When the action fails, home revokes the enrollment URL it minted.
+
+Secret fields are cleared as soon as their values are sent. They are never logged and never shown again. A plugin without a `member` skips steps 1 to 4.
+
+### Patterns
+
+A setting's `pattern` is a prefix check, a suffix check, or both, written as a regular expression: `^xoxb-` (starts with), `\.json$` (ends with), `^abc$` (is exactly). The text between the anchors is literal; escape a special character with `\`. home does not check a pattern of any other form, or one longer than 200 characters. A value longer than 512 characters is refused. An empty optional field is skipped and the other fields are still checked.
 
 ### Install
 
-`install` is `{label, method, path, body, redirect}`: a call, like `connect`, whose answer holds an address. It is the main button of a plugin that does not need the admin to paste anything.
+`install` is `{label, method, path, body, redirect, help, finish}`: a call, like `connect`, whose answer holds an address, and the call that finishes the install when the admin comes back. It is the main button of a plugin that does not need the admin to paste anything.
 
 ```json
-"install": { "label": "Add to Slack", "method": "POST", "path": "/v1/slack/install", "body": ["enroll_url", "username"], "redirect": "authorize_url" },
-"redirect_origins": ["https://auth.example.com"]
+"install": {
+  "label": "Add to Slack", "method": "POST", "path": "/v1/slack/install",
+  "body": ["enroll_url", "username"], "redirect": "authorize_url",
+  "help": "Allow statefs in Slack. You come back here when it is done.",
+  "finish": { "method": "POST", "path": "/v1/slack/install/finish", "param": "finish" }
+}
 ```
 
 When the admin clicks the button, home does these steps in order and stops at the first that fails:
 
-1. The member and the enrollment, exactly as for [Connect](#connect): find the member by `names`, else add it with `create_only` and stop on `identity_exists` (showing `on_exists`); then mint the enrollment URL for the username the directory answered.
+1. The member and the enrollment, exactly as for [Connect](#connect).
 2. Call `path` with the fields `body` names (`enroll_url`, `username`) and the acting token as Bearer.
 3. Read the field that `redirect` names from the answer, check it, and navigate the top window to it.
 
-home navigates only to an address that passes all of these: the scheme is `https`, the URL has no user name or password, and its origin is `https://slack.com` or is listed in `redirect_origins`. `redirect_origins` is a list of https origins (for example `https://auth.example.com`); entries that are not https origins are dropped. An address that fails the check is not opened: home shows "the plugin answered an address that this console will not open". A plugin that sends the admin elsewhere must list that origin.
+home navigates only to an address that passes all of these: the scheme is `https`, the URL has no user name or password, and its origin is in the plugin's `redirectOrigins` in the console's configuration (default `https://slack.com`). The description cannot add an origin. An address that fails the check is not opened: home shows "the plugin answered an address that this console will not open", and revokes the enrollment URL.
 
-The install button is shown only when `install` has a path on the plugin's host and a `redirect` field name.
+`help` is the sentence under the install's heading. The install button is shown only when `install` has a path on the plugin's host and a `redirect` field name. A description with an `install` and a top-level `connect` (no `advanced`) shows both.
 
 ### Advanced
 
@@ -155,40 +210,53 @@ The install button is shown only when `install` has a path on the plugin's host 
 ```
 
 - With an `install`, home shows the form collapsed under `label`. The admin opens it to see the set-up steps, the settings and **Connect**.
-- Without an `install`, the form is the main view, as before, and `label` is not shown.
-- `settings`, `connect` and `create_app` are the same keys as at the top. A description without `advanced` keeps them at the top and works as before. When both are present, `advanced` wins.
+- Without an `install`, the form is the main view, and `label` is not shown.
+- `settings`, `connect` and `create_app` are the same keys as at the top. A description without `advanced` keeps them at the top. When both are present, `advanced` wins.
 
 ### The return
 
-The plugin sends the admin back to home when the install ends, with a query:
+The plugin sends the admin back to home when the install ends, with one of these queries:
 
 ```
-/?plugin=<name>&result=connected|cancelled|error[&code=<code>]
+/?plugin=<name>&finish=<handle>
+/?plugin=<name>&result=cancelled|error[&code=<code>]
 ```
 
-home reads it when it loads, takes the query out of the address (`history.replaceState`), signs the admin in first if the session ended, and opens that plugin's page (`name` is the description's `name`). It shows:
+When home loads with one of them, it takes the query out of the address (`history.replaceState`) and holds it in this browser tab for 5 minutes. If no admin is signed in, home keeps it and goes on after the sign-in. Then home opens that plugin's page. `name` is the description's `name`; when two configured plugins have the same name, home opens the one the install started from.
 
-| `result` | Words |
-|---|---|
-| `connected` | `states.connected.text` |
-| `cancelled` | `states.cancelled.text` |
-| `error` | `errors[<code>]` (the plugin's words for the code) |
+- `finish`: home calls `install.finish` with the acting token and the body `{"<param>": "<handle>"}`, and shows "Finishing the install…" while it runs. Then it reads the state. It says the install is finished, with the subject (for example the workspace), only when the state it read after the call says connected. When the finish call fails, home shows the plugin's words for the error code (`errors[<code>]`, for example `install_not_yours` or `finish_expired`) and revokes the enrollment URL of the install.
+- `result=cancelled`: home shows `states.cancelled.text` and revokes the enrollment URL.
+- `result=error`: home shows `errors[<code>]` and revokes the enrollment URL.
 
-A `result` or `plugin` that does not match this form is ignored. The result is shown once: opening the page again does not show it.
+home never shows "connected" from the address alone. A `result=connected` (from an older plugin) is confirmed by reading the state, like a finish. A `plugin`, `finish` or `result` that does not match this form is ignored. A return is used once: opening the page again does not repeat it.
+
+![Back from Slack: the finish call runs](images/user-console-plugins/5-finishing-light.png)
+
+![The state confirms the install](images/user-console-plugins/6-finished-light.png)
 
 ### Links
 
-A link ties a statefs channel to something in the plugin. `add.body` lists the fields of the new link. Each field has a `source`: `statefs_channels` lists the organization's channels; a path (one of the `choices`) lists the plugin's own. `notice` shows beside the form. When `grant` is set, home first gives the plugin's member that access on the statefs channel, then calls the plugin. `remove` calls the plugin first, then takes the grant back. In `remove.path`, `{conversation}` and any other name in the link's fields are replaced and URL-encoded.
+A link ties a statefs channel to something in the plugin. `add.body` lists the fields of the new link. Each field has a `source`: `statefs_channels` lists the organization's channels; a path (one of the `choices`) lists the plugin's own. `notice` shows beside the form.
 
-For the statefs side, home sends the channel's name as the value.
+![Show a channel: the statefs channel found by name, picked by id](images/user-console-plugins/8-show-a-channel-light.png)
 
-The Slack-side list (`choices`) shows every channel the plugin answers. A plugin that joins public channels itself may omit `member`; a channel with `member: false` shows as "not joined yet" and is still selectable.
+The statefs channels are searched on the server by name (**Find a channel**), 50 at a time (**More channels**), so an organization with any number of channels can pick one. The admin picks a channel by its id. home sends the plugin the channel's name in the field (`conversation`) and its id in `<field>_id` (`conversation_id`). A channel that is not found stops the step with a plain error.
+
+`grant` and `revoke` are `read` or `write`; any other value is ignored. home grants only to the plugin's member found by the rules of [Connect](#connect).
+
+- **Add**: when `grant` is set, home reads the member's grant on the channel. If it does not already give that access, home grants it, then calls the plugin. If the plugin refuses the link, home puts the grant back as it was.
+- **Remove**: home calls the plugin first. Then, when `remove.revoke` is set, home revokes the member's grant on the channel only when no other link of this plugin uses that channel, and only when the grant is the access home gives (`revoke`). In `remove.path`, `{conversation}` and any other name in the link's fields are replaced and URL-encoded.
+- **Disconnect**: after the plugin's disconnect call, home revokes the member's grants that it made for the plugin's links (the access `add.grant` names). `disconnect.revoke: false` keeps them.
+
+home finds a link's channel by its `<field>_id` when the state answer has it, else by its exact name.
+
+The plugin-side list (`choices`) shows every item the plugin answers. A channel with `member: false` shows as "not joined yet" and is still selectable.
 
 A link in the state `refused` shows the text for its `reason` and a **Check again** button, which reads the state again.
 
 ### Words
 
-- `states` maps a state word to `{label, tone, text}`. `connected` and `cancelled` are also the words of the [return](#the-return). `tone` is one of `ok`, `warn`, `bad`, `info`, `faint`. home knows `connected`, `running`, `paused`, `pending`, `refused` and `disconnected`. An unknown word shows as itself, with dashes and underscores read as spaces.
+- `states` maps a state word to `{label, tone, text}`. `cancelled` is also the word of the [return](#the-return). `tone` is one of `ok`, `warn`, `bad`, `info`, `faint`. home knows `connected`, `running`, `paused`, `pending`, `refused` and `disconnected`. An unknown word shows as itself, with dashes and underscores read as spaces.
 - `reasons` maps a reason to a sentence. `{name}` is replaced from the link's fields. Without an entry, the reason shows as words.
 - `errors` maps an error code to a sentence. An error from a plugin is `{"error": "<plain words>", "code": "<code>"}`. home shows, in this order: the `errors` entry for the code; a sentence for a common code (`unauthorized`, `forbidden`, `too_large`, `directory_unavailable`, `internal`); the plugin's own `error` text.
 
@@ -203,6 +271,6 @@ node mock/plugin.mjs &                                           # the fake plug
 CLUSTER_PROXY=http://localhost:9100 npm run dev
 ```
 
-`MOCK_PLUGIN_KIND=hosted node mock/plugin.mjs` serves a description with an install action and a fake authorize page (`/fake-slack/authorize?result=connected|cancelled|error&code=`) that redirects back to home (`MOCK_HOME_URL`, default `http://localhost:5184`). Its install answers `https://slack.com/...`, which a browser cannot reach offline: `mock/screenshots.mjs` routes that address to the fake page.
+`MOCK_PLUGIN_KIND=hosted node mock/plugin.mjs` serves a description with an install action and a fake authorize page (`/fake-slack/authorize?result=connected|cancelled|error&code=`). Allowed (`connected`) redirects back to home (`MOCK_HOME_URL`, default `http://localhost:5184`) with `?finish=<handle>`, and its `POST /v1/slack/install/finish` connects. Its install answers `https://slack.com/...`, which a browser cannot reach offline: `mock/screenshots.mjs` routes that address to the fake page. `POST /__state` with `{"fail": true}` makes its state call answer an error; `{"finishDelayMs": 3000}` holds the finish call.
 
 Sign in as `alice` with the password `demo`. `node mock/screenshots.mjs` makes the screenshots of this page, light and dark.
