@@ -2,7 +2,7 @@
 // the side menu's entries, in order, with who sees them. An admin-only
 // section is hidden from a member (the server refuses its calls anyway —
 // hiding it is courtesy, never the guard).
-import { LayoutDashboard, Users, KeyRound, Fingerprint, MailPlus, Share2, Database, TerminalSquare, Radio, Network, Server } from 'lucide-react'
+import { LayoutDashboard, Users, KeyRound, Fingerprint, MailPlus, Share2, Database, TerminalSquare, Radio, Network, Server, Plug } from 'lucide-react'
 
 export const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, blurb: 'the organization at a glance' },
@@ -14,6 +14,7 @@ export const SECTIONS = [
   { id: 'namespaces', label: 'Namespaces', icon: Database, blurb: 'where the data lives' },
   { id: 'query', label: 'Query', icon: TerminalSquare, blurb: 'SQL over a namespace' },
   { id: 'sessions', label: 'Sessions', icon: Radio, blurb: 'live tokens' },
+  { id: 'plugins', label: 'Plugins', icon: Plug, admin: true, needs: 'plugins', blurb: 'connect other tools through plugin services' },
   { id: 'graph', label: 'Identity graph', icon: Network, blurb: 'members, credentials, grants on one canvas' },
 ]
 
@@ -36,16 +37,20 @@ export function describe(id, g) {
     case 'namespaces': return plural(g.namespace_count, 'namespace', 'namespaces')
     case 'query': return 'SQL over a namespace'
     case 'sessions': return `${live.toLocaleString()} live`
+    case 'plugins': return 'Connect other tools'
     case 'graph': return 'Everything on one canvas'
     default: return ''
   }
 }
 
-// visibleSections: what this seat's side menu shows.
-export const visibleSections = (isAdmin) => SECTIONS.filter((s) => !s.admin || isAdmin)
+// visibleSections: what this seat's side menu shows. A section with
+// `needs` also wants that runtime setting (lib/config.js) to hold at least
+// one entry: Plugins is hidden when no plugin service is configured.
+export const visibleSections = (isAdmin, config) =>
+  SECTIONS.filter((s) => (!s.admin || isAdmin) && (!s.needs || (config?.[s.needs] || []).length > 0))
 
 // sectionOf answers a known section, falling back to the overview.
-export const sectionOf = (id, isAdmin) => visibleSections(isAdmin).find((s) => s.id === id) || SECTIONS[0]
+export const sectionOf = (id, isAdmin, config) => visibleSections(isAdmin, config).find((s) => s.id === id) || SECTIONS[0]
 
 // upcoming: the side menu's group of entries for features this console
 // does not have yet, from the runtime configuration (lib/config.js). They

@@ -40,6 +40,7 @@ import Members from './pages/Members'
 import Invitations from './pages/Invitations'
 import Credentials from './pages/Credentials'
 import Enrollment from './pages/Enrollment'
+import Plugins from './pages/Plugins'
 import Grants from './pages/Grants'
 import Namespaces from './pages/Namespaces'
 import Sessions from './pages/Sessions'
@@ -74,12 +75,12 @@ function InspectorWindow({ sel, onClose, children }) {
 // the read-only directory card), namespaces
 // searched on the server (an organization may hold millions; the request
 // is aborted when the query moves on).
-function Search({ people, isAdmin, go, select }) {
+function Search({ people, isAdmin, config, go, select }) {
   const shell = useAppShell()
-  const items = useMemo(() => visibleSections(isAdmin).map((s) => {
+  const items = useMemo(() => visibleSections(isAdmin, config).map((s) => {
     const Icon = s.icon
     return { id: 's:' + s.id, label: s.label, hint: s.blurb, group: 'Sections', icon: <Icon className="h-4 w-4" aria-hidden />, onSelect: () => go(s.id) }
-  }), [isAdmin, go])
+  }), [isAdmin, config, go])
   const sources = useMemo(() => [
     {
       id: 'members', label: 'Members', minQuery: 1,
@@ -125,7 +126,7 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
   const { log } = activity
   const tenant = session.tenant()
   const isAdmin = session.isAdmin()
-  const section = sectionOf(route.section, isAdmin)
+  const section = sectionOf(route.section, isAdmin, config)
   const [sel, setSel] = useState(null)
   const [dialog, setDialog] = useState(null)
   const [grantsTick, setGrantsTick] = useState(0)
@@ -193,6 +194,7 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
     namespaces: () => <Namespaces ctx={ctx} />,
     query: () => <Query ns={ns} nsMeta={nsMeta} onSelect={(id) => select(id ? { type: 'namespace', id } : null)} log={log} />,
     sessions: () => <Sessions ctx={ctx} />,
+    plugins: () => <Plugins ctx={ctx} config={config} />,
     graph: () => <Graph ctx={ctx} sel={sel} open={open} setOpen={setOpen} />,
   }
 
@@ -250,13 +252,13 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
 
   // The organization's sections, then (when the configuration turns any
   // on) the disabled entries for features still to come (sections.js).
-  const groups = [{ id: 'org', label: orgLabel, items: visibleSections(isAdmin).map((s) => { const Icon = s.icon; return { id: s.id, label: s.label, description: graphRes.data ? describe(s.id, gi) : '', icon: <Icon className="h-4 w-4" aria-hidden /> } }) }]
+  const groups = [{ id: 'org', label: orgLabel, items: visibleSections(isAdmin, config).map((s) => { const Icon = s.icon; return { id: s.id, label: s.label, description: graphRes.data ? describe(s.id, gi) : '', icon: <Icon className="h-4 w-4" aria-hidden /> } }) }]
   const soon = upcoming(config)
   if (soon.length) groups.push({ id: 'upcoming', items: soon.map(({ icon: Icon, ...item }) => ({ ...item, icon: <Icon className="h-4 w-4" aria-hidden /> })) })
 
   const side = (
     <SideMenu label="Organization sections" current={section.id} onSelect={(id) => go(id)}
-      header={<Search people={people} isAdmin={isAdmin} go={go} select={select} />}
+      header={<Search people={people} isAdmin={isAdmin} config={config} go={go} select={select} />}
       footer={<Connection state={connection} version={version.data?.version ? `${product} ${version.data.version}` : ''} />}
       groups={groups} />
   )

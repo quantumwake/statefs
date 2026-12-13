@@ -51,3 +51,26 @@ describe('describe: the side menu counts', () => {
     expect(describeSection('namespaces', { namespace_count: 1 })).toBe('1 namespace')
   })
 })
+
+describe('the Plugins section', () => {
+  const ids = (admin, config) => visibleSections(admin, config).map((s) => s.id)
+
+  it('is hidden when no plugin is configured', () => {
+    expect(ids(true, { plugins: [] })).not.toContain('plugins')
+    expect(ids(true, {})).not.toContain('plugins')
+    expect(ids(true)).not.toContain('plugins')
+    expect(sectionOf('plugins', true, { plugins: [] }).id).toBe('overview')
+  })
+
+  it('is hidden from a member, whatever is configured', () => {
+    const config = { plugins: ['https://plugin.example.com'] }
+    expect(ids(false, config)).not.toContain('plugins')
+    expect(sectionOf('plugins', false, config).id).toBe('overview')
+  })
+
+  it('shows to an admin when a plugin is configured', () => {
+    const config = { plugins: ['https://plugin.example.com'] }
+    expect(ids(true, config)).toContain('plugins')
+    expect(sectionOf('plugins', true, config).id).toBe('plugins')
+  })
+})

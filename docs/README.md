@@ -13,6 +13,7 @@
 | [cluster/ARCHITECTURE-C4.md](cluster/ARCHITECTURE-C4.md) | The platform architecture, from one picture (C0) to code (C4). |
 | [cluster/GETTING-STARTED.md](cluster/GETTING-STARTED.md) | A statefs cluster on your machine, step by step. |
 | [cluster/PERMISSIONS.md](cluster/PERMISSIONS.md) | Who may do what to a namespace, and where the check is. |
+| [user-console-plugins.md](user-console-plugins.md) | The Plugins section of the user console: the `plugins` setting and the description format for plugin authors. |
 | [cluster/ENROLLMENT.md](cluster/ENROLLMENT.md) | How a service or an agent registers its own public key. |
 | [rfcs/](rfcs) | The design records (RFCs) that code comments cite. |
 | [phases/](phases) | Two phase records that code comments cite: replication (P3) and indexing (P15). |

@@ -128,3 +128,66 @@ describe('api: organizations and the cache', () => {
     expect(joinLink('pi_abc', 'https://home.example.test')).toBe('https://home.example.test/join#pi_abc')
   })
 })
+
+// C6 (PR #5 review): a plugin's 401 re-exchanges the credential only when
+// the acting token is about to expire; any other 401 is the plugin's own
+// answer, shown as its error, and the credential is not presented again.
+describe('api: a plugin 401', () => {
+  beforeEach(() => { trapStorage(); signOut(); sessionStorage.clear() })
+  const PLUGIN = 'https://plugin.example.com'
+  const routes = (expires_in) => ({
+    'POST /auth/token': [200, { token: 'tok', tenant: 'acme', memberships: ['acme'], claims: { sub: 'alice', tenant: 'acme', is_admin: true }, expires_in }],
+    'GET /v1/chat': [401, { error: 'not yours', code: 'install_not_yours' }],
+  })
+
+  it('does not re-exchange when the token has more than 60 s left', async () => {
+    const calls = fetchStub(routes(900))
+    await api.login('alice', 'demo', 'acme')
+    calls.length = 0
+    const err = await api.plugin.call(PLUGIN, 'GET', '/v1/chat').catch((e) => e)
+    expect(err.code).toBe('install_not_yours')
+    expect(calls.map((c) => c.key)).toEqual(['GET /v1/chat'])
+    expect(session.active()).toBe(true)
+  })
+
+  it('re-exchanges once when the token is within 60 s of expiry', async () => {
+    const calls = fetchStub(routes(30))
+    await api.login('alice', 'demo', 'acme')
+    calls.length = 0
+    await api.plugin.call(PLUGIN, 'GET', '/v1/chat').catch((e) => e)
+    expect(calls.map((c) => c.key)).toEqual(['GET /v1/chat', 'POST /auth/token', 'GET /v1/chat'])
+  })
+})
+
+// N3 (re-check of PR #5): a pending plugin install and a held return
+// belong to the signed-in organization: sign-out and an organization
+// switch drop them; the first sign-in after a return keeps them.
+describe('api: the plugin hand-off is dropped on sign-out and on a switch', () => {
+  beforeEach(() => { trapStorage(); signOut(); sessionStorage.clear() })
+  const hold = async () => {
+    const P = await import('./lib/plugins')
+    P.holdPending({ plugin: 'slack', url: 'https://p.example.com', tenant: 'acme', enroll_token: 'en_1' })
+    P.captureReturn({ search: '?plugin=slack&finish=h', pathname: '/', hash: '' }, { replaceState: () => {} })
+    return P
+  }
+
+  it('the first sign-in keeps it; sign-out drops it', async () => {
+    fetchStub({ 'POST /auth/token': tokenFor('acme') })
+    const P = await hold()
+    await api.login('alice', 'demo', 'acme')
+    expect(P.heldPending('slack')).not.toBeNull()
+    expect(P.heldReturn()).not.toBeNull()
+    signOut()
+    expect(P.heldPending('slack')).toBeNull()
+    expect(P.heldReturn()).toBeNull()
+  })
+
+  it('switching organization drops it', async () => {
+    fetchStub({ 'POST /auth/token': (init) => tokenFor(JSON.parse(init.body).tenant || 'acme') })
+    await api.login('alice', 'demo', 'acme')
+    const P = await hold()
+    await api.switchTenant('lab')
+    expect(P.heldPending('slack')).toBeNull()
+    expect(P.heldReturn()).toBeNull()
+  })
+})

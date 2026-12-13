@@ -13,6 +13,7 @@
 //     acting token for one organization.
 // "Organization" is the console's word for a tenant.
 import * as cache from './lib/cache'
+import { clearHandoff } from './lib/plugins'
 
 const DIR = '' // same-origin; nginx proxies /api and /auth to the directory
 const enc = encodeURIComponent
@@ -25,6 +26,9 @@ const enc = encodeURIComponent
 let TOKEN = sessionStorage.getItem('statefs_token') || ''
 let CLAIMS = JSON.parse(sessionStorage.getItem('statefs_claims') || 'null')
 let MEMBERSHIPS = JSON.parse(sessionStorage.getItem('statefs_memberships') || '[]')
+// TOKEN_EXP: when the acting token expires (ms since the epoch), from the
+// exchange's expires_in; 0 when unknown.
+let TOKEN_EXP = Number(sessionStorage.getItem('statefs_token_exp')) || 0
 let CREDENTIAL = null // { api_key } | { username, password } | { id_token }
 let ID_TOKEN = '' // the provider's id_token, for the account plane; memory only
 let ACCOUNT = null // the last account answer (email, organizations' names); memory only
@@ -32,8 +36,18 @@ const ENDED = new Set() // listeners told when the session ends on its own
 
 if (CLAIMS && CLAIMS.tenant) cache.setScope(CLAIMS.tenant)
 
+// LAST_TENANT: the organization this tab last acted in (kept across a
+// leaveActing, dropped on sign-out). Entering another one drops a plugin
+// install started in the first (lib/plugins.js clearHandoff).
+let LAST_TENANT = (CLAIMS && CLAIMS.tenant) || ''
+
 function remember(out) {
+  const tenant = (out.claims && out.claims.tenant) || out.tenant || ''
+  if (LAST_TENANT && tenant && tenant !== LAST_TENANT) clearHandoff()
+  if (tenant) LAST_TENANT = tenant
   TOKEN = out.token || ''
+  TOKEN_EXP = out.expires_in > 0 ? Date.now() + out.expires_in * 1000 : 0
+  sessionStorage.setItem('statefs_token_exp', String(TOKEN_EXP))
   CLAIMS = out.claims || null
   MEMBERSHIPS = out.memberships || []
   sessionStorage.setItem('statefs_token', TOKEN)
@@ -46,8 +60,9 @@ function remember(out) {
 // dropActing forgets the acting token (an organization was left) but
 // keeps the person signed in with their id_token.
 function dropActing() {
-  TOKEN = ''; CLAIMS = null; MEMBERSHIPS = []
+  TOKEN = ''; CLAIMS = null; MEMBERSHIPS = []; TOKEN_EXP = 0
   sessionStorage.removeItem('statefs_token')
+  sessionStorage.removeItem('statefs_token_exp')
   sessionStorage.removeItem('statefs_claims')
   sessionStorage.removeItem('statefs_memberships')
   cache.setScope('')
@@ -57,6 +72,8 @@ function dropActing() {
 // read.
 export function signOut() {
   dropActing()
+  LAST_TENANT = ''
+  clearHandoff()
   CREDENTIAL = null; ID_TOKEN = ''; ACCOUNT = null
   sessionStorage.removeItem('statefs_join')
   cache.clear()
@@ -187,10 +204,19 @@ const refused = (e) => e && (e.status === 401 || e.status === 403)
 // token) and retries. The session ends only when there is no credential or
 // /auth/token refuses it (401/403); any other failure of the re-exchange
 // (the network, a 429, a 5xx) is thrown and the session kept.
-async function authed(url, init = {}) {
+//
+// A foreign service (a plugin) is different: its 401 is its own answer
+// (the token is not one it accepts for that call), so the credential is
+// presented again only when the acting token is within a minute of its
+// expiry, the one 401 a fresh token can fix. Otherwise the plugin's error
+// is shown as it answered.
+const EXPIRY_SLACK_MS = 60 * 1000
+const expiresSoon = () => TOKEN_EXP > 0 && TOKEN_EXP - Date.now() <= EXPIRY_SLACK_MS
+
+async function authed(url, init = {}, { foreign = false } = {}) {
   const run = () => fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: 'Bearer ' + TOKEN } })
   let res = await run()
-  if (res.status === 401 && CREDENTIAL) {
+  if (res.status === 401 && CREDENTIAL && (!foreign || expiresSoon())) {
     const renewed = await exchange(CREDENTIAL, session.tenant()).then(() => true, (e) => {
       if (refused(e)) return false
       throw e
@@ -198,10 +224,28 @@ async function authed(url, init = {}) {
     if (renewed) res = await run()
   }
 
+  // A foreign service (a plugin) that refuses the token says so; that is
+  // not the directory ending the session.
+  if (res.status === 401 && foreign) return jsonOrThrow(res)
   if (res.status === 401) { endSession(); throw new ApiError('session expired — sign in again', 401, 'session_expired') }
   if (res.status === 204) return null
   return jsonOrThrow(res)
 }
+
+// plugin: calls to a plugin service (config.plugins). The description is
+// public and takes no token; every other call carries the acting token as
+// a Bearer, the one thing the plugin needs to know who is asking. A
+// network failure answers an ApiError with code "network", never the
+// browser's raw message.
+const pluginUrl = (base, path) => base.replace(/\/$/, '') + path
+const plugin = {
+  describe: (base) => fetch(pluginUrl(base, '/v1/plugin'), { headers: { Accept: 'application/json' } }).then(jsonOrThrow, networkDown),
+  call: (base, method, path, body) => authed(pluginUrl(base, path), {
+    method, headers: { Accept: 'application/json', ...(body != null ? { 'Content-Type': 'application/json' } : {}) },
+    body: body != null ? JSON.stringify(body) : undefined,
+  }, { foreign: true }).catch((e) => { throw e instanceof ApiError ? e : networkDown(e) }),
+}
+function networkDown() { throw new ApiError('the plugin service could not be reached', 0, 'network') }
 
 const get = (path) => authed(DIR + path, { headers: { Accept: 'application/json' } })
 const send = (method, path, body) => authed(DIR + path, {
@@ -223,6 +267,7 @@ async function accountCall(method, path, body) {
 }
 
 export const api = {
+  plugin,
   // ── the exchange ──
   login: (username, password, tenant) => exchange({ username, password }, tenant),
   loginWithKey: (api_key, tenant) => exchange({ api_key }, tenant),

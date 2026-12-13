@@ -380,6 +380,18 @@ userConsole:
   # shows it disabled, with the note "Coming soon": no page and no API
   # call. The chart passes any other value as "off".
   clusters: "off"
+  # Plugin services the console's Plugins section draws (docs/user-console-plugins.md).
+  # Each serves GET <url>/v1/plugin. A plugin listed here is trusted with
+  # the rights of each organization admin who opens it (the console sends
+  # it the admin's acting token). Empty (the default) hides the section.
+  # Each entry is a URL string, or:
+  #   - url: https://slack-gw.example.com   # https only (http only on localhost/127.0.0.1);
+  #                                          # no user name, query or fragment
+  #     redirectOrigins: [https://slack.com] # where its install may send the admin;
+  #                                          # https origins; absent: https://slack.com;
+  #                                          # [] allows none
+  # Each url's origin joins the CSP connect-src.
+  plugins: []
 
 # Per-caller admission control: one caller must not
 # saturate the directory, and the pre-auth routes (/auth/login, /auth/token,

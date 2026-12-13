@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { ThemeProvider, defaultTheme, TerminalContainer } from '@quantumwake/terminal-ux-components'
 import { api, session, signOut, onSessionEnd } from './api'
 import * as sso from './sso'
+import { captureReturn, heldReturn } from './lib/plugins'
 import { load as loadConfig, DEFAULTS } from './lib/config'
 import { onClearing } from './lib/cache'
 import { useRoute, navigate, orgPath } from './lib/router'
@@ -47,6 +48,10 @@ function Waiting({ config, children }) {
   return <Card product={config.product}><p className={`m-0 text-center ${muted}`}>{children}</p></Card>
 }
 
+// landing: where a signed-in person enters an organization: the Plugins
+// page when a plugin's install just sent them back, else the overview.
+const landing = (tenant) => (heldReturn() ? orgPath(tenant, 'plugins') : orgPath(tenant))
+
 export default function App() {
   const [config, setConfig] = useState({ ...DEFAULTS, loaded: false })
   const route = useRoute()
@@ -57,13 +62,18 @@ export default function App() {
   const [accountNote, setAccountNote] = useState({})
   const activity = useActivity()
 
+  // Back from a plugin's install (?plugin=…&finish=… or &result=…): hold it and take the
+  // query out of the address; the Plugins page shows it (lib/plugins.js).
+  // Declared first, so it runs before the effects that route.
+  useEffect(() => { captureReturn() }, [])
+
   useEffect(() => { loadConfig().then((c) => setConfig({ ...c, loaded: true })) }, [])
   useEffect(() => onSessionEnd(() => { setTick((t) => t + 1); navigate('/signin', { replace: true }) }), [])
 
   // apply routes a sign-in outcome (auth/flow.js).
   const apply = useCallback((out) => {
     setTick((t) => t + 1)
-    if (out.to === 'org') return navigate(orgPath(out.tenant || session.tenant()), { replace: true })
+    if (out.to === 'org') return navigate(landing(out.tenant || session.tenant()), { replace: true })
     if (out.to === 'choose') { setChoices(out.memberships); return navigate('/signin', { replace: true }) }
     setAccountNote({ notice: out.notice || '', error: out.error || '' })
     return navigate('/account', { replace: true })
@@ -106,7 +116,7 @@ export default function App() {
   // Where an address with no organization goes.
   useEffect(() => {
     if (finishing) return
-    if ((route.name === 'home' || route.name === 'signin') && session.active() && !choices) navigate(orgPath(session.tenant()), { replace: true })
+    if ((route.name === 'home' || route.name === 'signin') && session.active() && !choices) navigate(landing(session.tenant()), { replace: true })
     else if (route.name === 'home') navigate('/signin', { replace: true })
     else if (route.name === 'org' && !session.active()) navigate('/signin', { replace: true })
   }, [finishing, route.name, choices])
