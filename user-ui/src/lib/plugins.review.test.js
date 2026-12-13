@@ -25,8 +25,9 @@ function fakeApi(over = {}) {
     revokeGrant: rec('revokeGrant', () => ({})),
     namespaces: rec('namespaces', () => ({ namespaces: [] })),
     plugin: { call: rec('plugin.call', () => ({ connected: true })) },
-    ...over,
   }
+  // an override is recorded too (the plugin object is taken as given)
+  for (const [k, fn] of Object.entries(over)) api[k] = k === 'plugin' ? fn : rec(k, fn)
   const names = () => calls.map((c) => c[0])
   return { api, calls, names }
 }

@@ -9,7 +9,7 @@
 //     "product":  { "name": "", "tagline": "", "docs": "", "support": "" },
 //     "oidc":     { "issuer", "client_id", "tenant", "label", "scope" },
 //     "clusters": "off" | "soon",
-//     "plugins":  ["https://plugin.example.com"]
+//     "plugins":  [{ "url": "https://plugin.example.com", "redirectOrigins": ["https://slack.com"] }]
 //   }
 //
 // clusters: the side menu's "Clusters" entry (OrgShell). "off" (the
@@ -17,11 +17,18 @@
 // entry disabled, with the note "Coming soon": no page, no route, no
 // API call. It is a placeholder for a feature this console does not have.
 //
-// plugins: the URLs of plugin services (docs/user-console-plugins.md). Each
-// serves GET <url>/v1/plugin, a description the console draws a screen
-// from. With none, the Plugins section is hidden. A list of strings, or one
-// string with the URLs separated by commas or spaces (what the container's
-// CONSOLE_PLUGINS gives). Only http(s) URLs count; a repeat is dropped.
+// plugins: the plugin services (docs/user-console-plugins.md). Each serves
+// GET <url>/v1/plugin, a description the console draws a screen from. With
+// none, the Plugins section is hidden. Each entry is {url, redirectOrigins}:
+//   url              https only (http only on localhost or 127.0.0.1, for
+//                    development); no user name, password, query or fragment
+//   redirectOrigins  the https origins an install of this plugin may send
+//                    the admin to; default ["https://slack.com"]. This is the
+//                    operator's choice: a plugin's description cannot add one.
+// Also read: a plain URL string for an entry; and one string (what the
+// container's CONSOLE_PLUGINS gives) with the entries separated by commas
+// or spaces, each "url" or "url|origin|origin". A bad URL drops its entry;
+// a bad origin is dropped; a repeated URL is dropped.
 
 export const DEFAULTS = {
   product: { name: 'statefs', tagline: 'Your organizations, namespaces, queries and credentials.', docs: '', support: '' },
@@ -33,12 +40,55 @@ export const DEFAULTS = {
 // CLUSTERS are the values the clusters setting accepts.
 export const CLUSTERS = ['off', 'soon']
 
-// pluginURLs reads the plugins setting: a list, or a comma/space separated
-// string; keeps http(s) URLs, without a trailing slash, once each.
-export function pluginURLs(v) {
+// DEFAULT_REDIRECT_ORIGINS: where an install may send the admin when the
+// operator names nothing for that plugin.
+export const DEFAULT_REDIRECT_ORIGINS = ['https://slack.com']
+
+const DEV_HOSTS = ['localhost', '127.0.0.1']
+
+// pluginURL answers a plugin service's base URL without a trailing slash,
+// or '' when the URL is not one this console calls with a token.
+export function pluginURL(v) {
+  if (typeof v !== 'string') return ''
+  const raw = v.trim()
+  if (!raw || /[\s?#\\]/.test(raw)) return ''
+  let u
+  try { u = new URL(raw) } catch { return '' }
+  const dev = u.protocol === 'http:' && DEV_HOSTS.includes(u.hostname)
+  if (u.protocol !== 'https:' && !dev) return ''
+  if (u.username || u.password || u.search || u.hash) return ''
+  return (u.origin + u.pathname).replace(/\/+$/, '')
+}
+
+// redirectOrigin answers an https origin (and nothing more), else ''.
+export function redirectOrigin(v) {
+  if (typeof v !== 'string') return ''
+  let u
+  try { u = new URL(v.trim()) } catch { return '' }
+  if (u.protocol !== 'https:' || u.username || u.password) return ''
+  if (u.pathname !== '/' || u.search || u.hash) return ''
+  return u.origin
+}
+
+function entryOf(item) {
+  if (typeof item === 'string') {
+    const [url, ...origins] = item.trim().split('|')
+    return entryOf({ url, redirectOrigins: origins.length ? origins : undefined })
+  }
+  if (!item || typeof item !== 'object') return null
+  const url = pluginURL(item.url)
+  if (!url) return null
+  const given = Array.isArray(item.redirectOrigins) ? item.redirectOrigins : Array.isArray(item.redirect_origins) ? item.redirect_origins : null
+  const origins = given ? [...new Set(given.map(redirectOrigin).filter(Boolean))] : []
+  return { url, redirectOrigins: origins.length ? origins : [...DEFAULT_REDIRECT_ORIGINS] }
+}
+
+// pluginEntries reads the plugins setting into [{url, redirectOrigins}].
+export function pluginEntries(v) {
   const items = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[\s,]+/) : []
-  const urls = items.filter((u) => typeof u === 'string' && /^https?:\/\/[^\s]+$/.test(u.trim())).map((u) => u.trim().replace(/\/+$/, ''))
-  return [...new Set(urls)]
+  const out = []
+  for (const e of items.map(entryOf)) if (e && !out.some((o) => o.url === e.url)) out.push(e)
+  return out
 }
 
 // normalize fills the defaults in and drops an incomplete oidc block.
@@ -55,7 +105,7 @@ export function normalize(raw) {
     },
     oidc: o,
     clusters: CLUSTERS.includes(c.clusters) ? c.clusters : DEFAULTS.clusters,
-    plugins: pluginURLs(c.plugins),
+    plugins: pluginEntries(c.plugins),
   }
 }
 

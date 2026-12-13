@@ -1,69 +1,113 @@
 // plugins.js — the logic of the Plugins section, with no screen in it.
 //
 // A plugin is a service the operator lists in the console's configuration
-// (config.plugins). It serves GET <url>/v1/plugin, a JSON DESCRIPTION of
-// itself, and the console draws the plugin's screen from that description
-// with generic code. The console holds no code of any one plugin and never
-// loads code from one: no iframe, no remote script. It renders text, fields
-// and buttons, and makes the calls the description names. The format is
-// documented in docs/user-console-plugins.md.
+// (config.plugins, lib/config.js). It serves GET <url>/v1/plugin, a JSON
+// DESCRIPTION of itself, and the console draws the plugin's screen from that
+// description with generic code. The console holds no code of any one
+// plugin and never loads code from one: no iframe, no remote script. It
+// renders text, fields and buttons, and makes the calls the description
+// names. The format is documented in docs/user-console-plugins.md.
+//
+// Trust: a plugin the operator lists is trusted with the rights of the admin
+// who opens it (the acting token goes to it). The description is not
+// trusted to choose what home writes to the directory: the rules for the
+// plugin's member, its capabilities and its grants are fixed here, and a
+// description can only narrow them.
 //
 // Everything here is pure or takes its calls as arguments (`deps`), so the
-// tests drive the connect sequence with fakes and never touch the network.
+// tests drive each sequence with fakes and never touch the network.
+import { KIND_CHANNEL, kindOf } from './kinds'
+import { DEFAULT_REDIRECT_ORIGINS } from './config'
 
-// ── the description ──────────────────────────────────────────────────────
+// ── safe reading ─────────────────────────────────────────────────────────
+// Every lookup keyed by something a plugin or an address chose (a state
+// word, an error code, a reason, a path parameter) uses an OWN property of
+// a map with no prototype, so "constructor" or "__proto__" is a plain
+// unknown key, never a function or an object of the runtime.
 
 const str = (v) => (typeof v === 'string' ? v : '')
 const list = (v) => (Array.isArray(v) ? v : [])
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {})
 const words = (v) => list(v).filter((x) => typeof x === 'string' && x)
+const own = (m, k) => (m && typeof k === 'string' && Object.hasOwn(m, k) ? m[k] : undefined)
+const bare = (entries = []) => Object.assign(Object.create(null), Object.fromEntries(entries))
+
+// dict: a map with no prototype, from an object of the description; `as`
+// turns each value into what the screen reads, or undefined to drop it.
+function dict(v, as) {
+  const out = Object.create(null)
+  for (const [k, x] of Object.entries(obj(v))) {
+    const y = as(x)
+    if (y !== undefined) out[k] = y
+  }
+  return out
+}
 
 // safeLink answers an http(s) URL as given, else '' (a javascript: or data:
 // link in a description is dropped, never rendered).
 export const safeLink = (u) => (/^https?:\/\/[^\s]+$/i.test(str(u)) ? u : '')
 
-// A path in a description is a path on the plugin's own host: it starts
-// with one slash. Anything else (another host, a scheme) is dropped, so a
-// description can send the acting token nowhere but to its own service.
-const safePath = (p) => (/^\/(?!\/)[^\s]*$/.test(str(p)) ? p : '')
-
-// originOf: the origin of an https URL or origin, else ''.
-function originOf(u) {
-  try { const x = new URL(u); return x.protocol === 'https:' ? x.origin : '' } catch { return '' }
+// safePath: a path on the plugin's own host, or ''. It starts with one
+// slash; it has no space, no backslash, no "." or ".." segment, and no
+// encoded dot, slash or backslash (%2e, %2f, %5c), so neither the
+// description nor a value filled into it can climb out of the plugin's API
+// or name another host. The acting token goes nowhere but the plugin.
+export function safePath(p) {
+  const s = str(p)
+  if (!/^\/(?!\/)[^\s\\]*$/.test(s)) return ''
+  if (/%(2e|2f|5c)/i.test(s)) return ''
+  const segments = s.split(/[?#]/)[0].split('/')
+  return segments.some((x) => x === '.' || x === '..') ? '' : s
 }
 
-// The origin an install may send the admin to without the description
-// saying so. A description adds more in `redirect_origins` (https only).
-export const DEFAULT_REDIRECT_ORIGINS = ['https://slack.com']
+// fill replaces {name} in a description's text with the own value of vars.
+export const fill = (text, vars = {}) => str(text).replace(/\{(\w+)\}/g, (m, k) => {
+  const v = own(vars, k)
+  return v != null ? v : m
+})
 
-// safeRedirect answers the URL when this console may navigate to it, else
-// ''. https only, no credentials in the URL, and the origin is a default
-// one or listed by the description. Nothing else is ever opened.
-export function safeRedirect(desc, u) {
-  let x
-  try { x = new URL(str(u)) } catch { return '' }
-  if (x.protocol !== 'https:' || x.username || x.password) return ''
-  const allowed = [...DEFAULT_REDIRECT_ORIGINS, ...list(desc?.redirectOrigins)]
-  return allowed.includes(x.origin) ? x.href : ''
+// actionPath: the action's path with each {name} filled, URL-encoded, and
+// checked again. A value that is "..", or a name with no value, stops the
+// step before any call.
+export function actionPath(act, vars) {
+  const filled = str(act?.path).replace(/\{(\w+)\}/g, (m, k) => {
+    const v = own(vars, k)
+    return typeof v === 'string' && v ? encodeURIComponent(v) : m
+  })
+  if (filled.includes('{') || !safePath(filled)) throw new StepError('This plugin asked for an address that this console will not call.', 'bad_path', 'path')
+  return filled
 }
+
+// ── the description ──────────────────────────────────────────────────────
+
+const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+const ACCESS = ['read', 'write']
 
 function action(a, fallbackName) {
   const o = obj(a)
   const path = safePath(o.path)
-  if (!path) return null
-  return {
-    name: str(o.name) || fallbackName, label: str(o.label), method: (str(o.method) || 'GET').toUpperCase(), path,
-    body: words(o.body), confirm: str(o.confirm),
-  }
+  const method = (str(o.method) || 'GET').toUpperCase()
+  if (!path || !METHODS.includes(method)) return null
+  return { name: str(o.name) || fallbackName, label: str(o.label), method, path, body: words(o.body), confirm: str(o.confirm) }
 }
 
-// installAction: {label, method, path, body, redirect}. It needs a path on
-// the plugin's host and the name of the answer field that holds the address.
+// installAction: {label, method, path, body, redirect, help, finish}. It
+// needs a path on the plugin's host and the name of the answer field that
+// holds the address. finish is {method, path, param}: the call home makes
+// with the handle the plugin sent back (?finish=<handle>), as {<param>:
+// handle}; null when it is not a path on the plugin's host or has no param.
 function installAction(raw) {
   const a = action(raw, 'install')
-  const redirect = str(obj(raw).redirect)
-  return a && redirect ? { ...a, method: str(obj(raw).method) ? a.method : 'POST', redirect } : null
+  const o = obj(raw)
+  const redirect = str(o.redirect)
+  if (!a || !redirect) return null
+  const f = obj(o.finish)
+  const fa = action({ ...f, method: str(f.method) || 'POST' }, 'finish')
+  const param = /^[A-Za-z_]\w{0,63}$/.test(str(f.param)) ? f.param : ''
+  return { ...a, method: str(o.method) ? a.method : 'POST', redirect, help: str(o.help), finish: fa && param ? { method: fa.method, path: fa.path, param } : null }
 }
+
+const accessOf = (v) => (ACCESS.includes(v) ? v : '')
 
 // normalizeDescription turns what a plugin answered into the shape the
 // screen reads, and drops what a screen must not trust. It answers null for
@@ -83,35 +127,45 @@ export function normalizeDescription(raw) {
     name: str(f.name), label: str(f.label) || str(f.name), type: f.type === 'secret' ? 'secret' : 'text',
     pattern: str(f.pattern), help: str(f.help), required: f.required !== false,
   }))
-  const links = {}
-  for (const [k, v] of Object.entries(obj(d.link_actions))) {
+  // Only `add` and `remove` mean something; a grant or a revoke is read or
+  // write, nothing else.
+  const links = bare()
+  const la = obj(d.link_actions)
+  for (const k of ['add', 'remove']) {
+    const v = obj(own(la, k))
     const a = action(v, k)
     if (!a) continue
     links[k] = {
-      ...a, label: str(v.label) || k, notice: str(v.notice), grant: str(v.grant), revoke: str(v.revoke), default: str(v.default),
+      ...a, label: str(v.label) || k, notice: str(v.notice), grant: accessOf(v.grant), revoke: accessOf(v.revoke), default: str(v.default),
       fields: list(v.body).filter((b) => str(obj(b).name)).map((b) => ({ name: str(b.name), label: str(b.label) || str(b.name), source: str(b.source) })),
     }
   }
-  const install = installAction(d.install)
-  const choices = {}
+  const choices = bare()
   for (const c of list(d.choices)) { const a = action(c); if (a) choices[a.path] = a }
+  const disconnect = action(d.disconnect, 'disconnect')
   return {
     name, title: str(d.title) || name, description: str(d.description), version: Number(d.version) || 0,
     create: safeLink(create.url) ? { label: str(create.label) || 'Set up', url: create.url, steps: words(create.steps) } : (words(create.steps).length ? { label: '', url: '', steps: words(create.steps) } : null),
     member: Object.keys(member).length ? {
-      template: str(member.username_template), names: words(member.names), kind: str(member.kind) || 'service',
-      caps: words(member.caps), createOnly: member.create_only === true, onExists: str(member.on_exists), help: str(member.help),
+      template: str(member.username_template), kind: str(member.kind) || 'service', caps: words(member.caps),
+      onExists: str(member.on_exists), help: str(member.help),
     } : null,
     settings,
     // install: a redirect action ("Add to Slack"); advanced: the label of
     // the bring-your-own way, which is collapsed when there is an install.
-    install, redirectOrigins: words(d.redirect_origins).map(originOf).filter(Boolean),
+    install: installAction(d.install),
     advanced: hasAdvanced ? { label: str(adv.label) || 'Advanced' } : null,
     state: action(d.state, 'state'), subject: str(obj(d.state).subject),
-    connect: action(adv.connect || d.connect, 'connect'), disconnect: action(d.disconnect, 'disconnect'), reconnect: action(d.reconnect, 'reconnect'),
+    connect: action(adv.connect || d.connect, 'connect'),
+    // disconnect.revoke (default true): on Disconnect, home takes back the
+    // grants it gave the plugin's member for the links.
+    disconnect: disconnect ? { ...disconnect, revoke: obj(d.disconnect).revoke !== false } : null,
+    reconnect: action(d.reconnect, 'reconnect'),
     links, choices,
     // Optional words a plugin may add: how its states and its link refusals read.
-    states: obj(d.states), reasons: obj(d.reasons), errors: obj(d.errors),
+    states: dict(d.states, (v) => { const o = obj(v); return { label: str(o.label), tone: str(o.tone), text: str(o.text) } }),
+    reasons: dict(d.reasons, (v) => (typeof v === 'string' ? v : undefined)),
+    errors: dict(d.errors, (v) => (typeof v === 'string' ? v : undefined)),
   }
 }
 
@@ -124,32 +178,32 @@ export async function describe(api, base) {
 
 // ── words ────────────────────────────────────────────────────────────────
 
-// fill replaces {name} in a description's text.
-export const fill = (text, vars) => str(text).replace(/\{(\w+)\}/g, (m, k) => (vars[k] != null ? vars[k] : m))
-
 // The states a console knows without being told; a description's `states`
 // adds or replaces words ({label, tone, text}). An unknown state word shows
 // as itself (dashes and underscores read as spaces), never as nothing.
-const KNOWN_STATES = {
+const KNOWN_STATES = bare(Object.entries({
   connected: { label: 'Connected', tone: 'ok' },
   running: { label: 'Running', tone: 'ok' },
   paused: { label: 'Paused', tone: 'warn' },
   pending: { label: 'Starting', tone: 'info' },
   refused: { label: 'Refused', tone: 'bad' },
   disconnected: { label: 'Not connected', tone: 'faint' },
-}
-const sentence = (w) => { const t = str(w).replace(/[_-]+/g, ' '); return t.charAt(0).toUpperCase() + t.slice(1) }
+}))
+const sentence = (w) => { const t = str(w).replace(/[_-]+/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1) }
 
 export function stateWord(desc, word) {
   const w = str(word) || 'disconnected'
-  const own = obj(desc?.states?.[w])
-  const base = KNOWN_STATES[w] || { label: sentence(w), tone: 'info' }
-  return { word: w, label: str(own.label) || base.label, tone: str(own.tone) || base.tone, text: str(own.text) }
+  const mine = obj(own(desc?.states, w))
+  const base = own(KNOWN_STATES, w) || { label: sentence(w), tone: 'info' }
+  return { word: w, label: str(mine.label) || base.label, tone: str(mine.tone) || base.tone, text: str(mine.text) }
 }
 
 // stateOf: the word for what the state call answered. A plugin may say
 // `state`; else `connected` decides.
 export const stateOf = (answer) => str(answer?.state) || (answer?.connected ? 'connected' : 'disconnected')
+
+// isUp: the state is one where the plugin works.
+const isUp = (answer) => ['connected', 'running'].includes(stateOf(answer))
 
 // subjectOf: the one name a connected plugin shows beside its state (the
 // workspace, the account): the field the state action names, else the
@@ -157,7 +211,7 @@ export const stateOf = (answer) => str(answer?.state) || (answer?.connected ? 'c
 export function subjectOf(desc, answer) {
   const a = obj(answer)
   const keys = [desc?.subject, 'team_name', 'account', 'workspace', 'name'].filter(Boolean)
-  for (const k of keys) if (str(a[k])) return a[k]
+  for (const k of keys) if (str(own(a, k))) return a[k]
   return ''
 }
 
@@ -166,14 +220,14 @@ export function subjectOf(desc, answer) {
 // the item), else the reason itself as a sentence.
 export function reasonText(desc, reason, item = {}) {
   if (!reason) return ''
-  const own = str(desc?.reasons?.[reason])
-  return own ? fill(own, item) : sentence(reason)
+  const mine = str(own(desc?.reasons, reason))
+  return mine ? fill(mine, item) : sentence(reason)
 }
 
 // The errors every service may answer, in plain words. A plugin's own
 // codes are explained by the description's `errors` map, else by the
 // plugin's own message, which is plain words by the plugin's contract.
-const COMMON = {
+const COMMON = bare(Object.entries({
   unauthorized: 'The plugin did not accept your sign-in. Sign in again and retry.',
   forbidden: 'Only an admin of this organization may do that.',
   too_large: 'That request was too large.',
@@ -181,7 +235,7 @@ const COMMON = {
   internal: 'The plugin had a problem of its own. Try again in a moment.',
   network: 'The plugin service could not be reached. Check that it is running and that this console may call it.',
   session_expired: 'Your session ended. Sign in again.',
-}
+}))
 
 // errorWords: any error of a plugin step, in plain words. The text the
 // description gives for a code wins; then a common code; then the plugin's
@@ -192,9 +246,10 @@ export function errorWords(desc, e) {
   // its {tenant} filled in): they win over the description's map.
   if (e instanceof StepError && str(e.message)) return e.message
   const code = str(e?.code)
-  const own = str(desc?.errors?.[code])
-  if (own) return own
-  if (COMMON[code]) return COMMON[code]
+  const mine = str(own(desc?.errors, code))
+  if (mine) return mine
+  const common = own(COMMON, code)
+  if (common) return common
   if (str(e?.message)) return e.message
   return e?.status ? `The request failed (HTTP ${e.status}).` : 'The request failed.'
 }
@@ -204,117 +259,215 @@ export class StepError extends Error {
   constructor(message, code, step) { super(message); this.code = code; this.step = step }
 }
 
-// ── the connect sequence ─────────────────────────────────────────────────
+// ── the plugin's member: rules a description cannot loosen ──────────────
+// home seats one member for a plugin, and only one shaped like this:
+//   - its kind is service or agent (never a person, never an admin);
+//   - its name is username_template with {tenant} filled with the
+//     organization's slug, or the directory's "<slug>." form of that name;
+//     the template must hold {tenant}, and the name only [A-Za-z0-9._-];
+//   - it is added with create_only, always, so a name another identity
+//     holds is refused (identity_exists) and never seated here;
+//   - an existing member is reused only when it has one of those names,
+//     that kind, and is not an admin;
+//   - its enrollment carries read and/or write, nothing more.
 
-// memberOf: the organization's member the plugin acts as, if it is seated:
-// a member of the description's kind with one of its names.
-export function memberOf(desc, members, tenant) {
+const MEMBER_KINDS = ['service', 'agent']
+const USERNAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+// memberRules answers {names, wanted, kind, caps} for an organization, or
+// throws a StepError (bad_member) when the description asks for more.
+export function memberRules(desc, tenant) {
   const m = desc.member
-  if (!m) return null
-  const names = m.names.map((n) => fill(n, { tenant }))
-  return list(members).find((x) => x.kind === m.kind && names.includes(x.username)) || null
+  const bad = (why) => new StepError(`This plugin asks for a member that this console will not add: ${why}.`, 'bad_member', 'member')
+  if (!MEMBER_KINDS.includes(m.kind)) throw bad(`its kind must be service or agent, not ${m.kind}`)
+  if (!m.template.includes('{tenant}')) throw bad('its name must hold the organization ({tenant})')
+  const wanted = m.template.split('{tenant}').join(str(tenant))
+  if (!USERNAME.test(wanted) || wanted.includes('..')) throw bad(`the name ${wanted} is not a username`)
+  const caps = m.caps.length ? m.caps : ['read', 'write']
+  if (!caps.every((c) => ACCESS.includes(c))) throw bad('it may hold read and write, nothing more')
+  return { wanted, names: [wanted, `${tenant}.${wanted}`], kind: m.kind, caps: [...new Set(caps)] }
+}
+
+const fits = (rules, x) => rules.names.includes(x?.username) && x.kind === rules.kind && !x.is_admin
+
+// memberOf: the organization's member the plugin acts as, if it is seated
+// and fits the rules; null otherwise (and for a plugin with no member).
+export function memberOf(desc, members, tenant) {
+  if (!desc.member) return null
+  let rules
+  try { rules = memberRules(desc, tenant) } catch { return null }
+  return list(members).find((x) => fits(rules, x)) || null
 }
 
 // seatMember finds, or adds, the plugin's member and answers its username.
-// A new member is added with create_only when the description says so, so a
-// name that another identity holds is refused (identity_exists) and the
-// sequence stops: that identity is never seated here.
-async function seatMember(desc, deps, tenant) {
-  const m = desc.member
-  if (!m) return ''
-  const found = memberOf(desc, (await deps.api.members())?.members, tenant)
+async function seatMember(desc, rules, deps) {
+  const members = list((await deps.api.members())?.members)
+  const found = members.find((x) => fits(rules, x))
   if (found) return found.username
-  const wanted = fill(m.template, { tenant })
+  const clash = members.find((x) => rules.names.includes(x?.username))
+  if (clash) throw new StepError(`The member ${clash.username} exists, but it is ${clash.is_admin ? 'an admin' : `a ${clash.kind || 'member'} of another kind`}. This console will not give it to a plugin.`, 'member_refused', 'member')
   try {
-    const out = await deps.api.addMember({ username: wanted, kind: m.kind, is_admin: false, ...(m.createOnly ? { create_only: true } : {}) })
-    return str(out?.username) || wanted
+    const out = await deps.api.addMember({ username: rules.wanted, kind: rules.kind, is_admin: false, create_only: true })
+    const got = str(out?.username) || rules.wanted
+    if (!rules.names.includes(got)) throw new StepError(`The directory answered the name ${got}, which is not the plugin's.`, 'member_refused', 'member')
+    return got
   } catch (e) {
-    if (e?.code === 'identity_exists') throw new StepError(fill(m.onExists, { tenant }) || `The name ${wanted} is already used by another identity.`, 'identity_exists', 'member')
+    if (e?.code === 'identity_exists') throw new StepError(fill(desc.member.onExists, { tenant: deps.tenant }) || `The name ${rules.wanted} is already used by another identity.`, 'identity_exists', 'member')
     throw e
   }
 }
 
-// runAction does connect or reconnect:
-//   1. the plugin's member: find it, or add it with create_only;
-//   2. mint an enrollment for the username the directory answered;
-//   3. call the action with the values the description names for its body:
-//      the settings, enroll_url and username.
-// `values` holds the settings (secrets among them); `onSent` runs just
-// before the plugin call, so the screen can clear the secret fields the
-// moment they are used. Nothing is logged here.
+// prepare: the steps every action shares: the rules, the plugin's member
+// (found or added), then an enrollment for the username the directory
+// answered. The rules are checked before any call.
+async function prepare(desc, deps) {
+  if (!desc.member) return { username: '', enroll_url: '' }
+  const rules = memberRules(desc, deps.tenant)
+  const step = deps.onStep || (() => {})
+  step('member')
+  const username = await seatMember(desc, rules, deps)
+  step('enroll')
+  const enrolled = await deps.api.enrollToken(username, rules.caps)
+  const enroll_url = str(enrolled?.enroll_url)
+  if (!enroll_url) throw new StepError('The directory did not answer an enrollment URL.', 'enroll_failed', 'enroll')
+  return { username, enroll_url }
+}
+
+// revokeEnroll: an enrollment URL minted for a flow that did not finish
+// dies now. Best effort: it also expires on its own.
+async function revokeEnroll(deps, enrollURL) {
+  if (!enrollURL || !deps.api.revokeEnrollToken) return
+  try { await deps.api.revokeEnrollToken(enrollURL) } catch { /* it expires on its own */ }
+}
+
+const bodyOf = (act, known) => {
+  const body = {}
+  for (const k of act.body) if (Object.hasOwn(known, k) && known[k] !== undefined) body[k] = known[k]
+  return body
+}
+
+// runAction does connect or reconnect: the member and the enrollment
+// (prepare), then the action with the values its body names: the settings,
+// enroll_url and username. `values` holds the settings (secrets among
+// them); `onSent` runs just before the plugin call, so the screen can clear
+// the secret fields the moment they are used. When the call fails, the
+// enrollment URL is revoked. Nothing is logged here.
 export async function runAction(desc, which, base, values, deps) {
   const act = desc[which]
-  if (!act) throw new StepError('This plugin does not offer that.', 'not_offered', which)
+  if (!act || !['connect', 'reconnect'].includes(which)) throw new StepError('This plugin does not offer that.', 'not_offered', which)
+  const path = actionPath(act, { tenant: deps.tenant })
   const { username, enroll_url } = await prepare(desc, deps)
-  const known = { ...values, enroll_url, username }
-  const body = {}
-  for (const k of act.body) if (known[k] !== undefined) body[k] = known[k]
+  const body = bodyOf(act, { ...values, enroll_url, username })
   const step = deps.onStep || (() => {})
   step(which)
   if (deps.onSent) deps.onSent()
-  return deps.api.plugin.call(base, act.method, fill(act.path, { tenant: deps.tenant }), body)
+  try {
+    return await deps.api.plugin.call(base, act.method, path, body)
+  } catch (e) {
+    await revokeEnroll(deps, enroll_url)
+    throw e
+  }
 }
 
-// prepare: the steps every action shares: the plugin's member (found or
-// added), then an enrollment for the username the directory answered.
-async function prepare(desc, deps) {
-  const step = deps.onStep || (() => {})
-  step('member')
-  const username = await seatMember(desc, deps, deps.tenant)
-  let enroll_url = ''
-  if (desc.member) {
-    step('enroll')
-    const enrolled = await deps.api.enrollToken(username, desc.member.caps.length ? desc.member.caps : ['read', 'write'])
-    enroll_url = str(enrolled?.enroll_url)
-    if (!enroll_url) throw new StepError('The directory did not answer an enrollment URL.', 'enroll_failed', 'enroll')
-  }
-  return { username, enroll_url }
+// safeRedirect answers the URL when this console may navigate to it, else
+// ''. https only, no credentials in the URL, and the origin is one the
+// operator allows for this plugin (config: redirectOrigins).
+export function safeRedirect(allowed, u) {
+  let x
+  try { x = new URL(str(u)) } catch { return '' }
+  if (x.protocol !== 'https:' || x.username || x.password) return ''
+  return list(allowed).includes(x.origin) ? x.href : ''
 }
 
 // The browser's navigation of the top window; a test replaces `to`.
 export const nav = { to: (url) => (window.top || window).location.assign(url) }
 
-// runInstall does an install action ("Add to Slack"): the same member and
-// enrollment steps as connect, then the plugin's install call (the
-// enrollment and username in its body, the acting token as Bearer), then it
-// opens the address the answer holds in the field `redirect` names, in the
-// top window, but only when safeRedirect allows it. `deps.navigate(url)`
-// does the navigation (the screen passes the browser's).
+// runInstall does an install action ("Add to Slack"): the member and the
+// enrollment, then the plugin's install call, then it opens the address the
+// answer holds (in the field `redirect` names) in the top window, but only
+// when safeRedirect allows it for this plugin's configured origins
+// (deps.redirectOrigins). Before it leaves, it holds the pending install
+// (this plugin's URL and the enrollment URL) for the return. On any failure
+// the enrollment URL is revoked.
 export async function runInstall(desc, base, deps) {
   const act = desc.install
   if (!act) throw new StepError('This plugin does not offer that.', 'not_offered', 'install')
+  const path = actionPath(act, { tenant: deps.tenant })
   const { username, enroll_url } = await prepare(desc, deps)
-  const known = { enroll_url, username }
-  const body = {}
-  for (const k of act.body) if (known[k] !== undefined) body[k] = known[k]
   const step = deps.onStep || (() => {})
   step('install')
-  const answer = await deps.api.plugin.call(base, act.method, fill(act.path, { tenant: deps.tenant }), body)
-  const target = safeRedirect(desc, obj(answer)[act.redirect])
-  if (!target) throw new StepError('The plugin answered an address that this console will not open.', 'bad_redirect', 'install')
+  let target
+  try {
+    const answer = await deps.api.plugin.call(base, act.method, path, bodyOf(act, { enroll_url, username }))
+    target = safeRedirect(deps.redirectOrigins || DEFAULT_REDIRECT_ORIGINS, own(obj(answer), act.redirect))
+    if (!target) throw new StepError('The plugin answered an address that this console will not open.', 'bad_redirect', 'install')
+  } catch (e) {
+    await revokeEnroll(deps, enroll_url)
+    throw e
+  }
+  holdPending({ plugin: desc.name, url: base, enroll_url })
   step('redirect')
   deps.navigate(target)
   return target
 }
 
+// ── the pending install ──────────────────────────────────────────────────
+// Between the install call and the return, this tab holds which plugin URL
+// started it (two configured plugins may share a name) and the enrollment
+// URL, so a return that is cancelled, an error or a refused finish revokes
+// it. Held 15 minutes, the life of an enrollment URL.
+
+const PENDING_KEY = 'statefs.console.plugin-pending'
+const PENDING_MS = 15 * 60 * 1000
+
+export function holdPending(p) {
+  try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ plugin: str(p.plugin), url: str(p.url), enroll_url: str(p.enroll_url), at: Date.now() })) } catch { /* private window */ }
+}
+export function heldPending(plugin) {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(PENDING_KEY) || 'null')
+    if (v && v.plugin === plugin && Date.now() - v.at < PENDING_MS) return { plugin: v.plugin, url: v.url, enroll_url: v.enroll_url }
+  } catch { /* nothing held */ }
+  return null
+}
+export function clearPending() {
+  try { sessionStorage.removeItem(PENDING_KEY) } catch { /* nothing held */ }
+}
+
 // ── the return from an install ───────────────────────────────────────────
 // The plugin sends the admin back to home with
-// ?plugin=<name>&result=connected|cancelled|error[&code=<code>]. The query
-// is taken out of the address at once and held in this tab (sessionStorage)
-// until the Plugins page has shown it, so a sign-in in between does not lose
-// it; a held return older than 10 minutes is dropped.
+//   ?plugin=<name>&finish=<handle>               the install is to finish
+//   ?plugin=<name>&result=cancelled|error[&code=] it ended without one
+// (result=connected, from an older plugin, is read too, and confirmed by
+// the state like any other). The query is taken out of the address at once
+// and held in this tab (sessionStorage) until the Plugins page has used
+// it, so a sign-in in between does not lose it; it is dropped after 5
+// minutes.
 
 const RETURN_KEY = 'statefs.console.plugin-return'
+const RETURN_MS = 5 * 60 * 1000
 const RESULTS = ['connected', 'cancelled', 'error']
 
-// parseReturn: {plugin, result, code} from a query string, or null.
+// parseReturn: {plugin, finish} or {plugin, result, code?} from a query
+// string, or null.
 export function parseReturn(search) {
   const q = new URLSearchParams(str(search))
-  const plugin = q.get('plugin') || '', result = q.get('result') || ''
-  if (!/^[\w.-]{1,64}$/.test(plugin) || !RESULTS.includes(result)) return null
+  const plugin = q.get('plugin') || ''
+  if (!/^[\w.-]{1,64}$/.test(plugin)) return null
+  if (q.has('finish')) {
+    const finish = q.get('finish') || ''
+    return /^[A-Za-z0-9._~-]{1,512}$/.test(finish) ? { plugin, finish } : null
+  }
+  const result = q.get('result') || ''
+  if (!RESULTS.includes(result)) return null
   const code = (q.get('code') || '').slice(0, 64)
   return { plugin, result, ...(code && /^[\w.-]+$/.test(code) ? { code } : {}) }
 }
+
+const shape = (v) => (v.finish ? { plugin: v.plugin, finish: v.finish } : { plugin: v.plugin, result: v.result, ...(v.code ? { code: v.code } : {}) })
+const queryOf = (v) => new URLSearchParams(v.finish ? { plugin: v.plugin, finish: v.finish } : { plugin: v.plugin, result: v.result, ...(v.code ? { code: v.code } : {}) }).toString()
+
+let held = null
 
 // captureReturn: read the return from the address, hold it, and remove the
 // query from the address (history.replaceState; the path and fragment stay).
@@ -322,34 +475,43 @@ export function parseReturn(search) {
 export function captureReturn(loc = window.location, hist = window.history) {
   const r = parseReturn(loc.search)
   if (!r) return null
-  try { sessionStorage.setItem(RETURN_KEY, JSON.stringify({ ...r, at: Date.now() })) } catch { /* private window: the return is lost on a reload */ }
-  held = r
+  held = { ...r, at: Date.now() }
+  try { sessionStorage.setItem(RETURN_KEY, JSON.stringify(held)) } catch { /* private window: the return is lost on a reload */ }
   hist.replaceState(null, '', loc.pathname + loc.hash)
   return r
 }
 
-let held = null
-// heldReturn: the return waiting to be shown, or null.
+// heldReturn: the return waiting to be used, or null.
 export function heldReturn() {
-  if (held) return held
-  try {
-    const v = JSON.parse(sessionStorage.getItem(RETURN_KEY) || 'null')
-    if (v && Date.now() - v.at < 10 * 60 * 1000 && parseReturn(`plugin=${v.plugin}&result=${v.result}`)) return (held = { plugin: v.plugin, result: v.result, ...(v.code ? { code: v.code } : {}) })
-  } catch { /* nothing held */ }
-  return null
+  let v = held
+  if (!v) {
+    try { v = JSON.parse(sessionStorage.getItem(RETURN_KEY) || 'null') } catch { v = null }
+  }
+  if (!v || !(Date.now() - v.at < RETURN_MS) || !parseReturn('?' + queryOf(v))) { held = null; return null }
+  held = v
+  return shape(v)
 }
+// forgetHeldInMemory drops the in-memory copy (a reload does the same); a
+// test uses it to read what the tab holds.
+export function forgetHeldInMemory() { held = null }
 export function clearReturn() {
   held = null
   try { sessionStorage.removeItem(RETURN_KEY) } catch { /* nothing held */ }
 }
 
-// returnWords: how a return reads: {tone, text}. The description's words
-// win: states.connected / states.cancelled, errors[code].
+// returnTarget: which configured plugin a return is for. entries are
+// [{url, name}] (the names from their descriptions). The pending install
+// decides between two plugins of one name; else the first with the name.
+export function returnTarget(entries, ret) {
+  const named = list(entries).filter((e) => e.name === ret.plugin)
+  const pending = heldPending(ret.plugin)
+  if (pending && named.some((e) => e.url === pending.url)) return pending.url
+  return named[0]?.url || ''
+}
+
+// returnWords: how a cancelled or failed return reads: {tone, text}. The
+// description's words win: states.cancelled, errors[code].
 export function returnWords(desc, r) {
-  if (r.result === 'connected') {
-    const w = stateWord(desc, 'connected')
-    return { tone: 'ok', text: w.text || `${w.label}.` }
-  }
   if (r.result === 'cancelled') {
     const w = stateWord(desc, 'cancelled')
     return { tone: 'info', text: w.text || 'Cancelled. Nothing changed.' }
@@ -357,52 +519,227 @@ export function returnWords(desc, r) {
   return { tone: 'bad', text: errorWords(desc, { code: r.code, message: r.code ? `The install did not finish (${r.code}).` : 'The install did not finish.' }) }
 }
 
+// settleReturn ends an install the plugin sent back: {tone, text,
+// connected}. Nothing in the address is believed on its own:
+//   finish     call install.finish with {<param>: handle} (the acting
+//              token as Bearer), then read the state (deps.readState);
+//   connected  (an older plugin) read the state;
+//   cancelled, error  say so.
+// "connected" is true only when the state read after it says so. A return
+// that did not finish revokes the held enrollment URL.
+export async function settleReturn(desc, base, ret, deps) {
+  const pending = heldPending(desc.name)
+  const drop = async () => { if (pending) await revokeEnroll(deps, pending.enroll_url); clearPending() }
+  const confirm = async () => {
+    let state
+    try { state = await deps.readState() } catch (e) { return { tone: 'bad', connected: false, text: errorWords(desc, e) } }
+    if (!isUp(state)) return { tone: 'info', connected: false, text: 'The install ended, but the plugin does not report that it works yet. Its state is above.' }
+    const subject = subjectOf(desc, state)
+    return { tone: 'ok', connected: true, text: `Finished${subject ? ` for ${subject}` : ''}.` }
+  }
+
+  if (ret.finish) {
+    const f = desc.install?.finish
+    if (!f) { await drop(); return { tone: 'bad', connected: false, text: 'This plugin has no finish step for an install. Try again.' } }
+    try {
+      await deps.api.plugin.call(base, f.method, actionPath(f, { tenant: deps.tenant }), { [f.param]: ret.finish })
+    } catch (e) {
+      await drop()
+      return { tone: 'bad', connected: false, text: errorWords(desc, e) }
+    }
+    clearPending() // the plugin took the enrollment URL
+    return confirm()
+  }
+  if (ret.result === 'connected') {
+    const out = await confirm()
+    if (out.connected) clearPending(); else await drop()
+    return out
+  }
+  await drop()
+  return { ...returnWords(desc, ret), connected: false }
+}
+
+// ── settings ─────────────────────────────────────────────────────────────
+
 // neededSettings: the settings an action's body takes (the secret fields
 // the screen must show for it).
 export const neededSettings = (desc, act) => (act ? desc.settings.filter((f) => act.body.includes(f.name)) : [])
 
-// invalidField: the first required field that is empty or does not match
-// its pattern, with the words to show; '' when all are fine.
+// A setting's `pattern` is read as a prefix and/or a suffix check, never
+// as a regular expression: "^xoxb-", "\.json$", "^https://", "^a$". A
+// pattern of another form, or longer than 200 characters, is not checked;
+// a value longer than 512 characters is refused. Nothing can backtrack.
+const PATTERN_MAX = 200
+const VALUE_MAX = 512
+
+function literal(s) {
+  let out = ''
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (c === '\\') {
+      const n = s[i + 1]
+      if (!n || /[A-Za-z0-9]/.test(n)) return null // \d, \w…: not a literal
+      out += n; i++
+      continue
+    }
+    if ('.*+?()[]{}|^$'.includes(c)) return null
+    out += c
+  }
+  return out
+}
+
+// patternCheck: a function value → ok, or null when the pattern is not one
+// this console checks.
+export function patternCheck(pattern) {
+  const p = str(pattern)
+  if (!p || p.length > PATTERN_MAX) return null
+  const start = p.startsWith('^')
+  const end = p.endsWith('$') && !p.endsWith('\\$')
+  const body = literal(p.slice(start ? 1 : 0, end ? -1 : undefined))
+  if (body == null) return null
+  if (start && end) return (v) => v === body
+  if (start) return (v) => v.startsWith(body)
+  if (end) return (v) => v.endsWith(body)
+  return (v) => v.includes(body)
+}
+
+// invalidField: the first field that is required and empty, too long, or
+// does not match its pattern, with the words to show; '' when all are
+// fine. An empty optional field is skipped, and the checks go on.
 export function invalidField(fields, values) {
   for (const f of fields) {
-    const v = str(values[f.name]).trim()
-    if (!v) return f.required ? `${f.label} is required.` : ''
-    if (f.pattern) {
-      let ok = true
-      try { ok = new RegExp(f.pattern).test(v) } catch { /* a bad pattern in a description is ignored */ }
-      if (!ok) return `${f.label} does not look right. ${f.help}`.trim()
+    const v = str(own(values, f.name)).trim()
+    if (!v) {
+      if (f.required) return `${f.label} is required.`
+      continue
     }
+    if (v.length > VALUE_MAX) return `${f.label} is too long.`
+    const ok = patternCheck(f.pattern)
+    if (ok && !ok(v)) return `${f.label} does not look right. ${f.help}`.trim()
   }
   return ''
 }
 
 // ── links ────────────────────────────────────────────────────────────────
 
+// channelField: the name of the add body's statefs channel field, or ''.
+export const channelField = (desc) => desc.links.add?.fields.find((f) => f.source === 'statefs_channels')?.name || ''
+
 // linkLabel: one link of the state answer as a line, from the fields of the
 // description's add action: each field's value (the `<name>_name` one when
 // the plugin gives it), joined with an arrow.
 export function linkLabel(desc, item) {
   const fields = desc.links.add?.fields || []
-  const parts = fields.map((f) => str(item[f.name + '_name']) || str(item[f.name])).filter(Boolean)
+  const parts = fields.map((f) => str(own(item, f.name + '_name')) || str(own(item, f.name))).filter(Boolean)
   return parts.join(' → ')
 }
 
-// addLink: grant the plugin's member the access the description names on
-// the statefs channel, THEN make the link at the plugin.
-export async function addLink(desc, base, values, channel, memberName, deps) {
-  const a = desc.links.add
-  if (!a) throw new StepError('This plugin does not offer that.', 'not_offered', 'link')
-  if (a.grant && memberName) await deps.api.addGrant(memberName, channel.namespace, a.grant)
-  const body = {}
-  for (const f of a.fields) body[f.name] = values[f.name]
-  return deps.api.plugin.call(base, a.method, fill(a.path, { tenant: deps.tenant }), body)
+// The statefs channels a link picks from: searched on the server by name,
+// one page at a time (an organization may hold any number of them).
+export const CHANNEL_PAGE = 50
+const isChannel = (n) => n && typeof n.namespace === 'string' && kindOf(n.scope) === KIND_CHANNEL
+
+// findChannels answers {channels, more}: one page of the channels whose
+// name matches q.
+export async function findChannels(api, q = '', offset = 0, limit = CHANNEL_PAGE) {
+  const raw = list((await api.namespaces(q, limit, offset))?.namespaces)
+  return { channels: raw.filter(isChannel), more: raw.length >= limit }
 }
 
-// removeLink: end the link at the plugin, THEN take the grant back.
-export async function removeLink(desc, base, item, channel, memberName, deps) {
+// channelIdOf: the statefs channel (namespace id) a link of the state
+// answer is on: its `<field>_id` when the plugin gives it, else the one
+// channel whose name is exactly the link's; '' when there is not one.
+export async function channelIdOf(desc, item, deps) {
+  const field = channelField(desc)
+  if (!field) return ''
+  const id = str(own(item, field + '_id'))
+  if (id) return id
+  const name = str(own(item, field))
+  if (!name) return ''
+  const raw = list((await deps.api.namespaces(name, CHANNEL_PAGE, 0))?.namespaces)
+  const hits = raw.filter((n) => isChannel(n) && (n.display_name || n.namespace) === name)
+  return hits.length === 1 ? hits[0].namespace : ''
+}
+
+// The member's grant on a channel, read from the directory (or null).
+async function grantOn(deps, username, namespace) {
+  const all = list((await deps.api.grants(namespace, username))?.grants)
+  return all.find((g) => g.username === username && g.namespace === namespace) || null
+}
+const covers = (have, need) => have === need || (have === 'write' && need === 'read')
+
+// addLink makes a link. The statefs channel is picked by id: the plugin
+// gets its name AND its id (<field> and <field>_id), and a channel that was
+// not found stops the step. When the description names a grant, home reads
+// the member's grant on the channel, gives the access if it is not there,
+// then calls the plugin; if the plugin refuses the link, the grant is put
+// back as it was (revoked, or the old access).
+export async function addLink(desc, base, picked, channel, memberName, deps) {
+  const a = desc.links.add
+  if (!a) throw new StepError('This plugin does not offer that.', 'not_offered', 'link')
+  const conv = channelField(desc)
+  if (conv && !(channel && str(channel.namespace))) throw new StepError('The statefs channel was not found. Choose it again.', 'channel_not_found', 'link')
+  const path = actionPath(a, { tenant: deps.tenant })
+  const body = {}
+  for (const f of a.fields) {
+    if (f.name === conv) { body[f.name] = channel.display_name || channel.namespace; body[f.name + '_id'] = channel.namespace } else body[f.name] = own(picked, f.name)
+  }
+  let undo = null
+  if (a.grant && memberName && conv) {
+    const prev = await grantOn(deps, memberName, channel.namespace)
+    if (!covers(prev?.access, a.grant)) {
+      await deps.api.addGrant(memberName, channel.namespace, a.grant)
+      undo = prev ? () => deps.api.addGrant(memberName, channel.namespace, prev.access) : () => deps.api.revokeGrant(memberName, channel.namespace)
+    }
+  }
+  try {
+    return await deps.api.plugin.call(base, a.method, path, body)
+  } catch (e) {
+    if (undo) { try { await undo() } catch { /* the grant stays; the error below is the one to show */ } }
+    throw e
+  }
+}
+
+const sameLink = (desc, x, y) => (desc.links.add?.fields || []).every((f) => own(x, f.name) === own(y, f.name))
+
+// revokeOurs takes back the member's grant on a channel, but only the one
+// home makes (the access the add action grants), read first.
+async function revokeOurs(deps, memberName, namespace, access) {
+  const g = await grantOn(deps, memberName, namespace)
+  if (g && g.access === access) await deps.api.revokeGrant(memberName, namespace)
+}
+
+// removeLink ends a link at the plugin, then takes the grant back: only
+// when the description names a revoke, no other link of this plugin
+// (`links`, the state answer's) is on the same channel, and the member's
+// grant there is the access home grants.
+export async function removeLink(desc, base, item, channelId, memberName, links, deps) {
   const a = desc.links.remove
   if (!a) throw new StepError('This plugin does not offer that.', 'not_offered', 'link')
-  const path = fill(a.path, { tenant: deps.tenant, ...Object.fromEntries(Object.entries(item).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k, encodeURIComponent(v)])) })
-  await deps.api.plugin.call(base, a.method, path)
-  if (a.revoke && memberName && channel) await deps.api.revokeGrant(memberName, channel.namespace)
+  const vars = { tenant: deps.tenant }
+  for (const [k, v] of Object.entries(obj(item))) if (typeof v === 'string') vars[k] = v
+  await deps.api.plugin.call(base, a.method, actionPath(a, vars))
+  if (!a.revoke || !memberName || !channelId) return
+  const conv = channelField(desc)
+  const onChannel = (l) => own(l, conv + '_id') === channelId || (!!conv && own(l, conv) === own(item, conv))
+  if (list(links).some((l) => l !== item && !sameLink(desc, l, item) && onChannel(l))) return
+  await revokeOurs(deps, memberName, channelId, a.revoke)
+}
+
+// disconnect calls the plugin's disconnect, then (unless the description
+// says disconnect.revoke: false) takes back the member's grants that home
+// made for the plugin's links.
+export async function disconnect(desc, base, links, memberName, deps) {
+  const d = desc.disconnect
+  if (!d) throw new StepError('This plugin does not offer that.', 'not_offered', 'disconnect')
+  await deps.api.plugin.call(base, d.method, actionPath(d, { tenant: deps.tenant }))
+  const access = desc.links.add?.grant
+  if (!d.revoke || !memberName || !access) return
+  const done = new Set()
+  for (const l of list(links)) {
+    const id = await channelIdOf(desc, l, deps)
+    if (!id || done.has(id)) continue
+    done.add(id)
+    await revokeOurs(deps, memberName, id, access)
+  }
 }

@@ -52,7 +52,9 @@ describe('Plugins page', () => {
     expect(await screen.findByText('Chat gateway')).toBeTruthy()
     expect(await screen.findByText('Webhook relay')).toBeTruthy()
     expect(screen.getByText(CHAT.description)).toBeTruthy()
-    expect((await screen.findAllByText('Not connected')).length).toBe(2)
+    // the list reads only the descriptions: no state, no token (A1)
+    expect(screen.getByText('chat-gw.example.com')).toBeTruthy()
+    expect(screen.queryByText('Not connected')).toBeNull()
   })
 
   it('says in words when a plugin cannot be read, and still shows the others', async () => {
@@ -173,6 +175,7 @@ describe('Plugins page', () => {
     const calls = await signIn(base({
       [`GET ${CHAT_URL}/v1/chat`]: [200, { connected: true, team_name: 'acme.chat.example.com', links: [] }],
       'GET /api/v1/tenant/members': [200, { members: [{ username: 'acme.bridge-acme', kind: 'service' }] }],
+      'GET /api/v1/tenant/grants': [200, { grants: [] }],
       'POST /api/v1/tenant/grants': [200, {}],
       [`POST ${CHAT_URL}/v1/chat/links`]: [200, { state: 'running' }],
     }))
@@ -182,14 +185,14 @@ describe('Plugins page', () => {
     await screen.findByRole('option', { name: 'support' })
     await screen.findByRole('option', { name: '#support' })
     const [channel, room] = screen.getAllByRole('combobox')
-    fireEvent.change(channel, { target: { value: 'support' } })
+    fireEvent.change(channel, { target: { value: 'ns-1' } })
     fireEvent.change(room, { target: { value: 'C1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Show a channel' }))
     await waitFor(() => expect(calls.some((c) => c.key === `POST ${CHAT_URL}/v1/chat/links`)).toBe(true))
     const order = calls.map((c) => c.key).filter((k) => /grants|chat\/links/.test(k))
-    expect(order).toEqual(['POST /api/v1/tenant/grants', `POST ${CHAT_URL}/v1/chat/links`])
+    expect(order).toEqual(['GET /api/v1/tenant/grants', 'POST /api/v1/tenant/grants', `POST ${CHAT_URL}/v1/chat/links`])
     expect(calls.find((c) => c.key === 'POST /api/v1/tenant/grants').body).toEqual({ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'write' })
-    expect(calls.find((c) => c.key === `POST ${CHAT_URL}/v1/chat/links`).body).toEqual({ conversation: 'support', channel: 'C1' })
+    expect(calls.find((c) => c.key === `POST ${CHAT_URL}/v1/chat/links`).body).toEqual({ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' })
   })
 
   it('paused: the description words and Reconnect, which enrolls afresh then calls reconnect', async () => {

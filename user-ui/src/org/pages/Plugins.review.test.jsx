@@ -20,7 +20,7 @@ function network(routes) {
   global.fetch = vi.fn(async (url, init = {}) => {
     const key = `${init.method || 'GET'} ${String(url).split('?')[0]}`
     calls.push({ key, url: String(url), auth: init.headers?.Authorization || '', body: init.body ? JSON.parse(init.body) : undefined })
-    const hit = typeof routes[key] === 'function' ? routes[key](init, String(url)) : routes[key]
+    const hit = await (typeof routes[key] === 'function' ? routes[key](init, String(url)) : routes[key])
     const [status, body] = hit || [404, { error: 'not found', code: 'not_found' }]
     return { ok: status < 300, status, json: async () => body }
   })
@@ -146,7 +146,7 @@ describe('Plugins page: review fixes', () => {
     it('a refused finish shows the description words, no "Connected", and revokes the held enrollment', async () => {
       const calls = await signIn(finishRoutes([403, { error: 'not yours', code: 'install_not_yours' }], [200, { connected: false }]))
       P.holdPending({ plugin: 'slack', url: SLACK_URL, enroll_url: 'https://dir.example.com/enroll#en_held' })
-      P.captureReturn({ search: '?plugin=slack&finish=h1', pathname: '/', hash: '' }, { replaceState: vi.fn() })
+      P.captureReturn({ search: '?plugin=slack&finish=h-refused', pathname: '/', hash: '' }, { replaceState: vi.fn() })
       show([SLACK_URL])
       expect(await screen.findByText('This install was started by another admin. Click Add to Slack again.')).toBeTruthy()
       expect(screen.queryByText('Connected')).toBeNull()

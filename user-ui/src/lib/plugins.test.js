@@ -12,6 +12,7 @@ function fakeApi(over = {}) {
     members: rec('members', () => ({ members: [] })),
     addMember: rec('addMember', (b) => ({ username: 'acme.' + b.username })),
     enrollToken: rec('enrollToken', () => ({ enroll_url: 'https://dir.example.com/enroll#en_abc' })),
+    grants: rec('grants', () => ({ grants: [] })),
     addGrant: rec('addGrant', () => ({})),
     revokeGrant: rec('revokeGrant', () => ({})),
     plugin: { call: rec('plugin.call', () => ({ connected: true })) },
@@ -28,8 +29,9 @@ describe('config: plugins', () => {
     expect(normalize({ plugins: ['javascript:alert(1)', 'ftp://x', 3, null] }).plugins).toEqual([])
   })
   it('takes a list or a comma or space separated string, once each, without a trailing slash', () => {
-    expect(normalize({ plugins: ['https://a.example.com/', 'https://a.example.com'] }).plugins).toEqual(['https://a.example.com'])
-    expect(normalize({ plugins: 'https://a.example.com, https://b.example.com' }).plugins).toEqual(['https://a.example.com', 'https://b.example.com'])
+    const e = (url) => ({ url, redirectOrigins: ['https://slack.com'] })
+    expect(normalize({ plugins: ['https://a.example.com/', 'https://a.example.com'] }).plugins).toEqual([e('https://a.example.com')])
+    expect(normalize({ plugins: 'https://a.example.com, https://b.example.com' }).plugins).toEqual([e('https://a.example.com'), e('https://b.example.com')])
   })
 })
 
@@ -40,7 +42,7 @@ describe('normalizeDescription', () => {
     const d = P.normalizeDescription(CHAT)
     expect(d.title).toBe('Chat gateway')
     expect(d.settings.map((f) => f.type)).toEqual(['secret', 'secret'])
-    expect(d.member.createOnly).toBe(true)
+    expect(d.member).toMatchObject({ template: 'bridge-{tenant}', kind: 'service', caps: ['read', 'write'] })
     expect(d.links.add.fields.map((f) => f.source)).toEqual(['statefs_channels', '/v1/chat/rooms'])
     expect(d.reconnect.path).toBe('/v1/chat/reconnect')
   })
@@ -162,21 +164,22 @@ describe('validation and error words', () => {
 
 describe('links', () => {
   const d = P.normalizeDescription(CHAT)
-  it('grants write, then makes the link', async () => {
+  it('reads the grant, grants write, then makes the link', async () => {
     const { api, calls } = fakeApi()
-    await P.addLink(d, 'https://p.example.com', { conversation: 'support', channel: 'C1' }, { namespace: 'ns-1' }, 'acme.bridge-acme', { api, tenant: 'acme' })
-    expect(calls).toEqual(['addGrant', 'plugin.call'])
+    await P.addLink(d, 'https://p.example.com', { conversation: 'ns-1', channel: 'C1' }, { namespace: 'ns-1', display_name: 'support' }, 'acme.bridge-acme', { api, tenant: 'acme' })
+    expect(calls).toEqual(['grants', 'addGrant', 'plugin.call'])
   })
   it('does not make the link when the grant fails', async () => {
     const calls = []
     const { api } = fakeApi({ addGrant: async () => { calls.push('addGrant'); throw new ApiError('no', 403, 'forbidden') } })
-    await expect(P.addLink(d, 'https://p.example.com', { conversation: 'support', channel: 'C1' }, { namespace: 'ns-1' }, 'm', { api, tenant: 'acme' })).rejects.toBeTruthy()
+    await expect(P.addLink(d, 'https://p.example.com', { conversation: 'ns-1', channel: 'C1' }, { namespace: 'ns-1', display_name: 'support' }, 'm', { api, tenant: 'acme' })).rejects.toBeTruthy()
     expect(calls).toEqual(['addGrant'])
   })
-  it('removes at the plugin, then revokes the grant; the path is encoded', async () => {
-    const { api, calls } = fakeApi()
+  it('removes at the plugin, then revokes the grant it made; the path is encoded', async () => {
+    const { api, calls } = fakeApi({ grants: async () => ({ grants: [{ username: 'm', namespace: 'ns-1', access: 'write' }] }) })
     const call = vi.spyOn(api.plugin, 'call')
-    await P.removeLink(d, 'https://p.example.com', { conversation: 'a b' }, { namespace: 'ns-1' }, 'm', { api, tenant: 'acme' })
+    const item = { conversation: 'a b' }
+    await P.removeLink(d, 'https://p.example.com', item, 'ns-1', 'm', [item], { api, tenant: 'acme' })
     expect(calls).toEqual(['plugin.call', 'revokeGrant'])
     expect(call).toHaveBeenCalledWith('https://p.example.com', 'DELETE', '/v1/chat/links/a%20b')
   })
@@ -240,14 +243,6 @@ describe('install action (Add to Slack)', () => {
       expect(navigate).not.toHaveBeenCalled()
     }
   })
-  it('allows an origin the description lists in redirect_origins (https only)', async () => {
-    const listed = P.normalizeDescription({ ...HOSTED, redirect_origins: ['https://auth.example.com', 'http://plain.example.com', 'nonsense'] })
-    expect(listed.redirectOrigins).toEqual(['https://auth.example.com'])
-    expect(P.safeRedirect(listed, 'https://auth.example.com/authorize?x=1')).toBeTruthy()
-    expect(P.safeRedirect(listed, 'http://auth.example.com/authorize')).toBe('')
-    expect(P.safeRedirect(listed, 'http://plain.example.com/')).toBe('')
-    expect(P.safeRedirect(d, 'https://auth.example.com/authorize')).toBe('')
-  })
 })
 
 describe('the return from an install', () => {
@@ -260,8 +255,7 @@ describe('the return from an install', () => {
     expect(P.parseReturn('?plugin=<b>&result=connected')).toBeNull()
     expect(P.parseReturn('')).toBeNull()
   })
-  it('says connected, cancelled and an error in the description words', () => {
-    expect(P.returnWords(d, { plugin: 'slack', result: 'connected' })).toEqual({ tone: 'ok', text: 'Slack is connected.' })
+  it('says cancelled and an error in the description words', () => {
     expect(P.returnWords(d, { plugin: 'slack', result: 'cancelled' })).toEqual({ tone: 'info', text: 'You did not allow statefs in Slack. Nothing changed.' })
     expect(P.returnWords(d, { plugin: 'slack', result: 'error', code: 'oauth_failed' })).toEqual({ tone: 'bad', text: 'Slack did not give statefs the key. Click Add to Slack again.' })
     expect(P.returnWords(d, { plugin: 'slack', result: 'error', code: 'zzz' }).text).toMatch(/zzz/)

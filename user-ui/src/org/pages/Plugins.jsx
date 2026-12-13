@@ -9,82 +9,124 @@
 // It never loads code from a plugin (no iframe, no remote script): only
 // text, fields and buttons, and the calls the description names.
 //
+// The acting token: the list reads only the public descriptions. The token
+// goes to a plugin only when the admin opens its page (the state is read,
+// and read again every 30 s while the page is visible) or acts on it.
+//
 // Secrets: held in this component's state only, sent once to the plugin,
 // cleared the moment they are sent, never written to the activity log.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PanelGrid, ContentPanel, TerminalSelect, TerminalButton, TerminalInput, TerminalDialogConfirmation, Notice } from '@quantumwake/terminal-ux-components'
 import { ArrowLeft, ExternalLink, ChevronRight, ChevronDown } from 'lucide-react'
 import { api, session } from '../../api'
-import { useResource } from '../../lib/cache'
-import { KIND_CHANNEL, kindOf } from '../../lib/kinds'
+import { useResource, peek } from '../../lib/cache'
+import { pluginEntries } from '../../lib/config'
 import * as P from '../../lib/plugins'
 import { Page, Field, Tag, Empty, ErrorLine, Section, muted } from '../../ui/bits'
 
 const hostOf = (u) => { try { return new URL(u).host } catch { return u } }
 const descKey = (url) => 'plugin:' + url
 const stateKey = (url) => 'plugin-state:' + url
+const STATE_EVERY_MS = 30000
 
-// useDescription: one plugin's description and, once it is known, its state.
-function usePlugin(url) {
-  const desc = useResource(descKey(url), () => P.describe(api, url))
-  const d = desc.data
-  const stateAction = d?.state
-  const state = useResource(stateAction ? stateKey(url) : null, () => api.plugin.call(url, stateAction.method, P.fill(stateAction.path, { tenant: session.tenant() })), { refreshMs: 30000 })
-  // A state is read again each time a screen opens (a list, a plugin), so
-  // what shows is what the plugin says now, not the last timer's answer.
-  const read = state.reload
-  useEffect(() => { if (stateAction) read() }, [!!stateAction]) // eslint-disable-line react-hooks/exhaustive-deps
-  return { desc, d, state, reload: read }
+// useDescription: one plugin's public description (no token).
+const useDescription = (url) => useResource(descKey(url), () => P.describe(api, url))
+
+// useVisiblePoll runs fn every `ms` while the page is visible, and when it
+// becomes visible again after at least `ms`. Never more often than `ms`.
+function useVisiblePoll(fn, ms, on) {
+  const ref = useRef(fn)
+  ref.current = fn
+  useEffect(() => {
+    if (!on) return undefined
+    let last = Date.now()
+    const visible = () => document.visibilityState === 'visible'
+    const run = () => { if (!visible() || Date.now() - last < ms - 50) return; last = Date.now(); ref.current() }
+    const t = setInterval(run, ms)
+    document.addEventListener('visibilitychange', run)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', run) }
+  }, [on, ms])
 }
 
-// The channel (conversation) namespaces of this organization, for a link's
-// statefs side: read once, by the picker.
-function useChannels(enabled) {
-  const res = useResource(enabled ? 'plugin-statefs-channels' : null, () => api.namespaces('', 200, 0))
-  return useMemo(() => (res.data?.namespaces || []).filter((n) => kindOf(n.scope) === KIND_CHANNEL), [res.data])
+// usePluginState: the state of an open plugin, read with the acting token
+// when the page opens (fresh, not the last answer) and polled while visible.
+function usePluginState(url, d) {
+  const act = d?.state
+  const key = act ? stateKey(url) : null
+  const state = useResource(key, () => api.plugin.call(url, act.method, P.actionPath(act, { tenant: session.tenant() })))
+  const { reload } = state
+  useEffect(() => {
+    const e = key ? peek(key) : null
+    if (e && !e.loading) reload()
+  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
+  useVisiblePoll(reload, STATE_EVERY_MS, !!key)
+  // readState: the state now, or the error that reading it raised.
+  const readState = useCallback(async () => {
+    if (!key) throw new P.StepError('This plugin does not report a state.', 'no_state', 'state')
+    const v = await reload()
+    if (v === undefined) throw peek(key)?.error || new P.StepError('The plugin state could not be read.', 'state_unreadable', 'state')
+    return v
+  }, [key, reload])
+  return { state, reload, readState, known: !!d && (!act || (!state.error && state.data != null)) }
 }
-
-// A list a plugin answers for a picker: an array, or an object holding one.
-const choiceList = (a) => (Array.isArray(a) ? a : Object.values(a || {}).find(Array.isArray) || [])
 
 function Overview({ url, onOpen }) {
-  const { desc, d, state } = usePlugin(url)
-  const word = d ? P.stateWord(d, P.stateOf(state.data)) : null
-  const subject = d ? P.subjectOf(d, state.data) : ''
+  const desc = useDescription(url)
+  const d = desc.data
   return (
-    <ContentPanel span={6} title={d ? d.title : hostOf(url)} subtitle={d?.description || (desc.error ? hostOf(url) : '')}
+    <ContentPanel span={6} title={d ? d.title : 'Plugin'} subtitle={d?.description || ''}
       actions={d && <TerminalButton size="small" variant="ghost" onClick={onOpen}>Open</TerminalButton>}>
       <div className="grid gap-2">
+        <span className={`font-mono ${muted}`}>{hostOf(url)}</span>
         {!d && !desc.error && <p className={`m-0 ${muted}`}>Loading…</p>}
         {desc.error && <ErrorLine error={`This plugin could not be read: ${P.errorWords(null, desc.error)}`} />}
-        {d && state.error && <ErrorLine error={P.errorWords(d, state.error)} />}
-        {d && !state.error && (state.data
-          ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><Tag tone={word.tone}>{word.label}</Tag>{subject && <span className="text-[13px] text-studio-text">{subject}</span>}</div>
-          : <p className={`m-0 ${muted}`}>Reading its state…</p>)}
       </div>
     </ContentPanel>
   )
 }
 
-// SecretFields: one input per setting; a secret is a password field.
+// SettingFields: one input per setting; a secret is a password field, and
+// the browser is asked not to offer or keep it (autocomplete off).
 function SettingFields({ fields, values, onChange, disabled }) {
-  return fields.map((f) => (
-    <Field key={f.name} title={f.label}>
-      <TerminalInput size="small" type={f.type === 'secret' ? 'password' : 'text'} name={f.name} value={values[f.name] || ''} disabled={disabled}
-        onChange={(e) => onChange({ ...values, [f.name]: e.target.value })} />
-      {f.help && <span className={muted}>{f.help}</span>}
-    </Field>
-  ))
+  const box = useRef(null)
+  useLayoutEffect(() => {
+    box.current?.querySelectorAll('input[type="password"]').forEach((i) => i.setAttribute('autocomplete', 'off'))
+  })
+  return (
+    <div ref={box} className="grid gap-3">
+      {fields.map((f) => (
+        <Field key={f.name} title={f.label}>
+          <TerminalInput size="small" type={f.type === 'secret' ? 'password' : 'text'} name={f.name} value={values[f.name] || ''} disabled={disabled}
+            onChange={(e) => onChange({ ...values, [f.name]: e.target.value })} />
+          {f.help && <span className={muted}>{f.help}</span>}
+        </Field>
+      ))}
+    </div>
+  )
 }
 
 const STEP_WORDS = { member: 'Checking the member…', enroll: 'Making its key…', connect: 'Connecting…', reconnect: 'Reconnecting…', install: 'Starting…', redirect: 'Opening the sign-in page…' }
+const stepWords = (s) => (Object.hasOwn(STEP_WORDS, s) ? STEP_WORDS[s] : '')
 
-// SetUp: the steps, the link, the secret fields and Connect / Reconnect.
+// useBusy: the step words of a running action. Reset on pageshow: a page
+// the browser brings back from its cache (Back from the authorize page)
+// must not stay busy.
+function useBusy() {
+  const [busy, setBusy] = useState('')
+  useEffect(() => {
+    const reset = () => setBusy('')
+    window.addEventListener('pageshow', reset)
+    return () => window.removeEventListener('pageshow', reset)
+  }, [])
+  return [busy, setBusy]
+}
+
+// Access: the secret fields and Connect / Reconnect.
 function Access({ d, url, which, onDone, log, intro }) {
   const act = d[which]
   const fields = P.neededSettings(d, act)
   const [values, setValues] = useState({})
-  const [busy, setBusy] = useState('')
+  const [busy, setBusy] = useBusy()
   const [err, setErr] = useState('')
   const go = async () => {
     const bad = P.invalidField(fields, values)
@@ -94,7 +136,7 @@ function Access({ d, url, which, onDone, log, intro }) {
     try {
       await P.runAction(d, which, url, values, {
         api, tenant: session.tenant(),
-        onStep: (s) => setBusy(STEP_WORDS[s] || ''),
+        onStep: (s) => setBusy(stepWords(s)),
         onSent: () => setValues({}), // the secrets are used: gone from the screen
       })
       log(`${d.title}: ${act.label.toLowerCase() || which} done`)
@@ -119,16 +161,16 @@ function Access({ d, url, which, onDone, log, intro }) {
 
 // Install: the plugin's redirect action ("Add to Slack"). The same member
 // steps as connect, the plugin's call, then the top window goes to the
-// address the plugin answered (only an address lib/plugins.js allows).
-function Install({ d, url, log }) {
+// address the plugin answered, only on an origin the operator allows.
+function Install({ d, entry, log }) {
   const act = d.install
-  const [busy, setBusy] = useState('')
+  const [busy, setBusy] = useBusy()
   const [err, setErr] = useState('')
   const go = async () => {
     setErr('')
     setBusy(STEP_WORDS.member)
     try {
-      await P.runInstall(d, url, { api, tenant: session.tenant(), onStep: (s) => setBusy(STEP_WORDS[s] || ''), navigate: (u) => P.nav.to(u) })
+      await P.runInstall(d, entry.url, { api, tenant: session.tenant(), redirectOrigins: entry.redirectOrigins, onStep: (s) => setBusy(stepWords(s)), navigate: (u) => P.nav.to(u) })
       log(`${d.title}: install started`)
     } catch (e) { setErr(P.errorWords(d, e)); setBusy('') }
   }
@@ -158,11 +200,24 @@ function Advanced({ d, children }) {
   )
 }
 
-// Returned: what the install ended with, in the description's words.
-function Returned({ d, ret }) {
-  const w = P.returnWords(d, ret)
-  if (w.tone === 'bad') return <div className="px-4 py-3"><ErrorLine error={w.text} /></div>
-  return <div className="px-4 py-3"><Notice lead={ret.result === 'connected' ? 'Connected' : 'Cancelled'}>{w.text}</Notice></div>
+// One settle per return, even when the page mounts twice.
+const settling = new Map()
+
+// Settle: the end of an install the plugin sent back (lib/plugins.js
+// settleReturn): the finish call, then the state read. It says
+// "Finished" only when the state confirms it.
+function Settle({ d, url, ret, readState, onDone }) {
+  const [out, setOut] = useState(null)
+  useEffect(() => {
+    const k = `${url}|${ret.finish || ''}|${ret.result || ''}|${ret.code || ''}`
+    if (!settling.has(k)) settling.set(k, P.settleReturn(d, url, ret, { api, tenant: session.tenant(), readState }))
+    let live = true
+    settling.get(k).then((o) => { if (live) { setOut(o); onDone(o) } })
+    return () => { live = false }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!out) return <div className="px-4 py-3"><span className={muted} role="status">{ret.finish ? 'Finishing the install…' : 'Checking the state…'}</span></div>
+  if (out.tone === 'bad') return <div className="px-4 py-3"><ErrorLine error={out.text} /></div>
+  return <div className="px-4 py-3"><Notice lead={d.install?.label || 'Install'}>{out.text}</Notice></div>
 }
 
 function Steps({ d }) {
@@ -179,10 +234,49 @@ function Steps({ d }) {
   )
 }
 
+// useChannelPicker: the organization's channels, searched on the server by
+// name and read one page at a time. Every channel seen is kept by id, so a
+// pick survives a new search.
+function useChannelPicker(enabled) {
+  const [q, setQ] = useState('')
+  const [page, setPage] = useState({ channels: [], more: false, offset: 0 })
+  const [err, setErr] = useState('')
+  const seen = useRef(new Map())
+  const keep = (list) => list.forEach((c) => seen.current.set(c.namespace, c))
+  useEffect(() => {
+    if (!enabled) return undefined
+    let live = true
+    const t = setTimeout(async () => {
+      try {
+        const out = await P.findChannels(api, q, 0)
+        if (!live) return
+        keep(out.channels); setErr('')
+        setPage({ channels: out.channels, more: out.more, offset: P.CHANNEL_PAGE })
+      } catch (e) { if (live) setErr(P.errorWords(null, e)) }
+    }, q ? 250 : 0)
+    return () => { live = false; clearTimeout(t) }
+  }, [enabled, q])
+  const more = async () => {
+    try {
+      const out = await P.findChannels(api, q, page.offset)
+      keep(out.channels)
+      setPage((p) => ({ channels: [...p.channels, ...out.channels], more: out.more, offset: p.offset + P.CHANNEL_PAGE }))
+    } catch (e) { setErr(P.errorWords(null, e)) }
+  }
+  return { q, setQ, channels: page.channels, hasMore: page.more, more, err, byId: (id) => seen.current.get(id) || null }
+}
+
+// A list a plugin answers for a picker: an array, or an object holding one.
+const choiceList = (a) => (Array.isArray(a) ? a : Object.values(a || {}).find(Array.isArray) || [])
+
+// The plugin's member, found by the rules of lib/plugins.js (never another).
+const memberName = async (d) => (d.member ? P.memberOf(d, (await api.members())?.members, session.tenant())?.username || '' : '')
+
 // Links: what the plugin shows, with Remove, and the "show one" form.
 function Links({ d, url, answer, reload, log }) {
   const add = d.links.add
-  const channels = useChannels(!!add)
+  const conv = P.channelField(d)
+  const picker = useChannelPicker(!!add && !!conv)
   const choices = (add?.fields || []).filter((f) => f.source && f.source !== 'statefs_channels')
   const [picked, setPicked] = useState({})
   const [lists, setLists] = useState({})
@@ -191,35 +285,33 @@ function Links({ d, url, answer, reload, log }) {
   const [busy, setBusy] = useState(false)
   const [removing, setRemoving] = useState(null)
   const items = Array.isArray(answer?.links) ? answer.links : []
+  const deps = () => ({ api, tenant: session.tenant() })
 
   const loadLists = useCallback(async () => {
     const out = {}
     for (const f of choices) {
-      const a = d.choices[f.source]
+      const a = Object.hasOwn(d.choices, f.source) ? d.choices[f.source] : null
       if (!a) continue
-      try { out[f.source] = choiceList(await api.plugin.call(url, a.method, P.fill(a.path, { tenant: session.tenant() }))) } catch (e) { setErr(P.errorWords(d, e)) }
+      try { out[f.source] = choiceList(await api.plugin.call(url, a.method, P.actionPath(a, { tenant: session.tenant() }))) } catch (e) { setErr(P.errorWords(d, e)) }
     }
     setLists(out)
   }, [d, url]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (add) loadLists() }, [add]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const optionsOf = (f) => {
-    if (f.source === 'statefs_channels') return channels.map((n) => ({ value: n.display_name || n.namespace, label: n.display_name || n.namespace }))
+    if (f.source === 'statefs_channels') return picker.channels.map((n) => ({ value: n.namespace, label: n.display_name || n.namespace }))
     return (lists[f.source] || []).map((x) => ({ value: String(x.id ?? x.name), label: String(x.name ?? x.id) + (x.member === false ? ' (not joined yet)' : '') }))
   }
-  const members = async () => (await api.members())?.members
-  const channelNamed = (name) => channels.find((n) => (n.display_name || n.namespace) === name)
 
   const show = async () => {
     setErr(''); setNote('')
     const missing = add.fields.find((f) => !picked[f.name])
     if (missing) return setErr(`Choose a ${missing.label.toLowerCase()}.`)
-    const channel = channelNamed(picked[add.fields.find((f) => f.source === 'statefs_channels')?.name])
+    const channel = conv ? picker.byId(picked[conv]) : null
     setBusy(true)
     try {
-      const member = P.memberOf(d, await members(), session.tenant())
-      const out = await P.addLink(d, url, picked, channel || {}, member?.username || '', { api, tenant: session.tenant() })
-      const nameOf = (f) => (f.source === 'statefs_channels' ? picked[f.name] : String((lists[f.source] || []).find((x) => String(x.id ?? x.name) === picked[f.name])?.name ?? picked[f.name]))
+      const out = await P.addLink(d, url, picked, channel, await memberName(d), deps())
+      const nameOf = (f) => (f.name === conv ? channel.display_name || channel.namespace : String((lists[f.source] || []).find((x) => String(x.id ?? x.name) === picked[f.name])?.name ?? picked[f.name]))
       const item = Object.fromEntries(add.fields.map((f) => [f.name + '_name', nameOf(f)]))
       if (out?.state === 'refused') setNote(P.reasonText(d, out.reason, { ...picked, ...item }))
       log(`${d.title}: link added`)
@@ -231,9 +323,9 @@ function Links({ d, url, answer, reload, log }) {
   const remove = async (item) => {
     setRemoving(null); setErr('')
     try {
-      const convField = add?.fields.find((f) => f.source === 'statefs_channels')?.name
-      const member = P.memberOf(d, await members(), session.tenant())
-      await P.removeLink(d, url, item, channelNamed(item[convField]), member?.username || '', { api, tenant: session.tenant() })
+      const m = await memberName(d)
+      const channelId = m && d.links.remove?.revoke ? await P.channelIdOf(d, item, deps()) : ''
+      await P.removeLink(d, url, item, channelId, m, items, deps())
       log(`${d.title}: link removed`)
       reload()
     } catch (e) { setErr(P.errorWords(d, e)) }
@@ -263,6 +355,17 @@ function Links({ d, url, answer, reload, log }) {
       </div>
       {add && (
         <div className="grid gap-3 border-t border-studio-rule px-4 py-3">
+          {conv && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field title="Find a channel">
+                <TerminalInput size="small" name="channel-search" value={picker.q} placeholder="Name of a statefs channel" onChange={(e) => picker.setQ(e.target.value)} />
+              </Field>
+              <div className="flex items-end gap-3">
+                {picker.hasMore && <TerminalButton size="small" variant="ghost" onClick={picker.more}>More channels</TerminalButton>}
+                <span className={muted}>{`${picker.channels.length} shown`}</span>
+              </div>
+            </div>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             {add.fields.map((f) => (
               <Field key={f.name} title={f.label}>
@@ -272,41 +375,65 @@ function Links({ d, url, answer, reload, log }) {
             ))}
           </div>
           {add.notice && <Notice lead="Before you show it">{add.notice}</Notice>}
-          <ErrorLine error={err} />
+          <ErrorLine error={err || picker.err} />
           {note && <Notice lead="Not shown yet">{note}</Notice>}
           <div><TerminalButton size="small" disabled={busy} onClick={show}>{add.label}</TerminalButton></div>
         </div>
       )}
       {!add && err && <div className="px-4 pb-3"><ErrorLine error={err} /></div>}
       <TerminalDialogConfirmation isOpen={!!removing} onClose={() => setRemoving(null)} title={d.links.remove?.label || 'Remove'}
-        content={`Remove the link ${removing ? P.linkLabel(d, removing) : ''}? The access given to the plugin for it is taken back.`}
+        content={`Remove the link ${removing ? P.linkLabel(d, removing) : ''}? The access given to the plugin for it is taken back when no other link uses the channel.`}
         onCancel={() => setRemoving(null)} onAccept={() => remove(removing)} />
     </ContentPanel>
   )
 }
 
-function Screen({ url, onBack, log, ret }) {
-  const { d, state, reload } = usePlugin(url)
+// PluginScreen: one plugin's page.
+export function PluginScreen({ entry, onBack, log, ret }) {
+  const url = entry.url
+  const desc = useDescription(url)
+  const d = desc.data
+  const { state, reload, readState, known } = usePluginState(url, d)
   const [confirm, setConfirm] = useState(false)
   const [err, setErr] = useState('')
-  if (!d) return <Page title={hostOf(url)} actions={<TerminalButton size="small" variant="ghost" onClick={onBack}>Back</TerminalButton>}><Empty>Loading…</Empty></Page>
+  const [settled, setSettled] = useState(!ret)
+  const back = <TerminalButton size="small" variant="ghost" icon={<ArrowLeft className="h-4 w-4" aria-hidden />} onClick={onBack}>All plugins</TerminalButton>
+  if (!d) {
+    return (
+      <Page title={hostOf(url)} actions={back}>
+        {desc.error ? <ErrorLine error={`This plugin could not be read: ${P.errorWords(null, desc.error)}`} /> : <Empty>Loading…</Empty>}
+      </Page>
+    )
+  }
   const answer = state.data
   const word = P.stateWord(d, P.stateOf(answer))
   const subject = P.subjectOf(d, answer)
-  const down = word.word === 'disconnected'
+  const down = known && word.word === 'disconnected'
+  const up = known && !down
   const reason = answer?.reason ? P.reasonText(d, answer.reason, answer) : ''
-  const canReconnect = !!d.reconnect && !down && word.word !== 'connected' && word.word !== 'running'
-  const disconnect = async () => {
+  const canReconnect = up && !!d.reconnect && word.word !== 'connected' && word.word !== 'running'
+  const items = Array.isArray(answer?.links) ? answer.links : []
+  const doDisconnect = async () => {
     setConfirm(false); setErr('')
-    try { await api.plugin.call(url, d.disconnect.method, P.fill(d.disconnect.path, { tenant: session.tenant() })); log(`${d.title}: disconnected`); reload() } catch (e) { setErr(P.errorWords(d, e)) }
+    try {
+      const m = d.member ? P.memberOf(d, (await api.members())?.members, session.tenant())?.username || '' : ''
+      await P.disconnect(d, url, items, m, { api, tenant: session.tenant() })
+      log(`${d.title}: disconnected`); reload()
+    } catch (e) { setErr(P.errorWords(d, e)) }
   }
+  const showConnect = down && settled
+  const both = !!d.install && !!d.connect && !d.advanced
   return (
-    <Page title={d.title} description={d.description}
-      actions={<TerminalButton size="small" variant="ghost" icon={<ArrowLeft className="h-4 w-4" aria-hidden />} onClick={onBack}>All plugins</TerminalButton>}>
+    <Page title={d.title} description={d.description} actions={back}>
       <PanelGrid padding={0}>
-        <ContentPanel span={12} padding={0} title="Status">
+        <ContentPanel span={12} padding={0} title="Status" subtitle={hostOf(url)}>
           <div className="grid gap-2 px-4 py-3">
-            {state.error ? <ErrorLine error={P.errorWords(d, state.error)} /> : (
+            {state.error ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <ErrorLine error={P.errorWords(d, state.error)} />
+                <TerminalButton size="small" variant="ghost" onClick={reload}>Retry</TerminalButton>
+              </div>
+            ) : !known ? <p className={`m-0 ${muted}`}>Reading its state…</p> : (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <Tag tone={word.tone}>{word.label}</Tag>
                 {subject && <span className="text-[13px] text-studio-text">{subject}</span>}
@@ -315,58 +442,58 @@ function Screen({ url, onBack, log, ret }) {
             )}
             <ErrorLine error={err} />
           </div>
-          {!down && ret && <Returned d={d} ret={ret} />}
+          {ret && <Settle d={d} url={url} ret={ret} readState={readState} onDone={() => setSettled(true)} />}
           {canReconnect && <Access d={d} url={url} which="reconnect" onDone={reload} log={log} />}
-          {!down && d.disconnect && (
+          {up && d.disconnect && (
             <div className="px-4 pb-3"><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>{d.disconnect.label || 'Disconnect'}</TerminalButton></div>
           )}
         </ContentPanel>
-        {down && d.install && (
-          <ContentPanel span={12} padding={0} title={`Connect ${d.title}`} subtitle="Allow statefs in the service. You come back here when it is done.">
-            {ret && <Returned d={d} ret={ret} />}
-            <Install d={d} url={url} log={log} />
+        {showConnect && d.install && (
+          <ContentPanel span={12} padding={0} title={`Connect ${d.title}`} subtitle={d.install.help || 'You go to the service to allow it, and come back here when it is done.'}>
+            <Install d={d} entry={entry} log={log} />
             {d.advanced && d.connect && (
               <Advanced d={d}><Access d={d} url={url} which="connect" onDone={reload} log={log} intro={<Steps d={d} />} /></Advanced>
             )}
+            {both && <div className="border-t border-studio-rule"><Access d={d} url={url} which="connect" onDone={reload} log={log} intro={<Steps d={d} />} /></div>}
           </ContentPanel>
         )}
-        {down && !d.install && d.connect && (
+        {showConnect && !d.install && d.connect && (
           <ContentPanel span={12} padding={0} title={`Connect ${d.title}`} subtitle="Follow the steps, then paste what the service gives you.">
-            {ret && <Returned d={d} ret={ret} />}
             <Access d={d} url={url} which="connect" onDone={reload} log={log} intro={<Steps d={d} />} />
           </ContentPanel>
         )}
-        {!down && <Links d={d} url={url} answer={answer} reload={reload} log={log} />}
+        {up && <Links d={d} url={url} answer={answer} reload={reload} log={log} />}
       </PanelGrid>
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title={`${d.disconnect?.label || 'Disconnect'} ${d.title}`}
-        content={d.disconnect?.confirm || `Disconnect ${d.title}?`} onCancel={() => setConfirm(false)} onAccept={disconnect} />
+        content={d.disconnect?.confirm || `Disconnect ${d.title}?`} onCancel={() => setConfirm(false)} onAccept={doDisconnect} />
     </Page>
   )
 }
 
 export default function Plugins({ ctx, config }) {
-  const urls = config?.plugins || []
+  const entries = pluginEntries(config?.plugins)
   const [open, setOpen] = useState('')
-  // Back from an install: open that plugin's page and show the result once.
+  // Back from an install: open that plugin's page, which settles it once.
   const [ret, setRet] = useState(null)
   useEffect(() => {
     const r = P.heldReturn()
-    if (!r) return
+    if (!r) return undefined
     let live = true
-    Promise.all(urls.map((u) => P.describe(api, u).then((d) => d.name === r.plugin ? u : '', () => ''))).then((hit) => {
-      if (!live) return // a remount reads the return again: it is held until shown
-      P.clearReturn()
-      const u = hit.find(Boolean)
+    Promise.all(entries.map((e) => P.describe(api, e.url).then((d) => ({ url: e.url, name: d.name }), () => ({ url: e.url, name: '' })))).then((named) => {
+      if (!live) return // a remount reads the return again: it is held until used
+      const u = P.returnTarget(named, r)
       if (!u) return
+      P.clearReturn()
       setRet(r); setOpen(u)
     })
     return () => { live = false }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  if (open && urls.includes(open)) return <Screen url={open} onBack={() => { setOpen(''); setRet(null) }} log={ctx.log} ret={ret} />
+  const current = entries.find((e) => e.url === open)
+  if (current) return <PluginScreen entry={current} onBack={() => { setOpen(''); setRet(null) }} log={ctx.log} ret={ret} />
   return (
     <Page title="Plugins" description="Other tools that connect to this organization. Each is a service that describes itself; this page draws what it describes.">
-      <Section title="Available" count={urls.length}>
-        <PanelGrid padding={0}>{urls.map((u) => <Overview key={u} url={u} onOpen={() => setOpen(u)} />)}</PanelGrid>
+      <Section title="Available" count={entries.length}>
+        <PanelGrid padding={0}>{entries.map((e) => <Overview key={e.url} url={e.url} onOpen={() => setOpen(e.url)} />)}</PanelGrid>
       </Section>
     </Page>
   )
