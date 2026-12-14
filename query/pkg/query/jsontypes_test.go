@@ -126,3 +126,50 @@ func TestPinJSONStrings_FilteredTailSource(t *testing.T) {
 		t.Fatalf("type %s position %s (%s)", typ, pos, stmt)
 	}
 }
+
+// Nested guesses: a struct field, a list, and a list of structs. A block
+// stores a nested value as JSON text, and the union casts that text to
+// the tail's type.
+func TestPinJSONStrings_NestedGuesses(t *testing.T) {
+	const u = "25fde3bf-8c08-4b6a-957b-23feaf07ee33"
+	cases := []struct{ name, block, tail string }{
+		{"struct", `SELECT 0::BIGINT AS seq, '{"to":"everyone"}' AS m`, `{"seq":1,"m":{"to":"` + u + `"}}`},
+		{"list", `SELECT 0::BIGINT AS seq, '["everyone"]' AS m`, `{"seq":1,"m":["` + u + `"]}`},
+		{"list of struct", `SELECT 0::BIGINT AS seq, '[{"at":"x"}]' AS m`, `{"seq":1,"m":[{"at":"2026-12-13T10:00:00Z"}]}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			conn, stmt := viewOver(t, c.block, c.tail+"\n")
+			got := column(t, conn, `SELECT CAST(m AS VARCHAR) FROM rows ORDER BY seq`)
+			if len(got) != 2 {
+				t.Fatalf("got %v (%s)", got, stmt)
+			}
+		})
+	}
+}
+
+func TestStringTyped(t *testing.T) {
+	for in, want := range map[string]string{
+		`UUID`:                                  `VARCHAR`,
+		`TIMESTAMP WITH TIME ZONE`:              `VARCHAR`,
+		`TIMESTAMP_NS[]`:                        `VARCHAR[]`,
+		`STRUCT("to" UUID, n BIGINT)`:           `STRUCT("to" VARCHAR, n BIGINT)`,
+		`STRUCT("DATE" DATE, "a""UUID" UUID)[]`: `STRUCT("DATE" VARCHAR, "a""UUID" VARCHAR)[]`,
+		`STRUCT(updated BIGINT, "x" TIME)`:      `STRUCT(updated BIGINT, "x" VARCHAR)`,
+		`MAP(VARCHAR, JSON)`:                    `MAP(VARCHAR, JSON)`,
+		`DECIMAL(18,3)`:                         `DECIMAL(18,3)`,
+	} {
+		if got, _ := stringTyped(in); got != want {
+			t.Errorf("%s: got %s want %s", in, got, want)
+		}
+	}
+}
+
+// Keys that differ only by case are renamed by the reader (a_1); explicit
+// columns would read the renamed one as NULL, so the read is left as it was.
+func TestPinJSONStrings_CaseDuplicateKeysKeepTheAutoRead(t *testing.T) {
+	_, stmt := viewOver(t, "", `{"d":"2026-12-13","A":1,"a":2}`+"\n")
+	if strings.Contains(stmt, "columns=") {
+		t.Fatalf("rewrote a read with case-duplicate keys: %s", stmt)
+	}
+}

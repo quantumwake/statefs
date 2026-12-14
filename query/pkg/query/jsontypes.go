@@ -29,19 +29,74 @@ import (
 // the caller's.
 var readJSONAuto = regexp.MustCompile(`read_json_auto\('((?:[^']|'')*)'\)`)
 
-// stringBorn are the column types read_json_auto can only have guessed
-// from a JSON string.
-var stringBorn = map[string]bool{
-	"UUID":                     true,
-	"DATE":                     true,
-	"TIME":                     true,
-	"TIME WITH TIME ZONE":      true,
-	"TIMESTAMP":                true,
-	"TIMESTAMP WITH TIME ZONE": true,
-	"TIMESTAMP_S":              true,
-	"TIMESTAMP_MS":             true,
-	"TIMESTAMP_NS":             true,
-	"INTERVAL":                 true,
+// stringBorn are the type names read_json_auto can only have guessed from
+// a JSON string, longest first, so TIMESTAMP WITH TIME ZONE is matched
+// before TIMESTAMP.
+var stringBorn = []string{
+	"TIMESTAMP WITH TIME ZONE",
+	"TIME WITH TIME ZONE",
+	"TIMESTAMP_NS",
+	"TIMESTAMP_MS",
+	"TIMESTAMP_S",
+	"TIMESTAMP",
+	"INTERVAL",
+	"DATE",
+	"TIME",
+	"UUID",
+}
+
+// renamedDuplicate: read_json_auto's name for a second key that differs
+// from an earlier one only by case ("A" and "a" become A and a_1).
+var renamedDuplicate = regexp.MustCompile(`^(.+)_[0-9]+$`)
+
+func isWordByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+}
+
+// stringTyped answers a DESCRIBE type with each string-born type name read
+// as VARCHAR, at any depth (STRUCT("to" UUID), UUID[], STRUCT(…)[]), and
+// whether any was. Double-quoted field names ("" escapes a quote) are
+// copied as they are; a type name counts only as a whole word.
+func stringTyped(typ string) (string, bool) {
+	var b strings.Builder
+	changed := false
+	for i := 0; i < len(typ); {
+		if typ[i] == '"' {
+			j := i + 1
+			for j < len(typ) {
+				if typ[j] == '"' {
+					if j+1 < len(typ) && typ[j+1] == '"' {
+						j += 2
+						continue
+					}
+					break
+				}
+				j++
+			}
+			end := min(j+1, len(typ))
+			b.WriteString(typ[i:end])
+			i = end
+			continue
+		}
+		if i == 0 || !isWordByte(typ[i-1]) {
+			matched := ""
+			for _, name := range stringBorn {
+				if strings.HasPrefix(typ[i:], name) && (i+len(name) == len(typ) || !isWordByte(typ[i+len(name)])) {
+					matched = name
+					break
+				}
+			}
+			if matched != "" {
+				b.WriteString("VARCHAR")
+				i += len(matched)
+				changed = true
+				continue
+			}
+		}
+		b.WriteByte(typ[i])
+		i++
+	}
+	return b.String(), changed
 }
 
 type describer interface {
@@ -90,7 +145,8 @@ func jsonColumns(ctx context.Context, conn describer, lit string) (string, bool,
 	}
 
 	var parts []string
-	changed := false
+	var seen []string
+	changed, renamed := false, false
 	for rows.Next() {
 		vals := make([]sql.NullString, len(names))
 		ptrs := make([]any, len(names))
@@ -101,13 +157,27 @@ func jsonColumns(ctx context.Context, conn describer, lit string) (string, bool,
 			return "", false, err
 		}
 		name, typ := vals[0].String, vals[1].String
-		if stringBorn[typ] {
-			typ, changed = "VARCHAR", true
+		if m := renamedDuplicate.FindStringSubmatch(name); m != nil {
+			for _, s := range seen {
+				if strings.EqualFold(s, m[1]) {
+					renamed = true
+				}
+			}
 		}
+		seen = append(seen, name)
+		typ, pinned := stringTyped(typ)
+		changed = changed || pinned
 		parts = append(parts, fmt.Sprintf("'%s': '%s'", escapeLit(name), escapeLit(typ)))
 	}
 	if err := rows.Err(); err != nil {
 		return "", false, err
+	}
+
+	// Two keys that differ only by case: the reader renamed the second
+	// (a_1), and no key of that name exists, so explicit columns would read
+	// it as NULL. Keep the read as it was: never worse than before.
+	if renamed {
+		return "", false, nil
 	}
 
 	return "{" + strings.Join(parts, ", ") + "}", changed, nil
