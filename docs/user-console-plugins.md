@@ -18,6 +18,8 @@ The description does not choose what home writes to the directory. The rules for
 
 A narrower token, valid only for the plugin's own calls, is planned.
 
+**The connect page is the one exception to "admins only".** A plugin that offers [people](#people-and-permissions) sends a person a private link to home. When that person, who may be any member, clicks **Connect**, home sends the plugin that person's acting token, once. Nothing else of a non-admin goes to a plugin.
+
 ## What an admin sees
 
 ![The plugin list](images/user-console-plugins/1-list-light.png)
@@ -36,7 +38,7 @@ When home cannot read a plugin's description (the plugin service is not deployed
 
 ![A listed plugin service that is not running: Unavailable and Retry](images/user-console-plugins/12-unavailable-light.png)
 
-Only admins see the section, and only when at least one plugin is configured.
+Only admins see the section, and only when at least one plugin is configured. The one page for any person is a plugin's [connect page](#people-and-permissions).
 
 ## Configure the plugins
 
@@ -262,11 +264,58 @@ The plugin-side list (`choices`) shows every item the plugin answers. A channel 
 
 A link in the state `refused` shows the text for its `reason` and a **Check again** button, which reads the state again.
 
+### People and permissions
+
+Description `version: 3`. A plugin may let each person connect their own user in its tool (for example a Slack user) to their member, and let an admin say, on each link, who may do what there. home stays generic: it makes only the calls the description names.
+
+```json
+"people": {
+  "connect": {
+    "lookup":  {"method": "POST", "path": "/v1/slack/people/lookup", "body": ["code"]},
+    "confirm": {"method": "POST", "path": "/v1/slack/people", "body": ["code"]}
+  },
+  "list":   {"method": "GET",    "path": "/v1/slack/people"},
+  "remove": {"method": "DELETE", "path": "/v1/slack/people/{slack_user}"},
+  "search": {"method": "GET",    "path": "/v1/slack/users?q={q}"}
+},
+"link_permissions": {
+  "get": {"method": "GET", "path": "/v1/slack/links/{conversation}/permissions"},
+  "set": {"method": "PUT", "path": "/v1/slack/links/{conversation}/permissions"},
+  "items": [{"name": "talk", "label": "Talk", "help": "Address an agent: a thread reply or a typed name."}]
+}
+```
+
+**Connect (any person).** The plugin gives the person a private link: `<home>/plugins/<name>/connect#code=<code>&org=<organization>`.
+
+1. home takes the link out of the address at once and holds it in the tab for 10 minutes, across the sign-in. Sign-out drops it.
+2. `org` only chooses the organization. When it is not the one the person is in, home enters it once, before any call to the plugin. After a page load home holds no credential, so the person signs in again and the link is kept. home never shows `org`.
+3. home calls `lookup` with `{"code"}` in the body (never in a path, so no server log has it). The answer names the user, the workspace, the organization and the member. The plugin refuses a token of another organization (`wrong_tenant`), and home refuses an answer that names another organization.
+4. home shows only what the plugin answered, and calls `confirm` only when the person clicks **Connect**. The person's own token says who they are: home sends no member name. The plugin checks the token with the directory.
+5. home drops the code when it is used, refused as expired (`code_expired`), or cancelled. After a temporary error (`rate_limited`, the network) the person can try again.
+
+![The connect card](images/user-console-plugins/13-connect-light.png)
+
+![Connected](images/user-console-plugins/14-connected-light.png)
+
+**Permissions of a link (admin).** A link of the state answer with a `conversation` shows **Permissions**. Each item is one permission, set to **Nobody** (the default), **All connected people** or **Selected people**.
+
+- A selected person is a pair: the user and the member the selection is for. The plugin also answers who the user is `connected` to now. home shows **Active** (the same member), **Waiting: not connected** (selected before they connected), or **Not active: select again** (connected to another member now).
+- **Save** sends each pair back as it came. Only **Select again** changes the member. So a person who connected to another member is never selected again by a save for another reason. A pair that changed in the meantime is refused (`selection_changed`), and home reads the settings again.
+- **Find a person** calls `search` and shows at most 20 people. home shows the user id beside the name, because two people can have one name. home does not show the tool's pictures: the console loads no image from another host.
+
+![Talk on a link, with selected people](images/user-console-plugins/15-talk-light.png)
+
+**People (admin).** `list` shows who connected, to which member, and since when. **Remove** asks first, then calls `remove`.
+
+![The people of the plugin](images/user-console-plugins/16-people-light.png)
+
+An older description (no `people`, no `link_permissions`) shows none of this.
+
 ### Words
 
 - `states` maps a state word to `{label, tone, text}`. `cancelled` is also the word of the [return](#the-return). `tone` is one of `ok`, `warn`, `bad`, `info`, `faint`. home knows `connected`, `running`, `paused`, `pending`, `refused` and `disconnected`. An unknown word shows as itself, with dashes and underscores read as spaces.
 - `reasons` maps a reason to a sentence. `{name}` is replaced from the link's fields. Without an entry, the reason shows as words.
-- `errors` maps an error code to a sentence. An error from a plugin is `{"error": "<plain words>", "code": "<code>"}`. home shows, in this order: the `errors` entry for the code; a sentence for a common code (`unauthorized`, `forbidden`, `too_large`, `directory_unavailable`, `internal`); the plugin's own `error` text.
+- `errors` maps an error code to a sentence. An error from a plugin is `{"error": "<plain words>", "code": "<code>"}`. home shows, in this order: the `errors` entry for the code; a sentence for a common code (`unauthorized`, `forbidden`, `too_large`, `directory_unavailable`, `internal`); the plugin's own `error` text. For people and permissions, home also knows `code_expired`, `wrong_tenant`, `not_a_person`, `member_taken`, `rate_limited`, `selection_changed`, `not_connected` and `link_not_found`.
 
 ## Later: a per-tenant gate
 
@@ -287,6 +336,6 @@ node mock/plugin.mjs &                                           # the fake plug
 CLUSTER_PROXY=http://localhost:9100 npm run dev
 ```
 
-`MOCK_PLUGIN_KIND=hosted node mock/plugin.mjs` serves a description with an install action and a fake authorize page (`/fake-slack/authorize?result=connected|cancelled|error&code=`). Allowed (`connected`) redirects back to home (`MOCK_HOME_URL`, default `http://localhost:5184`) with `?finish=<handle>`, and its `POST /v1/slack/install/finish` connects. Its install answers `https://slack.com/...`, which a browser cannot reach offline: `mock/screenshots.mjs` routes that address to the fake page. `POST /__state` with `{"fail": true}` makes its state call answer an error; `{"finishDelayMs": 3000}` holds the finish call.
+`MOCK_PLUGIN_KIND=talk` serves the hosted description with [people and permissions](#people-and-permissions); `node mock/shot-talk.mjs` makes those screenshots. `MOCK_PLUGIN_KIND=hosted node mock/plugin.mjs` serves a description with an install action and a fake authorize page (`/fake-slack/authorize?result=connected|cancelled|error&code=`). Allowed (`connected`) redirects back to home (`MOCK_HOME_URL`, default `http://localhost:5184`) with `?finish=<handle>`, and its `POST /v1/slack/install/finish` connects. Its install answers `https://slack.com/...`, which a browser cannot reach offline: `mock/screenshots.mjs` routes that address to the fake page. `POST /__state` with `{"fail": true}` makes its state call answer an error; `{"finishDelayMs": 3000}` holds the finish call.
 
 Sign in as `alice` with the password `demo`. `node mock/screenshots.mjs` makes the screenshots of this page, light and dark.

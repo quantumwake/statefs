@@ -110,6 +110,33 @@ function installAction(raw) {
 
 const accessOf = (v) => (ACCESS.includes(v) ? v : '')
 
+// peopleOf: the people calls of a description (version 3; lib/pluginPeople.js).
+// Each is an action on the plugin's host, or null; null when it names none.
+function peopleOf(raw) {
+  const p = obj(raw)
+  const c = obj(p.connect)
+  const out = {
+    connect: { lookup: action(c.lookup, 'lookup'), confirm: action(c.confirm, 'confirm') },
+    list: action(p.list, 'list'), remove: action(p.remove, 'remove'), search: action(p.search, 'search'),
+  }
+  if (!out.connect.lookup || !out.connect.confirm) out.connect = null
+  return out.connect || out.list ? out : null
+}
+
+// permissionsOf: the permissions of a link (version 3): get and set on the
+// plugin's host, and the items (name, label, help) the admin sets. Null
+// without both calls or without an item.
+const ITEM = /^[a-z][a-z0-9_]{0,31}$/
+function permissionsOf(raw) {
+  const p = obj(raw)
+  const get = action(p.get, 'get')
+  const set = action(p.set, 'set')
+  const seen = new Set()
+  const items = list(p.items).map(obj).filter((i) => ITEM.test(str(i.name)) && !seen.has(i.name) && seen.add(i.name))
+    .map((i) => ({ name: i.name, label: str(i.label) || i.name, help: str(i.help) }))
+  return get && set && items.length ? { get, set, items } : null
+}
+
 // normalizeDescription turns what a plugin answered into the shape the
 // screen reads, and drops what a screen must not trust. It answers null for
 // something that is not a description (no name).
@@ -163,6 +190,10 @@ export function normalizeDescription(raw) {
     disconnect: disconnect ? { ...disconnect, revoke: obj(d.disconnect).revoke !== false } : null,
     reconnect: action(d.reconnect, 'reconnect'),
     links, choices,
+    // People and the permissions of a link (version 3): who connected, and
+    // who may do what on each link. lib/pluginPeople.js makes the calls.
+    people: peopleOf(d.people),
+    permissions: permissionsOf(d.link_permissions),
     // Optional words a plugin may add: how its states and its link refusals read.
     states: dict(d.states, (v) => { const o = obj(v); return { label: str(o.label), tone: str(o.tone), text: str(o.text) } }),
     reasons: dict(d.reasons, (v) => (typeof v === 'string' ? v : undefined)),

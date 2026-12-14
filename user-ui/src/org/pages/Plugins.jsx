@@ -23,6 +23,7 @@ import { useResource, peek } from '../../lib/cache'
 import { pluginEntries } from '../../lib/config'
 import * as P from '../../lib/plugins'
 import { Page, Field, Tag, Empty, ErrorLine, Section, muted } from '../../ui/bits'
+import { LinkPermissions, PeoplePanel } from './PluginPeople'
 
 const hostOf = (u) => { try { return new URL(u).host } catch { return u } }
 const descKey = (url) => 'plugin:' + url
@@ -325,8 +326,11 @@ function Links({ d, url, answer, reload, log }) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [removing, setRemoving] = useState(null)
+  // The link whose permissions are open (version 3), by its conversation.
+  const [opened, setOpened] = useState('')
   const items = Array.isArray(answer?.links) ? answer.links : []
   const deps = () => ({ api, tenant: session.tenant() })
+  const convOf = (it) => (typeof it?.conversation === 'string' ? it.conversation : '')
 
   const loadLists = useCallback(async () => {
     const out = {}
@@ -379,8 +383,11 @@ function Links({ d, url, answer, reload, log }) {
         {items.map((it) => {
           const word = P.stateWord(d, it.state)
           const why = P.reasonText(d, it.reason, it)
+          const conversation = d.permissions ? convOf(it) : ''
+          const open = !!conversation && opened === conversation
           return (
-            <div key={P.linkLabel(d, it) || JSON.stringify(it)} className="flex flex-wrap items-center justify-between gap-3 border-b border-studio-rule pb-2 last:border-b-0">
+            <div key={P.linkLabel(d, it) || JSON.stringify(it)} className="border-b border-studio-rule pb-2 last:border-b-0">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="grid min-w-0 gap-0.5">
                 <span className="truncate text-[13px] text-studio-text">{P.linkLabel(d, it)}</span>
                 {why && <span className={muted}>{why}</span>}
@@ -388,8 +395,11 @@ function Links({ d, url, answer, reload, log }) {
               <div className="flex items-center gap-3">
                 <Tag tone={word.tone}>{word.label}</Tag>
                 {it.state === 'refused' && <TerminalButton size="small" variant="ghost" onClick={reload}>Check again</TerminalButton>}
+                {conversation && <TerminalButton size="small" variant="ghost" aria-expanded={open} onClick={() => setOpened(open ? '' : conversation)}>Permissions</TerminalButton>}
                 {d.links.remove && <TerminalButton size="small" variant="ghost" onClick={() => setRemoving(it)}>{d.links.remove.label || 'Remove'}</TerminalButton>}
               </div>
+            </div>
+            {open && <div className="mt-2"><LinkPermissions d={d} url={url} conversation={conversation} label={P.linkLabel(d, it)} log={log} /></div>}
             </div>
           )
         })}
@@ -506,6 +516,7 @@ export function PluginScreen({ entry, onBack, log, ret }) {
           </ContentPanel>
         )}
         {up && <Links d={d} url={url} answer={answer} reload={reload} log={log} />}
+        {up && d.people?.list && <PeoplePanel d={d} url={url} log={log} />}
       </PanelGrid>
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title={`${d.disconnect?.label || 'Disconnect'} ${d.title}`}
         content={d.disconnect?.confirm || `Disconnect ${d.title}?`} onCancel={() => setConfirm(false)} onAccept={doDisconnect} />
