@@ -200,6 +200,80 @@ export async function readPermissions(desc, base, conversation, deps) {
 // they connect: member null. Connected: the selection is for that member.
 export const selectionOf = (p) => ({ slack_user: p.slack_user, name: p.name, member: p.member, connected: p.member })
 
+// ── the grid: a row for each person, a column for each permission ────────
+
+// gridRows: each person that any permission selects, once, in the order
+// they appear, then the people the admin has just added (`added`). A row
+// holds the pair of each permission that selects the person, by its name.
+export function gridRows(perms, items, added = []) {
+  const rows = new Map()
+  const row = (u) => {
+    if (!rows.has(u.slack_user)) rows.set(u.slack_user, { slack_user: u.slack_user, name: u.name, connected: u.connected ?? null, pairs: {} })
+    return rows.get(u.slack_user)
+  }
+  for (const i of items) for (const u of list(perms?.[i.name]?.users)) row(u).pairs[i.name] = u
+  for (const u of added) row(u)
+  return [...rows.values()]
+}
+
+// rowStatus: what the screen says of a person. One stopped selection is
+// enough to say "select again"; a row with no selection yet is judged by
+// its connection alone.
+export function rowStatus(r) {
+  const pairs = Object.values(r.pairs)
+  if (pairs.some((u) => userStatus(u) === 'stopped')) return 'stopped'
+  return r.connected ? 'active' : 'waiting'
+}
+
+// cell: whether a person (or, with no row, everyone) has a permission, and
+// why its toggle is locked: `all` (everyone has it), `included` (another
+// permission gives it) or `needs` (its parent is off). `by` is the label of
+// the other permission.
+export function cell(perms, items, name, r = null) {
+  const own = (n) => perms[n]?.mode === 'all' || (!!r && perms[n]?.mode === 'selected' && !!r.pairs[n])
+  const item = items.find((i) => i.name === name)
+  const parent = item?.parent && items.find((i) => i.name === item.parent)
+  if (parent && !own(parent.name)) return { on: false, locked: 'needs', by: parent.label }
+  const giver = items.find((i) => i.includes.includes(name) && own(i.name))
+  if (giver) return { on: true, locked: 'included', by: giver.label }
+  if (r && perms[name]?.mode === 'all') return { on: true, locked: 'all', by: '' }
+  return { on: own(name), locked: '', by: '' }
+}
+
+// change is one toggle: permission `name` on or off, for a person, or for
+// everyone with no row. A parent that goes off takes its sub-permissions
+// with it, so none stays on out of sight.
+export function change(perms, items, name, r, on) {
+  const set = (p) => (r ? setPerson(p, r, on) : setAll(p, on))
+  const next = { ...perms, [name]: set(perms[name]) }
+  if (on) return next
+  for (const i of items) {
+    if (i.parent !== name) continue
+    const had = r ? perms[i.name].users.some((u) => u.slack_user === r.slack_user) : perms[i.name].mode === 'all'
+    if (had && !(r && perms[i.name].mode === 'all')) next[i.name] = set(perms[i.name])
+  }
+  return next
+}
+
+// setAll turns a permission on or off for all connected people. The
+// people selected before stay on the page, so off brings them back.
+export function setAll(perm, on) {
+  if (on) return { ...perm, mode: 'all' }
+  return { ...perm, mode: perm.users.length ? 'selected' : 'nobody' }
+}
+
+// setPerson turns a permission on or off for one person. On makes a new
+// pair, for the member they are connected to now.
+export function setPerson(perm, r, on) {
+  const users = perm.users.filter((u) => u.slack_user !== r.slack_user)
+  if (on) users.push({ slack_user: r.slack_user, name: r.name, member: r.connected, connected: r.connected })
+  return { ...perm, users, mode: users.length ? 'selected' : 'nobody' }
+}
+
+// selectAgain points every stopped selection of a person at the member
+// they are connected to now: the admin's decision.
+export const selectAgain = (perm, id) => ({ ...perm, users: perm.users.map((u) => (u.slack_user === id && userStatus(u) === 'stopped' ? { ...u, member: u.connected } : u)) })
+
 // permissionBody: what `set` takes for one permission. Each user is the
 // pair the page showed, so a user who connected to another member in the
 // meantime is refused (selection_changed), never selected again by a save.

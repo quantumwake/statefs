@@ -297,13 +297,26 @@ Description `version: 3`. A plugin may let each person connect their own user in
 
 ![Connected](images/user-console-plugins/14-connected-light.png)
 
-**Permissions of a link (admin).** A link of the state answer with a `conversation` shows **Permissions**. Each item is one permission, set to **Nobody** (the default), **All connected people** or **Selected people**.
+**Permissions of a link (admin).** A link of the state answer with a `conversation` shows **Permissions**: one grid with a row for each person and a column for each item, and a toggle in each cell. The admin finds a person one time, with **Add a person** (`search`, at most 20 people), then sets each permission.
 
-- A selected person is a pair: the user and the member the selection is for. The plugin also answers who the user is `connected` to now. home shows **Active** (the same member), **Waiting: not connected** (selected before they connected), or **Not active: select again** (connected to another member now).
-- **Save** sends each pair back as it came. Only **Select again** changes the member. So a person who connected to another member is never selected again by a save for another reason. A pair that changed in the meantime is refused (`selection_changed`), and home reads the settings again.
-- **Find a person** calls `search` and shows at most 20 people. home shows the user id beside the name, because two people can have one name. home does not show the tool's pictures: the console loads no image from another host.
+- The first row is **All connected people**. Its toggle gives the permission to everyone who connected (`mode: all`). The toggles of single people are then on and locked. Off brings their own settings back.
+- A toggle makes or removes a pair: the user and the member the selection is for. No pair at all is `nobody`, the default. A row with no permission is not saved.
+- The plugin also answers who the user is `connected` to now. home shows that member, **Waiting: not connected** (selected before they connected), or **Not active: select again** (connected to another member now).
+- **Save** sends each pair back as it came. Only **Select again**, or a toggle that the admin turns on, names the member of now. So a person who connected to another member is never selected again by a save for another reason. A pair that changed in the meantime is refused (`selection_changed`), and home reads the settings again.
+- home shows the user id beside the name, because two people can have one name. home does not show the tool's pictures: the console loads no image from another host.
 
-![Talk on a link, with selected people](images/user-console-plugins/15-talk-light.png)
+![The permissions of a link: people and toggles](images/user-console-plugins/15-talk-light.png)
+
+Two optional keys of an item say how permissions relate. home only draws them; the plugin enforces them.
+
+| Key | Meaning | In the grid |
+|---|---|---|
+| `includes: ["talk"]` | This permission gives the named ones too. | The toggles of the named ones are on and locked. They are not saved as their own setting. |
+| `parent: "instruct"` | A sub-permission: it needs its parent. One level only. | It sits under the heading of its parent, and is locked until the parent is on. When the parent goes off, it goes off. |
+
+An unknown name in either key is ignored. A plugin must treat a sub-permission with no parent as off.
+
+![A permission that includes others, with three sub-permissions (preview data)](images/user-console-plugins/17-sub-permissions-light.png)
 
 **People (admin).** `list` shows who connected, to which member, and since when. **Remove** asks first, then calls `remove`.
 
@@ -336,6 +349,6 @@ node mock/plugin.mjs &                                           # the fake plug
 CLUSTER_PROXY=http://localhost:9100 npm run dev
 ```
 
-`MOCK_PLUGIN_KIND=talk` serves the hosted description with [people and permissions](#people-and-permissions); `node mock/shot-talk.mjs` makes those screenshots. `MOCK_PLUGIN_KIND=hosted node mock/plugin.mjs` serves a description with an install action and a fake authorize page (`/fake-slack/authorize?result=connected|cancelled|error&code=`). Allowed (`connected`) redirects back to home (`MOCK_HOME_URL`, default `http://localhost:5184`) with `?finish=<handle>`, and its `POST /v1/slack/install/finish` connects. Its install answers `https://slack.com/...`, which a browser cannot reach offline: `mock/screenshots.mjs` routes that address to the fake page. `POST /__state` with `{"fail": true}` makes its state call answer an error; `{"finishDelayMs": 3000}` holds the finish call.
+`MOCK_PLUGIN_KIND=talk` serves the hosted description with [people and permissions](#people-and-permissions); `node mock/shot-talk.mjs` makes those screenshots. `MOCK_PLUGIN_KIND=instruct` adds a permission with sub-permissions. `MOCK_PLUGIN_KIND=hosted node mock/plugin.mjs` serves a description with an install action and a fake authorize page (`/fake-slack/authorize?result=connected|cancelled|error&code=`). Allowed (`connected`) redirects back to home (`MOCK_HOME_URL`, default `http://localhost:5184`) with `?finish=<handle>`, and its `POST /v1/slack/install/finish` connects. Its install answers `https://slack.com/...`, which a browser cannot reach offline: `mock/screenshots.mjs` routes that address to the fake page. `POST /__state` with `{"fail": true}` makes its state call answer an error; `{"finishDelayMs": 3000}` holds the finish call.
 
 Sign in as `alice` with the password `demo`. `node mock/screenshots.mjs` makes the screenshots of this page, light and dark.

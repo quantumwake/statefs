@@ -17,14 +17,17 @@
 //                      calls POST /v1/slack/install/finish {finish: handle}
 //                      talk: hosted, plus people and link permissions
 //                      (version 3): the connect calls, the people, the
-//                      Slack user search, and Talk on each link
+//                      Slack user search, and the permissions of each
+//                      link. instruct: talk, plus a permission with
+//                      sub-permissions (a preview)
 import http from 'node:http'
-import { CHAT, RELAY, HOSTED, TALK } from '../src/test/pluginFixtures.js'
+import { CHAT, RELAY, HOSTED, TALK, INSTRUCT } from '../src/test/pluginFixtures.js'
 
 const PORT = Number(process.env.MOCK_PLUGIN_PORT || 9151)
 const kind = process.env.MOCK_PLUGIN_KIND || 'chat'
 const relay = kind === 'relay'
-const talk = kind === 'talk'
+const instruct = kind === 'instruct'
+const talk = kind === 'talk' || instruct
 const hosted = kind === 'hosted' || talk
 const V = hosted ? '/v1/slack' : '/v1/chat' // the service's own path prefix
 const HOME = process.env.MOCK_HOME_URL || 'http://localhost:5184'
@@ -37,7 +40,14 @@ const users = [
   { slack_user: 'U09ANN', name: 'Ann', real_name: 'Ann Lee' }, { slack_user: 'U10DAN', name: 'Dan', real_name: 'Dan Ito' },
 ]
 let people = [{ slack_user: 'U08EVE', name: 'Eve', member: 'eve', connected_at: '2026-12-12T09:30:00Z' }, { slack_user: 'U10DAN', name: 'Dan', member: 'mallory', connected_at: '2026-12-13T08:00:00Z' }]
-const perms = new Map([['support', { mode: 'selected', users: [{ slack_user: 'U08EVE', member: 'eve' }, { slack_user: 'U09ANN', member: null }, { slack_user: 'U10DAN', member: 'dan' }], changed_by: 'alice', changed_at: '2026-12-13T09:00:00Z' }]])
+const PERM_ITEMS = (instruct ? INSTRUCT : TALK).link_permissions.items.map((i) => i.name)
+const by = { changed_by: 'alice', changed_at: '2026-12-13T09:00:00Z' }
+const eve = { slack_user: 'U08EVE', member: 'eve' }
+const perms = new Map([['support', {
+  talk: { mode: 'selected', users: [eve, { slack_user: 'U09ANN', member: null }, { slack_user: 'U10DAN', member: 'dan' }], ...by },
+  approve: { mode: 'selected', users: [eve], ...by },
+  ...(instruct ? { talk: { mode: 'selected', users: [{ slack_user: 'U09ANN', member: null }], ...by }, approve: { mode: 'nobody', users: [] }, instruct: { mode: 'selected', users: [eve, { slack_user: 'U10DAN', member: 'mallory' }], ...by }, merge: { mode: 'selected', users: [eve], ...by } } : {}),
+}]])
 const connectedTo = (id) => people.find((x) => x.slack_user === id)?.member || null
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -52,7 +62,7 @@ http.createServer(async (req, res) => {
   const p = url.pathname
   const M = req.method
   if (M === 'OPTIONS') return send(res, 204)
-  if (p === '/v1/plugin') return send(res, 200, relay ? RELAY : talk ? TALK : hosted ? HOSTED : CHAT)
+  if (p === '/v1/plugin') return send(res, 200, relay ? RELAY : instruct ? INSTRUCT : talk ? TALK : hosted ? HOSTED : CHAT)
   if (p === '/__state' && M === 'POST') { st = { ...st, ...(await body(req)) }; return send(res, 200, st) }
   // The fake authorize page: what the service's real one does after Allow or
   // Cancel is a redirect back to home. ?result=connected|cancelled|error&code=
@@ -113,13 +123,14 @@ http.createServer(async (req, res) => {
   }
   const perm = /^\/v1\/slack\/links\/([^/]+)\/permissions$/.exec(p)
   if (talk && perm && M === 'GET') {
-    const t = perms.get(perm[1]) || { mode: 'nobody', users: [] }
     const name = (id) => users.find((u) => u.slack_user === id)?.name || id
-    return send(res, 200, { talk: { ...t, users: t.users.map((u) => ({ ...u, name: name(u.slack_user), connected: connectedTo(u.slack_user) })) } })
+    const full = (t) => ({ ...t, users: (t.users || []).map((u) => ({ ...u, name: name(u.slack_user), connected: connectedTo(u.slack_user) })) })
+    const link = perms.get(perm[1]) || {}
+    return send(res, 200, Object.fromEntries(PERM_ITEMS.map((n) => [n, full(link[n] || { mode: 'nobody', users: [] })])))
   }
   if (talk && perm && M === 'PUT') {
-    const b = (await body(req)).talk || {}
-    perms.set(perm[1], { mode: b.mode, users: b.users || [], changed_by: 'alice', changed_at: new Date().toISOString() })
+    const b = await body(req)
+    perms.set(perm[1], Object.fromEntries(PERM_ITEMS.map((n) => [n, { mode: b[n]?.mode || 'nobody', users: b[n]?.users || [], changed_by: 'alice', changed_at: new Date().toISOString() }])))
     return send(res, 200, {})
   }
   if (p === '/v1/relay') return send(res, 200, { connected: false })

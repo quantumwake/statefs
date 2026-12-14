@@ -124,7 +124,7 @@ function peopleOf(raw) {
 }
 
 // permissionsOf: the permissions of a link (version 3): get and set on the
-// plugin's host, and the items (name, label, help) the admin sets. Null
+// plugin's host, and the items (name, label, help, includes, parent) the admin sets. Null
 // without both calls or without an item.
 const ITEM = /^[a-z][a-z0-9_]{0,31}$/
 function permissionsOf(raw) {
@@ -133,7 +133,14 @@ function permissionsOf(raw) {
   const set = action(p.set, 'set')
   const seen = new Set()
   const items = list(p.items).map(obj).filter((i) => ITEM.test(str(i.name)) && !seen.has(i.name) && seen.add(i.name))
-    .map((i) => ({ name: i.name, label: str(i.label) || i.name, help: str(i.help) }))
+    .map((i) => ({ name: i.name, label: str(i.label) || i.name, help: str(i.help), includes: words(i.includes), parent: str(i.parent) }))
+  // includes: the other items that this one gives too. Only names of this
+  // list count, and never the item itself.
+  for (const i of items) i.includes = i.includes.filter((n) => n !== i.name && seen.has(n))
+  // parent: a sub-permission, which needs its parent. One level: a parent
+  // that is unknown, the item itself, or a sub-permission is dropped.
+  const tops = new Set(items.filter((i) => !i.parent).map((i) => i.name))
+  for (const i of items) if (!tops.has(i.parent)) i.parent = ''
   return get && set && items.length ? { get, set, items } : null
 }
 
