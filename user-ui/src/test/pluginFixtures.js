@@ -141,6 +141,26 @@ export const TALK = {
   link_permissions: {
     get: { method: 'GET', path: '/v1/slack/links/{conversation}/permissions' },
     set: { method: 'PUT', path: '/v1/slack/links/{conversation}/permissions' },
-    items: [{ name: 'talk', label: 'Talk', help: 'Address an agent: a thread reply or a typed name.' }],
+    items: [
+      { name: 'talk', label: 'Talk', help: 'Address an agent: a thread reply or a typed name.' },
+      { name: 'approve', label: 'Approve', help: 'Answer an agent that asks for approval, with a button.' },
+    ],
+  },
+}
+
+// INSTRUCT: TALK with a permission that includes others and has
+// sub-permissions (statefs-slack SPEC-0007, a draft): what the grid draws
+// when a plugin describes them.
+export const INSTRUCT = {
+  ...TALK,
+  link_permissions: {
+    ...TALK.link_permissions,
+    items: [
+      ...TALK.link_permissions.items,
+      { name: 'instruct', label: 'Instruct', includes: ['talk', 'approve'], help: 'Tell an agent to do ordinary work.' },
+      { name: 'merge', label: 'Merge', parent: 'instruct', help: 'Approve a merge to a main branch. The agent always asks first.' },
+      { name: 'release', label: 'Release', parent: 'instruct', help: 'Approve a tag, a release or a deploy. The agent always asks first.' },
+      { name: 'delete', label: 'Delete', parent: 'instruct', help: 'Approve a delete. The agent always asks first.' },
+    ],
   },
 }

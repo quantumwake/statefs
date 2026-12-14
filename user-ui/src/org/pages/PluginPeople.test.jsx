@@ -29,7 +29,7 @@ const base = (over = {}) => ({
   [`GET ${URL_}/v1/slack/channels`]: [200, []],
   [`GET ${URL_}/v1/slack/people`]: [200, [{ slack_user: 'U1', name: 'Dana', member: 'dana', connected_at: '2026-12-13T10:00:00Z' }]],
   [`DELETE ${URL_}/v1/slack/people/U1`]: [204, null],
-  [`GET ${PERMS}`]: [200, { talk: { mode: 'selected', users: [sel('U1', 'Dana', 'dana', 'dana'), sel('U2', 'Eve', 'eve', 'mallory'), sel('U3', 'Ann', null, null)], changed_by: 'alice', changed_at: '2026-12-13T10:00:00Z' } }],
+  [`GET ${PERMS}`]: [200, { talk: { mode: 'selected', users: [sel('U1', 'Dana', 'dana', 'dana'), sel('U2', 'Eve', 'eve', 'mallory'), sel('U3', 'Ann', null, null)], changed_by: 'alice', changed_at: '2026-12-13T10:00:00Z' }, approve: { mode: 'selected', users: [sel('U1', 'Dana', 'dana', 'dana')] } }],
   [`PUT ${PERMS}`]: [200, {}],
   [`GET ${URL_}/v1/slack/users?q=bo`]: [200, [{ slack_user: 'U4', name: 'Bob', member: 'bob' }]],
   'GET /api/v1/tenant/members': [200, { members: [] }],
@@ -55,48 +55,79 @@ describe('Plugins page: people and permissions (version 3)', () => {
     expect(screen.queryByText(/^People/)).toBeNull()
   })
 
-  it('a link shows its Talk setting and the state of each selected person', async () => {
+  const openGrid = async () => { await open(); fireEvent.click(await screen.findByRole('button', { name: 'Permissions' })); await screen.findByRole('columnheader', { name: 'Talk' }) }
+  const toggle = (name) => screen.getByRole('switch', { name })
+  const isOn = (name) => toggle(name).getAttribute('aria-checked') === 'true'
+  const puts = (calls) => calls.filter((c) => c.key === `PUT ${PERMS}`).map((c) => c.body)
+
+  it('shows each person once, with a toggle for each permission', async () => {
     await signIn(base())
-    await open()
-    fireEvent.click(await screen.findByRole('button', { name: 'Permissions' }))
-    expect(await screen.findByText('Waiting: not connected')).toBeTruthy()
-    expect(screen.getByText('Active')).toBeTruthy()
+    await openGrid()
+    expect(screen.getAllByText('Dana').length).toBe(2) // the grid, and the People panel
+    expect(isOn('Talk: Dana')).toBe(true)
+    expect(isOn('Approve: Dana')).toBe(true)
+    expect(isOn('Talk: Ann')).toBe(true)
+    expect(isOn('Approve: Ann')).toBe(false)
+    expect(isOn('Talk: all connected people')).toBe(false)
+    expect(screen.getByText('Waiting: not connected')).toBeTruthy()
     expect(screen.getByText('Not active: select again')).toBeTruthy()
     expect(screen.getByText(/Changed by alice/)).toBeTruthy()
   })
 
   it('a save sends each pair back as it came; only Select again changes the member', async () => {
     const calls = await signIn(base())
-    await open()
-    fireEvent.click(await screen.findByRole('button', { name: 'Permissions' }))
-    await screen.findByText('Active')
+    await openGrid()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await screen.findByText('Saved.')
-    const first = calls.filter((c) => c.key === `PUT ${PERMS}`)[0].body
-    expect(first).toEqual({ talk: { mode: 'selected', users: [{ slack_user: 'U1', member: 'dana' }, { slack_user: 'U2', member: 'eve' }, { slack_user: 'U3', member: null }] } })
+    expect(puts(calls)[0]).toEqual({
+      talk: { mode: 'selected', users: [{ slack_user: 'U1', member: 'dana' }, { slack_user: 'U2', member: 'eve' }, { slack_user: 'U3', member: null }] },
+      approve: { mode: 'selected', users: [{ slack_user: 'U1', member: 'dana' }] },
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Select again (mallory)' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await vi.waitFor(() => expect(calls.filter((c) => c.key === `PUT ${PERMS}`)).toHaveLength(2))
-    expect(calls.filter((c) => c.key === `PUT ${PERMS}`)[1].body.talk.users[1]).toEqual({ slack_user: 'U2', member: 'mallory' })
+    await vi.waitFor(() => expect(puts(calls)).toHaveLength(2))
+    expect(puts(calls)[1].talk.users[1]).toEqual({ slack_user: 'U2', member: 'mallory' })
   })
 
-  it('selects a person from the search', async () => {
+  it('adds a person once, then gives both permissions with two toggles', async () => {
     const calls = await signIn(base())
-    await open()
-    fireEvent.click(await screen.findByRole('button', { name: 'Permissions' }))
-    await screen.findByText('Active')
-    fireEvent.change(screen.getByLabelText(/^Find a person/), { target: { value: 'bo' } })
-    fireEvent.click(await screen.findByRole('button', { name: 'Select' }))
+    await openGrid()
+    fireEvent.change(screen.getByLabelText(/^Add a person/), { target: { value: 'bo' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Add' }))
+    fireEvent.click(toggle('Talk: Bob'))
+    fireEvent.click(toggle('Approve: Bob'))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await vi.waitFor(() => expect(calls.some((c) => c.key === `PUT ${PERMS}`)).toBe(true))
-    expect(calls.find((c) => c.key === `PUT ${PERMS}`).body.talk.users.at(-1)).toEqual({ slack_user: 'U4', member: 'bob' })
+    await vi.waitFor(() => expect(puts(calls)).toHaveLength(1))
+    expect(puts(calls)[0].talk.users.at(-1)).toEqual({ slack_user: 'U4', member: 'bob' })
+    expect(puts(calls)[0].approve.users.at(-1)).toEqual({ slack_user: 'U4', member: 'bob' })
+  })
+
+  it('a person stays on the page when their last toggle goes off, and Remove takes them off every permission', async () => {
+    const calls = await signIn(base())
+    await openGrid()
+    fireEvent.click(toggle('Talk: Ann'))
+    expect(isOn('Talk: Ann')).toBe(false) // the row is still there
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Dana' }))
+    expect(screen.queryByRole('switch', { name: 'Talk: Dana' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await vi.waitFor(() => expect(puts(calls)).toHaveLength(1))
+    expect(puts(calls)[0]).toEqual({ talk: { mode: 'selected', users: [{ slack_user: 'U2', member: 'eve' }] }, approve: { mode: 'nobody' } })
+  })
+
+  it('everyone on: each person has it and their own toggle is locked', async () => {
+    const calls = await signIn(base())
+    await openGrid()
+    fireEvent.click(toggle('Approve: all connected people'))
+    expect(isOn('Approve: Ann')).toBe(true)
+    expect(toggle('Approve: Ann').disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await vi.waitFor(() => expect(puts(calls)).toHaveLength(1))
+    expect(puts(calls)[0].approve).toEqual({ mode: 'all' })
   })
 
   it('a changed selection is refused in words, and the settings are read again', async () => {
     const calls = await signIn(base({ [`PUT ${PERMS}`]: [409, { error: 'changed', code: 'selection_changed' }] }))
-    await open()
-    fireEvent.click(await screen.findByRole('button', { name: 'Permissions' }))
-    await screen.findByText('Active')
+    await openGrid()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByText(/connected to another account while you edited/)).toBeTruthy()
     expect(calls.filter((c) => c.key === `GET ${PERMS}`)).toHaveLength(2)

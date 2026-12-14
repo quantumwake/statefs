@@ -4,6 +4,8 @@
 // setting with selected people, and the People panel.
 // DEV-ONLY (playwright is a dev dependency).
 //   node mock/shot-talk.mjs [outDir]   default ../docs/images/user-console-plugins
+//   MOCK_PLUGIN_KIND=instruct node mock/shot-talk.mjs <outDir>   the preview with
+//   sub-permissions
 import { spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
@@ -16,7 +18,7 @@ const kids = []
 const run = (cmd, args, env) => { const c = spawn(cmd, args, { env: { ...process.env, ...env }, stdio: 'ignore' }); kids.push(c); return c }
 const wait = async (url) => { for (let i = 0; i < 100; i++) { try { if ((await fetch(url)).status < 500) return } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 200)) } throw new Error('no answer from ' + url) }
 run('node', ['mock/server.mjs'], { MOCK_PORT: DIR, MOCK_PLUGINS: `http://localhost:${GW}` })
-run('node', ['mock/plugin.mjs'], { MOCK_PLUGIN_PORT: GW, MOCK_PLUGIN_KIND: 'talk', MOCK_HOME_URL: `http://localhost:${VITE}` })
+run('node', ['mock/plugin.mjs'], { MOCK_PLUGIN_PORT: GW, MOCK_PLUGIN_KIND: process.env.MOCK_PLUGIN_KIND || 'talk', MOCK_HOME_URL: `http://localhost:${VITE}` })
 run('npx', ['vite', '--port', String(VITE), '--strictPort'], { CLUSTER_PROXY: `http://localhost:${DIR}` })
 process.on('exit', () => kids.forEach((k) => k.kill()))
 const setState = (s) => fetch(`http://localhost:${GW}/__state`, { method: 'POST', body: JSON.stringify(s) })
@@ -48,8 +50,8 @@ try {
     await page.getByRole('button', { name: /Plugins/ }).first().click()
     await page.getByRole('button', { name: 'Open' }).first().click()
     await page.getByRole('button', { name: 'Permissions' }).click()
-    await page.waitForSelector('text=Not active: select again')
-    await page.getByLabel('Find a person').fill('da')
+    await page.getByRole('columnheader', { name: 'Talk' }).waitFor()
+    await page.getByLabel('Add a person').fill('da')
     await page.waitForSelector('text=Dana Smith', { timeout: 3000 }).catch(() => {})
     await page.waitForTimeout(500)
     await shot('15-talk')

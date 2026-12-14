@@ -33,7 +33,13 @@ describe('the description: people and permissions (version 3)', () => {
     expect(x.people.connect.lookup).toMatchObject({ method: 'POST', path: '/v1/slack/people/lookup' })
     expect(x.people.connect.confirm).toMatchObject({ method: 'POST', path: '/v1/slack/people' })
     expect(x.people.search.path).toBe('/v1/slack/users?q={q}')
-    expect(x.permissions.items).toEqual([{ name: 'talk', label: 'Talk', help: TALK.link_permissions.items[0].help }])
+    expect(x.permissions.items.map((i) => [i.name, i.label, i.includes])).toEqual([['talk', 'Talk', []], ['approve', 'Approve', []]])
+    expect(x.permissions.items[0].help).toBe(TALK.link_permissions.items[0].help)
+  })
+  it('an item may include others of the list, never itself or an unknown one', () => {
+    const items = [...TALK.link_permissions.items, { name: 'instruct', label: 'Instruct', includes: ['talk', 'approve', 'instruct', 'root', 7] }]
+    const x = P.normalizeDescription({ ...TALK, link_permissions: { ...TALK.link_permissions, items } })
+    expect(x.permissions.items[2].includes).toEqual(['talk', 'approve'])
   })
   it('has none on an older description', () => {
     const x = P.normalizeDescription(HOSTED)
@@ -137,7 +143,8 @@ describe('permissions of a link', () => {
   const u = (slack_user, member, connected) => ({ slack_user, name: slack_user, member, connected })
   it('reads each item; an item not answered is nobody', async () => {
     const { deps, calls } = fakeApi({ 'GET /v1/slack/links/01ABC/permissions': {} })
-    expect(await People.readPermissions(d(), BASE, '01ABC', deps)).toEqual({ talk: { mode: 'nobody', users: [], changed_by: '', changed_at: '' } })
+    const none = { mode: 'nobody', users: [], changed_by: '', changed_at: '' }
+    expect(await People.readPermissions(d(), BASE, '01ABC', deps)).toEqual({ talk: none, approve: none })
     expect(calls[0].path).toBe('/v1/slack/links/01ABC/permissions')
     // a conversation that would climb out of the path is never called
     await expect(People.readPermissions(d(), BASE, '../x', deps)).rejects.toMatchObject({ code: 'bad_path' })
@@ -165,7 +172,77 @@ describe('permissions of a link', () => {
   it('save sends every item, and no users for a mode other than selected', async () => {
     const { deps, calls } = fakeApi({ 'PUT /v1/slack/links/ns/permissions': {} })
     await People.savePermissions(d(), BASE, 'ns', { talk: { mode: 'all', users: [u('U1', 'dana', 'dana')] }, other: { mode: 'all' } }, deps)
-    expect(calls[0].body).toEqual({ talk: { mode: 'all' } })
+    expect(calls[0].body).toEqual({ talk: { mode: 'all' }, approve: { mode: 'nobody' } })
+  })
+})
+
+describe('the grid of people and permissions', () => {
+  const u = (slack_user, member, connected) => ({ slack_user, name: slack_user, member, connected })
+  const none = { mode: 'nobody', users: [] }
+  const ITEMS = [{ name: 'talk', label: 'Talk', includes: [], parent: '' }, { name: 'approve', label: 'Approve', includes: [], parent: '' }, { name: 'instruct', label: 'Instruct', includes: ['talk', 'approve'], parent: '' }]
+  const perms = { talk: { mode: 'selected', users: [u('U1', 'dana', 'dana'), u('U2', null, null)] }, approve: { mode: 'selected', users: [u('U1', 'dana', 'dana')] }, instruct: none }
+
+  it('shows a person once, whatever number of permissions they have', () => {
+    const rows = People.gridRows(perms, ITEMS, [{ slack_user: 'U9', name: 'Ann', connected: 'ann' }, { slack_user: 'U1', name: 'Dana', connected: 'dana' }])
+    expect(rows.map((r) => [r.slack_user, Object.keys(r.pairs)])).toEqual([['U1', ['talk', 'approve']], ['U2', ['talk']], ['U9', []]])
+    expect(rows.map(People.rowStatus)).toEqual(['active', 'waiting', 'active'])
+  })
+  it('one stopped selection makes the row "select again", and Select again fixes only that', () => {
+    const p = { mode: 'selected', users: [u('U1', 'dana', 'eve'), u('U3', 'bob', 'mallory')] }
+    const [r] = People.gridRows({ talk: p, approve: none, instruct: none }, ITEMS)
+    expect(People.rowStatus(r)).toBe('stopped')
+    expect(People.selectAgain(p, 'U1').users).toEqual([u('U1', 'eve', 'eve'), u('U3', 'bob', 'mallory')])
+  })
+  it('a toggle makes or removes the pair; the last one off is nobody', () => {
+    const r = { slack_user: 'U2', name: 'Eve', connected: 'eve', pairs: {} }
+    const on = People.setPerson(none, r, true)
+    expect(on).toMatchObject({ mode: 'selected', users: [{ slack_user: 'U2', member: 'eve' }] })
+    expect(People.setPerson(on, r, false)).toEqual({ mode: 'nobody', users: [] })
+    expect(People.setPerson(on, r, true).users).toHaveLength(1)
+  })
+  it('everyone on keeps the people on the page; off brings them back', () => {
+    const all = People.setAll(perms.talk, true)
+    expect(People.permissionBody(all)).toEqual({ mode: 'all' })
+    expect(People.setAll(all, false)).toEqual(perms.talk)
+    expect(People.setAll(People.setAll(none, true), false).mode).toBe('nobody')
+  })
+  it('a cell says why it is on: own, everyone, or included', () => {
+    const [r] = People.gridRows(perms, ITEMS)
+    expect(People.cell(perms, ITEMS, 'talk', r)).toEqual({ on: true, locked: '', by: '' })
+    expect(People.cell({ ...perms, talk: { mode: 'all', users: [] } }, ITEMS, 'talk', r)).toEqual({ on: true, locked: 'all', by: '' })
+    const withInstruct = { talk: none, approve: none, instruct: People.setPerson(none, r, true) }
+    const [x] = People.gridRows(withInstruct, ITEMS)
+    expect(People.cell(withInstruct, ITEMS, 'talk', x)).toEqual({ on: true, locked: 'included', by: 'Instruct' })
+    expect(People.cell(withInstruct, ITEMS, 'talk')).toEqual({ on: false, locked: '', by: '' }) // not for everyone
+    // what is only included is not saved as its own permission
+    expect(People.permissionBody(withInstruct.talk)).toEqual({ mode: 'nobody' })
+  })
+})
+
+describe('sub-permissions', () => {
+  const none = { mode: 'nobody', users: [] }
+  const ITEMS = [{ name: 'instruct', label: 'Instruct', includes: [], parent: '' }, { name: 'merge', label: 'Merge', includes: [], parent: 'instruct' }]
+  const r = { slack_user: 'U1', name: 'Dana', connected: 'dana', pairs: {} }
+  const row = (p) => People.gridRows(p, ITEMS, [r])[0]
+  it('reads a parent of the list, one level only', () => {
+    const items = [{ name: 'instruct' }, { name: 'merge', parent: 'instruct' }, { name: 'deep', parent: 'merge' }, { name: 'odd', parent: 'nope' }]
+    const x = P.normalizeDescription({ ...TALK, link_permissions: { ...TALK.link_permissions, items } })
+    expect(x.permissions.items.map((i) => i.parent)).toEqual(['', 'instruct', '', ''])
+  })
+  it('is locked until its parent is on, and goes off with it', () => {
+    let p = { instruct: none, merge: none }
+    expect(People.cell(p, ITEMS, 'merge', row(p))).toEqual({ on: false, locked: 'needs', by: 'Instruct' })
+    p = People.change(p, ITEMS, 'instruct', row(p), true)
+    expect(People.cell(p, ITEMS, 'merge', row(p))).toEqual({ on: false, locked: '', by: '' })
+    p = People.change(p, ITEMS, 'merge', row(p), true)
+    expect(People.cell(p, ITEMS, 'merge', row(p)).on).toBe(true)
+    p = People.change(p, ITEMS, 'instruct', row(p), false)
+    expect(p).toEqual({ instruct: none, merge: none })
+  })
+  it('for everyone: the parent off takes the sub-permission off for everyone, and keeps what one person has', () => {
+    const dana = { slack_user: 'U1', name: 'Dana', member: 'dana', connected: 'dana' }
+    const p = { instruct: { mode: 'all', users: [dana] }, merge: { mode: 'all', users: [dana] } }
+    expect(People.change(p, ITEMS, 'instruct', null, false)).toEqual({ instruct: { mode: 'selected', users: [dana] }, merge: { mode: 'selected', users: [dana] } })
   })
 })
 
