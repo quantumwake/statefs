@@ -1165,7 +1165,14 @@ func lockDown(ctx context.Context, conn *sql.Conn, plan execution) error {
 		}
 	}
 
-	if _, err := conn.ExecContext(ctx, plan.viewSQL); err != nil {
+	// A JSON string the reader would type as UUID, DATE, … is read as the
+	// string it is (jsontypes.go), so the tail unions with the blocks.
+	viewSQL, err := pinJSONStrings(ctx, conn, plan.viewSQL)
+	if err != nil {
+		return &callerError{public: "the query's data view could not be bound", cause: fmt.Errorf("type view json: %w", err)}
+	}
+
+	if _, err := conn.ExecContext(ctx, viewSQL); err != nil {
 		// DuckDB's own message quotes the full read_parquet/read_json_auto
 		// path (S2) — kept for the server log, dropped from the caller's
 		// answer.
