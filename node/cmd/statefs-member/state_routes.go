@@ -146,9 +146,9 @@ func appendHandler(member *node.Node, gate ticketGate, caps memberCaps) http.Han
 
 // prepareAppend is everything before the engine sees an append: the body
 // read whole under its byte cap, the ticket verified over those bytes, the
-// records decoded and held to the row caps, and the writer stamp set from
-// the verified ticket (SR-45). It writes its own refusal; false means the
-// handler is done.
+// records decoded, held to the row caps and to the kinds that the ticket
+// allows (RFC-0035), and the writer stamp set from the verified ticket
+// (SR-45). It writes its own refusal; false means the handler is done.
 func prepareAppend(w http.ResponseWriter, r *http.Request, gate ticketGate, caps memberCaps, namespace string) ([]types.Record, bool) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, caps.AppendMaxBytes))
 	if err != nil {
@@ -208,6 +208,13 @@ func prepareAppend(w http.ResponseWriter, r *http.Request, gate ticketGate, caps
 			writeCapError(w, http.StatusBadRequest, "body must be a JSON array of records", "bad_body")
 			return nil, false
 		}
+	}
+
+	// The allowed kinds (RFC-0035, kinds.go): one refused row refuses the
+	// full append, so nothing reaches the engine.
+	if refusal := refuseKinds(records, payload); refusal != nil {
+		writeKindRefusal(w, refusal)
+		return nil, false
 	}
 
 	// The writer stamp (SR-45, stamp.go): the member, not the client,
