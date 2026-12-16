@@ -368,7 +368,7 @@ func (f *fakeScopes) pinned(ns string) bool {
 }
 
 // SetAllowedKinds mirrors the store: the rules live on the pin row.
-func (f *fakeScopes) SetAllowedKinds(_ context.Context, ns string, rules *cluster.AllowedKinds) error {
+func (f *fakeScopes) SetAllowedKinds(_ context.Context, ns, _ string, rules *cluster.AllowedKinds) error {
 	if !f.pinned(ns) {
 		return postgres.ErrNamespaceNotPinned
 	}

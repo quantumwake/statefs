@@ -31,7 +31,7 @@ const kindsAdminOnly = "only a tenant administrator or the operator may set allo
 // lists are required, because a missing list is more likely a mistake than
 // a wish to refuse all rows. A list can be empty.
 func (s *Server) handleAllowedKindsPut(w http.ResponseWriter, r *http.Request) {
-	ns, who, ok := s.kindRulesPlane(w, r)
+	by, ok := s.kindRulesPlane(w, r)
 	if !ok {
 		return
 	}
@@ -47,24 +47,30 @@ func (s *Server) handleAllowedKindsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.setAllowedKinds(w, r, ns, who, &req)
+	s.setAllowedKinds(w, r, by, &req)
 }
 
 // handleAllowedKindsDelete: DELETE .../allowed-kinds — removes the rules,
 // so all rows are accepted again. It is not an error when there are none.
 func (s *Server) handleAllowedKindsDelete(w http.ResponseWriter, r *http.Request) {
-	ns, who, ok := s.kindRulesPlane(w, r)
+	by, ok := s.kindRulesPlane(w, r)
 	if !ok {
 		return
 	}
 
-	s.setAllowedKinds(w, r, ns, who, nil)
+	s.setAllowedKinds(w, r, by, nil)
+}
+
+// kindRulesChange is one permitted change of the rules: on which namespace,
+// in which tenant ("" = the operator, in each tenant), and who does it.
+type kindRulesChange struct {
+	ns, tenantID, who string
 }
 
 // setAllowedKinds stores the rules (nil = none), records who did it, and
 // answers the rules as they are now.
-func (s *Server) setAllowedKinds(w http.ResponseWriter, r *http.Request, ns, who string, rules *cluster.AllowedKinds) {
-	err := s.scopes.SetAllowedKinds(r.Context(), ns, rules)
+func (s *Server) setAllowedKinds(w http.ResponseWriter, r *http.Request, by kindRulesChange, rules *cluster.AllowedKinds) {
+	err := s.scopes.SetAllowedKinds(r.Context(), by.ns, by.tenantID, rules)
 	if errors.Is(err, postgres.ErrNamespaceNotPinned) {
 		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return
@@ -80,55 +86,52 @@ func (s *Server) setAllowedKinds(w http.ResponseWriter, r *http.Request, ns, who
 		what = "removed"
 	}
 
-	s.RecordEvent("warn", "", "namespace-allowed-kinds", "namespace "+ns+" allowed kinds "+what+" by "+who)
-	s.log.Info("namespace allowed kinds "+what, "namespace", ns, "by", who, "rules", rules)
-	writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "allowed_kinds": rules})
+	s.RecordEvent("warn", "", "namespace-allowed-kinds", "namespace "+by.ns+" allowed kinds "+what+" by "+by.who)
+	s.log.Info("namespace allowed kinds "+what, "namespace", by.ns, "by", by.who, "rules", rules)
+	writeJSON(w, http.StatusOK, map[string]any{"namespace": by.ns, "allowed_kinds": rules})
 }
 
 // kindRulesPlane admits the two callers who may set the rules: the operator
 // and a tenant administrator with manage, in the tenant of the namespace.
-// who names the caller for the log. Refusals are already written to w.
-func (s *Server) kindRulesPlane(w http.ResponseWriter, r *http.Request) (ns, who string, ok bool) {
+// Refusals are already written to w.
+func (s *Server) kindRulesPlane(w http.ResponseWriter, r *http.Request) (by kindRulesChange, ok bool) {
 	claims, ok := s.namespaceWritePlane(w, r)
 	if !ok || !s.scopesEnabled(w) {
-		return "", "", false
+		return by, false
 	}
 
-	ns = r.PathValue("ns")
-	who = callerName(auth.Identity{})
+	by = kindRulesChange{ns: r.PathValue("ns"), who: callerName(auth.Identity{})}
 	if claims != nil {
-		who, ok = s.kindRulesAdmin(w, r, ns)
+		by, ok = s.kindRulesAdmin(w, r, by.ns)
 	}
 
-	if !ok || s.refuseIfTrashed(w, r, ns) {
-		return "", "", false
-	}
-
-	return ns, who, true
+	return by, ok && !s.refuseIfTrashed(w, r, by.ns)
 }
 
 // kindRulesAdmin checks a bearer: an admin seat with manage first, so a
 // member learns nothing about the namespace, then the tenant wall on the
 // pin itself (never on the scope, which the owner can edit).
-func (s *Server) kindRulesAdmin(w http.ResponseWriter, r *http.Request, ns string) (username string, ok bool) {
+func (s *Server) kindRulesAdmin(w http.ResponseWriter, r *http.Request, ns string) (by kindRulesChange, ok bool) {
 	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
 	if !ok || s.identity == nil || !id.IsAdmin || !id.Can(auth.CapManage) {
 		writeError(w, http.StatusForbidden, kindsAdminOnly)
-		return "", false
+		return by, false
 	}
 
 	tenantID, _, found, err := s.identity.NamespaceOwner(r.Context(), ns)
 	if err != nil {
 		s.writeInternal(w, r, err)
-		return "", false
+		return by, false
 	}
 
-	if !found || tenantID != id.TenantID {
+	// An empty tenant means the operator in the store, so it never passes
+	// here.
+	if !found || tenantID == "" || tenantID != id.TenantID {
 		writeError(w, http.StatusNotFound, "namespace not pinned")
-		return "", false
+		return by, false
 	}
 
-	return callerName(id), true
+	return kindRulesChange{ns: ns, tenantID: tenantID, who: callerName(id)}, true
 }
 
 // callerName is how the log names who changed a kind rule: the operator has

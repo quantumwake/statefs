@@ -321,7 +321,7 @@ sequenceDiagram
 - **Readers must still check `_by` on a decision.** An account can make its own namespace with no rules and write each kind there. The rules limit a namespace. They do not prove that a row is genuine.
 - **Accounts, not sessions.** Agents that share an account share its kinds. An agent that uses the account of an administrator can give itself each kind. Give `by_grant` kinds to a separate account for each role.
 - **A deleted namespace loses its rules.** A new namespace with the same name starts with none. The rules stay while the namespace is in the trash.
-- **A move to another tenant keeps the rules**, and the grants that move keep their kinds.
+- **A move to another tenant keeps the rules**, and the grants that move keep their kinds. A change of the rules or of a grant waits for a move that is running, and is then refused when the namespace is in another tenant.
 - **A member with tickets off checks nothing.** This is the same as for all other permissions.
 
 ## 7. Options considered

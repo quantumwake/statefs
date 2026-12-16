@@ -78,6 +78,7 @@ func TestRemoveMembershipSweepsCredentialsMintedThere(t *testing.T) {
 		t.Fatalf("mint away-minted enrollment token: %v", err)
 	}
 
+	pinNamespaceForFind(t, s, ctx, "raa8-node-"+run, "raa8-ns-"+run, home.ID, nil)
 	if err := s.UpsertGrant(ctx, homeSeat.ID, "raa8-ns-"+run, "read", nil); err != nil {
 		t.Fatalf("grant in home: %v", err)
 	}

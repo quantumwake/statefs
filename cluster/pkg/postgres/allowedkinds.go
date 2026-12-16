@@ -14,9 +14,14 @@ import (
 
 // SetAllowedKinds replaces the rules of a namespace; nil removes them. The
 // API layer validates the lists. There is no settings_version bump, because
-// the member reads the kinds in the ticket. An unpinned namespace answers
+// the member reads the kinds in the ticket.
+//
+// tenantID is the tenant that the caller may act for, and "" is the
+// operator, who may act for each one. The write checks it again: the
+// namespace can move to another tenant after the API looked. A namespace
+// that is not there, not in that tenant or in the trash answers
 // ErrNamespaceNotPinned.
-func (s *Store) SetAllowedKinds(ctx context.Context, namespace string, rules *cluster.AllowedKinds) error {
+func (s *Store) SetAllowedKinds(ctx context.Context, namespace, tenantID string, rules *cluster.AllowedKinds) error {
 	var column any // SQL NULL = no rules
 	if rules != nil {
 		b, err := json.Marshal(rules)
@@ -28,8 +33,9 @@ func (s *Store) SetAllowedKinds(ctx context.Context, namespace string, rules *cl
 	}
 
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE statefs_cluster_namespace_pin SET allowed_kinds = $2::jsonb WHERE namespace = $1`,
-		namespace, column)
+		`UPDATE statefs_cluster_namespace_pin SET allowed_kinds = $2::jsonb
+		  WHERE namespace = $1 AND deleted_at IS NULL AND ($3 = '' OR tenant_id::text = $3)`,
+		namespace, column, tenantID)
 	if err != nil {
 		return fmt.Errorf("set allowed kinds of %q: %w", namespace, err)
 	}
@@ -50,13 +56,15 @@ func (s *Store) SetAllowedKinds(ctx context.Context, namespace string, rules *cl
 // the namespace (nil = none) and the kinds in this seat's grant. A read
 // grant gives no write kinds, so its kinds are not in the answer.
 //
-// Each problem is an error, also a pin that is not there: the caller must
-// not mint a ticket with no limit because a read failed.
+// Each problem is an error, also a pin that is not there or not in the
+// tenant of this seat: the caller must not mint a ticket with no limit
+// because a read failed, or because the namespace moved away meanwhile.
 func (s *Store) KindsFor(ctx context.Context, membershipID, namespace string) (*cluster.AllowedKinds, []string, error) {
 	var rulesJSON, grantJSON sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`SELECT p.allowed_kinds::text, g.kinds::text
 		   FROM statefs_cluster_namespace_pin p
+		   JOIN statefs_membership m ON m.id = $1 AND m.tenant_id = p.tenant_id
 		   LEFT JOIN statefs_grant g
 		     ON g.namespace = p.namespace AND g.membership_id = $1 AND g.access = 'write'
 		  WHERE p.namespace = $2`, membershipID, namespace).Scan(&rulesJSON, &grantJSON)
@@ -93,14 +101,16 @@ func (s *Store) UpsertGrantKinds(ctx context.Context, membershipID, namespace, a
 		return fmt.Errorf("upsert grant kinds: %w", err)
 	}
 
-	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO statefs_grant (membership_id, namespace, access, kinds, created_by) VALUES ($1, $2, $3, $4::jsonb, $5)
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO statefs_grant (membership_id, namespace, access, kinds, created_by)
+		 SELECT $1::uuid, $2, $3, $4::jsonb, $5::uuid FROM `+grantPin+`
 		 ON CONFLICT (membership_id, namespace) DO UPDATE SET access = EXCLUDED.access, kinds = EXCLUDED.kinds`,
-		membershipID, namespace, access, column, createdBy); err != nil {
+		membershipID, namespace, access, column, createdBy)
+	if err != nil {
 		return fmt.Errorf("upsert grant kinds: %w", err)
 	}
 
-	return nil
+	return grantStored(res, namespace)
 }
 
 // decodeAllowedKinds reads the allowed_kinds column. Only SQL NULL means no

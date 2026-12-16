@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/quantumwake/statefs/cluster/pkg/cluster"
 )
@@ -29,7 +30,7 @@ func newKindsFixture(t *testing.T) *kindsFixture {
 
 func (k *kindsFixture) setRules(rules *cluster.AllowedKinds) {
 	k.t.Helper()
-	if err := k.store.SetAllowedKinds(k.ctx, "chat", rules); err != nil {
+	if err := k.store.SetAllowedKinds(k.ctx, "chat", "", rules); err != nil {
 		k.t.Fatalf("set rules: %v", err)
 	}
 }
@@ -46,6 +47,31 @@ func (k *kindsFixture) wantKindsFor(what, membershipID string, rules *cluster.Al
 	gotRules, gotKinds, err := k.store.KindsFor(k.ctx, membershipID, "chat")
 	if err != nil || !reflect.DeepEqual(gotRules, rules) || !reflect.DeepEqual(gotKinds, granted) {
 		k.t.Fatalf("%s: KindsFor = %+v, %#v, %v; want %+v, %#v", what, gotRules, gotKinds, err, rules, granted)
+	}
+}
+
+// wantAway: the namespace is not in the tenant of this seat, so there is no
+// answer that a ticket could use.
+func (k *kindsFixture) wantAway(what, membershipID string) {
+	k.t.Helper()
+	if _, _, err := k.store.KindsFor(k.ctx, membershipID, "chat"); !errors.Is(err, ErrNamespaceNotPinned) {
+		k.t.Fatalf("%s: KindsFor = %v, want ErrNamespaceNotPinned", what, err)
+	}
+}
+
+// wantStaleWritesRefused: "chat" is in another tenant now. A change that the
+// API permitted before the move must not land on it.
+func (k *kindsFixture) wantStaleWritesRefused() {
+	k.t.Helper()
+	for what, err := range map[string]error{
+		"rules of the old tenant":    k.store.SetAllowedKinds(k.ctx, "chat", k.tenant.ID, nil),
+		"a grant to the old seat":    k.store.UpsertGrant(k.ctx, k.other.ID, "chat", "write", nil),
+		"kinds for the old seat":     k.store.UpsertGrantKinds(k.ctx, k.other.ID, "chat", "write", []string{"post.decision"}, nil),
+		"kinds for the former owner": k.store.UpsertGrantKinds(k.ctx, k.owner.ID, "chat", "write", []string{"post.decision"}, nil),
+	} {
+		if !errors.Is(err, ErrNamespaceNotPinned) {
+			k.t.Errorf("%s: %v, want ErrNamespaceNotPinned", what, err)
+		}
 	}
 }
 
@@ -91,7 +117,7 @@ func TestPGAllowedKindsOnEveryReader(t *testing.T) {
 		}
 	}
 
-	if err := k.store.SetAllowedKinds(k.ctx, "nope", someRules()); !errors.Is(err, ErrNamespaceNotPinned) {
+	if err := k.store.SetAllowedKinds(k.ctx, "nope", "", someRules()); !errors.Is(err, ErrNamespaceNotPinned) {
 		t.Errorf("rules on a name with no pin: %v", err)
 	}
 }
@@ -156,9 +182,7 @@ func TestPGAllowedKindsLiveOnThePin(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := k.store.Pin(k.ctx, "chat", k.node); err != nil {
-		t.Fatal(err)
-	}
+	k.pin(pinSpec{namespace: "chat", tenantID: k.tenant.ID, owner: &k.owner.ID, displayName: "chat"})
 
 	k.wantKindsFor("a new namespace with the same name", k.owner.ID, nil, nil)
 }
@@ -172,19 +196,105 @@ func TestPGKindsMoveAndReverse(t *testing.T) {
 	target := k.fixture.tenant("globex", "")
 	newOwner, newOther := k.seat("bob", target.ID), k.seat("dave", target.ID)
 
-	plan, err := k.store.MoveNamespaces(k.ctx, NamespaceMoveRequest{FromTenant: "acme", ToTenant: "globex", Namespaces: []string{"chat"}})
+	plan, err := k.store.MoveNamespaces(k.ctx, NamespaceMoveRequest{FromTenant: "acme", ToTenant: "globex", Namespaces: []string{"chat"}, DefaultOwner: "bob"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	k.wantKindsFor("the grantee after the move", newOther.ID, someRules(), []string{"post.decision"})
 	k.wantKindsFor("the new owner", newOwner.ID, someRules(), nil)
-	k.wantKindsFor("the old seat", k.other.ID, someRules(), nil)
+	k.wantAway("the old seat", k.other.ID)
+	k.wantStaleWritesRefused()
 
 	if _, err := k.store.ReverseNamespaceMove(k.ctx, plan.BatchID, "console", ""); err != nil {
 		t.Fatal(err)
 	}
 
 	k.wantKindsFor("the grantee after the reversal", k.other.ID, someRules(), []string{"post.decision"})
-	k.wantKindsFor("the target seat after the reversal", newOther.ID, someRules(), nil)
+	k.wantAway("the target seat after the reversal", newOther.ID)
+}
+
+// The same race, with the clock stopped: the pin is locked as a move locks
+// it, a change starts and must wait, and the namespace then goes to another
+// tenant. The change must not land, also when it was permitted at its start.
+func TestPGKindWritesWaitForATenantMove(t *testing.T) {
+	for name, write := range map[string]func(k *kindsFixture) error{
+		"rules": func(k *kindsFixture) error { return k.store.SetAllowedKinds(k.ctx, "chat", k.tenant.ID, nil) },
+		"grant": func(k *kindsFixture) error { return k.store.UpsertGrant(k.ctx, k.other.ID, "chat", "write", nil) },
+		"grant kinds": func(k *kindsFixture) error {
+			return k.store.UpsertGrantKinds(k.ctx, k.other.ID, "chat", "write", []string{"post.decision"}, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newKindsFixture(t)
+			k.setRules(someRules())
+			globex := k.fixture.tenant("globex", "")
+			err := k.whileMoving(func() error { return write(k) }, `UPDATE statefs_cluster_namespace_pin
+			    SET tenant_id = '`+globex.ID+`', owner_membership_id = NULL WHERE namespace = 'chat'`)
+			if !errors.Is(err, ErrNamespaceNotPinned) {
+				t.Fatalf("the change landed after the move: %v", err)
+			}
+
+			var kept int
+			if err := k.store.db.QueryRowContext(k.ctx, `SELECT count(*) FROM statefs_cluster_namespace_pin
+			    WHERE namespace = 'chat' AND allowed_kinds IS NOT NULL
+			      AND NOT EXISTS (SELECT 1 FROM statefs_grant WHERE namespace = 'chat')`).Scan(&kept); err != nil || kept != 1 {
+				t.Fatalf("the rules changed or a grant is there: %d, %v", kept, err)
+			}
+		})
+	}
+}
+
+// A revoke waits for the move too, and it must not say "removed" for a
+// grant that the move has already taken to the other tenant.
+func TestPGRevokeWaitsForATenantMove(t *testing.T) {
+	k := newKindsFixture(t)
+	k.grantKinds(k.other.ID, "write", "post.decision")
+	var removed bool
+	err := k.whileMoving(func() (err error) {
+		removed, err = k.store.DeleteGrant(k.ctx, k.other.ID, "chat")
+		return err
+	}, `DELETE FROM statefs_grant WHERE namespace = 'chat'`)
+	if err != nil || removed {
+		t.Fatalf("removed = %v, %v; want false with no error", removed, err)
+	}
+}
+
+// whileMoving locks the pin as a tenant move does, starts write, checks that
+// it waits, runs move and commits. It answers what write answered.
+func (k *kindsFixture) whileMoving(write func() error, move string) error {
+	k.t.Helper()
+	tx, err := k.store.db.BeginTx(k.ctx, nil)
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(k.ctx, `SELECT 1 FROM statefs_cluster_namespace_pin WHERE namespace = 'chat' FOR UPDATE`); err != nil {
+		k.t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- write() }()
+	select {
+	case err := <-done:
+		k.t.Fatalf("the change did not wait for the move: %v", err)
+	case <-time.After(400 * time.Millisecond):
+	}
+
+	if _, err := tx.ExecContext(k.ctx, move); err != nil {
+		k.t.Fatal(err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		k.t.Fatal(err)
+	}
+
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(10 * time.Second):
+		k.t.Fatal("the change never came back after the move")
+		return nil
+	}
 }

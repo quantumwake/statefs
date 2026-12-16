@@ -36,8 +36,9 @@ type ScopeStore interface {
 	SetDurability(ctx context.Context, namespace, mode string) error
 	SetIndexes(ctx context.Context, namespace string, defs []cluster.IndexDefinition) error
 	// SetAllowedKinds replaces the rules for row kinds (RFC-0035); nil
-	// removes them. An unpinned namespace is ErrNamespaceNotPinned.
-	SetAllowedKinds(ctx context.Context, namespace string, rules *cluster.AllowedKinds) error
+	// removes them. tenantID is the tenant of the caller, "" for the
+	// operator; a namespace outside it is ErrNamespaceNotPinned.
+	SetAllowedKinds(ctx context.Context, namespace, tenantID string, rules *cluster.AllowedKinds) error
 	NamespaceSettingsByNode(ctx context.Context, nodeID string) (int64, []cluster.NamespaceSettings, error)
 	// FindNamespaces is the operator console's combined namespace/group
 	// viewer: tenant, group (node_id), a

@@ -2804,7 +2804,13 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if err := s.putGrant(r.Context(), m.ID, req.Namespace, req.Access, req.Kinds, a.createdBy()); err != nil {
+		err = s.putGrant(r.Context(), m.ID, req.Namespace, req.Access, req.Kinds, a.createdBy())
+		if errors.Is(err, postgres.ErrNamespaceNotPinned) { // it moved or was deleted after the checks above
+			writeError(w, http.StatusNotFound, "namespace not in this tenant")
+			return
+		}
+
+		if err != nil {
 			s.writeInternal(w, r, err)
 			return
 		}
@@ -4118,6 +4124,11 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	// The kinds that this account may write (RFC-0035). A failed read
 	// stops here: a ticket with no list has no limit.
 	kinds, err := s.ticketKinds(r.Context(), id.MembershipID, ns, verbs)
+	if errors.Is(err, postgres.ErrNamespaceNotPinned) { // it moved or was deleted after the checks above
+		writeError(w, http.StatusNotFound, "namespace not pinned")
+		return
+	}
+
 	if err != nil {
 		s.writeInternal(w, r, err)
 		return

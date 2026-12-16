@@ -1014,9 +1014,12 @@ func (s *Store) TouchAuthenticator(ctx context.Context, id string) {
 // stayed, an owner could set write again later and bring back a kind that
 // an administrator took away. It is one statement, so it cannot undo a
 // change that an administrator makes at the same time.
+//
+// ErrNamespaceNotPinned: see grantPin.
 func (s *Store) UpsertGrant(ctx context.Context, membershipID, namespace, access string, createdBy *string) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO statefs_grant (membership_id, namespace, access, created_by) VALUES ($1, $2, $3, $4)
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO statefs_grant (membership_id, namespace, access, created_by)
+		 SELECT $1::uuid, $2, $3, $4::uuid FROM `+grantPin+`
 		 ON CONFLICT (membership_id, namespace) DO UPDATE
 		    SET access = EXCLUDED.access,
 		        kinds = CASE WHEN EXCLUDED.access = 'write' THEN statefs_grant.kinds ELSE '[]'::jsonb END`,
@@ -1025,14 +1028,59 @@ func (s *Store) UpsertGrant(ctx context.Context, membershipID, namespace, access
 		return fmt.Errorf("upsert grant: %w", err)
 	}
 
+	return grantStored(res, namespace)
+}
+
+// grantPin is the pin that a grant to seat $1 on namespace $2 needs: a live
+// one, in the tenant of that seat. It is one row, or none.
+//
+// The share lock makes the write wait for a tenant move, which holds the
+// pin FOR UPDATE, and the pin is then judged again as the move left it. So
+// a grant that the API checked before a move cannot land after it, and a
+// move cannot overwrite a grant that it did not read.
+const grantPin = `(SELECT 1 FROM statefs_cluster_namespace_pin p
+		         JOIN statefs_membership m ON m.tenant_id = p.tenant_id
+		        WHERE p.namespace = $2 AND m.id = $1::uuid AND p.deleted_at IS NULL
+		          FOR SHARE OF p) AS pin`
+
+// grantStored turns "no row was written" into ErrNamespaceNotPinned.
+func grantStored(res sql.Result, namespace string) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("upsert grant: %w", err)
+	}
+
+	if n == 0 {
+		return fmt.Errorf("upsert grant on %q: %w", namespace, ErrNamespaceNotPinned)
+	}
+
 	return nil
 }
 
 // DeleteGrant removes one grant.
+//
+// It takes the share lock of grantPin first, in its own statement: the
+// DELETE then sees what a tenant move left. Without the lock, a move that
+// has already read the grants could write back one that was just revoked.
 func (s *Store) DeleteGrant(ctx context.Context, membershipID, namespace string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("delete grant: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`SELECT 1 FROM statefs_cluster_namespace_pin WHERE namespace = $1 FOR SHARE`, namespace); err != nil {
+		return false, fmt.Errorf("delete grant: %w", err)
+	}
+
+	res, err := tx.ExecContext(ctx,
 		`DELETE FROM statefs_grant WHERE membership_id = $1 AND namespace = $2`, membershipID, namespace)
 	if err != nil {
+		return false, fmt.Errorf("delete grant: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("delete grant: %w", err)
 	}
 
