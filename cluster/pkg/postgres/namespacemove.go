@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -37,6 +38,7 @@ type SeatRef struct {
 type GrantOutcome struct {
 	Username string   `json:"username"`
 	Access   string   `json:"access"`
+	Kinds    []string `json:"kinds,omitempty"` // RFC-0035; they move with the grant
 	MappedTo *SeatRef `json:"mapped_to,omitempty"`
 	Dropped  bool     `json:"dropped"`
 }
@@ -540,7 +542,7 @@ func displayNameCollides(ctx context.Context, tx *sql.Tx, tenantID, name, except
 // re-implements this function in Go and has no connection to share).
 func planGrantsForMove(ctx context.Context, tx *sql.Tx, namespace string, req NamespaceMoveRequest, toTenantID, toTenantSlug string) ([]GrantOutcome, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT i.username, g.access FROM statefs_grant g
+		`SELECT i.username, g.access, g.kinds::text FROM statefs_grant g
 		   JOIN statefs_membership m ON m.id = g.membership_id
 		   JOIN statefs_identity i ON i.id = m.identity_id
 		  WHERE g.namespace = $1 ORDER BY i.username`, namespace)
@@ -551,7 +553,13 @@ func planGrantsForMove(ctx context.Context, tx *sql.Tx, namespace string, req Na
 	var out []GrantOutcome
 	for rows.Next() {
 		var g GrantOutcome
-		if err := rows.Scan(&g.Username, &g.Access); err != nil {
+		var kinds string
+		if err := rows.Scan(&g.Username, &g.Access, &kinds); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+
+		if g.Kinds, err = decodeKinds(kinds); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -695,6 +703,7 @@ func executeNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequ
 			return fmt.Errorf("move namespaces: execute: clear grants %s: %w", item.Namespace, err)
 		}
 
+		var moved []GrantRow
 		for _, g := range item.Grants {
 			if g.Dropped || g.MappedTo == nil {
 				continue
@@ -709,9 +718,12 @@ func executeNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequ
 				continue // vanished under lock; the audit's grants_after simply omits it
 			}
 
-			if _, err := tx.ExecContext(ctx, upsertGrantKeepingHigherAccess,
-				mid, item.Namespace, g.Access); err != nil {
-				return fmt.Errorf("move namespaces: execute: grant %s on %s: %w", g.Username, item.Namespace, err)
+			moved = append(moved, GrantRow{MembershipID: mid, Access: g.Access, Kinds: g.Kinds})
+		}
+
+		for _, g := range mergeGrantRows(moved) {
+			if err := insertGrantRow(ctx, tx, item.Namespace, g); err != nil {
+				return fmt.Errorf("move namespaces: execute: grant to %s on %s: %w", g.MembershipID, item.Namespace, err)
 			}
 		}
 
@@ -772,21 +784,68 @@ func executeNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequ
 // this table), which is order-independent and never surprises in the
 // direction of LESS access than the operator's plan promised.
 const upsertGrantKeepingHigherAccess = `
-	INSERT INTO statefs_grant (membership_id, namespace, access) VALUES ($1, $2, $3)
+	INSERT INTO statefs_grant (membership_id, namespace, access, kinds) VALUES ($1, $2, $3, $4::jsonb)
 	ON CONFLICT (membership_id, namespace) DO UPDATE
 	   SET access = CASE WHEN statefs_grant.access = 'write' OR EXCLUDED.access = 'write'
 	                     THEN 'write' ELSE EXCLUDED.access END`
+
+func insertGrantRow(ctx context.Context, tx *sql.Tx, namespace string, g GrantRow) error {
+	kinds, err := encodeKinds(g.Kinds)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.ExecContext(ctx, upsertGrantKeepingHigherAccess, g.MembershipID, namespace, g.Access, kinds)
+	return err
+}
+
+// mergeGrantRows makes one row per seat before the write, because two
+// source grantees can map onto one target seat. The higher access wins, as
+// in upsertGrantKeepingHigherAccess, and the kinds (RFC-0035) come only
+// from the grants that have that access. Without this rule, a read grant
+// with kinds and a write grant with none would join into a write grant
+// with kinds, which gives more than each of the two gave.
+func mergeGrantRows(rows []GrantRow) []GrantRow {
+	var out []GrantRow
+	at := map[string]int{}
+	for _, row := range rows {
+		i, seen := at[row.MembershipID]
+		if !seen {
+			at[row.MembershipID] = len(out)
+			out = append(out, row)
+			continue
+		}
+
+		if out[i].Access == row.Access {
+			out[i].Kinds = unionKinds(out[i].Kinds, row.Kinds)
+			continue
+		}
+
+		if row.Access == "write" {
+			out[i] = row
+		}
+	}
+
+	return out
+}
+
+func unionKinds(a, b []string) []string {
+	out := slices.Concat(a, b)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 // GrantRow is one grant as an audit row records it — by membership id,
 // which survives a username change and is what a reversal restores
 // against (RFC-0023 §6.2).
 type GrantRow struct {
-	MembershipID string `json:"membership_id"`
-	Access       string `json:"access"`
+	MembershipID string   `json:"membership_id"`
+	Access       string   `json:"access"`
+	Kinds        []string `json:"kinds,omitempty"` // RFC-0035; an audit row from before has none
 }
 
 func grantRowsFor(ctx context.Context, tx *sql.Tx, namespace string) ([]GrantRow, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT membership_id, access FROM statefs_grant WHERE namespace = $1`, namespace)
+	rows, err := tx.QueryContext(ctx, `SELECT membership_id, access, kinds::text FROM statefs_grant WHERE namespace = $1`, namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -795,7 +854,12 @@ func grantRowsFor(ctx context.Context, tx *sql.Tx, namespace string) ([]GrantRow
 	out := []GrantRow{}
 	for rows.Next() {
 		var g GrantRow
-		if err := rows.Scan(&g.MembershipID, &g.Access); err != nil {
+		var kinds string
+		if err := rows.Scan(&g.MembershipID, &g.Access, &kinds); err != nil {
+			return nil, err
+		}
+
+		if g.Kinds, err = decodeKinds(kinds); err != nil {
 			return nil, err
 		}
 
@@ -1006,8 +1070,7 @@ func (s *Store) ReverseNamespaceMove(ctx context.Context, batchID, reversedBy, n
 				return NamespaceMoveReversal{}, fmt.Errorf("reverse namespace move: grantee %s: %w", g.MembershipID, err)
 			}
 
-			if _, err := tx.ExecContext(ctx, upsertGrantKeepingHigherAccess,
-				g.MembershipID, a.Namespace, g.Access); err != nil {
+			if err := insertGrantRow(ctx, tx, a.Namespace, g); err != nil {
 				return NamespaceMoveReversal{}, fmt.Errorf("reverse namespace move: restore grant %s: %w", a.Namespace, err)
 			}
 		}

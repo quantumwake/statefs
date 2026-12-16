@@ -63,6 +63,9 @@ type NamespaceMeta struct {
 	// (cluster/pkg/api's index_state) because it depends on live group
 	// membership, not the pin row.
 	Indexes []cluster.IndexDefinition `json:"indexes"`
+	// AllowedKinds is the namespace's rules for row kinds (RFC-0035). nil,
+	// and no field on the wire, means no rules.
+	AllowedKinds *cluster.AllowedKinds `json:"allowed_kinds,omitempty"`
 	// Head and LastAppendAt are delta 14's activity signal (RFC-0018
 	// §11): Head is the head RecordAppends last applied for this
 	// namespace — usually the highest ever seen, though a PRIMARY's
@@ -151,26 +154,26 @@ func (s *Store) NamespaceMetaByNode(ctx context.Context, nodeID string) ([]Names
 	return out, rows.Err()
 }
 
-const pinColumns = `namespace, node_id, pinned_at, scope::text, cordoned, durability, display_name, tenant_id, owner_membership_id, indexes_json::text, head, last_append_at, created_by_membership_id, deleted_at, deleted_by_membership_id, purge_after`
+const pinColumns = `namespace, node_id, pinned_at, scope::text, cordoned, durability, display_name, tenant_id, owner_membership_id, indexes_json::text, head, last_append_at, created_by_membership_id, deleted_at, deleted_by_membership_id, purge_after, allowed_kinds::text`
 
 // pinColumnsP is pinColumns qualified by the alias p, for the readers that
 // join other tables (statefs_grant has its own namespace column).
 const pinColumnsP = `p.namespace, p.node_id, p.pinned_at, p.scope::text, p.cordoned, p.durability,
 		        p.display_name, p.tenant_id, p.owner_membership_id, p.indexes_json::text,
 		        p.head, p.last_append_at, p.created_by_membership_id,
-		        p.deleted_at, p.deleted_by_membership_id, p.purge_after`
+		        p.deleted_at, p.deleted_by_membership_id, p.purge_after, p.allowed_kinds::text`
 
 // scanPin decodes one pin row (shared by the meta/find readers).
 func scanPin(sc interface{ Scan(...any) error }) (NamespaceMeta, error) {
 	var meta NamespaceMeta
 	var scope string
-	var tid, oid, indexesJSON, createdBy, deletedBy sql.NullString
+	var tid, oid, indexesJSON, createdBy, deletedBy, allowedKinds sql.NullString
 	var lastAppendAt, deletedAt, purgeAfter sql.NullTime
 	// head is NULLABLE: NULL is "unknown after a repin" (see Repin) and
 	// stays nil here, so it leaves the wire entirely rather than reading
 	// as the 0 that means "never reported a rise" (low note (b)).
 	var head sql.NullInt64
-	if err := sc.Scan(&meta.Namespace, &meta.NodeID, &meta.PinnedAt, &scope, &meta.Cordoned, &meta.Durability, &meta.DisplayName, &tid, &oid, &indexesJSON, &head, &lastAppendAt, &createdBy, &deletedAt, &deletedBy, &purgeAfter); err != nil {
+	if err := sc.Scan(&meta.Namespace, &meta.NodeID, &meta.PinnedAt, &scope, &meta.Cordoned, &meta.Durability, &meta.DisplayName, &tid, &oid, &indexesJSON, &head, &lastAppendAt, &createdBy, &deletedAt, &deletedBy, &purgeAfter, &allowedKinds); err != nil {
 		return meta, err
 	}
 
@@ -213,6 +216,12 @@ func scanPin(sc interface{ Scan(...any) error }) (NamespaceMeta, error) {
 		}
 	}
 
+	rules, err := decodeAllowedKinds(allowedKinds)
+	if err != nil {
+		return meta, fmt.Errorf("allowed kinds of %q: %w", meta.Namespace, err)
+	}
+
+	meta.AllowedKinds = rules
 	return meta, nil
 }
 
@@ -448,7 +457,7 @@ func (s *Store) FindNamespaces(ctx context.Context, f NamespaceListFilter) ([]Na
 		`SELECT p.namespace, p.node_id, p.pinned_at, p.scope::text, p.cordoned, p.durability,
 		        p.display_name, p.tenant_id, p.owner_membership_id, p.indexes_json::text,
 		        p.head, p.last_append_at, p.created_by_membership_id,
-		        p.deleted_at, p.deleted_by_membership_id, p.purge_after,
+		        p.deleted_at, p.deleted_by_membership_id, p.purge_after, p.allowed_kinds::text,
 		        coalesce(t.slug, ''), coalesce(oi.username, '')
 		   FROM statefs_cluster_namespace_pin p
 		   LEFT JOIN statefs_tenant t ON t.id = p.tenant_id
@@ -465,12 +474,12 @@ func (s *Store) FindNamespaces(ctx context.Context, f NamespaceListFilter) ([]Na
 	for rows.Next() {
 		var row NamespaceListingRow
 		var scopeText string
-		var tid, oid, indexesJSON, createdBy, deletedBy sql.NullString
+		var tid, oid, indexesJSON, createdBy, deletedBy, allowedKinds sql.NullString
 		var lastAppendAt, deletedAt, purgeAfter sql.NullTime
 		var head sql.NullInt64
 		if err := rows.Scan(&row.Namespace, &row.NodeID, &row.PinnedAt, &scopeText, &row.Cordoned, &row.Durability,
 			&row.DisplayName, &tid, &oid, &indexesJSON, &head, &lastAppendAt, &createdBy,
-			&deletedAt, &deletedBy, &purgeAfter,
+			&deletedAt, &deletedBy, &purgeAfter, &allowedKinds,
 			&row.TenantSlug, &row.OwnerUsername); err != nil {
 			return nil, 0, fmt.Errorf("find namespaces: scan: %w", err)
 		}
@@ -508,6 +517,12 @@ func (s *Store) FindNamespaces(ctx context.Context, f NamespaceListFilter) ([]Na
 			}
 		}
 
+		rules, err := decodeAllowedKinds(allowedKinds)
+		if err != nil {
+			return nil, 0, fmt.Errorf("find namespaces: allowed kinds of %q: %w", row.Namespace, err)
+		}
+
+		row.AllowedKinds = rules
 		out = append(out, row)
 	}
 

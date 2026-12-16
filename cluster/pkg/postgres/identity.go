@@ -193,6 +193,7 @@ type Grant struct {
 	Username     string    `json:"username"`
 	Namespace    string    `json:"namespace"`
 	Access       string    `json:"access"` // read | write
+	Kinds        []string  `json:"kinds"`  // by_grant kinds this seat also gets (RFC-0035); [] = none
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -1005,7 +1006,9 @@ func (s *Store) TouchAuthenticator(ctx context.Context, id string) {
 
 // ── grants ──────────────────────────────────────────────────────────────
 
-// UpsertGrant attaches access to a membership.
+// UpsertGrant attaches access to a membership. The kinds of a grant that
+// exists do not change: an owner can call this, and an owner may not set
+// kinds (RFC-0035). UpsertGrantKinds sets them.
 func (s *Store) UpsertGrant(ctx context.Context, membershipID, namespace, access string, createdBy *string) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO statefs_grant (membership_id, namespace, access, created_by) VALUES ($1, $2, $3, $4)
@@ -1033,7 +1036,7 @@ func (s *Store) DeleteGrant(ctx context.Context, membershipID, namespace string)
 // ListGrants answers a tenant's grants.
 func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT g.membership_id, i.username, g.namespace, g.access, g.created_at
+		`SELECT g.membership_id, i.username, g.namespace, g.access, g.kinds::text, g.created_at
 		   FROM statefs_grant g
 		   JOIN statefs_membership m ON m.id = g.membership_id
 		   JOIN statefs_identity i ON i.id = m.identity_id
@@ -1046,8 +1049,13 @@ func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error
 	var out []Grant
 	for rows.Next() {
 		var g Grant
-		if err := rows.Scan(&g.MembershipID, &g.Username, &g.Namespace, &g.Access, &g.CreatedAt); err != nil {
+		var kinds string
+		if err := rows.Scan(&g.MembershipID, &g.Username, &g.Namespace, &g.Access, &kinds, &g.CreatedAt); err != nil {
 			return nil, err
+		}
+
+		if g.Kinds, err = decodeKinds(kinds); err != nil {
+			return nil, fmt.Errorf("list grants: %w", err)
 		}
 
 		out = append(out, g)

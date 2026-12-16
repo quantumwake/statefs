@@ -399,6 +399,15 @@ END $$;
 -- .../indexes with an empty list).
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS indexes_json JSONB;
 
+-- Allowed kinds (RFC-0035): which row kinds an account may write.
+-- On the pin: {"everyone": [...], "by_grant": [...]}. NULL = no rules, so
+-- all rows are accepted. The rules go away with the pin, and stay while a
+-- namespace is in the trash. On the grant: the by_grant kinds that this
+-- seat also gets. No settings_version bump: a member reads the kinds in
+-- the ticket, never from the directory.
+ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS allowed_kinds JSONB;
+ALTER TABLE statefs_grant ADD COLUMN IF NOT EXISTS kinds JSONB NOT NULL DEFAULT '[]'::jsonb;
+
 -- Per-member index STATE, folded in from the heartbeat like sizes_json:
 -- {"<namespace>": {"<index name>": {"state","built_through","epoch"}}}.
 -- The directory aggregates this across a group's live members into the
