@@ -5,7 +5,7 @@ example, RFC-0018 §10). Each RFC says what was decided, and why.
 
 Read them with these facts in mind:
 
-- They were written before the first public release, v0.7.0. Version
+- Most of them were written before the first public release, v0.7.0. Version
   numbers such as v0.5.31 name earlier, unpublished builds.
 - They refer to pull requests, commits and discussion threads in a private
   history. This copy removes the pull request and thread numbers. Some
