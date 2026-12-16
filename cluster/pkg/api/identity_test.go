@@ -37,6 +37,7 @@ type fakeIdentity struct {
 	memberships map[string]postgres.Membership // id -> membership
 	auths       map[string]fakeAuth            // id -> authenticator (+material)
 	grants      map[string]string              // membershipID|ns -> access
+	grantKinds  map[string][]string            // membershipID|ns -> by_grant kinds (RFC-0035)
 	enroll      map[string]fakeEnroll          // hash -> token
 	owners      map[string][2]string           // ns -> {tenantID, ownerMembershipID}
 	names       map[string]string              // ns -> display name
@@ -70,6 +71,10 @@ type fakeIdentity struct {
 	// listMembershipsErr makes ListMemberships answer a store failure on
 	// demand (SR-17: a 500 must never echo it to the caller).
 	listMembershipsErr error
+
+	// kindsErr makes KindsFor fail, so a test can prove that a failed read
+	// of the rules mints no ticket (RFC-0035).
+	kindsErr error
 
 	// scopes, when wired by the harness, lets MoveNamespaces rewrite the
 	// scope blob's "tenant" key and read cordoned/scope the way the real
@@ -116,7 +121,7 @@ type fakeEnroll struct {
 
 func newFakeIdentity() *fakeIdentity {
 	f := &fakeIdentity{tenants: map[string]postgres.Tenant{}, identities: map[string]postgres.Identity{},
-		memberships: map[string]postgres.Membership{}, auths: map[string]fakeAuth{}, grants: map[string]string{},
+		memberships: map[string]postgres.Membership{}, auths: map[string]fakeAuth{}, grants: map[string]string{}, grantKinds: map[string][]string{},
 		enroll: map[string]fakeEnroll{}, owners: map[string][2]string{}, names: map[string]string{},
 		invites: map[string]fakeInvite{}, idleSecs: map[string]int{}, expiries: map[string]time.Time{},
 		appOrigins: map[string][]string{}, head: map[string]int64{}, lastAppendAt: map[string]time.Time{},
@@ -714,7 +719,7 @@ func (f *fakeIdentity) RemoveMembership(_ context.Context, tenantID, username st
 		delete(f.memberships, id)
 		for k := range f.grants {
 			if strings.HasPrefix(k, id+"|") {
-				delete(f.grants, k)
+				f.dropGrant(k)
 			}
 		}
 
@@ -956,9 +961,39 @@ func (f *fakeIdentity) UpsertGrant(_ context.Context, membershipID, namespace, a
 	return nil
 }
 
+func (f *fakeIdentity) UpsertGrantKinds(ctx context.Context, membershipID, namespace, access string, kinds []string, createdBy *string) error {
+	f.grantKinds[membershipID+"|"+namespace] = kinds
+	return f.UpsertGrant(ctx, membershipID, namespace, access, createdBy)
+}
+
+// KindsFor mirrors the store's one statement: the rules on the pin, and
+// the kinds of a WRITE grant only.
+func (f *fakeIdentity) KindsFor(_ context.Context, membershipID, namespace string) (*cluster.AllowedKinds, []string, error) {
+	if f.kindsErr != nil {
+		return nil, nil, f.kindsErr
+	}
+
+	if f.grants[membershipID+"|"+namespace] != "write" {
+		return f.scopes.rulesOf(namespace), nil, nil
+	}
+
+	return f.scopes.rulesOf(namespace), f.grantKinds[membershipID+"|"+namespace], nil
+}
+
+// dropGrant removes the grant row: the access and the kinds together.
+func (f *fakeIdentity) dropGrant(key string) {
+	delete(f.grants, key)
+	delete(f.grantKinds, key)
+}
+
+// kindsOfGrant answers the kinds of a grant as the store does: never nil.
+func (f *fakeIdentity) kindsOfGrant(key string) []string {
+	return append([]string{}, f.grantKinds[key]...)
+}
+
 func (f *fakeIdentity) DeleteGrant(_ context.Context, membershipID, namespace string) (bool, error) {
 	_, ok := f.grants[membershipID+"|"+namespace]
-	delete(f.grants, membershipID+"|"+namespace)
+	f.dropGrant(membershipID + "|" + namespace)
 	return ok, nil
 }
 
@@ -973,7 +1008,7 @@ func (f *fakeIdentity) ListGrants(_ context.Context, tenantID string) ([]postgre
 			continue
 		}
 
-		out = append(out, postgres.Grant{MembershipID: m.ID, Username: m.Username, Namespace: parts[1], Access: access})
+		out = append(out, postgres.Grant{MembershipID: m.ID, Username: m.Username, Namespace: parts[1], Access: access, Kinds: f.kindsOfGrant(key)})
 	}
 
 	return out, nil
@@ -1134,12 +1169,18 @@ func (f *fakeIdentity) ClaimNamespace(_ context.Context, namespace, tenantID str
 	return true, nil
 }
 
-// DeleteGrantsForNamespace mirrors the teardown's grant sweep.
+// DeleteGrantsForNamespace mirrors the teardown's grant sweep. It is the
+// teardown's last step, so the fake also drops the rules here: in the store
+// they are on the pin row, which the teardown deletes.
 func (f *fakeIdentity) DeleteGrantsForNamespace(_ context.Context, namespace string) (int64, error) {
+	if f.scopes != nil {
+		delete(f.scopes.allowedKinds, namespace)
+	}
+
 	var removed int64
 	for key := range f.grants {
 		if strings.HasSuffix(key, "|"+namespace) {
-			delete(f.grants, key)
+			f.dropGrant(key)
 			removed++
 		}
 	}
@@ -1259,6 +1300,10 @@ func (f *fakeIdentity) FindByName(_ context.Context, tenantID, q, owner, viewer 
 
 		head := f.head[ns]
 		meta := postgres.NamespaceMeta{Namespace: ns, DisplayName: n, TenantID: tenantID, Head: &head}
+		if f.scopes != nil {
+			meta.AllowedKinds = f.scopes.rulesOf(ns)
+		}
+
 		if rec[1] != "" {
 			o := rec[1]
 			meta.OwnerMembershipID = &o
@@ -2218,7 +2263,7 @@ func (f *fakeIdentity) grantsOnFake(ns string) []postgres.GrantOutcome {
 			continue
 		}
 
-		out = append(out, postgres.GrantOutcome{Username: m.Username, Access: access})
+		out = append(out, postgres.GrantOutcome{Username: m.Username, Access: access, Kinds: f.kindsOfGrant(key)})
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
@@ -2233,7 +2278,7 @@ func (f *fakeIdentity) grantRowsFake(ns string) []postgres.GrantRow {
 			continue
 		}
 
-		out = append(out, postgres.GrantRow{MembershipID: parts[0], Access: access})
+		out = append(out, postgres.GrantRow{MembershipID: parts[0], Access: access, Kinds: f.kindsOfGrant(key)})
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].MembershipID < out[j].MembershipID })
@@ -2479,7 +2524,7 @@ func (f *fakeIdentity) MoveNamespaces(_ context.Context, req postgres.NamespaceM
 
 		for key := range f.grants {
 			if strings.HasSuffix(key, "|"+item.Namespace) {
-				delete(f.grants, key)
+				f.dropGrant(key)
 			}
 		}
 
@@ -2494,6 +2539,7 @@ func (f *fakeIdentity) MoveNamespaces(_ context.Context, req postgres.NamespaceM
 			}
 
 			f.grants[mid+"|"+item.Namespace] = g.Access
+			f.grantKinds[mid+"|"+item.Namespace] = g.Kinds
 		}
 
 		grantsAfter := f.grantRowsFake(item.Namespace)
@@ -2598,7 +2644,7 @@ func (f *fakeIdentity) ReverseNamespaceMove(_ context.Context, batchID, reversed
 
 		for key := range f.grants {
 			if strings.HasSuffix(key, "|"+a.Namespace) {
-				delete(f.grants, key)
+				f.dropGrant(key)
 			}
 		}
 
@@ -2609,6 +2655,7 @@ func (f *fakeIdentity) ReverseNamespaceMove(_ context.Context, batchID, reversed
 			}
 
 			f.grants[g.MembershipID+"|"+a.Namespace] = g.Access
+			f.grantKinds[g.MembershipID+"|"+a.Namespace] = g.Kinds
 		}
 
 		a.ReversedAt = &now

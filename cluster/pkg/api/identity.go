@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/quantumwake/statefs/cluster/pkg/auth"
+	"github.com/quantumwake/statefs/cluster/pkg/cluster"
 	"github.com/quantumwake/statefs/cluster/pkg/postgres"
 	"github.com/quantumwake/statefs/cluster/pkg/vault"
 	"github.com/quantumwake/statefs/pkg/assertion"
@@ -103,6 +104,12 @@ type IdentityStore interface {
 	DeleteGrant(ctx context.Context, membershipID, namespace string) (bool, error)
 	ListGrants(ctx context.Context, tenantID string) ([]postgres.Grant, error)
 	GrantFor(ctx context.Context, membershipID, namespace string) (string, error)
+	// UpsertGrant never changes the kinds of a grant (RFC-0035);
+	// UpsertGrantKinds replaces them, and only an administrator gets there.
+	UpsertGrantKinds(ctx context.Context, membershipID, namespace, access string, kinds []string, createdBy *string) error
+	// KindsFor reads the rules of a namespace (nil = none) and the kinds in
+	// this seat's WRITE grant. A failed read is an error, never "no rules".
+	KindsFor(ctx context.Context, membershipID, namespace string) (rules *cluster.AllowedKinds, granted []string, err error)
 
 	CreateEnrollmentToken(ctx context.Context, tokenHash, identityID string, mintedInTenantID, createdBy *string, caps []string, expiresAt time.Time, passphraseHash string) error
 	ConsumeEnrollmentToken(ctx context.Context, tokenHash string) (identityID string, caps []string, mintedInTenantID *string, ok bool, err error)
@@ -2670,7 +2677,7 @@ func randomToken(prefix string) (raw, hash string, err error) {
 // ── grants ──────────────────────────────────────────────────────────────
 
 // handleGrants: GET (list; ?namespace= and ?username= narrow it) / POST
-// {username, namespace, access} / DELETE ?username=&namespace= —
+// {username, namespace, access, kinds?} / DELETE ?username=&namespace= —
 // admin-gated; grants attach to the member's SEAT in this tenant and the
 // namespace must belong to the tenant.
 func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
@@ -2742,14 +2749,21 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			Username  string `json:"username"`
 			Namespace string `json:"namespace"`
 			Access    string `json:"access"`
+			// Kinds (RFC-0035) is a pointer: no field keeps the kinds
+			// that the grant has, and [] removes them.
+			Kinds *[]string `json:"kinds,omitempty"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil || req.Username == "" || req.Namespace == "" {
-			writeError(w, http.StatusBadRequest, "body must be {username, namespace, access}")
+			writeError(w, http.StatusBadRequest, "body must be {username, namespace, access, kinds?}")
 			return
 		}
 
 		if req.Access != ticket.VerbRead && req.Access != ticket.VerbWrite {
 			writeError(w, http.StatusBadRequest, "access must be read or write")
+			return
+		}
+
+		if req.Kinds != nil && !s.mayGrantKinds(w, a, *req.Kinds) {
 			return
 		}
 
@@ -2789,12 +2803,17 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if err := s.identity.UpsertGrant(r.Context(), m.ID, req.Namespace, req.Access, a.createdBy()); err != nil {
+		if err := s.putGrant(r.Context(), m.ID, req.Namespace, req.Access, req.Kinds, a.createdBy()); err != nil {
 			s.writeInternal(w, r, err)
 			return
 		}
 
 		s.log.Info("grant set", "tenant", a.tenant.Slug, "username", m.Username, "namespace", req.Namespace, "access", req.Access)
+		if req.Kinds != nil {
+			s.log.Info("grant kinds set", "tenant", a.tenant.Slug, "username", m.Username, "namespace", req.Namespace,
+				"kinds", *req.Kinds, "by", callerName(a.Identity))
+		}
+
 		writeJSON(w, http.StatusOK, map[string]any{"granted": req})
 	}
 }
@@ -4095,6 +4114,14 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The kinds that this account may write (RFC-0035). A failed read
+	// stops here: a ticket with no list has no limit.
+	kinds, err := s.ticketKinds(r.Context(), id.MembershipID, ns, verbs)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return
+	}
+
 	// A ticket never outlives the acting token it was minted with: an
 	// acting token from an id_token ends at that id_token's exp, so the
 	// data plane (and an SSE stream, which ends at the ticket's exp) stops
@@ -4112,7 +4139,7 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	// the record, not for the gate").
 	raw, err := ticket.MintSigned(r.Context(), s.ticketSigner, ticket.Payload{
 		Sub: id.Username, User: id.MembershipID, Tenant: id.TenantSlug, Namespace: ns, Verbs: verbs, Exp: exp.Unix(),
-		Act: id.Actor, ActMembership: id.ActorMembership,
+		Act: id.Actor, ActMembership: id.ActorMembership, Kinds: kinds,
 	})
 	if err != nil {
 		s.log.Error("ticket mint failed", "error", err)
@@ -4120,7 +4147,14 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"ticket": raw, "verbs": verbs, "exp": exp.Unix()})
+	// kinds lets a client show only the actions that are allowed. The
+	// member reads the signed ticket, not this field.
+	answer := map[string]any{"ticket": raw, "verbs": verbs, "exp": exp.Unix()}
+	if kinds != nil {
+		answer["kinds"] = kinds
+	}
+
+	writeJSON(w, http.StatusOK, answer)
 }
 
 // handleTicketPubkey: GET /auth/ticket/pubkey — the verify key members

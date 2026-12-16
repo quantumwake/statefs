@@ -314,6 +314,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/cluster/namespaces/{ns}/restore", s.handleNamespaceRestore)
 	mux.HandleFunc("POST /api/v1/cluster/namespaces/{ns}/purge", s.handleNamespacePurge)
 	mux.HandleFunc("POST /api/v1/cluster/namespaces/{ns}/durability", s.handleNamespaceDurability)
+	mux.HandleFunc("PUT /api/v1/cluster/namespaces/{ns}/allowed-kinds", s.handleAllowedKindsPut)
+	mux.HandleFunc("DELETE /api/v1/cluster/namespaces/{ns}/allowed-kinds", s.handleAllowedKindsDelete)
 	mux.HandleFunc("PATCH /api/v1/cluster/namespaces/{ns}/indexes", s.handleNamespaceIndexes)
 	mux.HandleFunc("GET /api/v1/cluster/namespaces/{ns}/indexes", s.handleNamespaceIndexesDetail)
 	// One index at a time (indexmanage.go): the CLI's `statefs index` verbs
