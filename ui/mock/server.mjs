@@ -195,6 +195,33 @@ NAMESPACES.push({
 })
 GRANTS.set(DROPPED_GRANT_DEMO_NS, [{ username: 'erin', access: 'read' }])
 
+// LIMITS_DEMO_NS: a channel with allowed kinds (RFC-0035), findable with
+// ?q=limits-demo. 'alice' has two by_grant kinds, 'erin' has one that is not
+// in the list now (no effect). LIMITS_OPEN_NS is the same with no limits.
+const LIMITS_DEMO_NS = 'ns-dev-limits-demo'
+const LIMITS_OPEN_NS = 'ns-dev-limits-demo-open'
+for (const [id, name, rules] of [
+  [LIMITS_DEMO_NS, 'limits-demo', {
+    everyone: ['post.comment', 'post.question', 'post.answer', 'post.status', 'post.report', 'post.artifact', 'post.request', 'post.claim', 'post.move', 'post.close'],
+    by_grant: ['post.ask_approval', 'post.ask_merge', 'post.ask_release', 'post.instruct', 'post.decision', 'post.deploy'],
+  }],
+  [LIMITS_OPEN_NS, 'limits-demo-open', undefined],
+]) {
+  NAMESPACES.push({
+    namespace: id, node_id: 'group-a', pinned_at: new Date().toISOString(),
+    scope: { kind: 'conversation', mode: 'shared', name }, cordoned: false, durability: 'sync',
+    display_name: name, tenant_id: 't-dev', tenant_slug: 'dev.example',
+    owner_membership_id: 'm-dev-bob', owner_username: 'bob',
+    application_created: false, indexes: null, head: 412, last_append_at: new Date().toISOString(),
+    ...(rules ? { allowed_kinds: rules } : {}),
+  })
+  GRANTS.set(id, [
+    { username: 'alice', access: 'write', kinds: rules ? ['post.ask_merge', 'post.deploy'] : [] },
+    { username: 'carol', access: 'write', kinds: [] },
+    { username: 'erin', access: 'write', kinds: rules ? ['post.ask_delete'] : [] },
+  ])
+}
+
 // MERGED_GRANTS_DEMO_NS: two grants that resolve to ONE target seat —
 // 'alice' (read) already, and 'bob' (write) once the identity map sends bob
 // to alice. The server writes them as a single grant row and the HIGHER
@@ -844,6 +871,41 @@ on('GET', /^\/api\/v1\/cluster\/namespaces$/, (req, res, m, url) => {
   json(res, 200, { count: page.length, total, namespaces: page, tenant: tenantSlug, group: groupId })
 })
 
+// One namespace record, the grants of a tenancy on one namespace, and the
+// allowed kinds (RFC-0035; cluster/pkg/api/allowedkinds.go). The checks and
+// the words of the errors are the directory's.
+on('GET', /^\/api\/v1\/cluster\/namespaces\/(?!moves$)([^/]+)$/, (req, res, m) => {
+  const row = NAMESPACES.find((n) => n.namespace === decodeURIComponent(m[1]))
+  if (!row) return json(res, 404, { error: 'namespace not pinned' })
+  json(res, 200, row)
+})
+
+on('GET', /^\/api\/v1\/tenant\/grants$/, (req, res, m, url) => {
+  const ns = url.searchParams.get('namespace')
+  if (!url.searchParams.get('tenant')) return json(res, 400, { error: 'operator calls must name ?tenant=<slug>' })
+  json(res, 200, { grants: (GRANTS.get(ns) || []).map((g) => ({ namespace: ns, kinds: [], ...g })) })
+})
+
+const ALLOWED_KINDS = /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/allowed-kinds$/
+on('PUT', ALLOWED_KINDS, async (req, res, m) => {
+  const row = NAMESPACES.find((n) => n.namespace === decodeURIComponent(m[1]))
+  if (!row) return json(res, 404, { error: 'namespace not pinned' })
+  const b = await readBody(req)
+  if (!Array.isArray(b?.everyone) || !Array.isArray(b?.by_grant)) return json(res, 400, { error: 'body must be {everyone: [kinds], by_grant: [kinds]}' })
+  const all = [...b.everyone, ...b.by_grant]
+  if (all.length > 32) return json(res, 400, { error: `${all.length} kinds is too many: the limit is 32` })
+  if (all.some((k) => !/^[A-Za-z0-9._:/-]{1,64}$/.test(k))) return json(res, 400, { error: 'a kind has a character that is not allowed' })
+  if (new Set(all).size !== all.length) return json(res, 400, { error: 'a kind is there two times' })
+  row.allowed_kinds = { everyone: b.everyone, by_grant: b.by_grant }
+  json(res, 200, { namespace: row.namespace, allowed_kinds: row.allowed_kinds })
+})
+on('DELETE', ALLOWED_KINDS, (req, res, m) => {
+  const row = NAMESPACES.find((n) => n.namespace === decodeURIComponent(m[1]))
+  if (!row) return json(res, 404, { error: 'namespace not pinned' })
+  delete row.allowed_kinds
+  json(res, 200, { namespace: row.namespace, allowed_kinds: null })
+})
+
 // handleNamespaceIndexesDetail's mock: GET .../namespaces/{ns}/indexes —
 // the declaration joined with every group member's report, the namespace's
 // head, and how far behind that head each member is. Unlike the listing
@@ -1043,4 +1105,5 @@ const server = http.createServer(async (req, res) => {
   json(res, 404, { error: 'not found (mock)' })
 })
 
-server.listen(PORT, () => console.log(`[mock] statefs directory fake listening on :${PORT} — ${NAMESPACES.length} namespaces, ${TENANTS.length} tenants, ${GROUPS.length} groups`))
+// MOCK_HOST=127.0.0.1 keeps the mock on this machine only.
+server.listen(PORT, process.env.MOCK_HOST, () => console.log(`[mock] statefs directory fake listening on :${PORT} — ${NAMESPACES.length} namespaces, ${TENANTS.length} tenants, ${GROUPS.length} groups`))

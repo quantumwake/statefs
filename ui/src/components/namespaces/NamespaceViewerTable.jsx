@@ -3,6 +3,7 @@ import { TerminalTable } from '@quantumwake/terminal-ux-components'
 import { namespaceColumns } from './namespaceColumns'
 import NamespaceDangerDialogs from './NamespaceDangerDialogs'
 import NamespaceIndexesDialog from './NamespaceIndexesDialog'
+import NamespaceLimitsDialog from './NamespaceLimitsDialog'
 import { PAGE_SIZE_OPTIONS } from './shared'
 
 // NamespaceViewerTable — the plain browse mode: a server-paged
@@ -20,12 +21,14 @@ import { PAGE_SIZE_OPTIONS } from './shared'
 export default function NamespaceViewerTable({ rows, total, loading, error, page, pageSize, onPageChange, onPageSizeChange, onRetry, onToast, onChanged }) {
   const [pending, setPending] = useState(null) // {kind, row} — cordon/uncordon/delete (NamespaceDangerDialogs)
   const [indexesRow, setIndexesRow] = useState(null) // the read-only indexes panel is a SIBLING dialog, not a `pending` kind
+  const [limitsRow, setLimitsRow] = useState(null) // what can be posted (RFC-0035): reads first, then can change
   return (
     <>
       <TerminalTable
         className="h-full"
         columns={namespaceColumns({ withActions: {
           onIndexes: (row) => setIndexesRow(row),
+          onLimits: (row) => setLimitsRow(row),
           onCordon: (row) => setPending({ kind: 'cordon', row }),
           onUncordon: (row) => setPending({ kind: 'uncordon', row }),
           onDelete: (row) => setPending({ kind: 'delete', row }),
@@ -46,6 +49,7 @@ export default function NamespaceViewerTable({ rows, total, loading, error, page
       />
       <NamespaceDangerDialogs pending={pending} onClose={() => setPending(null)} onDone={onChanged} onToast={onToast} />
       <NamespaceIndexesDialog row={indexesRow} onClose={() => setIndexesRow(null)} />
+      <NamespaceLimitsDialog row={limitsRow} onClose={() => setLimitsRow(null)} onDone={onChanged} onToast={onToast} />
     </>
   )
 }
