@@ -16,6 +16,12 @@
 - The answer of `GET /auth/ticket` has `kinds` when the namespace has
   rules. The namespace record, the search and the list of grants show the
   rules and the kinds.
+- Home: an administrator sets the limits of a channel when they create it
+  or later, in the section "Allowed kinds" of its properties. The grant
+  dialog gives more types of posts to one account. Other members read the
+  limits.
+- Operator console: a mark shows each namespace that has limits. The
+  operator can read, set and remove them.
 - A namespace with no rules works as before.
 - Upgrade the members before you set rules. An earlier member does not
   check them.

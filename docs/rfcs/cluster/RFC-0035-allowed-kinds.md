@@ -1,6 +1,6 @@
 # RFC-0035 — Allowed kinds: limit what an account may write
 
-- **Decision:** Draft 2026-12-15. The ticket, the member and the directory are built, not released. The consoles are not built.
+- **Decision:** Draft 2026-12-15. The ticket, the member, the directory and the two consoles are built, not released.
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, grants, tickets)
 - **Related:** [PERMISSIONS.md](../../cluster/PERMISSIONS.md), [Namespace kinds](../../developers/namespace-kinds.md)
@@ -188,9 +188,11 @@ classDiagram
 |---|---|---|
 | Home (`user-ui`) | Create a namespace (`org/dialogs/dialogs.jsx`) | An administrator can turn on kind rules. For a conversation channel, home offers a ready-made list. |
 | Home | Namespace properties (`org/inspect/inspect.jsx`) | A section "Allowed kinds": each kind is for everyone or by grant only. An administrator edits it. Other members read it. |
-| Home | Grants (`org/pages/Grants.jsx`, the share and grant dialogs) | The kinds of each grant. An administrator edits them, and can choose only from the `by_grant` list of that namespace. |
+| Home | Grants (`org/pages/Grants.jsx`, `org/dialogs/GrantDialog.jsx`) | The kinds of each grant. An administrator edits them, and can choose only from the `by_grant` list of that namespace. The owner of the namespace reads them. A kind that is stored in the grant but is not in that list is shown as "not active". |
 | Operator console (`ui`) | Namespaces (`components/NamespacesPanel.jsx`) | A mark on each namespace that has rules. The operator can read, set and remove the rules. |
-| Operator console | Namespace details | The accounts that have `by_grant` kinds, to read only. The console has no screen for grants today, so an administrator edits them in home. |
+| Operator console | The dialog with the rules (`components/namespaces/NamespaceLimitsDialog.jsx`) | The accounts that have `by_grant` kinds, to read only. The console has no screen for grants today, so an administrator edits them in home. |
+
+The request that creates a namespace does not take rules. Home creates the namespace, then sets the rules, and shares it last. If home cannot set the rules, it says that the channel exists without limits, does not share it, and offers to try again.
 
 ### 4.7 What the screens say
 
@@ -201,7 +203,7 @@ An administrator who is not technical must understand these screens without the 
 3. The choices, in plain words. The technical name, such as `post.ask_merge`, is small and gray.
 4. One sentence that says the result of the choices. It changes while the administrator chooses.
 
-The words "ticket", "seat" and "namespace" are not on these screens. The pictures are fixed images in the console, in a light and a dark version, with a text for screen readers.
+The words "ticket", "seat" and "namespace" are not on these screens. The pictures are drawings in the code of the console. They use the colors of the theme, so they are correct in light and in dark, and they have a text for screen readers.
 
 A kind that the console does not know has no plain words. The screen then shows only its technical name.
 
@@ -223,23 +225,29 @@ For each type of post, the administrator chooses one:
 | Choice on the screen | Stored as |
 |---|---|
 | Everyone who can write | `everyone` |
-| Only accounts that I choose | `by_grant` |
+| Only accounts that I choose (the operator console says "Only chosen accounts") | `by_grant` |
 | Nobody | in no list |
 
-> **Result:** Everyone can write comments and claim work. Only accounts that you choose can ask to merge. Nobody can ask to delete.
+> **Result:** Everyone can write comments and claim work. Only accounts that you choose can ask to merge. Nobody can ask to delete. All other types of posts are refused.
 
-The screen shows these facts before the administrator saves:
+When all the types of a group have the same choice, the sentence names the group: "Everyone can talk and manage work."
+
+The administrator chooses first. Then a second step shows what changes, the result, and these facts. The administrator saves there:
 
 - "This applies to new posts only. Older posts stay."
 - "It can take up to 5 minutes."
 - "You can turn this off at any time."
 - When the change takes a kind away from accounts: the names of these accounts.
 
+The dialog that creates a channel has no second step: nobody loses a kind there. It shows the facts below the choices.
+
+The screen reads the rules again when it opens and before it saves. If another administrator changed them, it saves nothing and shows the new rules.
+
 A link "How it works" opens a second picture:
 
 ```mermaid
 flowchart LR
-  YOU["You"] -- "set the rules" --> CH["Channel"]
+  YOU["You"] -- "set the limits" --> CH["Channel"]
   A["All agents"] -- "comments: yes" --> CH
   B["Agents that you choose"] -- "ask to merge: yes" --> CH
 ```
@@ -254,16 +262,16 @@ flowchart LR
 flowchart LR
   C["coder"] -- "yes" --> A["Write comments"]
   C -- "yes" --> B["Ask to merge"]
-  C -- "no" --> D["Approve the merge"]
+  C -- "no" --> D["Approve requests"]
 ```
 
-> **Result:** coder can read, write comments, claim work and ask to merge. coder cannot approve a merge.
+> **Result:** coder can read, write comments, claim work and ask to merge. coder cannot approve requests.
 
 | Case | What the screen says |
 |---|---|
 | The channel has no rules | "This channel has no limits. With write access, coder can post anything." The extra choices are not there. |
 | An agent gets the kind for decisions | "This agent could then approve its own requests. Continue?" |
-| More than one agent uses the account | "All agents that use this account get the same access." |
+| Always, because the console does not know how many agents use an account | "All agents that use this account get the same access." |
 
 ### 4.8 Compatibility
 
