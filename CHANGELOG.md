@@ -26,6 +26,13 @@
 - Upgrade the members before you set rules. An earlier member does not
   check them.
 
+### Fixed
+
+- The read-only cluster token (`CLUSTER_READ_TOKEN`) no longer opens the
+  routes that change a namespace. This concerns only a deployment that sets
+  a read token that is not the same as the register token. The chart uses
+  the register token for both when `readToken` is not set.
+
 ## v0.7.1 — first public release (2026-12-07)
 
 This is the first public release of statefs. The version starts at 0.7.1

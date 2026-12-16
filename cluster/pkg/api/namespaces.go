@@ -206,8 +206,11 @@ func (s *Server) namespaceWritePlane(w http.ResponseWriter, r *http.Request) (ma
 		return nil, false
 	}
 
+	// No claims means the operator to each caller, and only the cluster token
+	// above may say that. PermittedScope also answers no claims for the read
+	// token, which writes nothing.
 	if s.scopeAuth != nil {
-		if permitted, ok := s.scopeAuth.PermittedScope(r); ok {
+		if permitted, ok := s.scopeAuth.PermittedScope(r); ok && permitted != nil {
 			return permitted, true
 		}
 	}
