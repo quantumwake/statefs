@@ -1223,6 +1223,10 @@ func (f *fakeIdentity) NamespacesCreatedBy(_ context.Context, tenantID, membersh
 		cb := membershipID
 		head := f.head[ns]
 		meta := postgres.NamespaceMeta{Namespace: ns, DisplayName: name, TenantID: tenantID, Head: &head, CreatedByMembershipID: &cb}
+		if f.scopes != nil {
+			meta.AllowedKinds = f.scopes.rulesOf(ns)
+		}
+
 		if rec[1] != "" {
 			o := rec[1]
 			meta.OwnerMembershipID = &o

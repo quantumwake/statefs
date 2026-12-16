@@ -532,7 +532,7 @@ func TestSponsorGetsNoByGrantKind(t *testing.T) {
 // that the application acts as.
 func TestApplicationsAndAllowedKinds(t *testing.T) {
 	ts, _, _ := identityHarness(t)
-	priv, tenant, target := actAsFixture(t, ts, "kinds-app")
+	priv, tenant, target := actAsFixture(t, ts, "kinds-app", "tenant.read")
 	_, appTok, _ := exchangeApplication(t, ts, "kinds-app", priv, http.StatusOK)
 	wantStatus(t, call(t, ts, http.MethodPost, "/api/v1/tenant/namespaces?tenant="+tenant, appTok, `{"namespace":"kinds-app-ns"}`), http.StatusOK, "create")
 
@@ -550,6 +550,11 @@ func TestApplicationsAndAllowedKinds(t *testing.T) {
 
 	wantStatus(t, opCall(t, ts, http.MethodPut, kindsPath("kinds-app-ns"), kindRules), http.StatusOK, "rules by the operator")
 	wantStatus(t, opCall(t, ts, http.MethodPost, grants, body(`,"kinds":["post.decision"]`)), http.StatusOK, "kinds by the operator")
+	// It can read the rules of a namespace that it made.
+	if body := bodyOf(t, call(t, ts, http.MethodGet, "/api/v1/tenant/namespaces?tenant="+tenant, appTok, "")); !strings.Contains(body, `"by_grant":["post.ask_merge","post.decision"]`) {
+		t.Fatalf("the list of the application does not show the rules: %s", body)
+	}
+
 	// The application changes the access later, and the kinds stay.
 	wantStatus(t, call(t, ts, http.MethodPost, grants, appTok, body("")), http.StatusOK, "second grant by the application")
 

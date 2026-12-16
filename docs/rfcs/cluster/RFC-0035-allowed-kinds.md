@@ -1,6 +1,6 @@
 # RFC-0035 — Allowed kinds: limit what an account may write
 
-- **Decision:** Draft 2026-12-15. Not built.
+- **Decision:** Draft 2026-12-15. The ticket, the member and the directory are built, not released. The consoles are not built.
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, grants, tickets)
 - **Related:** [PERMISSIONS.md](../../cluster/PERMISSIONS.md), [Namespace kinds](../../developers/namespace-kinds.md)
@@ -126,7 +126,8 @@ flowchart TB
 
 - The comparison is exact. `Post.Comment` is not `post.comment`.
 - `kind` must be a string at the top level of the row, in plain text. The member cannot check an encrypted value.
-- One refused row refuses the full append. The answer gives the position of the row and its kind.
+- A row with a second field such as `Kind` is refused when the ticket has a list. JSON readers in Go and SQL compare names without letter case, so they could read that field in place of `kind`.
+- One refused row refuses the full append. The answer gives the position of the row in `row` (the first row is 0) and its kind in `kind`. `kind` is empty when the row has no kind that the member can read.
 
 ### 4.4 The data (C4)
 
@@ -161,7 +162,9 @@ classDiagram
 
 **No list and an empty list are different.** No `kinds` field means that all kinds are allowed. An empty `kinds` field means that no kind is allowed. The tag `omitempty` removes an empty list, and the ticket would then allow everything. `omitzero` keeps it. A test must cover this case.
 
-**Size.** The ticket travels in a header on each request. A namespace can have at most 32 kinds, and a kind can have at most 64 bytes.
+**Size.** The ticket travels in a header on each request. A namespace can have at most 32 kinds, and a kind can have at most 64 bytes. A grant has the same limits.
+
+**Characters.** A kind in a rule or a grant can have ASCII letters, digits and `.` `_` `-` `:` `/`. Two names that look the same are then the same. A kind can be only one time in the two lists.
 
 ### 4.5 API
 
@@ -171,9 +174,13 @@ classDiagram
 | `DELETE /api/v1/cluster/namespaces/{ns}/allowed-kinds` | the same | removes the rules |
 | `POST /api/v1/tenant/grants` with a new optional field `kinds` | tenant administrator, when `kinds` is in the request | sets the kinds of the grant |
 
-- The answer of `GET /auth/ticket` gets a new field `kinds`, beside `verbs`. It is not there when the namespace has no rules. A client can use it to show only the actions that are allowed. The member reads the kinds from the signed ticket, not from this field.
+- `PUT` needs the two lists. A list can be empty. `PUT` and `DELETE` answer `{namespace, allowed_kinds}`, and `allowed_kinds` is `null` after `DELETE`.
+- The namespace record and the search show `allowed_kinds`. The list of grants shows `kinds` for each grant.
+- The answer of `GET /auth/ticket` gets a new field `kinds`, beside `verbs`. It is not there when the namespace has no rules, or when the ticket is only for `read`. A client can use it to show only the actions that are allowed. The member reads the kinds from the signed ticket, not from this field.
 - The **owner of a namespace cannot set the rules or the kinds of a grant**. An agent owns the namespaces that it makes, so it could give itself each kind.
-- An owner can still give `read` and `write`. A request with no `kinds` field does not change the kinds that the grant has.
+- An owner can still give `read` and `write`. A request with no `kinds` field does not change the kinds that the grant has. A `read` grant gives no kinds to write.
+- An application cannot set the rules or the kinds of a grant (question 2 in section 10).
+- If the directory cannot read the rules, it makes no write ticket.
 
 ### 4.6 The home console and the operator console
 
@@ -304,7 +311,8 @@ sequenceDiagram
 - **The rules apply to new writes only.** Stored rows do not change. A reader cannot see in a row whether rules applied when it was written.
 - **Readers must still check `_by` on a decision.** An account can make its own namespace with no rules and write each kind there. The rules limit a namespace. They do not prove that a row is genuine.
 - **Accounts, not sessions.** Agents that share an account share its kinds. An agent that uses the account of an administrator can give itself each kind. Give `by_grant` kinds to a separate account for each role.
-- **A deleted namespace loses its rules.** A new namespace with the same name starts with none.
+- **A deleted namespace loses its rules.** A new namespace with the same name starts with none. The rules stay while the namespace is in the trash.
+- **A move to another tenant keeps the rules**, and the grants that move keep their kinds.
 - **A member with tickets off checks nothing.** This is the same as for all other permissions.
 
 ## 7. Options considered

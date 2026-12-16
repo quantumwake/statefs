@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Allowed kinds (RFC-0035)
+
+- An administrator can limit which kinds of rows a namespace accepts:
+  `PUT /api/v1/cluster/namespaces/{ns}/allowed-kinds` with the lists
+  `everyone` and `by_grant`. `DELETE` on the same path removes the rules.
+- A grant can give `by_grant` kinds to one account: `POST
+  /api/v1/tenant/grants` takes an optional field `kinds`. Only a tenant
+  administrator or the operator can set it. The owner of a namespace
+  cannot.
+- The member refuses an append with a kind that is not allowed: 403
+  `kind_not_allowed`. It then stores no row of that append.
+- The answer of `GET /auth/ticket` has `kinds` when the namespace has
+  rules. The namespace record, the search and the list of grants show the
+  rules and the kinds.
+- A namespace with no rules works as before.
+- Upgrade the members before you set rules. An earlier member does not
+  check them.
+
 ## v0.7.1 — first public release (2026-12-07)
 
 This is the first public release of statefs. The version starts at 0.7.1
