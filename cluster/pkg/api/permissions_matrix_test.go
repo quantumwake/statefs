@@ -178,6 +178,18 @@ func TestPermissionMatrix(t *testing.T) {
 		{"declare indexes on bobs (same rule as durability)", http.MethodPatch, "/api/v1/cluster/namespaces/bobs/indexes",
 			`{"indexes":[{"name":"by_seq","type":"btree","column":"seq"}]}`,
 			[]string{"op", "adminPw", "adminMg", "ownerPw", "ownerOwn"}, nil, nil},
+		// The allowed kinds (RFC-0035) do NOT follow the lifecycle rule: an
+		// owner is refused, with each capability. So is an application.
+		{"set allowed kinds on bobs (admin∧manage, never the owner)", http.MethodPut, "/api/v1/cluster/namespaces/bobs/allowed-kinds",
+			`{"everyone":["post.comment"],"by_grant":["post.decision"]}`,
+			[]string{"op", "adminPw", "adminMg"}, nil, nil},
+		{"remove the allowed kinds of bobs (the same)", http.MethodDelete, "/api/v1/cluster/namespaces/bobs/allowed-kinds", "",
+			[]string{"op", "adminPw", "adminMg"}, nil, nil},
+		{"set allowed kinds on unowned", http.MethodPut, "/api/v1/cluster/namespaces/unowned/allowed-kinds", `{"everyone":[],"by_grant":[]}`,
+			[]string{"op", "adminPw", "adminMg"}, nil, nil},
+		{"grant write with kinds on bobs → erin (admin∧manage, never the owner)", http.MethodPost, "/api/v1/tenant/grants",
+			`{"username":"erin","namespace":"bobs","access":"write","kinds":["post.decision"]}`,
+			[]string{"op", "adminPw", "adminMg"}, nil, nil},
 		// One index at a time (indexmanage.go): the SAME rule as the
 		// wholesale declaration above. A peer holding a write grant still
 		// may not add, drop, or rebuild an index. Each row puts by_seq

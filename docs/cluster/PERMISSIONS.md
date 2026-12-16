@@ -40,6 +40,8 @@ flowchart LR
   changes what every member of the namespace's group builds and serves,
   exactly as the durability floor changes what they promise, so it takes
   `own` (or an admin's `manage`), never `write`.
+- **One exception: an owner cannot set the allowed kinds** (§5.7). Only a
+  tenant administrator with `manage`, or the operator, can do that.
 
 ## 1. The four things a decision looks at
 
@@ -120,10 +122,12 @@ sequenceDiagram
     D-->>U: ticket {ns, verbs, exp} (Ed25519-signed)
     U->>M: POST /api/v1/state/{ns} (ticket)
     Note over M: verifier.Authorize: signature · ns matches · verb ∈ verbs · not expired
+    Note over M: if the ticket has kinds: the kind of each row ∈ kinds (§5.7)
 ```
 
 The member never sees identities, seats, or grants: it verifies a
-ticket's signature, namespace, verb, and expiry. Every authorization
+ticket's signature, namespace, verb, and expiry, and the kind of each row
+when the ticket has a `kinds` list (§5.7). Every authorization
 decision is made once, at the directory, when the ticket is issued.
 
 Enforcement points, as built (after 2026-09-07):
@@ -132,9 +136,10 @@ Enforcement points, as built (after 2026-09-07):
 |---|---|---|
 | `POST /api/v1/cluster/namespaces` (create) | bearer: cap `write`; scope gets `tenant`; owner stamped | `namespaces.go` `handleNamespaceCreate`, `stampOwnership` |
 | `PATCH …/{ns}` (scope), `…/durability`, `…/cordon`, `…/indexes` (P15 §1), `DELETE …/{ns}` | bearer: scope ∋ tenant **and** ((owner == me ∧ cap `own`) ∨ (is_admin ∧ cap `manage`)); an unowned namespace is admin-managed | `bearerOwnsNamespace` |
+| `PUT/DELETE …/{ns}/allowed-kinds` (RFC-0035) | operator ∨ (is_admin ∧ cap `manage` ∧ the namespace is in the bearer's tenant). **Never the owner, never an application** | `allowedkinds.go` `kindRulesPlane` |
 | `GET /api/v1/cluster/namespaces?q=&owner=` (find by name; `owner` narrows to one seat's) | bearer: cap `read` (results are inside the wall) | `findByName` → `tenantActorCap(read)` |
-| `GET /auth/ticket?ns=&verbs=` | caps ⊇ verbs; scope ∋ tenant; owner ∨ admin ∨ grant (write needs a write grant) | `identity.go` `handleTicket` |
-| `POST/DELETE /api/v1/tenant/grants` | (owner of the namespace ∧ cap `own` ∧ grantee seated in the same tenant ∧ access ≤ my caps) ∨ (admin ∧ cap `manage`) | `handleGrants`, `ownsNamespace` |
+| `GET /auth/ticket?ns=&verbs=` | caps ⊇ verbs; scope ∋ tenant; owner ∨ admin ∨ grant (write needs a write grant). A write ticket for a namespace with rules gets `kinds` (§5.7) | `identity.go` `handleTicket`, `ticketKinds` |
+| `POST/DELETE /api/v1/tenant/grants` | (owner of the namespace ∧ cap `own` ∧ grantee seated in the same tenant ∧ access ≤ my caps) ∨ (admin ∧ cap `manage`). With the field `kinds` in the request: operator ∨ (admin ∧ cap `manage`) only | `handleGrants`, `ownsNamespace`, `mayGrantKinds` |
 | `GET /api/v1/tenant/grants?namespace=&username=` | admin ∧ `manage`: all; else grants on namespaces I own — the filters narrow that view after the wall, never widen it | `grantsOnMine`, `filterGrants` |
 | `/api/v1/tenant/members`, `authenticators` (others'), `enroll-tokens` | admin seat + cap `manage`; a member may manage **their own** authenticators. `DELETE …/members/{name}` additionally takes, in the same transaction, every credential minted for that identity THROUGH this tenant (`minted_in_tenant_id`) — its grants already cascade. The rule is the route's, not the caller's (RFC-0019 §15.12 Q13), so an ordinary tenant admin's removal sweeps exactly as an application's does; the identity row, its seats elsewhere, and credentials minted elsewhere survive | `tenantActor`, `selfOrAdmin`, `RemoveMembership` |
 | `POST/GET /api/v1/tenant/invitations`, `DELETE …/{id}` | admin seat ∧ cap `manage`; the policy's `caps` ⊆ the minter's own; `kind` ∈ {service, agent} (never person); revoke is tenant-bounded in the statement, so another tenant's id is 404 | `invitations.go` `handleInvitations`, `handleInvitationDelete`, `withinCaps` |
@@ -292,7 +297,7 @@ Rules, one line each (all enforced; `cluster/pkg/api/identity_test.go`
    re-stamp the owner; a later grant level `own` makes co-owners.
 5. Nothing changes for tickets or members: the ticket still carries
    `{ns, verbs, exp}`; only the directory's issuing rule learns the new
-   cap.
+   cap. (RFC-0035 added `kinds` to the ticket later, §5.7.)
 
 Enforcement, per route (before → after):
 
@@ -400,7 +405,7 @@ Seven rows join the closed `clusterSeatRoutes` table so an application can manag
 | `POST /api/v1/tenant/authenticators?tenant=<t>` | scope `enroll.mint`; body `{username, kind: "public_key", public_key, alg?, label?, caps?, expires_days?}`; `caps` narrow inside the tenant vocabulary (`read`/`write`/`own`) and the four scope names are refused there; stamped `minted_in_tenant_id = <t>` (D-A7); 409 on a key already registered anywhere | `handleAuthenticators`, `normalizeCaps`, `mintedInTenant`, `uq_authenticator_material` |
 | `DELETE /api/v1/tenant/authenticators/{id}?tenant=<t>&username=<u>` | scope `enroll.mint`; 200 `{"revoked"}` | `handleAuthenticatorDelete` |
 | `GET /api/v1/tenant/grants?tenant=<t>[&namespace][&username]` | scope `tenant.read`; answers the tenant's grants (not `grantsOnMine`), with the filters narrowing inside that | `handleGrants`, `tenantAdminPower` |
-| `POST /api/v1/tenant/grants?tenant=<t>` | scope `member.create`; body `{username, namespace, access}` with `access` read or write; the namespace must be owned by `<t>` (404 otherwise); the grantee passes D-A6 | `handleGrants`, `NamespaceOwner` |
+| `POST /api/v1/tenant/grants?tenant=<t>` | scope `member.create`; body `{username, namespace, access}` with `access` read or write; the namespace must be owned by `<t>` (404 otherwise); the grantee passes D-A6. A request with the field `kinds` is refused (403): an application cannot set kinds (§5.7) | `handleGrants`, `NamespaceOwner`, `mayGrantKinds` |
 | `DELETE /api/v1/tenant/grants?tenant=<t>&username=<u>&namespace=<ns>` | scope `member.create` | `handleGrants` |
 | a confined cluster seat acting inside a tenant it created | counts as that tenant's admin for these routes — one predicate `tenantAdminPower` = operator, or an admin seat holding `manage`, or a cluster seat — reached only after `clusterScopeFor` named the scope and `confinedTenant` proved the tenant. D-A6 still bounds *whom* it may name | `tenantAdminPower`, `selfOrAdmin`, `handleGrants` |
 | still closed to a cluster seat | `PATCH /api/v1/tenant/members/{name}`, `POST …/members/{name}/password`, `GET …/graph`, `GET …/sessions`, every `/api/v1/cluster/namespaces*` route, and anything with `?tenant=_cluster`. `?purge=` needs no new rule: it is already 400 on a non-application seat, and `_cluster` is refused here, so an application seat is unreachable | `clusterSeatRoutes`, `confinedTenant`, `removeMember` |
@@ -492,7 +497,7 @@ That is why the gate (`authorizeConsole`, `cluster/pkg/api/server.go`) is a cred
 
 **The console's CSRF defence (SR-27) is built** (`ui/nginx.conf.template`): the console's nginx refuses any cross-site request to `/api/` before it reaches the proxy, so a foreign page cannot make the operator's own browser spend this credential. That is a property of the console, not of these three routes — a caller reaching the directory directly still needs the token itself.
 
-The move itself, once inside the gate: a dry run and a real run share ONE planner (`postgres.Store.MoveNamespaces`) so they cannot disagree (I-3); a real run is all-or-nothing (I-4) and reversible while the source tenant's seats exist (I-5); nothing here bumps the settings epoch. `DELETE /api/v1/tenant/members/{name}` now refuses to remove a seat that still owns namespaces (`seat_owns_namespaces`, 409) for every caller of that route, operator included.
+The move itself, once inside the gate: a dry run and a real run share ONE planner (`postgres.Store.MoveNamespaces`) so they cannot disagree (I-3); a real run is all-or-nothing (I-4) and reversible while the source tenant's seats exist (I-5); nothing here bumps the settings epoch. The allowed kinds stay on the namespace, and each grant that moves keeps its kinds (§5.7). `DELETE /api/v1/tenant/members/{name}` now refuses to remove a seat that still owns namespaces (`seat_owns_namespaces`, 409) for every caller of that route, operator included.
 
 **The operator console's combined namespace/group listing** (a separate, smaller addition ahead of the move UI itself): `GET /api/v1/cluster/namespaces` already answers a tenant seat's own search (D-A10, unchanged); a TRUE operator credential (the cluster token, or a `_cluster` seat holding `manage`) naming `?tenant=` and/or `?group=` gets ONE query combining tenant, group (`node_id`), a name/scope search, an owner filter, and a total count (`ScopeStore.FindNamespaces`) — capped at 500 rows a page. This listing stays on the pre-existing `authorizeRead` gate (it is a read, and it answers less than the move itself ever could); only the three move routes above take `authorizeConsole`.
 
@@ -567,6 +572,33 @@ Silence is never rendered as a claim: `built_through`, `behind` and `epoch` are 
 
 Proof: `cluster/pkg/api/indexes_test.go` (`TestNamespaceIndexesDetail_Gate`, `TestNamespaceIndexesDetail_JoinsDeclarationAndMembers`, `TestNamespaceIndexesDetail_NoHeadOmitsBehind`, `TestNamespaceIndexesDetail_UnknownNamespace`, `TestNamespaceIndexesDetail_NoDeclarationIsEmptyArray`, `TestIndexSummary_ListingRow`, `TestIndexSummary_BatchesOnePerGroupAndSurvivesUnknownGroups`, `TestIndexSummary_UnrecognisedStateOutranksSilence`, `TestIndexSummary_NoHeadRecordedOmitsBehind`) driven on the real mux, and `cluster/pkg/postgres/scopes_test.go` (`TestSetIndexesRoundTrip`, `TestFindNamespacesCarriesDeclarationAndHead`) against a real Postgres for the three declaration states (`indexes_json` `NULL` / `'[]'` / a list) and the head the summary keys off.
 
+### 5.7 Allowed kinds (RFC-0035, 2026-12-15)
+
+*Status: the directory and the member are built, not released. The consoles are not built.*
+
+A namespace can have rules for the `kind` of its rows. The rules have two lists. Each account with write access can write the kinds in `everyone`. An account can write a kind in `by_grant` only when its own grant names that kind. A namespace with no rules accepts all rows.
+
+| Who | Read the rules | Set or remove the rules | Set the kinds of a grant |
+|---|---|---|---|
+| Operator | yes | yes | yes |
+| Tenant administrator with `manage` | yes | yes | yes |
+| Tenant administrator with no `manage` | yes, with `read` | no | no |
+| Owner of the namespace, or its sponsor | yes | **no** | **no** |
+| Account with a grant | yes | no | no |
+| Application | yes, on the namespaces that it made | no | no |
+
+- **Why not the owner.** An agent owns the namespaces that it makes. If an owner could set the rules, an agent could give itself each kind.
+- **The owner and the administrators also need a grant for a `by_grant` kind.** They can write with no grant, but they then get only the kinds in `everyone`. An administrator can make the grant for their own seat. The directory logs it.
+- **A read grant has no kinds.** A change to `read` removes them. An owner who gives `write` again later cannot bring them back.
+- **An owner can still change the access of a grant.** A request with no `kinds` field keeps the kinds while the access is `write`. When the owner deletes a grant, its kinds are gone.
+- **A kind in a grant that is not in `by_grant` is stored, but it does nothing.** It starts to work when an administrator adds the kind to `by_grant`.
+- **`act_as`:** the ticket has the kinds of the identity that the application acts as. If that identity is an administrator and the token has `manage`, the token can set the rules as that administrator. The log also names the application.
+- **If the directory cannot read the rules, it makes no write ticket** (500). A ticket with no `kinds` field has no limit, so the directory must not guess.
+- **Life of the rules.** They stay through the trash, a restore, a move to another group and a move to another tenant. They go away when the namespace is purged.
+- **A change can take some minutes**, because a ticket keeps its kinds until it ends. The limit is the life of a ticket: 5 minutes, if the operator does not change it.
+
+Proof: `cluster/pkg/api/allowedkinds_test.go`, the rows with "kinds" in `TestPermissionMatrix`, `cluster/pkg/postgres/allowedkinds_pg_test.go` on a real Postgres, and `node/cmd/statefs-member/kinds_test.go`.
+
 ## 6. Where it lives (as built)
 
 - Caps: `cluster/pkg/auth/identity.go` (`CapRead/CapWrite/CapOwn/CapManage`,
@@ -576,6 +608,11 @@ Proof: `cluster/pkg/api/indexes_test.go` (`TestNamespaceIndexesDetail_Gate`, `Te
   store `NamespaceOwner` / `SetNamespaceOwner`.
 - Grants: `identity.go` `handleGrants`, `ownsNamespace`, `grantsOnMine`;
   store `GrantFor`. Minting bound: `withinCaps`.
+- Allowed kinds: routes, the grant check and the join for the ticket
+  `allowedkinds.go`; validation and the join rule
+  `cluster/pkg/cluster/allowedkinds.go`; store
+  `postgres/allowedkinds.go`; the check on each append
+  `node/cmd/statefs-member/kinds.go`.
 - Proof: `identity_test.go` `TestOwnCapabilityAndOwnerGrants`;
   `permissions_matrix_test.go` `TestPermissionMatrix`;
   the identity smoke test on a live rig.

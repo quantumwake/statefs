@@ -86,6 +86,8 @@ Limits and admission (over a limit the member answers 413, or 429 with `Retry-Af
 
 Routes: `POST /api/v1/state/{ns}` (append; a non-leader answers 307 to the leader, or 503 to re-resolve), `GET /api/v1/state/{ns}` (read, `?offset=&limit=`), `GET /api/v1/state/{ns}/rows` (`?positions=`), `GET /api/v1/state/{ns}/events` (live tail), `GET /api/v1/index/{ns}`, `GET /api/v1/index/{ns}/{name}/postings`, `GET /api/v1/index/{ns}/{name}/range`, `POST /api/v1/index/{ns}/{name}/search`, `GET /status`, `GET /health`.
 
+A ticket can have a list of allowed kinds ([RFC-0035](../../../docs/rfcs/cluster/RFC-0035-allowed-kinds.md)). The member then compares the `kind` of each row with that list. When one row is not allowed, the member answers 403 with the code `kind_not_allowed`, the position (`row`) and the `kind`, and it stores nothing. A member with tickets off does not check kinds.
+
 Admin routes (each needs `CLUSTER_TOKEN`; the directory calls them):
 
 | Route | Body | What it does |

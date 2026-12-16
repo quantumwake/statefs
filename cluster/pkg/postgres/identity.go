@@ -193,6 +193,7 @@ type Grant struct {
 	Username     string    `json:"username"`
 	Namespace    string    `json:"namespace"`
 	Access       string    `json:"access"` // read | write
+	Kinds        []string  `json:"kinds"`  // by_grant kinds this seat also gets (RFC-0035); [] = none
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -1005,24 +1006,81 @@ func (s *Store) TouchAuthenticator(ctx context.Context, id string) {
 
 // ── grants ──────────────────────────────────────────────────────────────
 
-// UpsertGrant attaches access to a membership.
+// UpsertGrant attaches access to a membership. The kinds of a grant that
+// exists stay when the access is write: an owner can call this, and an owner
+// may not set kinds (RFC-0035). UpsertGrantKinds sets them.
+//
+// A read grant has no kinds, so a change to read clears them. If they
+// stayed, an owner could set write again later and bring back a kind that
+// an administrator took away. It is one statement, so it cannot undo a
+// change that an administrator makes at the same time.
+//
+// ErrNamespaceNotPinned: see grantPin.
 func (s *Store) UpsertGrant(ctx context.Context, membershipID, namespace, access string, createdBy *string) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO statefs_grant (membership_id, namespace, access, created_by) VALUES ($1, $2, $3, $4)
-		 ON CONFLICT (membership_id, namespace) DO UPDATE SET access = $3`,
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO statefs_grant (membership_id, namespace, access, created_by)
+		 SELECT $1::uuid, $2, $3, $4::uuid FROM `+grantPin+`
+		 ON CONFLICT (membership_id, namespace) DO UPDATE
+		    SET access = EXCLUDED.access,
+		        kinds = CASE WHEN EXCLUDED.access = 'write' THEN statefs_grant.kinds ELSE '[]'::jsonb END`,
 		membershipID, namespace, access, createdBy)
 	if err != nil {
 		return fmt.Errorf("upsert grant: %w", err)
+	}
+
+	return grantStored(res, namespace)
+}
+
+// grantPin is the pin that a grant to seat $1 on namespace $2 needs: a live
+// one, in the tenant of that seat. It is one row, or none.
+//
+// The share lock makes the write wait for a tenant move, which holds the
+// pin FOR UPDATE, and the pin is then judged again as the move left it. So
+// a grant that the API checked before a move cannot land after it, and a
+// move cannot overwrite a grant that it did not read.
+const grantPin = `(SELECT 1 FROM statefs_cluster_namespace_pin p
+		         JOIN statefs_membership m ON m.tenant_id = p.tenant_id
+		        WHERE p.namespace = $2 AND m.id = $1::uuid AND p.deleted_at IS NULL
+		          FOR SHARE OF p) AS pin`
+
+// grantStored turns "no row was written" into ErrNamespaceNotPinned.
+func grantStored(res sql.Result, namespace string) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("upsert grant: %w", err)
+	}
+
+	if n == 0 {
+		return fmt.Errorf("upsert grant on %q: %w", namespace, ErrNamespaceNotPinned)
 	}
 
 	return nil
 }
 
 // DeleteGrant removes one grant.
+//
+// It takes the share lock of grantPin first, in its own statement: the
+// DELETE then sees what a tenant move left. Without the lock, a move that
+// has already read the grants could write back one that was just revoked.
 func (s *Store) DeleteGrant(ctx context.Context, membershipID, namespace string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("delete grant: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`SELECT 1 FROM statefs_cluster_namespace_pin WHERE namespace = $1 FOR SHARE`, namespace); err != nil {
+		return false, fmt.Errorf("delete grant: %w", err)
+	}
+
+	res, err := tx.ExecContext(ctx,
 		`DELETE FROM statefs_grant WHERE membership_id = $1 AND namespace = $2`, membershipID, namespace)
 	if err != nil {
+		return false, fmt.Errorf("delete grant: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("delete grant: %w", err)
 	}
 
@@ -1033,7 +1091,7 @@ func (s *Store) DeleteGrant(ctx context.Context, membershipID, namespace string)
 // ListGrants answers a tenant's grants.
 func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT g.membership_id, i.username, g.namespace, g.access, g.created_at
+		`SELECT g.membership_id, i.username, g.namespace, g.access, g.kinds::text, g.created_at
 		   FROM statefs_grant g
 		   JOIN statefs_membership m ON m.id = g.membership_id
 		   JOIN statefs_identity i ON i.id = m.identity_id
@@ -1046,8 +1104,13 @@ func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error
 	var out []Grant
 	for rows.Next() {
 		var g Grant
-		if err := rows.Scan(&g.MembershipID, &g.Username, &g.Namespace, &g.Access, &g.CreatedAt); err != nil {
+		var kinds string
+		if err := rows.Scan(&g.MembershipID, &g.Username, &g.Namespace, &g.Access, &kinds, &g.CreatedAt); err != nil {
 			return nil, err
+		}
+
+		if g.Kinds, err = decodeKinds(kinds); err != nil {
+			return nil, fmt.Errorf("list grants: %w", err)
 		}
 
 		out = append(out, g)

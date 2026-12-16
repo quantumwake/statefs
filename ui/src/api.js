@@ -11,9 +11,13 @@ const enc = encodeURIComponent
 // GET made some other way never quietly loses it.
 const CONSOLE_HEADER = { 'X-Requested-With': 'statefs-console' }
 
+// failed: an error that also carries the HTTP status, for a caller that has
+// its own words for one (lib/allowedKinds.js limitErrorWords).
+const failed = (message, status) => Object.assign(new Error(message), { status })
+
 async function get(path) {
   const res = await fetch(BASE + path, { headers: { Accept: 'application/json', ...CONSOLE_HEADER } })
-  if (!res.ok) throw new Error(`${path} -> ${res.status}`)
+  if (!res.ok) throw failed(`${path} -> ${res.status}`, res.status)
   return res.json()
 }
 
@@ -36,7 +40,7 @@ async function send(method, path, body) {
   })
   let data = null
   try { data = await res.json() } catch { /* no body */ }
-  if (!res.ok) throw new Error((data && data.error) || `${method} ${path} -> ${res.status}`)
+  if (!res.ok) throw failed((data && data.error) || `${method} ${path} -> ${res.status}`, res.status)
   return data
 }
 
@@ -140,6 +144,13 @@ export const api = {
   enrollToken: (tenant, username, caps, generatePassphrase) =>
     send('POST', inTenant('/api/v1/tenant/enroll-tokens', tenant), generatePassphrase ? { username, caps, generate_passphrase: true } : { username, caps }),
 
+  // allowed kinds (RFC-0035, lib/allowedKinds.js): the rules replace the ones
+  // before; remove = no limits again. The grants say which accounts have
+  // by_grant kinds; this console only reads them.
+  namespaceMeta: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns)),
+  namespaceGrants: (tenant, ns) => get(inTenant('/api/v1/tenant/grants', tenant, '&namespace=' + enc(ns))),
+  setAllowedKinds: (ns, { everyone, by_grant }) => send('PUT', '/api/v1/cluster/namespaces/' + enc(ns) + '/allowed-kinds', { everyone, by_grant }),
+  removeAllowedKinds: (ns) => send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns) + '/allowed-kinds'),
   deleteNamespace: (ns) =>
     send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns)),
   cordonNamespace: (ns, on) =>

@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -42,6 +43,23 @@ type Payload struct {
 	// only thing that opens a namespace; these two ride for the record.
 	Act           string `json:"act,omitempty"`
 	ActMembership string `json:"act_membership,omitempty"`
+
+	// Kinds is the list of row kinds that this account may write (RFC-0035).
+	// nil and empty are different: nil (no field) means no limit, and an
+	// empty list means that no kind is allowed. So the tag is omitzero,
+	// which keeps an empty list. omitempty drops it, and the ticket then
+	// allows everything.
+	Kinds []string `json:"kinds,omitzero"`
+}
+
+// AllowsKind answers whether the ticket permits a row of this kind. The
+// comparison is exact, so another letter case is another kind.
+func (p Payload) AllowsKind(kind string) bool {
+	if p.Kinds == nil {
+		return true
+	}
+
+	return slices.Contains(p.Kinds, kind)
 }
 
 // HasVerb answers whether the grant covers a verb.

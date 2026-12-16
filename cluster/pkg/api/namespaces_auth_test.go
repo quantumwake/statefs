@@ -34,6 +34,9 @@ type fakeScopes struct {
 	// writing — the seam for asserting how the API maps a storage failure
 	// onto a status (404 for not-pinned, 500 for anything else).
 	setIndexesErr error
+	// allowedKinds is the pin's allowed_kinds column (RFC-0035); no entry =
+	// no rules. fakeIdentity.KindsFor reads it too, as the store joins it.
+	allowedKinds map[string]cluster.AllowedKinds
 
 	// Settings-pull support (RFC-0018 §10.9.3, NamespaceSettingsByNode).
 	// fakeScopes' scopes/cordoned/indexes maps are keyed by namespace and
@@ -64,6 +67,7 @@ func newFakeScopes() *fakeScopes {
 		cordoned:     map[string]bool{},
 		durability:   map[string]string{},
 		indexes:      map[string][]cluster.IndexDefinition{},
+		allowedKinds: map[string]cluster.AllowedKinds{},
 		nodeOf:       map[string]string{},
 		knownNodes:   map[string]bool{},
 		head:         map[string]int64{},
@@ -87,7 +91,7 @@ func (f *fakeScopes) SetScope(_ context.Context, ns string, scope map[string]any
 
 func (f *fakeScopes) NamespaceMetaOf(_ context.Context, ns string) (postgres.NamespaceMeta, bool, error) {
 	scope, ok := f.scopes[ns]
-	meta := postgres.NamespaceMeta{Namespace: ns, NodeID: f.nodeOf[ns], Scope: scope, Indexes: f.indexes[ns], Cordoned: f.cordoned[ns]}
+	meta := postgres.NamespaceMeta{Namespace: ns, NodeID: f.nodeOf[ns], Scope: scope, Indexes: f.indexes[ns], Cordoned: f.cordoned[ns], AllowedKinds: f.rulesOf(ns)}
 	if f.trash != nil {
 		if rec, _, _ := f.trash.TrashedNamespace(context.Background(), ns); !rec.DeletedAt.IsZero() {
 			at, after := rec.DeletedAt, rec.PurgeAfter
@@ -178,7 +182,7 @@ func (f *fakeScopes) FindByScope(_ context.Context, scope map[string]any, limit 
 		head := f.head[ns]
 		meta := postgres.NamespaceMeta{
 			Namespace: ns, Scope: have, Cordoned: f.cordoned[ns],
-			Durability: f.durability[ns], Indexes: f.indexes[ns], Head: &head,
+			Durability: f.durability[ns], Indexes: f.indexes[ns], Head: &head, AllowedKinds: f.rulesOf(ns),
 		}
 		if at, ok := f.lastAppendAt[ns]; ok {
 			t := at
@@ -254,7 +258,7 @@ func (f *fakeScopes) FindNamespaces(_ context.Context, filt postgres.NamespaceLi
 			NamespaceMeta: postgres.NamespaceMeta{
 				Namespace: ns, NodeID: f.nodeOf[ns], Scope: scope, Cordoned: f.cordoned[ns],
 				Durability: f.durability[ns], DisplayName: displayName, TenantID: tenantID,
-				Indexes: f.indexes[ns],
+				Indexes: f.indexes[ns], AllowedKinds: f.rulesOf(ns),
 			},
 			TenantSlug: tenantSlug, OwnerUsername: ownerUsername, ApplicationCreated: appCreated,
 		}
@@ -350,6 +354,42 @@ func (f *fakeScopes) SetIndexes(_ context.Context, ns string, defs []cluster.Ind
 	f.indexes[ns] = defs
 	f.settingsVersion++
 	return nil
+}
+
+// pinned mirrors "the pin row exists" for the writers that answer
+// ErrNamespaceNotPinned; a rig with no directory pins nothing.
+func (f *fakeScopes) pinned(ns string) bool {
+	if f.trash == nil {
+		return f.scopes[ns] != nil
+	}
+
+	_, ok := f.trash.pinned(ns)
+	return ok
+}
+
+// SetAllowedKinds mirrors the store: the rules live on the pin row.
+func (f *fakeScopes) SetAllowedKinds(_ context.Context, ns, _ string, rules *cluster.AllowedKinds) error {
+	if !f.pinned(ns) {
+		return postgres.ErrNamespaceNotPinned
+	}
+
+	if rules == nil {
+		delete(f.allowedKinds, ns)
+		return nil
+	}
+
+	f.allowedKinds[ns] = *rules
+	return nil
+}
+
+// rulesOf answers the rules of a namespace; nil = none.
+func (f *fakeScopes) rulesOf(ns string) *cluster.AllowedKinds {
+	rules, ok := f.allowedKinds[ns]
+	if !ok {
+		return nil
+	}
+
+	return &rules
 }
 
 // NamespaceSettingsByNode answers the settings-pull route's fake: an

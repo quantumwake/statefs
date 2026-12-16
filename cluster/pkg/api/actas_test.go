@@ -166,9 +166,9 @@ func TestSetMemberActAsBothFieldsRefused(t *testing.T) {
 // application's private key, the tenant slug, and the target username —
 // everything a test needs to sign a fresh assertion and attempt an
 // exchange.
-func actAsFixture(t *testing.T, ts *httptest.Server, name string) (priv ed25519.PrivateKey, tenant, target string) {
+func actAsFixture(t *testing.T, ts *httptest.Server, name string, extraCaps ...string) (priv ed25519.PrivateKey, tenant, target string) {
 	t.Helper()
-	priv, _ = seatApplication(t, ts, name, []string{"tenant.create", "member.create"})
+	priv, _ = seatApplication(t, ts, name, append([]string{"tenant.create", "member.create"}, extraCaps...))
 
 	if resp := opCall(t, ts, http.MethodPatch, "/api/v1/tenant/members/"+name+"?tenant=_cluster", `{"act_as":true}`); resp.StatusCode != http.StatusOK {
 		t.Fatalf("grant act_as to %s: %d %s", name, resp.StatusCode, bodyOf(t, resp))

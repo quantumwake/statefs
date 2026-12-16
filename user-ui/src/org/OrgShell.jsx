@@ -34,7 +34,8 @@ import {
   TenantProperties, MemberProperties, PersonProperties, CredentialProperties, SessionList, SessionProperties, NamespaceProperties,
   NamespaceList, ActivityPanel, useEnrollment,
 } from './inspect/inspect'
-import { SeatMemberDialog, NewNamespaceDialog, GrantDialog, CredentialDialog } from './dialogs/dialogs'
+import { SeatMemberDialog, NewNamespaceDialog, CredentialDialog } from './dialogs/dialogs'
+import { GrantDialog } from './dialogs/GrantDialog'
 import { InviteDialog } from './dialogs/InviteDialog'
 import Members from './pages/Members'
 import Invitations from './pages/Invitations'
@@ -168,6 +169,9 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
     setDialog({ kind: 'grant', username: m ? m.username : '', namespace: namespace || '', label: label || '' })
   }, [g.members])
   const share = useCallback((n) => { const t = n || nsMeta; if (t) setDialog({ kind: 'grant', username: '', namespace: t.namespace, label: nsLabel(t) }) }, [nsMeta])
+  // changeGrant opens the same dialog for an account that has access. It
+  // takes the username: an owner's graph has no other member to look up.
+  const changeGrant = useCallback((username, namespace, label) => setDialog({ kind: 'grant', username, namespace, label }), [])
   const close = () => setDialog(null)
   // The credential dialog's target is built once per opening: a re-render
   // (the graph re-read after a key is issued) must not reset the dialog
@@ -180,7 +184,7 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
   // ctx: what every page may use — the graph, selection, dialogs, the log.
   const ctx = {
     g, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
-    openDialog: (kind, extra = {}) => setDialog({ kind, ...extra }), credential, grant, share,
+    openDialog: (kind, extra = {}) => setDialog({ kind, ...extra }), credential, grant, changeGrant, share,
     activity,
   }
 
@@ -202,11 +206,11 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
   const found = {
     tenant: () => <TenantProperties graph={gi} onSeat={() => setDialog({ kind: 'seat' })} onNewNamespace={() => setDialog({ kind: 'namespace' })} onSelect={select} />,
     person: () => { const m = people.find((x) => x.username === sel.id); return m && <PersonProperties member={m} graph={gi} /> },
-    member: () => { const m = g.members.find((x) => x.id === sel.id); return m && <MemberProperties member={m} graph={gi} grantsTick={grantsTick} onCredential={credential} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} onShare={share} log={log} enrollment={enrollment} /> },
+    member: () => { const m = g.members.find((x) => x.id === sel.id); return m && <MemberProperties member={m} graph={gi} grantsTick={grantsTick} onCredential={credential} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} onShare={share} onChangeGrant={changeGrant} log={log} enrollment={enrollment} /> },
     credential: () => { const a = g.authenticators.find((x) => x.id === sel.id); return a && <CredentialProperties cred={a} graph={gi} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} log={log} /> },
     sessions: () => <SessionList memberId={sel.id} graph={gi} onSelect={select} />,
     session: () => sel.session && <SessionProperties s={sel.session} graph={gi} onSelect={select} />,
-    namespace: () => (nsMeta ? <NamespaceProperties ns={nsMeta} graph={gi} grantsTick={grantsTick} onQuery={() => go('query')} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} onShare={share} log={log} /> : <Hint>Loading namespace…</Hint>),
+    namespace: () => (nsMeta ? <NamespaceProperties ns={nsMeta} graph={gi} grantsTick={grantsTick} onQuery={() => go('query')} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} onShare={share} onChangeGrant={changeGrant} log={log} /> : <Hint>Loading namespace…</Hint>),
     namespaces: () => <NamespaceList graph={gi} tick={nsTick} onSelect={select} onNew={() => setDialog({ kind: 'namespace' })} />,
     activity: () => <ActivityPanel events={activity.events} />,
   }

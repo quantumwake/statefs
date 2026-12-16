@@ -1,17 +1,20 @@
 // Grants — who may read or write which namespace beyond its owner. An
 // admin sees every grant; an owner sees the grants on what they own.
-// Grant access (a dialog: member, namespace, access) or revoke one.
+// Grant access (a dialog: member, namespace, access, and for an
+// administrator the more types of posts of RFC-0035), change or revoke one.
 import { useState } from 'react'
 import { TerminalTable, TerminalButton, TerminalDialogConfirmation } from '@quantumwake/terminal-ux-components'
 import { Share2 } from 'lucide-react'
 import { api } from '../../api'
 import { useResource, invalidate } from '../../lib/cache'
 import { useNamespaceMetas } from '../inspect/inspect'
+import { GrantKinds } from '../inspect/allowedKinds'
+import { rulesOf } from '../../lib/allowedKinds'
 import { Page, Tag, Empty, Link, nsLabel, errText } from '../../ui/bits'
 import { nameFor, personName } from '../../lib/people'
 
 export default function Grants({ ctx }) {
-  const { g, people, select, grant, log, grantsTick } = ctx
+  const { g, people, select, grant, changeGrant, log, grantsTick } = ctx
   const who = (username) => nameFor(people || g.members, username)
   const res = useResource('grants:' + grantsTick, () => api.grants())
   const list = res.data?.grants || []
@@ -37,8 +40,14 @@ export default function Grants({ ctx }) {
             { key: 'username', label: 'Member', render: (x) => <Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link> },
             { key: 'namespace', label: 'Namespace', render: (x) => <Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(metas[x.namespace] || { namespace: x.namespace })}</Link> },
             { key: 'access', label: 'Access', render: (x) => <Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{x.access === 'write' ? 'Write' : 'Read'}</Tag> },
+            { key: 'kinds', label: 'More types of posts', render: (x) => (x.kinds?.length ? <GrantKinds kinds={x.kinds} rules={metas[x.namespace] && rulesOf(metas[x.namespace])} /> : '—') },
             { key: 'owner', label: 'Owner', render: (x) => { const o = g.members.find((m) => m.id === metas[x.namespace]?.owner_membership_id); return o ? personName(o) : '—' } },
-            { key: 'act', label: '', align: 'right', render: (x) => <TerminalButton size="small" variant="ghost" onClick={() => setRevoke(x)}>Revoke</TerminalButton> },
+            { key: 'act', label: '', align: 'right', render: (x) => (
+              <span className="inline-flex gap-1">
+                <TerminalButton size="small" variant="ghost" onClick={() => changeGrant(x.username, x.namespace, nsLabel(metas[x.namespace] || { namespace: x.namespace }))}>Change</TerminalButton>
+                <TerminalButton size="small" variant="ghost" onClick={() => setRevoke(x)}>Revoke</TerminalButton>
+              </span>
+            ) },
           ]} />
       )}
       <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke grant"

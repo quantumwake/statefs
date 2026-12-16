@@ -35,6 +35,10 @@ type ScopeStore interface {
 	SetCordon(ctx context.Context, namespace string, cordoned bool) error
 	SetDurability(ctx context.Context, namespace, mode string) error
 	SetIndexes(ctx context.Context, namespace string, defs []cluster.IndexDefinition) error
+	// SetAllowedKinds replaces the rules for row kinds (RFC-0035); nil
+	// removes them. tenantID is the tenant of the caller, "" for the
+	// operator; a namespace outside it is ErrNamespaceNotPinned.
+	SetAllowedKinds(ctx context.Context, namespace, tenantID string, rules *cluster.AllowedKinds) error
 	NamespaceSettingsByNode(ctx context.Context, nodeID string) (int64, []cluster.NamespaceSettings, error)
 	// FindNamespaces is the operator console's combined namespace/group
 	// viewer: tenant, group (node_id), a
@@ -202,8 +206,11 @@ func (s *Server) namespaceWritePlane(w http.ResponseWriter, r *http.Request) (ma
 		return nil, false
 	}
 
+	// No claims means the operator to each caller, and only the cluster token
+	// above may say that. PermittedScope also answers no claims for the read
+	// token, which writes nothing.
 	if s.scopeAuth != nil {
-		if permitted, ok := s.scopeAuth.PermittedScope(r); ok {
+		if permitted, ok := s.scopeAuth.PermittedScope(r); ok && permitted != nil {
 			return permitted, true
 		}
 	}

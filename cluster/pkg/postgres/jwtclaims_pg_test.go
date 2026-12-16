@@ -145,6 +145,7 @@ func TestJWTSeatDisableAndActivate(t *testing.T) {
 		t.Fatalf("membership: %v %v", ok, err)
 	}
 
+	pinNamespaceForFind(t, s, ctx, "jwtd-node-"+run, "jwtd-ns-"+run, tenant.ID, nil)
 	if err := s.UpsertGrant(ctx, m.ID, "jwtd-ns-"+run, "write", nil); err != nil {
 		t.Fatalf("grant: %v", err)
 	}

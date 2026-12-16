@@ -116,6 +116,10 @@ export const session = {
   tenant: () => (CLAIMS && CLAIMS.tenant) || '',
   username: () => (CLAIMS && CLAIMS.sub) || '',
   isAdmin: () => !!(CLAIMS && CLAIMS.is_admin),
+  // canSetKinds: the directory lets only an administrator with "manage" set
+  // the allowed kinds (RFC-0035). A credential can have fewer rights than
+  // its seat, so the admin flag alone is not enough.
+  canSetKinds: () => session.isAdmin() && (!Array.isArray(CLAIMS.caps) || CLAIMS.caps.includes('manage')),
   canSwitch: () => !!CREDENTIAL && MEMBERSHIPS.length > 1,
   // hasAccount: signed in through the identity provider — the account
   // screen (organizations, create, join) is open to this person.
@@ -317,6 +321,10 @@ export const api = {
   createNamespace: (display_name, scope) => send('POST', '/api/v1/cluster/namespaces', { display_name, scope: scope || {} }),
   // enrich merges keys into the namespace's scope (description, tags…).
   enrichNamespace: (ns, scope) => send('PATCH', '/api/v1/cluster/namespaces/' + enc(ns), { scope }),
+  // allowed kinds (RFC-0035, lib/allowedKinds.js): the two lists replace the
+  // ones before; remove = no limits again. Administrators only.
+  setAllowedKinds: (ns, { everyone, by_grant }) => send('PUT', '/api/v1/cluster/namespaces/' + enc(ns) + '/allowed-kinds', { everyone, by_grant }),
+  removeAllowedKinds: (ns) => send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns) + '/allowed-kinds'),
   deleteNamespace: (ns) => send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns)),
 
   // ── indexes (cluster/pkg/api/indexmanage.go): the detail lists every
@@ -369,7 +377,10 @@ export const api = {
   // narrowed server-side to one namespace and/or one member
   grants: (namespace = '', username = '') =>
     get('/api/v1/tenant/grants' + (namespace || username ? '?namespace=' + enc(namespace) + '&username=' + enc(username) : '')),
-  addGrant: (username, namespace, access) => send('POST', '/api/v1/tenant/grants', { username, namespace, access }),
+  // `kinds` (RFC-0035): not given = the directory keeps the kinds that the
+  // grant has; [] removes them. Only an administrator may send the field,
+  // and only with write: a read grant never has kinds.
+  addGrant: (username, namespace, access, kinds) => send('POST', '/api/v1/tenant/grants', { username, namespace, access, ...(kinds ? { kinds } : {}) }),
   revokeGrant: (username, namespace) =>
     send('DELETE', '/api/v1/tenant/grants?username=' + enc(username) + '&namespace=' + enc(namespace)),
 

@@ -23,6 +23,8 @@ const everyone = (graph) => graph.people || graph.members
 import { nsPage, nsGroupPage, NS_PAGE, ConvertDialog } from '../dialogs/dialogs'
 import { DEFAULT_GROUP, GROUP_HELP, groupParams, groupChips, groupEmpty } from '../../lib/groups'
 import { IndexesSection } from './indexes'
+import { AllowedKindsSection, GrantKinds } from './allowedKinds'
+import { rulesOf } from '../../lib/allowedKinds'
 
 // useNamespaceMetas: the records of the namespaces a list names, read
 // through the organization's cache (dropped on a switch, like all data).
@@ -166,7 +168,7 @@ export function OwnsList({ member, canShare, shared, onSelect, onShare }) {
 
 // GrantedList: the namespaces other members shared with this seat — the
 // access, the owner (a link), and revoke for the owner or an admin.
-export function GrantedList({ member, graph, onSelect, onRefresh, log }) {
+export function GrantedList({ member, graph, onSelect, onRefresh, onChangeGrant, log }) {
   const grants = graph.grants.filter((g) => g.membership_id === member.id)
   const metas = useNamespaceMetas(grants.map((g) => g.namespace))
   const me = session.claims().membership
@@ -186,14 +188,16 @@ export function GrantedList({ member, graph, onSelect, onRefresh, log }) {
           <div className="truncate text-xs text-studio-faint">{g.access} · owner {owner
             ? <button onClick={(e) => { e.stopPropagation(); onSelect({ type: 'member', id: owner.id }) }} className="text-studio-link">{personName(owner)}</button>
             : meta.owner_membership_id === me ? 'you' : meta.owner_membership_id ? 'another member' : 'organization-wide'}</div>
+          <GrantKinds kinds={g.kinds} rules={metas[g.namespace] && rulesOf(meta)} />
         </div>
+        {canRevoke && onChangeGrant && <button onClick={() => onChangeGrant(member.username, g.namespace, nsLabel(meta))} className="text-studio-link hover:opacity-70">change</button>}
         {canRevoke && <button onClick={() => revoke(g)} className="text-studio-danger hover:opacity-70">revoke</button>}
       </div>
     )
   })
 }
 
-export function MemberProperties({ member, graph, grantsTick, onCredential, onSelect, onRefresh, onClear, onShare, log, enrollment }) {
+export function MemberProperties({ member, graph, grantsTick, onCredential, onSelect, onRefresh, onClear, onShare, onChangeGrant, log, enrollment }) {
   const [confirm, setConfirm] = useState(false)
   const self = member.username === session.username()
   const creds = graph.authenticators.filter((a) => a.identity_id === member.identity_id)
@@ -218,7 +222,7 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onSe
         list: { content: <div className="flex max-h-72 flex-col"><OwnsList member={member} canShare={canShare} shared={shared} onSelect={onSelect} onShare={onShare} /></div> },
       }} />
       <TerminalTabViewSection look="studio" title={`Granted · ${(granted.read || 0) + (granted.write || 0)}`} depth={1} items={{
-        list: { content: <GrantedList member={member} graph={graph} onSelect={onSelect} onRefresh={onRefresh} log={log} /> },
+        list: { content: <GrantedList member={member} graph={graph} onSelect={onSelect} onRefresh={onRefresh} onChangeGrant={onChangeGrant} log={log} /> },
       }} />
       <TerminalTabViewSection look="studio" title="Credentials" depth={1} items={{
         add: { content: (
@@ -381,7 +385,7 @@ export function useNamespaceGrants(namespace, tick) {
 // NamespaceProperties: one namespace — its record, its kind (lib/kinds.js)
 // and the one line that puts it to use: `parley join <name>` for a
 // channel, the Python write call (and, for data, a query) otherwise.
-export function NamespaceProperties({ ns, graph, grantsTick, onQuery, onSelect, onRefresh, onClear, onShare, log }) {
+export function NamespaceProperties({ ns, graph, grantsTick, onQuery, onSelect, onRefresh, onClear, onShare, onChangeGrant, log }) {
   const [confirm, setConfirm] = useState(false)
   const [converting, setConverting] = useState(false)
   const [tick, setTick] = useState(0)
@@ -412,12 +416,17 @@ export function NamespaceProperties({ ns, graph, grantsTick, onQuery, onSelect, 
         conv: { content: scope.converted_at ? <div className={`px-4 py-2 ${muted}`}>{convertedWords(scope)}</div> : null },
       }} />
       <TerminalTabViewSection look="studio" title="Use it" depth={1} items={{ use: { content: <UseIt ns={ns} kind={kind} canShare={canShare} onShare={onShare} log={log} /> } }} />
+      <TerminalTabViewSection look="studio" title="Allowed kinds" depth={1} items={{ kinds: { content: <AllowedKindsSection ns={ns} people={everyone(graph)} onRefresh={onRefresh} log={log} /> } }} />
       <TerminalTabViewSection look="studio" title="Indexes" depth={1} items={{ idx: { content: <IndexesSection ns={ns} canManage={canShare} log={log} /> } }} />
       {canShare && <TerminalTabViewSection look="studio" title="Shared with" depth={1} items={{
         list: { content: grants.length === 0 ? <Empty title="Not shared yet">The owner and admins can read it.</Empty> : grants.map((g) => (
-          <div key={g.membership_id} className="flex items-center justify-between border-b border-studio-rule px-4 py-2 text-[13px]">
-            <button onClick={() => onSelect({ type: 'member', id: g.membership_id })} className="text-studio-text hover:text-studio-link">{nameFor(everyone(graph), g.username)}</button>
+          <div key={g.membership_id} className="flex items-center gap-3 border-b border-studio-rule px-4 py-2 text-[13px]">
+            <div className="min-w-0 flex-1">
+              <button onClick={() => onSelect({ type: 'member', id: g.membership_id })} className="text-left text-studio-text hover:text-studio-link">{nameFor(everyone(graph), g.username)}</button>
+              <GrantKinds kinds={g.kinds} rules={rulesOf(ns)} />
+            </div>
             <span className="text-studio-faint">{g.access}</span>
+            <button onClick={() => onChangeGrant(g.username, ns.namespace, nsLabel(ns))} className="text-studio-link hover:opacity-70">change</button>
             <button onClick={() => revoke(g)} className="text-studio-danger hover:opacity-70">revoke</button>
           </div>
         )) },
