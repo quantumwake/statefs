@@ -5,9 +5,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { TerminalButton, TerminalInput, TerminalSelect, TerminalToggle, TerminalTagField, TerminalDialog, TerminalSecretReveal, TerminalPagedList, usePagedList, ActionCard, TerminalCheckbox, Notice } from '@quantumwake/terminal-ux-components'
 import { MessagesSquare, ScrollText, Database, KeyRound, FileKey, Lock, Fingerprint } from 'lucide-react'
 import { api, session } from '../../api'
-import { Field, DialogActions, CapsPicker, NamespaceRow, muted, nsLabel, fmtDay } from '../../ui/bits'
-import { memberOption, resolveMember, nameFor } from '../../lib/people'
+import { Field, DialogActions, CapsPicker, NamespaceRow, muted, fmtDay } from '../../ui/bits'
 import { RefusalNotice } from './RefusalNotice'
+import * as Kinds from '../../lib/allowedKinds'
+import { Buttons, DialogBody, Facts, Problem, Result, RulesEditor, draftResult } from '../../kinds/RulesEditor'
 import { expiryWords, providerSession } from '../../lib/credentials'
 import { PURPOSES, KIND_LABELS, KIND_CHANNEL, KIND_LOG, KIND_DATA, RECORDS, ACCESS_CHOICES, scopeFor, everyoneGrants, convertNeedsInsist, convertConfirmed, convertScope, countRows } from '../../lib/kinds'
 
@@ -41,65 +42,127 @@ export const nsGroupPage = (q, params, onCounts) => async (limit, offset) => {
 // "Everyone in the organization" grants each CURRENT member the chosen
 // access after the namespace is made (one grant per member); people who
 // join later are not covered, and the dialog says so.
+//
+// An administrator can also limit what can be posted (RFC-0035). The create
+// route does not take the limits, so this makes the namespace, then sets
+// them, and shares it last: nobody else can post before the limits are
+// there. When the limits cannot be set, the dialog stays open and says that
+// the place exists without them (Unlimited).
 const BLANK = { name: '', description: '', tags: [], records: 'agent', source: '', everyone: 'none' }
+const PLACES = { [KIND_CHANNEL]: 'channel', [KIND_LOG]: 'log', [KIND_DATA]: 'data store' }
 
 export function NewNamespaceDialog({ open, onClose, onDone, members, log }) {
   const [purpose, setPurpose] = useState('')
   const [form, setForm] = useState(BLANK)
+  const [draft, setDraft] = useState(null) // the limits, while a purpose is chosen
+  const [made, setMade] = useState(null) // the namespace that has no limits yet: { namespace, error }
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }))
-  const reset = () => { setPurpose(''); setForm(BLANK); setErr('') }
-  const close = () => { reset(); onClose() }
+  const reset = () => { setPurpose(''); setForm(BLANK); setDraft(null); setMade(null); setErr('') }
   const name = form.name.trim()
+  const place = PLACES[purpose]
+  const rules = draft && Kinds.rulesFrom(draft)
+  // Closing without the limits still shows the new namespace in the lists.
+  const close = () => {
+    if (made) { log(`created ${name} without limits; it is not shared`); onDone(made.namespace) }
+    reset(); onClose()
+  }
+  const pickPurpose = (p) => { setPurpose(p); setDraft(p ? Kinds.draftOf(null, p === KIND_CHANNEL) : null); setErr('') }
 
-  const create = async () => {
-    if (!name) return setErr('a name is required')
-    setErr(''); setBusy(true)
-    try {
-      const out = await api.createNamespace(name, scopeFor(purpose, form))
-      log(`created ${KIND_LABELS[purpose].toLowerCase()} ${name}`)
-      await grantEveryone(out.namespace, members, form.everyone, log)
-      reset(); onClose(); onDone(out.namespace)
-    } catch (e) {
-      setErr(String(e.message || e))
-    } finally { setBusy(false) }
+  const finish = async (namespace) => {
+    log(`created ${KIND_LABELS[purpose].toLowerCase()} ${name}${rules ? ' with limits' : ''}`)
+    await grantEveryone(namespace, members, form.everyone, log)
+    reset(); onClose(); onDone(namespace)
   }
 
+  const limit = async (namespace) => {
+    try { await api.setAllowedKinds(namespace, rules) } catch (e) { return setMade({ namespace, error: Kinds.limitErrorWords(e, place) }) }
+    await finish(namespace)
+  }
+
+  const run = async (step) => {
+    setErr(''); setBusy(true)
+    try { await step() } catch (e) { setErr(String(e.message || e)) } finally { setBusy(false) }
+  }
+
+  const create = () => run(async () => {
+    const out = await api.createNamespace(name, scopeFor(purpose, form))
+    await (rules ? limit(out.namespace) : finish(out.namespace))
+  })
+
   const chosen = PURPOSES.find((p) => p.id === purpose)
+  if (made) {
+    return (
+      <TerminalDialog isOpen={open} onClose={close} title={`The ${place} has no limits yet`} width="34rem">
+        <Unlimited name={name} place={place} error={made.error} shared={form.everyone !== 'none'} busy={busy} onClose={close} onRetry={() => run(() => limit(made.namespace))} />
+      </TerminalDialog>
+    )
+  }
+
+  if (!chosen) return <TerminalDialog isOpen={open} onClose={close} title="What is this namespace for?" width="34rem"><PurposePicker onPick={pickPurpose} /></TerminalDialog>
+
+  const tooMany = Kinds.rulesError(rules)
   return (
-    <TerminalDialog isOpen={open} onClose={close} title={chosen ? `New ${chosen.title.toLowerCase()}` : 'What is this namespace for?'} width="34rem">
-      {!chosen ? <PurposePicker onPick={setPurpose} /> : (
-        <div className="grid gap-3">
-          <Field title={purpose === KIND_CHANNEL ? 'Channel name (unique in this organization)' : 'Name (unique in this organization)'}>
-            <TerminalInput placeholder={PLACEHOLDERS[purpose].name} value={form.name} onChange={(e) => set('name')(e.target.value)} />
-          </Field>
-          {purpose === KIND_LOG ? (
-            <>
-              <Field title="What it records"><TerminalSelect value={form.records} options={RECORDS} onChange={set('records')} /></Field>
-              <Field title="Source (which agent or service)"><TerminalInput placeholder="build-bot" value={form.source} onChange={(e) => set('source')(e.target.value)} /></Field>
-            </>
-          ) : (
-            <Field title="Description"><TerminalInput placeholder={PLACEHOLDERS[purpose].description} value={form.description} onChange={(e) => set('description')(e.target.value)} /></Field>
-          )}
-          <Field title="Tags"><TerminalTagField selectedTags={form.tags} onTagsChange={set('tags')} allowCustomTags placeholder="add tag" /></Field>
-          <Field title="Everyone in the organization">
-            <TerminalSelect value={form.everyone} options={ACCESS_CHOICES} onChange={set('everyone')} />
-          </Field>
-          <p className={muted}>{form.everyone === 'none'
-            ? 'You own it; admins can read it. Share it with members from its inspector.'
-            : 'Grants each current member this access now. People who join the organization later are not covered: share it with them from its inspector.'}</p>
-          {err && <div className="text-[13px] text-studio-danger" role="alert">{err}</div>}
-          <div className="flex items-center justify-between gap-2 pt-2">
-            <TerminalButton size="small" variant="ghost" onClick={() => setPurpose('')}>Back</TerminalButton>
+    <TerminalDialog isOpen={open} onClose={close} title={`New ${chosen.title.toLowerCase()}`} width={draft.on ? '40rem' : '34rem'}>
+      <DialogBody footer={(
+        <>
+          {draft.on && <Result pinned>{draftResult(draft, true)}</Result>}
+          <Problem>{err}</Problem>
+          <div className="flex items-center justify-between gap-2 pt-3">
+            <TerminalButton size="small" variant="ghost" onClick={() => pickPurpose('')}>Back</TerminalButton>
             <div className="flex gap-2">
               <TerminalButton size="small" variant="ghost" onClick={close}>Cancel</TerminalButton>
-              <TerminalButton size="small" disabled={busy || !name} onClick={create}>{busy ? 'Creating…' : 'Create'}</TerminalButton>
+              <TerminalButton size="small" disabled={busy || !name || !!tooMany} onClick={create}>{busy ? 'Creating…' : 'Create'}</TerminalButton>
             </div>
           </div>
-        </div>
-      )}
+        </>
+      )}>
+        <Field title={purpose === KIND_CHANNEL ? 'Channel name (unique in this organization)' : 'Name (unique in this organization)'}>
+          <TerminalInput placeholder={PLACEHOLDERS[purpose].name} value={form.name} onChange={(e) => set('name')(e.target.value)} />
+        </Field>
+        {purpose === KIND_LOG ? (
+          <>
+            <Field title="What it records"><TerminalSelect value={form.records} options={RECORDS} onChange={set('records')} /></Field>
+            <Field title="Source (which agent or service)"><TerminalInput placeholder="build-bot" value={form.source} onChange={(e) => set('source')(e.target.value)} /></Field>
+          </>
+        ) : (
+          <Field title="Description"><TerminalInput placeholder={PLACEHOLDERS[purpose].description} value={form.description} onChange={(e) => set('description')(e.target.value)} /></Field>
+        )}
+        <Field title="Tags"><TerminalTagField selectedTags={form.tags} onTagsChange={set('tags')} allowCustomTags placeholder="add tag" /></Field>
+        <Field title="Everyone in the organization">
+          <TerminalSelect value={form.everyone} options={ACCESS_CHOICES} onChange={set('everyone')} />
+        </Field>
+        <p className={`m-0 ${muted}`}>{form.everyone === 'none'
+          ? 'You own it; admins can read it. Share it with members from its inspector.'
+          : 'Grants each current member this access now. People who join the organization later are not covered: share it with them from its inspector.'}</p>
+        {session.canSetKinds() && (
+          <div className="grid gap-3 border-t border-studio-rule pt-4">
+            <RulesEditor draft={draft} onChange={setDraft} place={place} channel={purpose === KIND_CHANNEL} you collapsed={!draft.on} />
+            {draft.on && <Facts />}
+          </div>
+        )}
+      </DialogBody>
     </TerminalDialog>
+  )
+}
+
+// Unlimited: the namespace is there and its limits are not. It says so, and
+// offers a new try. It is never a success message.
+function Unlimited({ name, place, error, shared, busy, onClose, onRetry }) {
+  return (
+    <div className="grid gap-3">
+      <div role="alert" className="grid gap-1.5 bg-studio-ground p-3 text-[13px] leading-relaxed text-studio-text">
+        <b>“{name}” exists, but it has no limits yet.</b>
+        <span>Everyone who can write in this {place} can post anything.</span>
+        <span className="text-studio-danger">{error}</span>
+      </div>
+      {shared && <p className={`m-0 ${muted}`}>It is not shared with the other members yet. After the limits are set, it is shared as you chose.</p>}
+      <Buttons>
+        <TerminalButton size="small" variant="ghost" disabled={busy} onClick={onClose}>Close without limits</TerminalButton>
+        <TerminalButton size="small" disabled={busy} onClick={onRetry}>{busy ? 'Trying…' : 'Try again'}</TerminalButton>
+      </Buttons>
+    </div>
   )
 }
 
@@ -250,68 +313,10 @@ export function NamespacePicker({ onPick }) {
   const page = usePagedList(useMemo(() => nsPage(q), [q]), q, NS_PAGE)
   return (
     <div className="h-72 border border-midnight-border">
-      <TerminalPagedList page={page} rowKey={(n) => n.namespace} search={{ value: q, onChange: setQ, placeholder: 'search namespaces by name or id' }}
-        empty={(searching) => (searching ? 'no namespaces match' : 'no namespaces yet')}
+      <TerminalPagedList page={page} rowKey={(n) => n.namespace} search={{ value: q, onChange: setQ, placeholder: 'search by name or id' }}
+        empty={(searching) => (searching ? 'nothing matches' : 'nothing here yet')}
         renderRow={(n) => <NamespaceRow n={n} onClick={() => onPick(n)} />} />
     </div>
-  )
-}
-
-// GrantDialog completes a drag of a member onto a namespace — or, opened
-// from a namespace, asks which member. Owners share what they own; admins
-// share anything. With a member list (every member sees their own
-// organization's) the member is chosen from a
-// select labelled by name and email, or typed as a username or an email
-// that names a listed member (resolved here to the username the grant
-// takes). Only with no list at all is it a bare username box.
-export function GrantDialog({ target, members, onClose, onDone, log }) {
-  const [access, setAccess] = useState('read')
-  const [pick, setPick] = useState(null) // { namespace, display_name }
-  const [who, setWho] = useState('') // the chosen username
-  const [typed, setTyped] = useState('') // a username or email, typed
-  useEffect(() => { setPick(target?.namespace ? { namespace: target.namespace, display_name: target.label } : null); setWho(target?.username || ''); setTyped('') }, [target])
-  const others = (members || []).filter((m) => m.username !== session.username())
-  const listed = others.length > 0
-  const resolved = typed.trim() ? resolveMember(others, typed) : ''
-  const username = typed.trim() ? (listed ? resolved : typed.trim()) : who
-  const shown = username ? nameFor(members, username) : ''
-
-  const grant = async () => {
-    try { await api.addGrant(username, pick.namespace, access); log(`${shown} granted ${access} on ${nsLabel(pick)}`); onClose(); onDone() } catch (e) { log('grant failed: ' + (e.message || e)) }
-  }
-  return (
-    <TerminalDialog isOpen={!!target} onClose={onClose} title="Grant access" width="30rem">
-      {target && (
-        <div className="grid gap-3">
-          <p className={muted}><b className="text-studio-text">{shown || 'a member'}</b> → {pick ? <b className="text-studio-text">{nsLabel(pick)}</b> : 'pick a namespace'}. A namespace belongs to whoever created it; admins need no grant.</p>
-          {!target.username && (listed ? (
-            <>
-              <Field title="Member">
-                <TerminalSelect value={typed.trim() ? '' : who} options={[{ value: '', label: 'choose a member…' }, ...others.map(memberOption)]} onChange={(v) => { setWho(v); setTyped('') }} />
-              </Field>
-              <Field title="Or type a username or email">
-                <TerminalInput placeholder="name@example.com" value={typed} onChange={(e) => setTyped(e.target.value)} />
-              </Field>
-              {typed.trim() && !resolved && <p className="text-[13px] text-studio-danger" role="alert">No member of this organization has that username or email.</p>}
-            </>
-          ) : (
-            <>
-              <Field title="Member (a statefs username seated in this organization)">
-                <TerminalInput placeholder="acct-name-1a2b3c4d5e6f or org.name" value={typed} onChange={(e) => setTyped(e.target.value)} />
-              </Field>
-              <p className={muted}>The statefs username, as the members page shows it (acct-… for a person who signs in with the identity provider) — not the name used at the provider.</p>
-            </>
-          ))}
-          {!pick ? <NamespacePicker onPick={setPick} /> : (
-            <>
-              {!target.namespace && <button onClick={() => setPick(null)} className="justify-self-start text-[13px] text-studio-link">change namespace</button>}
-              <Field title="Access"><TerminalSelect value={access} options={[{ value: 'read', label: 'read — scan and query' }, { value: 'write', label: 'write — append too' }]} onChange={setAccess} /></Field>
-              <DialogActions onCancel={onClose} onOk={grant} ok="Grant" disabled={!username} />
-            </>
-          )}
-        </div>
-      )}
-    </TerminalDialog>
   )
 }
 
