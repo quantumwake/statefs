@@ -958,6 +958,10 @@ func (f *fakeIdentity) TouchAuthenticator(_ context.Context, id string) {
 
 func (f *fakeIdentity) UpsertGrant(_ context.Context, membershipID, namespace, access string, _ *string) error {
 	f.grants[membershipID+"|"+namespace] = access
+	if access != "write" {
+		delete(f.grantKinds, membershipID+"|"+namespace)
+	}
+
 	return nil
 }
 

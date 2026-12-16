@@ -178,7 +178,8 @@ classDiagram
 - The namespace record and the search show `allowed_kinds`. The list of grants shows `kinds` for each grant.
 - The answer of `GET /auth/ticket` gets a new field `kinds`, beside `verbs`. It is not there when the namespace has no rules, or when the ticket is only for `read`. A client can use it to show only the actions that are allowed. The member reads the kinds from the signed ticket, not from this field.
 - The **owner of a namespace cannot set the rules or the kinds of a grant**. An agent owns the namespaces that it makes, so it could give itself each kind.
-- An owner can still give `read` and `write`. A request with no `kinds` field does not change the kinds that the grant has. A `read` grant gives no kinds to write.
+- An owner can still give `read` and `write`. A request with no `kinds` field keeps the kinds of a `write` grant.
+- **A `read` grant has no kinds.** A change to `read` removes them, and a request with `read` and kinds gets 400. Example: an administrator changes coder from `write` to `read`. Later the owner gives coder `write` again. coder does not get its old kinds back.
 - An application cannot set the rules or the kinds of a grant (question 2 in section 10).
 - If the directory cannot read the rules, it makes no write ticket.
 
@@ -231,7 +232,7 @@ For each type of post, the administrator chooses one:
 The screen shows these facts before the administrator saves:
 
 - "This applies to new posts only. Older posts stay."
-- "It can take up to 5 minutes."
+- "It can take a few minutes."
 - "You can turn this off at any time."
 - When the change takes a kind away from accounts: the names of these accounts.
 
@@ -307,7 +308,7 @@ sequenceDiagram
 
 ## 6. Security
 
-- **A change can take up to 5 minutes** (the default life of a ticket). A ticket that exists keeps its kinds until it ends.
+- **A change can take as long as the life of a ticket.** This is 5 minutes, if the operator does not change it. A ticket that exists keeps its kinds until it ends.
 - **The rules apply to new writes only.** Stored rows do not change. A reader cannot see in a row whether rules applied when it was written.
 - **Readers must still check `_by` on a decision.** An account can make its own namespace with no rules and write each kind there. The rules limit a namespace. They do not prove that a row is genuine.
 - **Accounts, not sessions.** Agents that share an account share its kinds. An agent that uses the account of an administrator can give itself each kind. Give `by_grant` kinds to a separate account for each role.
@@ -331,7 +332,7 @@ sequenceDiagram
 A member from before this change ignores the `kinds` field and accepts each row. So the order is important:
 
 1. The members get the check. Nothing changes, because no ticket has `kinds`.
-2. The directory gets the columns, the API and the ticket field.
+2. The directory gets the columns, the API and the ticket field. Each copy of the directory must have the new version before step 5: an earlier copy makes tickets with no `kinds`, and they have no limit.
 3. The home console and the operator console get the screens in sections 4.6 and 4.7.
 4. The clients use their new kinds. For parley and the Slack gateway, this is a separate change in their repositories.
 5. An administrator sets the rules on a namespace.
@@ -345,7 +346,7 @@ To go back, remove the rules first, then the version. A member of an earlier ver
 - The member refuses: a kind that is not in the list, no `kind`, a `kind` that is not a string, a different letter case.
 - One refused row in a batch: nothing is stored.
 - The owner of a namespace cannot set the rules or the kinds of a grant.
-- An owner changes `access` on a grant, and its kinds stay.
+- An owner sets `write` again on a grant, and its kinds stay. A change to `read` removes them, and a later `write` does not bring them back.
 - A kind in a grant that is not in `by_grant` does not get into the ticket.
 - The owner and an administrator with no grant do not get a `by_grant` kind.
 - An account with `write` and no kinds, on a namespace with rules: it writes the `everyone` kinds only.

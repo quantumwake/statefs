@@ -104,7 +104,8 @@ type IdentityStore interface {
 	DeleteGrant(ctx context.Context, membershipID, namespace string) (bool, error)
 	ListGrants(ctx context.Context, tenantID string) ([]postgres.Grant, error)
 	GrantFor(ctx context.Context, membershipID, namespace string) (string, error)
-	// UpsertGrant never changes the kinds of a grant (RFC-0035);
+	// UpsertGrant keeps the kinds of a write grant and clears them when
+	// the access is read (RFC-0035); it never adds one.
 	// UpsertGrantKinds replaces them, and only an administrator gets there.
 	UpsertGrantKinds(ctx context.Context, membershipID, namespace, access string, kinds []string, createdBy *string) error
 	// KindsFor reads the rules of a namespace (nil = none) and the kinds in
@@ -2750,7 +2751,7 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			Namespace string `json:"namespace"`
 			Access    string `json:"access"`
 			// Kinds (RFC-0035) is a pointer: no field keeps the kinds
-			// that the grant has, and [] removes them.
+			// that a write grant has, and [] removes them.
 			Kinds *[]string `json:"kinds,omitempty"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil || req.Username == "" || req.Namespace == "" {
@@ -2763,7 +2764,7 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if req.Kinds != nil && !s.mayGrantKinds(w, a, *req.Kinds) {
+		if req.Kinds != nil && !s.mayGrantKinds(w, a, req.Access, *req.Kinds) {
 			return
 		}
 

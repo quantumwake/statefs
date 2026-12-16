@@ -589,13 +589,13 @@ A namespace can have rules for the `kind` of its rows. The rules have two lists.
 
 - **Why not the owner.** An agent owns the namespaces that it makes. If an owner could set the rules, an agent could give itself each kind.
 - **The owner and the administrators also need a grant for a `by_grant` kind.** They can write with no grant, but they then get only the kinds in `everyone`. An administrator can make the grant for their own seat. The directory logs it.
-- **A read grant gives no kinds.** The kinds stay stored, and they work again when the access is `write`.
-- **An owner can still change the access of a grant.** A request with no `kinds` field does not change the kinds. When the owner deletes a grant, its kinds are gone.
+- **A read grant has no kinds.** A change to `read` removes them. An owner who gives `write` again later cannot bring them back.
+- **An owner can still change the access of a grant.** A request with no `kinds` field keeps the kinds while the access is `write`. When the owner deletes a grant, its kinds are gone.
 - **A kind in a grant that is not in `by_grant` is stored, but it does nothing.** It starts to work when an administrator adds the kind to `by_grant`.
 - **`act_as`:** the ticket has the kinds of the identity that the application acts as. If that identity is an administrator and the token has `manage`, the token can set the rules as that administrator. The log also names the application.
 - **If the directory cannot read the rules, it makes no write ticket** (500). A ticket with no `kinds` field has no limit, so the directory must not guess.
 - **Life of the rules.** They stay through the trash, a restore, a move to another group and a move to another tenant. They go away when the namespace is purged.
-- **A change can take up to 5 minutes**, because a ticket keeps its kinds until it ends.
+- **A change can take some minutes**, because a ticket keeps its kinds until it ends. The limit is the life of a ticket: 5 minutes, if the operator does not change it.
 
 Proof: `cluster/pkg/api/allowedkinds_test.go`, the rows with "kinds" in `TestPermissionMatrix`, `cluster/pkg/postgres/allowedkinds_pg_test.go` on a real Postgres, and `node/cmd/statefs-member/kinds_test.go`.
 

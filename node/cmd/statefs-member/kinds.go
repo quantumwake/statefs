@@ -87,6 +87,8 @@ func cutKind(kind string) string {
 
 // writeKindRefusal answers 403 kind_not_allowed with the position of the
 // row and its kind. The code is what a client branches on.
+// It is the first field (the encoder sorts the keys), because a client can
+// cut a long error body: statefs/client keeps 256 bytes.
 func writeKindRefusal(w http.ResponseWriter, refusal *kindRefusal) {
 	writeJSON(w, http.StatusForbidden, map[string]any{
 		"error": fmt.Sprintf("record %d: %s; nothing was stored", refusal.Row, refusal.Reason),

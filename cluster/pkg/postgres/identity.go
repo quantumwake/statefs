@@ -1007,12 +1007,19 @@ func (s *Store) TouchAuthenticator(ctx context.Context, id string) {
 // ── grants ──────────────────────────────────────────────────────────────
 
 // UpsertGrant attaches access to a membership. The kinds of a grant that
-// exists do not change: an owner can call this, and an owner may not set
-// kinds (RFC-0035). UpsertGrantKinds sets them.
+// exists stay when the access is write: an owner can call this, and an owner
+// may not set kinds (RFC-0035). UpsertGrantKinds sets them.
+//
+// A read grant has no kinds, so a change to read clears them. If they
+// stayed, an owner could set write again later and bring back a kind that
+// an administrator took away. It is one statement, so it cannot undo a
+// change that an administrator makes at the same time.
 func (s *Store) UpsertGrant(ctx context.Context, membershipID, namespace, access string, createdBy *string) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO statefs_grant (membership_id, namespace, access, created_by) VALUES ($1, $2, $3, $4)
-		 ON CONFLICT (membership_id, namespace) DO UPDATE SET access = $3`,
+		 ON CONFLICT (membership_id, namespace) DO UPDATE
+		    SET access = EXCLUDED.access,
+		        kinds = CASE WHEN EXCLUDED.access = 'write' THEN statefs_grant.kinds ELSE '[]'::jsonb END`,
 		membershipID, namespace, access, createdBy)
 	if err != nil {
 		return fmt.Errorf("upsert grant: %w", err)

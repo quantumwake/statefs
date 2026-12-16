@@ -108,12 +108,16 @@ func TestPGKindsFor(t *testing.T) {
 	k.wantKindsFor("a grant with a kind", k.other.ID, someRules(), []string{"post.decision"})
 	k.wantKindsFor("the grant of another seat", k.owner.ID, someRules(), nil)
 
-	// UpsertGrant is the owner's path: the access changes, the kinds stay.
+	// UpsertGrant is the owner's path. Write keeps the kinds. Read clears
+	// them, so a later write does not bring them back.
+	k.grant(k.other.ID, "chat", "write")
+	k.wantKindsFor("write again", k.other.ID, someRules(), []string{"post.decision"})
 	k.grant(k.other.ID, "chat", "read")
 	k.wantKindsFor("a read grant", k.other.ID, someRules(), nil)
 	k.grant(k.other.ID, "chat", "write")
-	k.wantKindsFor("write again", k.other.ID, someRules(), []string{"post.decision"})
+	k.wantKindsFor("write after read", k.other.ID, someRules(), []string{})
 
+	k.grantKinds(k.other.ID, "write", "post.decision")
 	k.grantKinds(k.other.ID, "write")
 	grants, err := k.store.ListGrants(k.ctx, k.tenant.ID)
 	if err != nil || len(grants) != 1 || !reflect.DeepEqual(grants[0].Kinds, []string{}) {

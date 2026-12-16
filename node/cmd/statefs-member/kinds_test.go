@@ -12,6 +12,7 @@ import (
 
 	"github.com/quantumwake/statefs/node"
 	"github.com/quantumwake/statefs/pkg/ticket"
+	"github.com/quantumwake/statefs/pkg/types"
 )
 
 // kindAnswer is the 403 body of a refused kind.
@@ -153,5 +154,16 @@ func TestAppendRouteStoresNothingWhenOneKindIsRefused(t *testing.T) {
 
 	if got.TotalRows != 0 || len(got.Records) != 0 {
 		t.Fatalf("the engine stored %d rows, want none", got.TotalRows)
+	}
+}
+
+// statefs/client keeps 256 bytes of an error body. The code must be in
+// them, also for the longest kind.
+func TestKindRefusalStartsWithTheCode(t *testing.T) {
+	w := httptest.NewRecorder()
+	long := strings.Repeat("k", 10*maxKindInAnswer)
+	writeKindRefusal(w, refuseKinds([]types.Record{{"kind": long}}, ticket.Payload{Kinds: []string{}}))
+	if body := w.Body.String(); !strings.HasPrefix(body, `{"code":"kind_not_allowed"`) {
+		t.Fatalf("the answer does not start with the code: %.80s", body)
 	}
 }

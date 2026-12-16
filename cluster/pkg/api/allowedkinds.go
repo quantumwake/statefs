@@ -149,10 +149,15 @@ func callerName(id auth.Identity) string {
 // it only when the request has the field. An application is refused too:
 // it is the administrator of its tenant on this route, but RFC-0035 leaves
 // open whether an application may set kinds.
-func (s *Server) mayGrantKinds(w http.ResponseWriter, a actor, kinds []string) bool {
+func (s *Server) mayGrantKinds(w http.ResponseWriter, a actor, access string, kinds []string) bool {
 	tenantAdmin := a.IsAdmin && a.Can(auth.CapManage) && !a.clusterSeated()
 	if !a.operator && !tenantAdmin {
 		writeError(w, http.StatusForbidden, kindsAdminOnly)
+		return false
+	}
+
+	if access != ticket.VerbWrite && len(kinds) > 0 {
+		writeError(w, http.StatusBadRequest, "kinds need access write: a read grant has no kinds")
 		return false
 	}
 
@@ -165,7 +170,8 @@ func (s *Server) mayGrantKinds(w http.ResponseWriter, a actor, kinds []string) b
 }
 
 // putGrant stores a grant. No kinds field in the request (nil) keeps the
-// kinds that the grant has; an empty list removes them.
+// kinds that a write grant has; an empty list removes them. A read grant
+// has no kinds, so access read always removes them.
 func (s *Server) putGrant(ctx context.Context, membershipID, ns, access string, kinds *[]string, createdBy *string) error {
 	if kinds == nil {
 		return s.identity.UpsertGrant(ctx, membershipID, ns, access, createdBy)

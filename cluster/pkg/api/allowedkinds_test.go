@@ -200,12 +200,14 @@ func TestEmptyRulesGiveAnEmptyList(t *testing.T) {
 	wantKinds(t, kinds, []string{}, "owner")
 }
 
-// A grant whose access is read gives no write kinds, also to an owner who
-// can write without the grant.
+// A read grant has no kinds: a request with both is refused, and an owner
+// who can write without the grant gets no kind from one.
 func TestReadGrantGivesNoKinds(t *testing.T) {
 	w := newKindsWorld(t)
 	w.setRules(t, "chat", kindRules)
-	w.grant(t, w.admin, `{"username":"bob","namespace":"chat","access":"read","kinds":["post.decision"]}`)
+	resp := call(t, w.ts, http.MethodPost, "/api/v1/tenant/grants", w.admin, `{"username":"bob","namespace":"chat","access":"read","kinds":["post.decision"]}`)
+	wantStatus(t, resp, http.StatusBadRequest, "read with kinds")
+	w.grant(t, w.admin, `{"username":"bob","namespace":"chat","access":"read","kinds":[]}`)
 	_, kinds := mintKinds(t, w.ts, w.owner, "chat", "write")
 	wantKinds(t, kinds, everyoneKinds, "owner with a read grant")
 }
@@ -231,17 +233,19 @@ func TestOwnerCannotSetKinds(t *testing.T) {
 		t.Fatalf("an owner's grant has kinds %q", kinds)
 	}
 
-	// The owner changes the access, and the kinds stay: not more, not less.
+	// The owner sets write again, and the kinds stay: not more, not less.
 	w.grant(t, w.admin, daveWrites+`,"kinds":["post.ask_merge"]}`)
-	for _, access := range []string{"read", "write"} {
-		w.grant(t, w.owner, `{"username":"dave","namespace":"chat","access":"`+access+`"}`)
-		if got, kinds := w.grantOf(t, "dave"); got != access || !slices.Equal(kinds, []string{"post.ask_merge"}) {
-			t.Fatalf("after the owner set %s: access %s, kinds %q", access, got, kinds)
-		}
-	}
-
+	w.grant(t, w.owner, daveWrites+`}`)
 	_, kinds := mintKinds(t, w.ts, w.grantee, "chat", "write")
 	wantKinds(t, kinds, append(slices.Clone(everyoneKinds), "post.ask_merge"), "dave")
+
+	// An administrator takes write away. The owner gives write again, and
+	// that must not bring the kind back.
+	w.grant(t, w.admin, `{"username":"dave","namespace":"chat","access":"read"}`)
+	w.grant(t, w.owner, daveWrites+`}`)
+	if access, kinds := w.grantOf(t, "dave"); access != "write" || len(kinds) != 0 {
+		t.Fatalf("the owner brought a kind back: access %s, kinds %q", access, kinds)
+	}
 
 	// The owner removes the grant and makes it again: the kinds are gone.
 	wantStatus(t, call(t, w.ts, http.MethodDelete, "/api/v1/tenant/grants?username=dave&namespace=chat", w.owner, ""), http.StatusOK, "revoke")
