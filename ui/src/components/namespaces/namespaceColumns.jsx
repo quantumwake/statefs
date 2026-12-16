@@ -1,6 +1,7 @@
-import { ListTree } from 'lucide-react'
+import { ListTree, SlidersHorizontal } from 'lucide-react'
 import { Chip } from '../TenantsPanel'
 import { fmtRelative, fmtAbsolute, scopeChips } from './shared'
+import { rulesOf, resultOf } from '../../lib/allowedKinds'
 
 // copyToClipboard is best-effort — a console running over plain http in a
 // kind rig has no Clipboard API, and failing silently beats throwing over
@@ -56,6 +57,19 @@ function indexSummaryCell(summary) {
   )
 }
 
+// LimitsMark: this namespace has limits on what can be posted (RFC-0035).
+// An icon with a word, and the full sentence in its title. Nothing when
+// there are no limits, which is the usual case. In the viewer it opens the
+// limits: the actions column can be far to the right.
+function LimitsMark({ row, onOpen }) {
+  const rules = rulesOf(row)
+  if (!rules) return null
+  const look = 'inline-flex flex-none items-center gap-1 text-[11px] text-studio-link'
+  const words = <><SlidersHorizontal size={11} aria-hidden />limits</>
+  if (!onOpen) return <span className={look} title={resultOf(rules)}>{words}</span>
+  return <button type="button" className={`${look} hover:underline`} title={resultOf(rules)} onClick={(e) => { e.stopPropagation(); onOpen(row) }}>{words}</button>
+}
+
 // namespaceColumns — the column set shared by the
 // viewer table and (in `compact` form) the move mode's transfer-list left
 // pane, so the two never drift into two different ideas of what a
@@ -74,8 +88,11 @@ export function namespaceColumns({ withActions, compact } = {}) {
     // truncates to one line with the whole thing in a title, so one row
     // can never push the labels column off the screen.
     { key: 'display_name', label: 'name', render: (r) => (
-      <span className={`block max-w-[22ch] truncate ${r.display_name ? 'text-midnight-text-primary' : 'text-midnight-text-secondary italic'}`}
-        title={r.display_name || r.namespace}>{r.display_name || r.namespace}</span>
+      <span className="flex items-center gap-2">
+        <span className={`block max-w-[22ch] truncate ${r.display_name ? 'text-midnight-text-primary' : 'text-midnight-text-secondary italic'}`}
+          title={r.display_name || r.namespace}>{r.display_name || r.namespace}</span>
+        <LimitsMark row={r} onOpen={withActions?.onLimits} />
+      </span>
     ) },
     ...(compact ? [] : [
       { key: 'namespace', label: 'id', render: (r) => <ShortId id={r.namespace} /> },
@@ -159,6 +176,8 @@ export function namespaceColumns({ withActions, compact } = {}) {
             change the cluster. */}
         <button onClick={(e) => { e.stopPropagation(); withActions.onIndexes(r) }} title="indexes"
           className="px-1 text-midnight-text-subdued hover:text-midnight-accent-bright"><ListTree size={12} /></button>
+        <button onClick={(e) => { e.stopPropagation(); withActions.onLimits(r) }} title="what can be posted here" aria-label={`what can be posted in ${r.display_name || r.namespace}`}
+          className="px-1 text-midnight-text-subdued hover:text-midnight-accent-bright"><SlidersHorizontal size={12} /></button>
         {r.cordoned
           ? <button onClick={(e) => { e.stopPropagation(); withActions.onUncordon(r) }} title="uncordon" className="px-1 text-[11px] text-midnight-text-subdued hover:opacity-70">🔓</button>
           : <button onClick={(e) => { e.stopPropagation(); withActions.onCordon(r) }} title="cordon (freeze writes)" className="px-1 text-[11px] text-midnight-warning-bright hover:opacity-70">🔒</button>}

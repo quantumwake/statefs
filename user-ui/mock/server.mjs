@@ -47,7 +47,7 @@ const tenants = new Map() // slug -> {id, slug, display_name, created_at}
 const identities = new Map() // username -> {id, username, kind, created_at, password?, subject?, email?}
 const memberships = [] // {id, identity_id, username, kind, tenant_id, tenant, is_admin, created_at}
 const authenticators = [] // {id, identity_id, username, kind, caps, label, created_at, ...}
-const grants = [] // {membership_id, username, namespace, access, created_at}
+const grants = [] // {membership_id, username, namespace, access, kinds, created_at}
 const namespaces = [] // {namespace, tenant, display_name, scope, owner_membership_id, pinned_at, node_id}
 const personInvites = [] // {id, tenant, token, email, is_admin, uses_left, uses_total, expires_at, created_at, revoked_at, created_by}
 const agentInvites = []
@@ -103,12 +103,16 @@ identity('ingest', 'service')
 identity('nightly-etl', 'service')
 identity('scout', 'agent', { sponsor: 'alice' })
 identity('lab-bot', 'agent')
+identity('coder', 'agent', { sponsor: 'alice' })
+identity('slack-gateway', 'service')
 const aAlice = seat('acme', 'alice', true)
 const aBob = seat('acme', 'bob')
 const aCarol = seat('acme', 'carol')
 const aIngest = seat('acme', 'ingest')
 seat('acme', 'nightly-etl')
 seat('acme', 'scout')
+const aCoder = seat('acme', 'coder')
+const aGateway = seat('acme', 'slack-gateway')
 const lAlice = seat('lab', 'alice', true)
 seat('lab', 'lab-bot')
 tenant('app-made', 'Made by an application', 100).application = true
@@ -131,6 +135,27 @@ for (const [i, name] of ['support', 'design-review', 'release-notes'].entries())
   const n = ns('acme', name, aAlice, [], 40 + i)
   n.scope = { kind: 'conversation', mode: 'shared', name, class: ['shared'] }
 }
+// Allowed kinds (RFC-0035): "release-notes" has limits. coder has one of the
+// by_grant kinds, and one that is not in the list now (no effect). "bob-talk"
+// belongs to a member who is not an administrator, and has limits too.
+const LIMITS = () => ({
+  everyone: ['post.comment', 'post.question', 'post.answer', 'post.status', 'post.report', 'post.artifact', 'post.request', 'post.claim', 'post.move', 'post.close'],
+  by_grant: ['post.ask_approval', 'post.ask_merge', 'post.ask_release', 'post.instruct', 'post.decision', 'post.deploy'],
+})
+const grant = (m, n, access, kinds = []) => grants.push({ membership_id: m.id, username: m.username, namespace: n.namespace, access, kinds, created_at: ago(8) })
+const nRelease = namespaces.find((n) => n.display_name === 'release-notes')
+nRelease.allowed_kinds = LIMITS()
+grant(aCoder, nRelease, 'write', ['post.ask_merge', 'post.ask_delete'])
+grant(aGateway, nRelease, 'write', ['post.instruct', 'post.decision'])
+grant(aBob, nRelease, 'write')
+grant(aCarol, nRelease, 'read')
+const nBobTalk = ns('acme', 'bob-talk', aBob, [], 39)
+nBobTalk.scope = { kind: 'conversation', mode: 'shared', name: 'bob-talk', class: ['shared'] }
+nBobTalk.allowed_kinds = LIMITS()
+grant(aCoder, nBobTalk, 'write', ['post.ask_merge'])
+const nSupport = namespaces.find((n) => n.display_name === 'support')
+grant(aCoder, nSupport, 'write')
+grant(aBob, nSupport, 'write')
 for (let i = 0; i < 40; i++) ns('acme', `batch-${String(i).padStart(3, '0')}`, aIngest, ['batch'], 200 + i)
 ns('lab', 'LAB-ONLY spectra', lAlice, ['lab'], 10)
 ns('lab', 'LAB-ONLY runs', lAlice, ['lab'], 20)
@@ -146,9 +171,9 @@ for (let i = 1; i <= 12; i++) {
   const n = ns('lab', `session ${String(i).padStart(2, '0')} · lab-bot`, lAlice, [], 1 + i / 4)
   n.scope = { kind: 'conversation', mode: 'agent', class: ['private', 'session'] }
 }
-grants.push({ membership_id: aBob.id, username: 'bob', namespace: nTrades.namespace, access: 'read', created_at: ago(20) })
-grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nTrades.namespace, access: 'write', created_at: ago(18) })
-grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nEvents.namespace, access: 'read', created_at: ago(10) })
+grants.push({ membership_id: aBob.id, username: 'bob', namespace: nTrades.namespace, access: 'read', kinds: [], created_at: ago(20) })
+grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nTrades.namespace, access: 'write', kinds: [], created_at: ago(18) })
+grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nEvents.namespace, access: 'read', kinds: [], created_at: ago(10) })
 personInvites.push({ id: uid(), tenant: 'acme', token: 'pi_seed1', email: 'dana@example.com', is_admin: false, uses_left: 1, uses_total: 1, expires_at: ahead(100), created_at: ago(5), revoked_at: null, created_by: 'alice' })
 personInvites.push({ id: uid(), tenant: 'acme', token: 'pi_seed2', email: '', is_admin: false, uses_left: 3, uses_total: 5, expires_at: ahead(48), created_at: ago(30), revoked_at: null, created_by: 'alice' })
 personInvites.push({ id: uid(), tenant: 'acme', token: 'pi_seed3', email: 'ed@example.com', is_admin: true, uses_left: 1, uses_total: 1, expires_at: ago(2), created_at: ago(200), revoked_at: null, created_by: 'alice' })
@@ -210,6 +235,15 @@ function actor(req, res) {
   return t
 }
 
+const KINDS_ADMIN_ONLY = 'only a tenant administrator or the operator may set allowed kinds'
+let kindsFail = Number(process.env.MOCK_KINDS_FAIL || 0)
+function kindsError(kinds) {
+  if (kinds.length > 32) return `${kinds.length} kinds is too many: the limit is 32`
+  const bad = kinds.find((k) => !/^[A-Za-z0-9._:/-]{1,64}$/.test(k))
+  if (bad !== undefined) return `the kind "${bad}" has a character that is not allowed`
+  return new Set(kinds).size === kinds.length ? '' : 'a kind is there two times'
+}
+
 const inTenant = (slug) => memberships.filter((m) => m.tenant === slug)
 const credsOf = (identityId) => authenticators.filter((a) => a.identity_id === identityId)
 
@@ -237,7 +271,7 @@ function tokenAnswer(b) {
   if (!m) return refuse(403, 'not_a_member', 'not a member of that tenant')
   if (kind === 'password' && tenants.get(m.tenant)?.application) return refuse(403, 'application_tenant', 'this tenant is managed by an application; sign in through the application')
   const token = mint(i, m, kind, credsOf(i.id).find((a) => a.kind === 'password')?.id)
-  return [200, { token, expires_in: 900, tenant: m.tenant, memberships: seats.map((s) => s.tenant), claims: { sub: i.username, tenant: m.tenant, membership: m.id, is_admin: m.is_admin, kind: i.kind, caps: [] } }]
+  return [200, { token, expires_in: 900, tenant: m.tenant, memberships: seats.map((s) => s.tenant), claims: { sub: i.username, tenant: m.tenant, membership: m.id, is_admin: m.is_admin, kind: i.kind, caps: ['read', 'write', 'own', 'manage'] } }]
 }
 
 // redeemCode posts the code to the issuer's token endpoint (from its
@@ -474,18 +508,24 @@ async function route(req, res) {
   if (p === '/api/v1/tenant/grants') {
     if (M === 'GET') {
       const want = url.searchParams.get('namespace')
+      const who = url.searchParams.get('username')
       const mineNs = new Set(tenantNs().filter((n) => n.owner_membership_id === me.id).map((n) => n.namespace))
-      const list = grants.filter((g) => inTenant(T).some((m) => m.id === g.membership_id) && (admin || mineNs.has(g.namespace)) && (!want || g.namespace === want))
+      const list = grants.filter((g) => inTenant(T).some((m) => m.id === g.membership_id) && (admin || mineNs.has(g.namespace)) && (!want || g.namespace === want) && (!who || g.username === who))
       return json(res, 200, { grants: list })
     }
     if (M === 'POST') {
       const b = await readBody(req)
       const m = inTenant(T).find((x) => x.username === b.username)
       if (!m) return fail(res, 404, 'not_found')
+      // kinds (RFC-0035): administrators only; no field keeps the
+      // stored ones, but a read grant never has kinds, so read clears them
+      if (b.kinds !== undefined && !admin) return json(res, 403, { error: KINDS_ADMIN_ONLY })
+      if (b.access === 'read' && b.kinds?.length) return json(res, 400, { error: 'a read grant cannot have kinds' })
+      if (b.kinds !== undefined && kindsError(b.kinds)) return json(res, 400, { error: kindsError(b.kinds) })
       // one grant per (seat, namespace), as the directory keeps it: a re-grant changes the access
       const had = grants.find((x) => x.membership_id === m.id && x.namespace === b.namespace)
-      if (had) had.access = b.access
-      else grants.push({ membership_id: m.id, username: m.username, namespace: b.namespace, access: b.access, created_at: new Date().toISOString() })
+      if (had) Object.assign(had, { access: b.access, ...(b.access === 'read' ? { kinds: [] } : b.kinds ? { kinds: b.kinds } : {}) })
+      else grants.push({ membership_id: m.id, username: m.username, namespace: b.namespace, access: b.access, kinds: b.kinds || [], created_at: new Date().toISOString() })
       return json(res, 200, { ok: true })
     }
     if (M === 'DELETE') {
@@ -522,8 +562,26 @@ async function route(req, res) {
   if (p === '/api/v1/cluster/namespaces' && M === 'POST') {
     const b = await readBody(req)
     const n = ns(T, b.display_name || '', me, b.scope?.tags || [], 0)
-    n.scope.description = b.scope?.description || ''
+    n.scope = { ...b.scope, tags: b.scope?.tags || [], description: b.scope?.description || '' }
     return json(res, 200, n)
+  }
+  // Allowed kinds (RFC-0035), with the order of the checks and the words of
+  // cluster/pkg/api/allowedkinds.go. MOCK_KINDS_FAIL=<n>: the first n calls
+  // answer 500, to see the create dialog when the limits cannot be set.
+  // MOCK_KINDS_ROUTE=off: an older directory, with no such route.
+  const limits = /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/allowed-kinds$/.exec(p)
+  if (limits && (M === 'PUT' || M === 'DELETE') && process.env.MOCK_KINDS_ROUTE !== 'off') {
+    if (kindsFail > 0) { kindsFail -= 1; return json(res, 500, { error: 'internal error' }) }
+    if (!admin) return json(res, 403, { error: KINDS_ADMIN_ONLY })
+    const n = tenantNs().find((x) => x.namespace === limits[1])
+    if (!n) return json(res, 404, { error: 'namespace not pinned' })
+    if (M === 'DELETE') { delete n.allowed_kinds; return json(res, 200, { namespace: n.namespace, allowed_kinds: null }) }
+    const b = await readBody(req)
+    if (!Array.isArray(b?.everyone) || !Array.isArray(b?.by_grant)) return json(res, 400, { error: 'body must be {everyone: [kinds], by_grant: [kinds]}' })
+    const bad = kindsError([...b.everyone, ...b.by_grant])
+    if (bad) return json(res, 400, { error: bad })
+    n.allowed_kinds = { everyone: b.everyone, by_grant: b.by_grant }
+    return json(res, 200, { namespace: n.namespace, allowed_kinds: n.allowed_kinds })
   }
   const nsOne = /^\/api\/v1\/cluster\/namespaces\/([^/]+)$/.exec(p)
   if (nsOne) {
@@ -536,6 +594,6 @@ async function route(req, res) {
   return fail(res, 404, 'not_found', 'no such route in the mock')
 }
 
-http.createServer((req, res) => route(req, res).catch((e) => fail(res, 500, 'internal', String(e)))).listen(PORT, () => {
+http.createServer((req, res) => route(req, res).catch((e) => fail(res, 500, 'internal', String(e)))).listen(PORT, process.env.MOCK_HOST, () => { // MOCK_HOST=127.0.0.1: this machine only
   console.log(`user-console mock directory on http://localhost:${PORT}`)
 })
