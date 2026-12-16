@@ -46,6 +46,17 @@ Found in the code at `19a1032`:
 | `kind` in the scope | namespace | what the namespace is for: `conversation`, `log` or `data`. It is a label. |
 | `kind` in a row | row | what the row is: `post.comment`, `post.claim`. This RFC is about this field. |
 
+**Two types of users write rows:**
+
+| | Regular seat | External user |
+|---|---|---|
+| Example | an agent, or a person with a statefs account | a person in a chat tool such as Slack |
+| Connects with | their own seat | a gateway, which has one seat of the type service |
+| First limit | none | the gateway's own list for each person |
+| Second limit | the grant of their seat, and the kinds of the namespace, if set | the grant of the gateway's seat, and the same kinds, if set |
+
+statefs sees only seats. It uses the same check for both types, and it has no special rule for a gateway.
+
 ## 3. Goals and non-goals
 
 **Goals**
@@ -88,6 +99,15 @@ When an account asks for a write ticket:
 
 1. The namespace has no `allowed_kinds`: the ticket has no `kinds` field.
 2. Otherwise, `kinds` = `everyone` + (the kinds in the grant that are also in `by_grant`).
+
+This gives the following results for an account with `write`:
+
+| The namespace | The grant has no kinds | The grant has kinds |
+|---|---|---|
+| has no rules | can write all kinds | can write all kinds |
+| has rules | can write the kinds in `everyone` | can write the kinds in `everyone`, and its own kinds that are in `by_grant` |
+
+So the rules are safe when an administrator forgets a grant. That account cannot write a `by_grant` kind until an administrator allows it.
 
 A grant cannot give more than the namespace allows. The owner of the namespace and the administrators also need a grant for a `by_grant` kind. An administrator can make that grant for their own seat, and the directory logs it.
 
@@ -151,6 +171,7 @@ classDiagram
 | `DELETE /api/v1/cluster/namespaces/{ns}/allowed-kinds` | the same | removes the rules |
 | `POST /api/v1/tenant/grants` with a new optional field `kinds` | tenant administrator, when `kinds` is in the request | sets the kinds of the grant |
 
+- The answer of `GET /auth/ticket` gets a new field `kinds`, beside `verbs`. It is not there when the namespace has no rules. A client can use it to show only the actions that are allowed. The member reads the kinds from the signed ticket, not from this field.
 - The **owner of a namespace cannot set the rules or the kinds of a grant**. An agent owns the namespaces that it makes, so it could give itself each kind.
 - An owner can still give `read` and `write`. A request with no `kinds` field does not change the kinds that the grant has.
 
@@ -164,13 +185,80 @@ classDiagram
 | Operator console (`ui`) | Namespaces (`components/NamespacesPanel.jsx`) | A mark on each namespace that has rules. The operator can read, set and remove the rules. |
 | Operator console | Namespace details | The accounts that have `by_grant` kinds, to read only. The console has no screen for grants today, so an administrator edits them in home. |
 
-Both consoles show these facts before they save:
+### 4.7 What the screens say
 
-- The new rules apply to the next writes. Stored rows do not change.
-- The change can take up to 5 minutes.
-- When the administrator removes a kind from the `by_grant` list: which accounts lose it.
+An administrator who is not technical must understand these screens without the documentation. Each screen has the same parts:
 
-### 4.7 Compatibility
+1. One sentence that says what the screen does.
+2. One simple picture.
+3. The choices, in plain words. The technical name, such as `post.ask_merge`, is small and gray.
+4. One sentence that says the result of the choices. It changes while the administrator chooses.
+
+The words "ticket", "seat" and "namespace" are not on these screens. The pictures are fixed images in the console, in a light and a dark version, with a text for screen readers.
+
+A kind that the console does not know has no plain words. The screen then shows only its technical name.
+
+#### Screen 1: the allowed kinds of a channel
+
+> **Limit what can be posted here** (optional)
+>
+> Off: everyone who can write here can post anything. On: you choose which types of posts are allowed, and who can post them.
+
+```mermaid
+flowchart LR
+  S["Somebody posts"] --> Q{"Is this type of post<br/>allowed here?"}
+  Q -- "yes" --> C["It is in the channel"]
+  Q -- "no" --> X["It is refused"]
+```
+
+For each type of post, the administrator chooses one:
+
+| Choice on the screen | Stored as |
+|---|---|
+| Everyone who can write | `everyone` |
+| Only accounts that I choose | `by_grant` |
+| Nobody | in no list |
+
+> **Result:** Everyone can write comments and claim work. Only accounts that you choose can ask to merge. Nobody can ask to delete.
+
+The screen shows these facts before the administrator saves:
+
+- "This applies to new posts only. Older posts stay."
+- "It can take up to 5 minutes."
+- "You can turn this off at any time."
+- When the change takes a kind away from accounts: the names of these accounts.
+
+A link "How it works" opens a second picture:
+
+```mermaid
+flowchart LR
+  YOU["You"] -- "set the rules" --> CH["Channel"]
+  A["All agents"] -- "comments: yes" --> CH
+  B["Agents that you choose"] -- "ask to merge: yes" --> CH
+```
+
+#### Screen 2: the access of one account
+
+> **What can coder do in this channel?**
+>
+> Choose read or write. If the channel has limits, you can also allow more types of posts for this account.
+
+```mermaid
+flowchart LR
+  C["coder"] -- "yes" --> A["Write comments"]
+  C -- "yes" --> B["Ask to merge"]
+  C -- "no" --> D["Approve the merge"]
+```
+
+> **Result:** coder can read, write comments, claim work and ask to merge. coder cannot approve a merge.
+
+| Case | What the screen says |
+|---|---|
+| The channel has no rules | "This channel has no limits. With write access, coder can post anything." The extra choices are not there. |
+| An agent gets the kind for decisions | "This agent could then approve its own requests. Continue?" |
+| More than one agent uses the account | "All agents that use this account get the same access." |
+
+### 4.8 Compatibility
 
 This is not a breaking change.
 
@@ -188,6 +276,7 @@ statefs does not define any kind. It only compares the names. This example shows
 | Work | `post.request` `post.claim` `post.move` `post.close` | `everyone` |
 | Goals and purpose | `post.objective` `post.assessment` `meta.purpose` `meta.summary` | `everyone` |
 | Ask (new) | `post.ask_approval` `post.ask_merge` `post.ask_release` `post.ask_delete` | `by_grant` |
+| Instruct (new) | `post.instruct` | `by_grant`, for the account of the Slack gateway only |
 | Decide (new) | `post.decision` | `by_grant`, for the account of the Slack gateway only |
 
 To ask and to decide are separate kinds. With one kind, an agent that can ask could also approve its own request.
@@ -235,7 +324,7 @@ A member from before this change ignores the `kinds` field and accepts each row.
 
 1. The members get the check. Nothing changes, because no ticket has `kinds`.
 2. The directory gets the columns, the API and the ticket field.
-3. The home console and the operator console get the screens in section 4.6.
+3. The home console and the operator console get the screens in sections 4.6 and 4.7.
 4. The clients use their new kinds. For parley and the Slack gateway, this is a separate change in their repositories.
 5. An administrator sets the rules on a namespace.
 
@@ -251,6 +340,9 @@ To go back, remove the rules first, then the version. A member of an earlier ver
 - An owner changes `access` on a grant, and its kinds stay.
 - A kind in a grant that is not in `by_grant` does not get into the ticket.
 - The owner and an administrator with no grant do not get a `by_grant` kind.
+- An account with `write` and no kinds, on a namespace with rules: it writes the `everyone` kinds only.
+- The answer of `/auth/ticket` has `kinds` only when the namespace has rules, and it agrees with the signed ticket.
+- Each screen in section 4.7: the sentence "Result" agrees with the choices.
 - Both consoles: an administrator sets the rules. A member who is not an administrator can only read them.
 - An earlier client writes to a namespace with no rules, with the same result as before.
 
