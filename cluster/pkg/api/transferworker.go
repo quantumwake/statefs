@@ -128,12 +128,12 @@ func (w *TransferWorker) RunOnce(ctx context.Context) (bool, error) {
 		}
 
 		if err != nil {
-			// A step error that is not a lease loss: the lease runs out
-			// by itself, and the next worker (or tick) retries the step.
-			if wctx.Err() == nil {
-				_ = w.s.transfers.ReleaseTransferLease(ctx, t.ID, w.owner)
+			if wctx.Err() != nil {
+				return true, err // the lease is lost or the worker stops
 			}
 
+			w.stepFailed(wctx, t, err)
+			_ = w.s.transfers.ReleaseTransferLease(ctx, t.ID, w.owner)
 			return true, err
 		}
 
@@ -148,6 +148,27 @@ func (w *TransferWorker) RunOnce(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 	}
+}
+
+// stepFailed counts a step that returned an error (a store failure, not a
+// member's answer) as a failed try, so that an error that never clears does
+// not hold the queue for ever: before `switching` the transfer fails after
+// MaxAttempts tries, and every try is recorded in the row. In `switching`
+// the worker keeps trying (the switch may be half known), with the backoff,
+// and the error stays visible in the row.
+func (w *TransferWorker) stepFailed(ctx context.Context, t cluster.Transfer, cause error) {
+	cur, found, err := w.s.transfers.TransferByID(ctx, t.ID)
+	if err != nil || !found || cur.State.Final() {
+		return
+	}
+
+	if cur.State != cluster.TransferSwitching {
+		_, _, _ = w.retry(ctx, cur, cause)
+		return
+	}
+
+	n := cur.Attempts + 1
+	_, _ = w.update(ctx, cur, cluster.TransferPatch{Attempts: &n, Error: ptr(cause.Error()), NextAttemptIn: ptr(w.Backoff(n))})
 }
 
 // keepLease renews the lease while a member call blocks. If it is lost, the
@@ -170,7 +191,10 @@ func (w *TransferWorker) keepLease(ctx context.Context, stop context.CancelFunc,
 
 // step does the work of the current state.
 func (w *TransferWorker) step(ctx context.Context, t cluster.Transfer) (stepResult, cluster.Transfer, error) {
-	if t.CancelRequested && t.State != cluster.TransferSwitching {
+	// A cancel that was accepted before `switching` (the route refuses one
+	// in it) ends the transfer as cancelled, in whatever state the worker
+	// finds it, also the first step of `switching`.
+	if t.CancelRequested {
 		return w.abort(ctx, t, cluster.TransferCancelled, "cancelled by the operator")
 	}
 
@@ -232,10 +256,18 @@ func memberFailure(err error) (fatal bool) {
 	}
 
 	if st.Status == http.StatusConflict {
-		return !strings.Contains(st.Message, "not the leader")
+		return !transientConflict(st.Message)
 	}
 
 	return st.Status >= 400 && st.Status < 500
+}
+
+// transientConflict says that a 409 will pass: the member is not the leader
+// (a failover is running), or an import of the namespace is still running on
+// it (node.ErrImportRunning, for example after the directory's own call timed
+// out). Every other 409 is a fact about the data and ends the transfer.
+func transientConflict(msg string) bool {
+	return strings.Contains(msg, "not the leader") || strings.Contains(msg, "import of this namespace runs")
 }
 
 // handleMemberError is the one place a failed member call is judged.
@@ -355,8 +387,10 @@ func (w *TransferWorker) stepCopying(ctx context.Context, t cluster.Transfer) (s
 
 	// Record the call BEFORE it: from here the target group may hold files.
 	if !t.ImportStarted || t.TargetLeader != tgt.ID {
+		// A new target leader counts rows from its own disk, so the count of
+		// the old one is no baseline for "did it advance".
 		var err error
-		if t, err = w.update(ctx, t, cluster.TransferPatch{ImportStarted: ptr(true), TargetLeader: &tgt.ID}); err != nil {
+		if t, err = w.update(ctx, t, cluster.TransferPatch{ImportStarted: ptr(true), TargetLeader: &tgt.ID, RowsCopied: ptr(int64(0)), Attempts: ptr(0)}); err != nil {
 			return stepYield, t, err
 		}
 	}
@@ -397,7 +431,7 @@ func (w *TransferWorker) stepComparing(ctx context.Context, t cluster.Transfer) 
 		return w.moveOn(ctx, t, cluster.TransferCopying, cluster.TransferPatch{TargetLeader: &tgt.ID, ClearCompare: true})
 	}
 
-	members, err := w.s.instances.InstancesForNamespace(ctx, t.TargetGroup, t.Namespace)
+	members, err := w.s.transfers.TargetMembersOn(ctx, t.TargetGroup, t.Namespace)
 	if err != nil {
 		return w.retry(ctx, t, err)
 	}
@@ -422,7 +456,15 @@ func (w *TransferWorker) stepComparing(ctx context.Context, t cluster.Transfer) 
 
 // compareMembers answers the live members that have not reported the head
 // yet, and the ones that report more than it.
+//
+// A namespace with no rows (head 0) has nothing to compare: a member does not
+// list an empty namespace in its heartbeat, so waiting for a report would
+// wait for ever. The import already answered done for head 0.
 func (w *TransferWorker) compareMembers(t cluster.Transfer, members []cluster.Instance) (waiting, over []string) {
+	if *t.Head == 0 {
+		return nil, nil
+	}
+
 	live := 0
 	for _, m := range members {
 		if m.Status == cluster.InstanceDead {
@@ -496,19 +538,20 @@ func (w *TransferWorker) afterSwitch(ctx context.Context, t cluster.Transfer, tg
 	w.s.log.Info("namespace transfer done", "transfer", t.ID, "namespace", t.Namespace, "source", t.SourceGroup, "target", t.TargetGroup)
 }
 
-// abort ends a transfer that has not switched (failed or cancelled): release
-// both leaders (best effort, the result goes into the error text), put the
-// cordon back to what it was, record the leftover copy in the target group
-// if an import started, and set the final state. A failure of the cordon
-// write itself is returned, so the next try repeats the whole abort.
+// abort ends a transfer that has not switched (failed or cancelled). It first
+// checks that this worker still holds the lease: a worker that lost it must not
+// release marks or change the cordon of a transfer that another worker drives.
+// Then it releases every member that could hold a freeze or an importing mark
+// (releaseAll), puts the cordon back to what it was, records the leftover copy
+// in the target group if an import started, and sets the final state. A
+// failure of the cordon write itself is returned, so the next try repeats the
+// whole abort.
 func (w *TransferWorker) abort(ctx context.Context, t cluster.Transfer, final cluster.TransferState, reason string) (stepResult, cluster.Transfer, error) {
-	notes := []string{reason}
-	if src, tgt, err := w.leaders(ctx, t); err == nil {
-		notes = append(notes, w.releaseNote("source", src, t), w.releaseNote("target", tgt, t))
-	} else {
-		notes = append(notes, "release skipped: "+err.Error())
+	if err := w.s.transfers.RenewTransferLease(ctx, t.ID, w.owner, w.Lease); err != nil {
+		return stepYield, t, err
 	}
 
+	notes := append([]string{reason}, w.releaseAll(ctx, t)...)
 	if err := w.restoreCordon(ctx, t); err != nil {
 		return stepYield, t, err
 	}
@@ -528,8 +571,40 @@ func (w *TransferWorker) abort(ctx context.Context, t cluster.Transfer, final cl
 	return stepEnded, next, err
 }
 
-func (w *TransferWorker) releaseNote(side string, m cluster.Instance, t cluster.Transfer) string {
-	ctx, cancel := context.WithTimeout(context.Background(), transferReleaseTimeout)
+// releaseAll calls release on every member of the source group and of the
+// target group that is not dead, and on every leader that the row recorded
+// (whatever its state now): a freeze is on the member that prepared, an
+// importing mark on the one that imported, and a failover may have moved the
+// leadership since. Each call stands alone: a group with no leader, or a
+// member that does not answer, never stops the others. The answer is one note
+// for each member that was called.
+func (w *TransferWorker) releaseAll(ctx context.Context, t cluster.Transfer) []string {
+	recorded := map[string]bool{t.SourceLeader: true, t.TargetLeader: true}
+	seen := map[string]bool{}
+	var notes []string
+	for _, g := range []struct{ side, id string }{{"source", t.SourceGroup}, {"target", t.TargetGroup}} {
+		members, err := w.s.instances.InstancesByGroupLite(ctx, g.id)
+		if err != nil {
+			notes = append(notes, "release skipped on "+g.side+" group "+g.id+": "+err.Error())
+			continue
+		}
+
+		for _, m := range members {
+			dead := m.Status == cluster.InstanceDead && !recorded[m.ID]
+			if seen[m.ID] || dead || m.ControlURL == "" {
+				continue
+			}
+
+			seen[m.ID] = true
+			notes = append(notes, w.releaseNote(ctx, g.side, m, t))
+		}
+	}
+
+	return notes
+}
+
+func (w *TransferWorker) releaseNote(ctx context.Context, side string, m cluster.Instance, t cluster.Transfer) string {
+	ctx, cancel := context.WithTimeout(ctx, transferReleaseTimeout)
 	defer cancel()
 	if err := w.s.transferMembers.Release(ctx, m, t.Namespace); err != nil {
 		return "release on " + side + " " + m.ID + " failed: " + err.Error()

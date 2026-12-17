@@ -7,8 +7,10 @@ package api_test
 //
 // Groups and instances are made fresh for each test (names carry a run id).
 // The worker takes the OLDEST transfer that is not final in the whole
-// database, so each rig first ends every stale transfer that an earlier
-// failed run left behind.
+// database (one transfer at a time is the rule, so a claim cannot be scoped
+// to a test), so each rig first ends every stale transfer that an earlier
+// failed run left behind. Test packages that run at the same time against one
+// database must therefore not both create transfers; only this package does.
 
 import (
 	"context"
@@ -48,6 +50,11 @@ type xferRig struct {
 	tenant postgres.Tenant
 	mint   *auth.JWT
 	worker *api.TransferWorker
+
+	// Hooks for one test: wrap the identity store, or the transfer store the
+	// server and the worker use. Set them, then call serve again.
+	identity    func(*postgres.Store) api.IdentityStore
+	transferStr func(*postgres.Store) api.TransferStore
 }
 
 func newXferRig(t *testing.T) *xferRig {
@@ -89,15 +96,24 @@ func newXferRig(t *testing.T) *xferRig {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
 
-	r.srv = r.buildServer(store)
+	r.serve()
+	return r
+}
+
+// serve (re)builds the server and the worker from the rig's hooks.
+func (r *xferRig) serve() {
+	if r.ts != nil {
+		r.ts.Close()
+	}
+
+	r.srv = r.buildServer(r.store)
 	r.ts = httptest.NewServer(r.srv.Handler())
-	t.Cleanup(r.ts.Close)
+	r.t.Cleanup(r.ts.Close)
 	r.worker = r.srv.NewTransferWorker()
 	r.worker.Backoff = func(int) time.Duration { return 0 }
 	r.worker.PollEvery = 5 * time.Millisecond
 	r.worker.CompareTimeout = 300 * time.Millisecond
 	r.worker.MaxAttempts = 3
-	return r
 }
 
 func (r *xferRig) buildServer(store *postgres.Store) *api.Server {
@@ -116,8 +132,18 @@ func (r *xferRig) buildServer(store *postgres.Store) *api.Server {
 		r.t.Fatal(err)
 	}
 
-	srv.WithIdentity(store, signer, xferTicketTTL)
-	srv.WithTransfers(store).WithTransferMembers(r.fake)
+	var ident api.IdentityStore = store
+	if r.identity != nil {
+		ident = r.identity(store)
+	}
+
+	var transfers api.TransferStore = store
+	if r.transferStr != nil {
+		transfers = r.transferStr(store)
+	}
+
+	srv.WithIdentity(ident, signer, xferTicketTTL)
+	srv.WithTransfers(transfers).WithTransferMembers(r.fake)
 	srv.SetTransferTicketMargin(-xferTicketTTL) // no wait for old tickets, unless a test sets one
 	return srv
 }

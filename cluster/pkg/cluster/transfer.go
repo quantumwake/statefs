@@ -110,8 +110,6 @@ type TransferPatch struct {
 	CompareSince    *time.Time
 	ClearCompare    bool
 	NextAttemptIn   *time.Duration
-	FinishedNow     bool
-	ResetAttemptsTo *int
 }
 
 // Leftover is a copy of a namespace that stays in a group after a move, or

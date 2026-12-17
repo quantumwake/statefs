@@ -4057,6 +4057,32 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Is a transfer running? This is read BEFORE the pin, on purpose. A write
+	// ticket must never name a group that is not the owner when it is minted,
+	// and no transfer may run. Two orders are possible:
+	//   - the transfer is created after this read: the switch cannot commit
+	//     before TicketsEndAt = creation + ticket lifetime + skews, and this
+	//     ticket ends before that, so a ticket naming the old group is
+	//     already ended when the group changes (§4.1);
+	//   - the transfer was done before this read: the pin read below is
+	//     after it, so it names the new group.
+	// Reading the pin first would leave a gap: pin read (old group), switch
+	// commits, transfer check finds nothing running, ticket names the old
+	// group. The answer is acted on after the tenant check below, so a
+	// caller outside the tenant learns nothing about a move.
+	var moving cluster.Transfer
+	if s.transfers != nil && slices.Contains(verbs, ticket.VerbWrite) {
+		t, running, err := s.transfers.ActiveTransferOf(r.Context(), ns)
+		if err != nil {
+			s.writeInternal(w, r, err)
+			return
+		}
+
+		if running {
+			moving = t
+		}
+	}
+
 	// One read answers the organization, the owner and the node group, so
 	// the group in the ticket (RFC-0036) is from the same row as the checks.
 	pin, found, err := s.identity.NamespacePin(r.Context(), ns)
@@ -4076,6 +4102,12 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if moving.ID != "" && slices.Contains(verbs, ticket.VerbWrite) {
+		writeErrorCode(w, http.StatusLocked, "namespace_moving",
+			"namespace is being moved to another group ("+moving.ID+"); writes are refused until it ends")
+		return
+	}
+
 	// In the trash only the owner, the owner's sponsor and the tenant's
 	// admins read; a grantee or any other member gets the same 404 as a
 	// name that does not exist. Nobody writes.
@@ -4087,23 +4119,6 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	if trashed && slices.Contains(verbs, ticket.VerbWrite) {
 		writeErrorCode(w, http.StatusLocked, "namespace_deleted", "namespace is deleted; writes are refused until it is restored")
 		return
-	}
-
-	// No write ticket while the namespace moves (RFC-0036 §4.1): a ticket
-	// from before the switch names the old group, so the switch waits for
-	// the last one to end. Read tickets are still fine.
-	if slices.Contains(verbs, ticket.VerbWrite) && s.transfers != nil {
-		t, moving, err := s.transfers.ActiveTransferOf(r.Context(), ns)
-		if err != nil {
-			s.writeInternal(w, r, err)
-			return
-		}
-
-		if moving {
-			writeErrorCode(w, http.StatusLocked, "namespace_moving",
-				"namespace is being moved to another group ("+t.ID+"); writes are refused until it ends")
-			return
-		}
 	}
 
 	// Who must hold a grant to open this namespace: see

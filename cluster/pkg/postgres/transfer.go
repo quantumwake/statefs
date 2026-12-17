@@ -532,3 +532,58 @@ func (s *Store) Leftovers(ctx context.Context, namespace string) ([]cluster.Left
 
 	return out, rows.Err()
 }
+
+// TargetMembersOn answers the members of a group with their position on one
+// namespace, for the compare of a transfer (RFC-0036 §5.3).
+//
+// InstancesForNamespace is not used here: it joins the pin to the group
+// (namespaceMemberStateOf), and during a transfer the pin is still the SOURCE
+// group, so the per-namespace rows of the target members would be dropped and
+// only the capped heartbeat blob (the 64 largest namespaces) could answer.
+// Here the member-state row is read by instance id alone. The rule for the
+// position is the same one positionOn applies: the blob if it names the
+// namespace, else the row, else the blob's bare marks.
+func (s *Store) TargetMembersOn(ctx context.Context, group, namespace string) ([]cluster.Instance, error) {
+	members, err := instancesOnNamespace(ctx, s.db, group, namespace)
+	if err != nil || len(members) == 0 {
+		return nil, err
+	}
+
+	ids := make([]string, len(members))
+	for i, m := range members {
+		ids[i] = m.ID
+	}
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT instance_id, head FROM statefs_cluster_namespace_member_state
+		  WHERE namespace = $1 AND instance_id = ANY($2)`, namespace, pq.Array(ids))
+	if err != nil {
+		return nil, fmt.Errorf("target members on %s: %w", namespace, err)
+	}
+
+	defer rows.Close()
+	reported := map[string]namespaceMemberStateRow{}
+	for rows.Next() {
+		var id string
+		var head int64
+		if err := rows.Scan(&id, &head); err != nil {
+			return nil, fmt.Errorf("target members on %s: scan: %w", namespace, err)
+		}
+
+		reported[id] = namespaceMemberStateRow{marks: cluster.Marks{Heard: head, Written: head}}
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for i := range members {
+		marks, found := positionOn(members[i], reported, namespace)
+		members[i].Sizes, members[i].Marks = nil, nil
+		if found {
+			members[i].Marks = map[string]cluster.Marks{namespace: marks}
+		}
+	}
+
+	return members, nil
+}

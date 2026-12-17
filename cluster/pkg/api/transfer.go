@@ -43,6 +43,9 @@ type TransferStore interface {
 	SwitchTransfer(ctx context.Context, id, owner string) error
 	RecordLeftover(ctx context.Context, namespace, group, transferID, reason string) error
 	LeftoverIn(ctx context.Context, namespace, group string) (bool, error)
+	// TargetMembersOn is the compare's read of a group's members: their
+	// position on one namespace, without the pin join (see the store).
+	TargetMembersOn(ctx context.Context, group, namespace string) ([]cluster.Instance, error)
 }
 
 // WithTransfers turns the namespace transfer on. The members are called
@@ -135,6 +138,10 @@ type transferCheck struct {
 	// (0 when it has reported none). NeededBytes is SizeBytes plus 20%.
 	SizeBytes   int64 `json:"size_bytes"`
 	NeededBytes int64 `json:"needed_bytes"`
+	// SizeKnown is false when the source leader has reported no size for the
+	// namespace: SizeBytes is then 0 and the disk test was NOT run. A gap
+	// says so.
+	SizeKnown bool `json:"size_known"`
 	// TargetFreeBytes is the smallest free disk that a live member of the
 	// target group reported; nil when none reported one (not a refusal).
 	TargetFreeBytes *int64            `json:"target_free_bytes,omitempty"`
@@ -251,7 +258,14 @@ func (s *Server) sourceSize(ctx context.Context, c *transferCheck, ns, source st
 		return err
 	}
 
-	c.SizeBytes = leader.Sizes[ns].TotalBytes
+	size, known := leader.Sizes[ns]
+	c.SizeKnown = known
+	if !known {
+		c.Gaps = append(c.Gaps, "the source leader has reported no size for this namespace; the disk space of the target was not tested")
+		return nil
+	}
+
+	c.SizeBytes = size.TotalBytes
 	c.NeededBytes = c.SizeBytes + c.SizeBytes/5
 	return nil
 }
@@ -277,7 +291,7 @@ func (s *Server) checkTargetSpace(ctx context.Context, c *transferCheck, target 
 		}
 	}
 
-	if c.TargetFreeBytes != nil && *c.TargetFreeBytes < c.NeededBytes {
+	if c.SizeKnown && c.TargetFreeBytes != nil && *c.TargetFreeBytes < c.NeededBytes {
 		c.refuse(refuseTargetNoSpace, "a member of the target group has less free disk than the namespace needs plus 20%")
 	}
 
