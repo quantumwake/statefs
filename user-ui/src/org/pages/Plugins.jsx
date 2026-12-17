@@ -105,9 +105,9 @@ function Overview({ url, onOpen }) {
   const ok = d && !desc.error
   return (
     <div className="grid gap-2">
-      <ListRow leading={<Icon className="h-4 w-4" aria-hidden />} title={d ? d.title : 'Plugin'} subtitle={d?.description || (desc.error ? '' : 'Loading…')}
+      <ListRow leading={<Icon className="h-4 w-4" aria-hidden />} title={d ? d.title : 'Plugin'} subtitle={d ? d.description : (desc.error ? '' : 'Loading…')}
         meta={<span className="font-mono text-xs text-studio-quiet max-sm:hidden">{hostOf(url)}</span>}
-        trailing={ok && <TerminalButton size="small" variant="secondary" icon={<ArrowRight className="h-4 w-4" aria-hidden />} onClick={onOpen}>Open</TerminalButton>} />
+        trailing={ok && <TerminalButton size="small" variant="secondary" icon={<ArrowRight className="h-4 w-4" aria-hidden />} onClick={onOpen} aria-label={`Open ${d?.title || 'plugin'}`}>Open</TerminalButton>} />
       {desc.error && <div className="px-4"><Unavailable error={desc.error} onRetry={desc.reload} busy={desc.loading} /></div>}
     </div>
   )
@@ -384,7 +384,7 @@ function Links({ d, url, answer, reload, log }) {
 
   return (
     <ContentPanel span={12} padding={0} title={`Links · ${items.length}`} subtitle={add ? `${add.label}: what is shown where.` : undefined}>
-      <div className="m-3 grid gap-3 rounded-md bg-studio-card px-4 py-3">
+      <div className="m-3 grid gap-3 bg-studio-card px-4 py-3">
         {items.length === 0 && <p className={`m-0 ${muted}`}>No links yet.</p>}
         {items.map((it) => {
           const word = P.stateWord(d, it.state)
@@ -415,7 +415,7 @@ function Links({ d, url, answer, reload, log }) {
         })}
       </div>
       {add && (
-        <div className="m-3 mt-0 grid gap-3 rounded-md border border-studio-rule bg-studio-ground px-4 py-3">
+        <div className="m-3 mt-0 grid gap-3 border border-studio-rule bg-studio-ground px-4 py-3">
           <h3 className="m-0 text-[13px] font-semibold text-studio-text">{add.label}</h3>
           {conv && (
             <div className="grid gap-3 sm:grid-cols-2">
@@ -558,7 +558,7 @@ export default function Plugins({ ctx, config }) {
   return (
     <Page title="Plugins" description="Other tools that connect to this organization. Each is a service that describes itself; this page draws what it describes.">
       <Section title="Available" count={entries.length}>
-        <ListRows>{entries.map((e) => <Overview key={e.url} url={e.url} onOpen={() => setOpen(e.url)} />)}</ListRows>
+        <ListRows label="Plugins">{entries.map((e) => <Overview key={e.url} url={e.url} onOpen={() => setOpen(e.url)} />)}</ListRows>
       </Section>
     </Page>
   )

@@ -71,7 +71,7 @@ describe('Plugins page: review fixes', () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       const calls = await signIn(base())
       show([CHAT_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       await screen.findByText('Create the chat app')
       const states = () => calls.filter((c) => c.key === `GET ${CHAT_URL}/v1/chat`)
       expect(states().length).toBe(1)
@@ -96,7 +96,7 @@ describe('Plugins page: review fixes', () => {
       let fail = true
       await signIn(base({ [`GET ${SLACK_URL}/v1/slack`]: () => (fail ? [502, { error: 'down', code: 'internal' }] : [200, { connected: false }]) }))
       show([SLACK_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy()
       expect(screen.getByText(/had a problem of its own/)).toBeTruthy()
       expect(screen.queryByRole('button', { name: 'Add to Slack' })).toBeNull()
@@ -203,7 +203,7 @@ describe('Plugins page: review fixes', () => {
         [`POST ${SLACK_URL}/v1/slack/install`]: [200, { authorize_url: 'https://slack.com/oauth/v2/authorize?state=s' }],
       }))
       show([SLACK_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       fireEvent.click(await screen.findByRole('button', { name: 'Add to Slack' }))
       expect(await screen.findByText('Use the existing member acme.slack-bridge-acme for Slack?')).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
@@ -229,7 +229,7 @@ describe('Plugins page: review fixes', () => {
     it('the option value is the namespace id; the plugin gets the name and the id; the grant is by id', async () => {
       const calls = await signIn(connected())
       show([CHAT_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       const opt = await screen.findByRole('option', { name: 'support' })
       expect(opt.value).toBe('ns-1')
       await screen.findByRole('option', { name: '#support' })
@@ -251,7 +251,7 @@ describe('Plugins page: review fixes', () => {
         [`POST ${SLACK_URL}/v1/slack/links`]: [200, { state: 'running' }],
       }))
       show([SLACK_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       await screen.findByRole('option', { name: 'support' })
       await screen.findByRole('option', { name: '#support' })
       const selects = screen.getAllByRole('combobox')
@@ -269,7 +269,7 @@ describe('Plugins page: review fixes', () => {
         'GET /api/v1/cluster/namespaces': (init, url) => { const u = new URL(url, 'http://x'); return [200, { namespaces: page(u.searchParams.get('q'), Number(u.searchParams.get('offset'))) }] },
       }))
       show([CHAT_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       await screen.findByRole('option', { name: 'chan-0' })
       fireEvent.click(screen.getByRole('button', { name: 'More channels' }))
       await screen.findByRole('option', { name: 'chan-52' })
@@ -295,7 +295,7 @@ describe('Plugins page: review fixes', () => {
         [`POST ${SLACK_URL}/v1/slack/install`]: [200, { authorize_url: 'https://slack.com/oauth/v2/authorize?state=s' }],
       }))
       show([SLACK_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       fireEvent.click(await screen.findByRole('button', { name: 'Add to Slack' }))
       await waitFor(() => expect(to).toHaveBeenCalled())
       expect(screen.getByRole('button', { name: 'Add to Slack' }).disabled).toBe(true)
@@ -307,7 +307,7 @@ describe('Plugins page: review fixes', () => {
       const both = { ...CHAT, install: HOSTED.install }
       await signIn(base({ [`GET ${CHAT_URL}/v1/plugin`]: [200, both] }))
       show([CHAT_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       expect(await screen.findByRole('button', { name: 'Add to Slack' })).toBeTruthy()
       expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
       expect(screen.getByLabelText(/^Bot token/)).toBeTruthy()
@@ -316,7 +316,7 @@ describe('Plugins page: review fixes', () => {
     it('secret inputs turn autocomplete off', async () => {
       await signIn(base())
       show([CHAT_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       const input = await screen.findByLabelText(/^Bot token/)
       expect(input.type).toBe('password')
       expect(input.getAttribute('autocomplete')).toBe('off')
@@ -325,7 +325,7 @@ describe('Plugins page: review fixes', () => {
     it('the page shows the plugin host, and the install help from the description', async () => {
       await signIn(base())
       show([SLACK_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       await screen.findByRole('button', { name: 'Add to Slack' })
       expect(screen.getAllByText('slack-gw.example.com').length).toBeGreaterThan(0)
       expect(screen.getByText(HOSTED.install.help)).toBeTruthy()

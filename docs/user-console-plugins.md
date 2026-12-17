@@ -34,7 +34,7 @@ home shows Connect, the install button, the links and Disconnect only when it kn
 
 ![The state cannot be read: the error and Retry](images/user-console-plugins/11-state-error-light.png)
 
-When home cannot read a plugin's description (the plugin service is not deployed, is down, or this console may not call it), the card and the page show the plugin as **Unavailable**, with the reason and **Retry**, and no other action:
+When home cannot read a plugin's description (the plugin service is not deployed, is down, or this console may not call it), the row and the page show the plugin as **Unavailable**, with the reason and **Retry**, and no other action:
 
 ![A listed plugin service that is not running: Unavailable and Retry](images/user-console-plugins/12-unavailable-light.png)
 
