@@ -47,7 +47,7 @@ export default function Overview({ ctx, config }) {
   const show = (on) => { hideGuide(!on); setHidden(!on) }
   // The guide waits for the first answers, so the open job does not jump.
   const ready = loaded && (shared.data || shared.error)
-  const jobs = guideFor({ admin: isAdmin, plugins: visibleSections(isAdmin, config).some((x) => x.id === 'plugins'), members: everyone.length, channels })
+  const jobs = guideFor({ admin: isAdmin, plugins: visibleSections(isAdmin, config).some((x) => x.id === 'plugins'), limits: session.canSetKinds(), channels })
   const t = g.tenant || {}
 
   return (

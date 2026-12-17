@@ -4,7 +4,10 @@
 //
 // The rule of the directory: the owner and the administrators can read and
 // write. Another account needs a grant, which is read or write. A namespace
-// with no owner that no application made is open to all members.
+// with no owner that no application made is open to all members. The sponsor
+// of the owner (a person, for an agent of theirs) reads without a grant, and
+// writes too if the invitation of the agent said so. The console does not
+// see that second part, so it does not say "Read" for a sponsor.
 import { personName } from './people'
 
 export const LEVEL = { read: 'Read', write: 'Read and write' }
@@ -21,10 +24,24 @@ export function standing(member, meta) {
 
 const STANDING = { administrator: 'Administrator: reads and writes', owner: 'Owner: reads and writes', open: 'Reads and writes, as all members do' }
 
-// nowWords: what the account has in this place now. `had` is its grant.
-export function nowWords(member, meta, had) {
-  return STANDING[standing(member, meta)] || (had ? LEVEL[had.access] || had.access : 'No access given')
+// sponsorsOwner: this account is the sponsor of the owner.
+export function sponsorsOwner(member, meta, members) {
+  const owner = meta?.owner_membership_id && (members || []).find((m) => m.id === meta.owner_membership_id)
+  return !!owner?.sponsor && owner.sponsor === member?.username
 }
+
+const SPONSOR = 'Sponsor of the owner: at least reads'
+
+// nowWords: what the account has in this place now. `had` is its grant.
+export function nowWords(member, meta, had, members) {
+  const always = STANDING[standing(member, meta)]
+  if (always) return always
+  if (sponsorsOwner(member, meta, members) && had?.access !== 'write') return SPONSOR
+  return had ? LEVEL[had.access] || had.access : 'No access given'
+}
+
+// afterWords: what it has after a save of `access`.
+export const afterWords = (member, meta, access, members) => nowWords(member, meta, { access }, members)
 
 // byNamespace: the grants of a list, for each namespace.
 export function byNamespace(grants) {

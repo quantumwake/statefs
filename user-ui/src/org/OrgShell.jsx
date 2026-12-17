@@ -31,6 +31,7 @@ import { navigate, orgPath } from '../lib/router'
 import { visibleSections, sectionOf, describe, upcoming } from './sections'
 import { Hint, nsLabel } from '../ui/bits'
 import { people as mergePeople, fullName, personName, personParts, matchesMember, onBehalfOf } from '../lib/people'
+import { useTrail } from '../lib/trail'
 import {
   TenantProperties, MemberProperties, PersonProperties, CredentialProperties, SessionList, SessionProperties, NamespaceProperties,
   NamespaceList, ActivityPanel, useEnrollment,
@@ -115,7 +116,7 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
   const tenant = session.tenant()
   const isAdmin = session.isAdmin()
   const section = sectionOf(route.section, isAdmin, config)
-  const [sel, setSel] = useState(null)
+  const { sel, last, select, follow, back } = useTrail()
   const [dialog, setDialog] = useState(null)
   const [grantsTick, setGrantsTick] = useState(0)
   const [open, setOpen] = useState(null) // the identity graph's expanded members
@@ -146,14 +147,6 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
   const nsMeta = nsRes.data && nsRes.data.namespace === ns ? nsRes.data : null
 
   const go = useCallback((id) => navigate(orgPath(tenant, id)), [tenant])
-  // The trail: what the properties showed before. A selection on a page starts
-  // a new one; a link inside the properties (a member's credential) adds to
-  // it, so "Back" returns to the member.
-  const [trail, setTrail] = useState([])
-  const select = useCallback((s) => { setTrail([]); setSel(s) }, [])
-  const follow = (s) => { setTrail([...trail, sel]); setSel(s) }
-  // back also runs when the thing on the screen is gone (a revoked key).
-  const back = () => { setSel(trail.at(-1) || null); setTrail(trail.slice(0, -1)) }
   const credential = useCallback((memberId) => {
     const m = g.members.find((x) => x.id === memberId)
     if (m) setDialog({ kind: 'credential', username: m.username, memberKind: m.kind, which: 'menu' })
@@ -264,7 +257,7 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
   return (
     <AppShell height="100%" top={top} side={side} sideWidth={256} contentPadding={0} contentLabel={section.label}>
       <WithProperties sel={sel} title={(sel && TITLES[sel.type]) || 'Properties'} onClose={() => select(null)}
-        backTo={trail.length ? TITLES[trail.at(-1).type] : ''} onBack={back}
+        backTo={last ? TITLES[last.type] : ''} onBack={back}
         view={(
           <TerminalErrorBoundary label="the inspector" resetKey={sel} onError={(e) => log('inspector: ' + e.message)}>
             {inspector || <Hint>Gone — it may have been removed</Hint>}

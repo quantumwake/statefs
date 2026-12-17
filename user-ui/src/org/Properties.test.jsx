@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
-import { panelSizes, readPanel, writePanel } from '../lib/panel'
+import { panelSizes, readPanel, widthOf, writePanel } from '../lib/panel'
 import { WithProperties } from './Properties'
 
 let store
@@ -85,6 +85,8 @@ describe('the width', () => {
     expect(panelSizes(100, 1000)[1]).toBeCloseTo(0.32)
     expect(panelSizes(900, 1000)).toEqual([0.5, 0.5])
     expect(panelSizes(440, 0)[1]).toBeCloseTo(1 / 3)
+    // a drag past the half keeps the half, not a width that never shows
+    expect([widthOf(0.4, 1100), widthOf(0.8, 1000)]).toEqual([440, 500])
   })
 
   it('is remembered, and a broken store gives the defaults', () => {

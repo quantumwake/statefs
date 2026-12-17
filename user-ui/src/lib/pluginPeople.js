@@ -8,7 +8,7 @@
 //
 //   people.connect.lookup / confirm   any person of the organization
 //   people.list / remove / search     admin
-//   link_permissions.get / set        admin, on one link ({conversation})
+//   link_permissions.get / set / search   admin, on one link ({conversation})
 //
 // The connect link is <home>/plugins/<name>/connect#code=<code>&org=<slug>.
 // The code is in the fragment, so no server log has it; home takes it out
@@ -150,14 +150,21 @@ export async function removePerson(desc, base, slackUser, deps) {
   return call(deps, base, need(desc?.people?.remove, 'remove'), { slack_user: slackUser })
 }
 
-// searchUsers: at most 20 people whose name has q. An empty q asks
-// nothing.
-export async function searchUsers(desc, base, q, deps) {
+// canSearch: this plugin can look for the people of a link.
+export const canSearch = (desc) => !!(desc?.permissions?.search || desc?.people?.search)
+
+// searchUsers: {people, more}: at most 20 people of the link's channel whose
+// name has q. `more` = the plugin still reads the names of a large channel,
+// so there can be more people than it answered. A plugin that cannot search
+// one channel answers from all of them. An empty q asks nothing.
+export async function searchUsers(desc, base, conversation, q, deps) {
   // A slash or a backslash would be refused as an address (safePath), and
   // no name needs one.
   const t = str(q).replace(/[/\\]+/g, ' ').trim()
-  if (!t) return []
-  return people(await call(deps, base, need(desc?.people?.search, 'search'), { q: t.slice(0, 64) })).slice(0, 20)
+  if (!t) return { people: [], more: false }
+  const act = need(desc?.permissions?.search || desc?.people?.search, 'search')
+  const a = await call(deps, base, act, { conversation, q: t.slice(0, 64) })
+  return { people: people(a).slice(0, 20), more: obj(a).loading === true }
 }
 
 // ── the permissions of a link ────────────────────────────────────────────

@@ -31,7 +31,7 @@ const base = (over = {}) => ({
   [`DELETE ${URL_}/v1/slack/people/U1`]: [204, null],
   [`GET ${PERMS}`]: [200, { talk: { mode: 'selected', users: [sel('U1', 'Dana', 'dana', 'dana'), sel('U2', 'Eve', 'eve', 'mallory'), sel('U3', 'Ann', null, null)], changed_by: 'alice', changed_at: '2026-12-13T10:00:00Z' }, approve: { mode: 'selected', users: [sel('U1', 'Dana', 'dana', 'dana')] } }],
   [`PUT ${PERMS}`]: [200, {}],
-  [`GET ${URL_}/v1/slack/users?q=bo`]: [200, [{ slack_user: 'U4', name: 'Bob', member: 'bob' }]],
+  [`GET ${URL_}/v1/slack/links/01ABC/users?q=bo`]: [200, { users: [{ slack_user: 'U4', name: 'Bob', member: 'bob' }], loading: false }],
   'GET /api/v1/tenant/members': [200, { members: [] }],
   'GET /api/v1/cluster/namespaces': [200, { namespaces: [] }],
   ...over,
@@ -100,6 +100,21 @@ describe('Plugins page: people and permissions (version 3)', () => {
     await vi.waitFor(() => expect(puts(calls)).toHaveLength(1))
     expect(puts(calls)[0].talk.users.at(-1)).toEqual({ slack_user: 'U4', member: 'bob' })
     expect(puts(calls)[0].approve.users.at(-1)).toEqual({ slack_user: 'U4', member: 'bob' })
+  })
+
+  it('says when nobody matches, and when the names of a large channel are still being read', async () => {
+    const at = (q) => `GET ${URL_}/v1/slack/links/01ABC/users?q=${q}`
+    await signIn(base({ [at('zed')]: [200, { users: [], loading: false }], [at('ann')]: [200, { users: [], loading: true }], [at('oops')]: [409, { error: 'x', code: 'not_member' }] }))
+    await openGrid()
+    const type = (value) => fireEvent.change(screen.getByLabelText(/^Add a person/), { target: { value } })
+    type('zed')
+    expect(await screen.findByText('Nobody matches “zed”.')).toBeTruthy()
+    type('ann')
+    expect(await screen.findByText(/still reads the names of this channel/)).toBeTruthy()
+    expect(screen.getByText('Nobody found yet.')).toBeTruthy()
+    type('oops')
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.queryByText(/Nobody/)).toBeNull()
   })
 
   it('a person stays on the page when their last toggle goes off, and Remove takes them off every permission', async () => {

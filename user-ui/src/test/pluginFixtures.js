@@ -141,6 +141,7 @@ export const TALK = {
   link_permissions: {
     get: { method: 'GET', path: '/v1/slack/links/{conversation}/permissions' },
     set: { method: 'PUT', path: '/v1/slack/links/{conversation}/permissions' },
+    search: { method: 'GET', path: '/v1/slack/links/{conversation}/users?q={q}' },
     items: [
       { name: 'talk', label: 'Talk', help: 'Address an agent: a thread reply or a typed name.' },
       { name: 'approve', label: 'Approve', help: 'Answer an agent that asks for approval, with a button.' },

@@ -5,6 +5,10 @@ const KEY = 'statefs-home-panel'
 export const MIN_WIDTH = 320
 export const DEFAULT_WIDTH = 440
 
+// A space that is smaller has no room for the page and the panel side by
+// side; the panel is then a window.
+export const MIN_SPACE = 900
+
 export function readPanel() {
   let had = {}
   try { had = JSON.parse(localStorage.getItem(KEY)) || {} } catch { /* the defaults */ }
@@ -14,6 +18,10 @@ export function readPanel() {
 export function writePanel(p) {
   try { localStorage.setItem(KEY, JSON.stringify(p)) } catch { /* the choice holds for this page only */ }
 }
+
+// widthOf: the width to keep after a drag to `share` of `total`: never more
+// than the half that panelSizes shows.
+export const widthOf = (share, total) => Math.round(Math.min(share, 1 / 2) * total)
 
 // panelSizes: the shares of the page and the panel, for a panel of `width`
 // pixels in a space of `total`. The panel keeps its width when the window

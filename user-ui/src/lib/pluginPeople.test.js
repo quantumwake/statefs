@@ -128,14 +128,27 @@ describe('people', () => {
     expect(calls[1]).toMatchObject({ method: 'DELETE', path: '/v1/slack/people/U1' })
     await expect(People.removePerson(d(), BASE, '../x', deps)).rejects.toMatchObject({ code: 'bad_user' })
   })
-  it('search asks nothing for an empty name, and encodes the name', async () => {
-    const { deps, calls } = fakeApi({ 'GET /v1/slack/users?q=dana%20s': [{ slack_user: 'U1', name: 'Dana S', member: null }] })
-    expect(await People.searchUsers(d(), BASE, '  ', deps)).toEqual([])
+  const OLDER = { ...TALK, link_permissions: { ...TALK.link_permissions, search: undefined } }
+  const none = { people: [], more: false }
+  it('search looks in the channel of the link, and encodes the name', async () => {
+    const { deps, calls } = fakeApi({ 'GET /v1/slack/links/01C/users?q=dana%20s': { users: [{ slack_user: 'U1', name: 'Dana S', member: null }], loading: true } })
+    expect(await People.searchUsers(d(), BASE, '01C', '  ', deps)).toEqual(none)
     expect(calls).toEqual([])
-    expect(await People.searchUsers(d(), BASE, 'dana s', deps)).toHaveLength(1)
+    const found = await People.searchUsers(d(), BASE, '01C', 'dana s', deps)
+    expect(found.people).toHaveLength(1)
+    expect(found.more).toBe(true)
     // a slash would be refused as an address: it is read as a space
-    expect(await People.searchUsers(d(), BASE, 'dana/s', deps)).toHaveLength(1)
-    expect(await People.searchUsers(d(), BASE, '/', deps)).toEqual([])
+    expect((await People.searchUsers(d(), BASE, '01C', 'dana/s', deps)).people).toHaveLength(1)
+    expect(await People.searchUsers(d(), BASE, '01C', '/', deps)).toEqual(none)
+  })
+  it('an older plugin searches all its channels, and answers a list', async () => {
+    const old = P.normalizeDescription(OLDER)
+    const { deps, calls } = fakeApi({ 'GET /v1/slack/users?q=bo': [{ slack_user: 'U4', name: 'Bob', member: 'bob' }] })
+    expect(old.permissions.search).toBeNull()
+    expect(People.canSearch(old)).toBe(true)
+    expect(await People.searchUsers(old, BASE, '01ABC', 'bo', deps)).toMatchObject({ people: [{ slack_user: 'U4' }], more: false })
+    expect(calls).toHaveLength(1)
+    expect(People.canSearch(P.normalizeDescription({ ...OLDER, people: { ...TALK.people, search: undefined } }))).toBe(false)
   })
 })
 

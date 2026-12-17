@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { TerminalSplit, Window, WindowManager, useAppShell, useWindowManager } from '@quantumwake/terminal-ux-components'
 import { ArrowLeft, PanelRight, PanelRightClose, PanelRightOpen, PictureInPicture2, X } from 'lucide-react'
-import { MIN_WIDTH, panelSizes, readPanel, writePanel } from '../lib/panel'
+import { MIN_WIDTH, panelSizes, readPanel, writePanel, MIN_SPACE, widthOf } from '../lib/panel'
 
 const DIVIDER = 7
 
@@ -39,7 +39,7 @@ function useWidth(ref) {
 
 // Floating: the window form. It is a child of the WindowManager, so it can
 // bring itself back when the selection changes.
-function Floating({ sel, title, back, narrow, onDock, onClose, children }) {
+function Floating({ sel, title, back, narrow, phone, onDock, onClose, children }) {
   const manager = useWindowManager()
   const restore = useRef(manager?.restore)
   restore.current = manager?.restore
@@ -47,7 +47,7 @@ function Floating({ sel, title, back, narrow, onDock, onClose, children }) {
   return (
     <Window id="inspector" title={title} titleText={title} onClose={onClose}
       defaultAnchor="end" defaultRect={{ x: 12, y: 12, width: 440, height: '94%' }}
-      defaultMaximized={narrow} minimizable maximizable padding={0}
+      defaultMaximized={phone} minimizable maximizable padding={0}
       actions={<>{back}{!narrow && <IconButton label="Show beside the page" icon={PanelRight} onClick={onDock} />}</>}>
       {children}
     </Window>
@@ -58,11 +58,13 @@ function Floating({ sel, title, back, narrow, onDock, onClose, children }) {
 // `sel`. With no selection, the page has all the space. `backTo` names the
 // thing that onBack returns to.
 export function WithProperties({ sel, title, view, backTo, onBack, onClose, children }) {
-  const narrow = !!useAppShell()?.narrow
+  const phone = !!useAppShell()?.narrow
   const [panel, setPanel] = useState(readPanel)
   const [collapsed, setCollapsed] = useState(false)
   const box = useRef(null)
   const total = Math.max(useWidth(box) - DIVIDER, 0)
+  // Before the first measure (0) only the phone counts.
+  const narrow = phone || (total > 0 && total < MIN_SPACE)
   const change = useCallback((more) => setPanel((p) => { const next = { ...p, ...more }; writePanel(next); return next }), [])
   useEffect(() => { setCollapsed(false) }, [sel])
 
@@ -74,7 +76,7 @@ export function WithProperties({ sel, title, view, backTo, onBack, onClose, chil
       <div className="flex h-full min-h-0">
         <div ref={box} className="flex min-w-0 flex-1">
           <TerminalSplit className="min-w-0 flex-1" look="studio" dividerSize={DIVIDER} minSize={MIN_WIDTH} dividerLabels={['Resize the properties']}
-            sizes={panelSizes(panel.width, total)} onSizesChange={([, share]) => total > 0 && change({ width: Math.round(share * total) })}
+            sizes={panelSizes(panel.width, total)} onSizesChange={([, share]) => total > 0 && change({ width: widthOf(share, total) })}
             collapsed={[false, !beside || collapsed]}>
             <div key="page" className="h-full min-w-0 flex-1 overflow-auto">{children}</div>
             <section key="properties" aria-label="Properties" className="h-full min-w-0 flex-1">
@@ -102,7 +104,7 @@ export function WithProperties({ sel, title, view, backTo, onBack, onClose, chil
         )}
       </div>
       {sel && floating && (
-        <Floating sel={sel} title={title} back={back} narrow={narrow} onClose={onClose} onDock={() => change({ floating: false })}>{view}</Floating>
+        <Floating sel={sel} title={title} back={back} narrow={narrow} phone={phone} onClose={onClose} onDock={() => change({ floating: false })}>{view}</Floating>
       )}
     </WindowManager>
   )

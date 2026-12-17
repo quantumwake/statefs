@@ -6,15 +6,15 @@
 //   AccessChoice    read, or read and write
 //   ChangeList      for more than one account: what each has now and after
 import { useEffect, useMemo, useState } from 'react'
-import { TerminalButton, TerminalCheckbox, TerminalInput, TerminalPagedList, usePagedList, FilterChips, ListRow, PersonBadge, initialsOf } from '@quantumwake/terminal-ux-components'
+import { TerminalButton, TerminalCheckbox, TerminalInput, TerminalPagedList, FilterChips, ListRow, PersonBadge, initialsOf } from '@quantumwake/terminal-ux-components'
 import { Check, Lock, Search, Users, X } from 'lucide-react'
 import { api, session } from '../../api'
 import { KIND_LOOK, KindTag, Empty, Field, muted, short } from '../../ui/bits'
 import { kindOf } from '../../lib/kinds'
-import { DEFAULT_GROUP, GROUP_ALL, GROUP_HELP, GROUP_SHARED, classKey, classesOf, groupChips, groupEmpty, groupParams } from '../../lib/groups'
+import { DEFAULT_GROUP, GROUP_ALL, GROUP_HELP, GROUP_SHARED, classKey, classesOf, groupChips, groupEmpty } from '../../lib/groups'
 import { matchesMember, onBehalfOf, personName, personParts } from '../../lib/people'
 import { byNamespace, nowWords, ownerWords, sharedWords } from '../../lib/access'
-import { nsGroupPage, NS_PAGE } from './dialogs'
+import { useGroupPage } from './dialogs'
 
 // useSettled: the value after the person stops typing for a moment, so a
 // search is one request and not one for each letter.
@@ -82,7 +82,6 @@ export function NamespaceStep({ value, owner, members, chosen, onPick }) {
   const [q, setQ] = useState('')
   const text = useSettled(q.trim())
   const [picked, setPicked] = useState('') // the group that the person chose
-  const [counts, setCounts] = useState(null)
   const [grants, setGrants] = useState(null) // by namespace, or null: not read
   useEffect(() => {
     let alive = true
@@ -92,7 +91,7 @@ export function NamespaceStep({ value, owner, members, chosen, onPick }) {
   // Until the person chooses a group, the list starts with the shared ones
   // and a search looks in all of them.
   const group = picked || (text ? GROUP_ALL : DEFAULT_GROUP)
-  const page = usePagedList(useMemo(() => nsGroupPage(text, groupParams(group), setCounts, owner), [text, group, owner]), `${owner}\u0000${text}\u0000${group}`, NS_PAGE)
+  const { page, counts } = useGroupPage(text, group, { owner })
   // With no shared ones it starts with all, so the first screen is not empty.
   const noShared = !!counts && !text && counts.all > 0 && !(counts.classes || []).some((c) => classKey(c.class) === GROUP_SHARED)
   useEffect(() => { if (!picked && noShared) setPicked(GROUP_ALL) }, [picked, noShared])
@@ -167,7 +166,7 @@ function PersonChoice({ m, note, now, on, onSet }) {
   const { name, email, username } = personParts(m)
   const word = { agent: 'Agent', service: 'Service' }[m.kind]
   return (
-    <TerminalCheckbox className={`w-full border-b border-studio-rule px-3 py-2.5 hover:bg-studio-selected [&>span:last-child]:min-w-0 [&>span:last-child]:flex-1 ${on ? 'bg-studio-selected' : ''}`} checked={on} onChange={(e) => onSet(e.target.checked)} aria-label={name}
+    <TerminalCheckbox className={`w-full border-b border-studio-rule px-3 py-2.5 hover:bg-studio-selected [&>span:last-child]:min-w-0 [&>span:last-child]:flex-1 ${on ? 'bg-studio-selected' : ''}`} checked={on} onChange={(e) => onSet(e.target.checked)} aria-label={[name, word, note, email, username !== name && username, now].filter(Boolean).join(', ')}
       label={(
         <span className="flex min-w-0 items-center gap-3">
           <PersonBadge glyph={initialsOf(name)} size={28} />

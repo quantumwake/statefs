@@ -124,7 +124,8 @@ function peopleOf(raw) {
 }
 
 // permissionsOf: the permissions of a link (version 3): get and set on the
-// plugin's host, and the items (name, label, help, includes, parent) the admin sets. Null
+// plugin's host, search (the people in the channel of the link; an older
+// plugin has none), and the items (name, label, help, includes, parent) the admin sets. Null
 // without both calls or without an item.
 const ITEM = /^[a-z][a-z0-9_]{0,31}$/
 function permissionsOf(raw) {
@@ -141,7 +142,7 @@ function permissionsOf(raw) {
   // that is unknown, the item itself, or a sub-permission is dropped.
   const tops = new Set(items.filter((i) => !i.parent).map((i) => i.name))
   for (const i of items) if (!tops.has(i.parent)) i.parent = ''
-  return get && set && items.length ? { get, set, items } : null
+  return get && set && items.length ? { get, set, search: action(p.search, 'search'), items } : null
 }
 
 // normalizeDescription turns what a plugin answered into the shape the

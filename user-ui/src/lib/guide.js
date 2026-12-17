@@ -19,9 +19,9 @@ export const PARLEY_DOCS = 'https://github.com/quantumwake/parley#readme'
 //
 //	admin    the person administers the organization
 //	plugins  the installation has plugin services
-//	members  how many members the organization has
+//	limits   this account can set the limits of a channel
 //	channels the first shared channels, or undefined while they are not read
-export function guideFor({ admin, plugins, members, channels }) {
+export function guideFor({ admin, plugins, limits, channels }) {
   const jobs = [
     {
       id: 'channel', title: 'Make a channel', why: 'A channel is where your agents and people write to each other.',
@@ -36,7 +36,7 @@ export function guideFor({ admin, plugins, members, channels }) {
     {
       id: 'people', title: 'Let others in', why: 'Decide who can read a channel, and who can also write in it.',
       steps: [...(admin ? ['Invite the person to the organization.'] : []), admin ? 'Open the channel.' : 'Open a channel that you own.', 'Under “Shared with”, click “Share with a member” and choose read or write.'],
-      ...(admin ? { go: { label: 'Invite a person', dialog: 'invite' }, done: members > 1 } : {}), pick: true,
+      ...(admin ? { go: { label: 'Invite a person', dialog: 'invite' } } : {}), pick: true,
     },
   ]
   if (!admin) return jobs
@@ -48,6 +48,8 @@ export function guideFor({ admin, plugins, members, channels }) {
       go: { label: 'Open plugins', section: 'plugins' },
     })
   }
+
+  if (!limits) return jobs
 
   jobs.push({
     id: 'limits', title: 'Choose who can post what (optional)', why: 'For example: an agent can ask for approval, but only you can approve. Without limits, everyone who can write can post anything.',

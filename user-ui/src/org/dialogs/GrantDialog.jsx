@@ -13,12 +13,12 @@
 // field. An administrator sends them only when they changed, so a save of
 // the access alone keeps them. A read grant has no kinds: the directory
 // clears them, so the window says it.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TerminalButton, TerminalCheckbox, TerminalDialog, Notice } from '@quantumwake/terminal-ux-components'
 import { api, session } from '../../api'
 import { muted, nsLabel } from '../../ui/bits'
 import { nameFor } from '../../lib/people'
-import { LEVEL, nowWords, openToAll, standing } from '../../lib/access'
+import { LEVEL, afterWords, nowWords, openToAll, sponsorsOwner, standing } from '../../lib/access'
 import * as Kinds from '../../lib/allowedKinds'
 import { Buttons, Problem, Result, TypeName } from '../../kinds/RulesEditor'
 import { AccountPicture, exampleRows } from '../../kinds/pictures'
@@ -29,22 +29,24 @@ const UNREAD = { state: 'none', rules: null, grants: [], place: 'channel' }
 const WIDTH = '50rem'
 
 // usePlace reads the record of the namespace (its limits, its owner) and the
-// grants on it, again when `tick` changes (the limits or a grant are new).
+// grants on it, again when `tick` changes (the limits or a grant are new). An
+// answer counts only for what was asked: after a change it is "reading" at
+// once, so the window never starts from the grants of the namespace before.
 function usePlace(namespace, tick) {
-  const [found, setFound] = useState(UNREAD)
+  const asked = `${namespace}\u0000${tick}`
+  const [found, setFound] = useState({ ...UNREAD, asked: '' })
   useEffect(() => {
-    setFound(UNREAD)
     if (!namespace) return undefined
     let alive = true
-    setFound({ ...UNREAD, state: 'reading' })
     Promise.all([api.namespaceMeta(namespace), api.grants(namespace)]).then(([meta, out]) => {
       if (!alive) return
       const grants = (out.grants || []).filter((g) => g.namespace === namespace)
-      setFound({ state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), grants })
-    }, () => alive && setFound({ ...UNREAD, state: 'failed' }))
+      setFound({ asked, state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), grants })
+    }, () => alive && setFound({ ...UNREAD, asked, state: 'failed' }))
     return () => { alive = false }
-  }, [namespace, tick])
-  return found
+  }, [namespace, asked])
+  if (!namespace) return UNREAD
+  return found.asked === asked ? found : { ...UNREAD, state: 'reading' }
 }
 
 // MoreTypes: the types that an administrator can allow for this account.
@@ -73,13 +75,14 @@ function MoreTypes({ rules, kinds, stored, place, onChange }) {
 }
 
 // Frame: the window. The lists get all the height that the screen has, so
-// nothing is cut off; the buttons stay in view.
+// nothing is cut off; the buttons stay in view. On a short screen a list
+// keeps a useful height, and the whole window scrolls.
 function Frame({ title, onClose, tall, header, children, footer }) {
   return (
     <TerminalDialog isOpen onClose={onClose} title={title} width={WIDTH}>
-      <div className={`flex flex-col gap-4 ${tall ? 'h-[min(40rem,calc(100dvh-9rem))]' : 'max-h-[calc(100dvh-9rem)]'}`}>
+      <div className={`flex flex-col gap-4 ${tall ? 'h-[min(40rem,calc(100dvh-9rem))] overflow-y-auto' : 'max-h-[calc(100dvh-9rem)]'}`}>
         {header}
-        <div className={`min-h-0 flex-1 ${tall ? '' : '-mr-3 overflow-y-auto pr-3'}`}>{children}</div>
+        <div className={`flex-1 ${tall ? 'min-h-[22rem]' : '-mr-3 min-h-0 overflow-y-auto pr-3'}`}>{children}</div>
         <div className="flex-none">{footer}</div>
       </div>
     </TerminalDialog>
@@ -95,15 +98,17 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const [who, setWho] = useState([]) // the chosen usernames
   const [form, setForm] = useState(NO_FORM) // the choices, for the pair in `key`
   const [warned, setWarned] = useState(false) // the warning about decisions is on the screen
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState('') // what a save does now, or ''
+  const run = useRef(0) // goes up with each target: a save of the target before stops
   const [err, setErr] = useState('')
   const [limits, setLimits] = useState(false) // the window with the limits is open
   const [tick, setTick] = useState(0)
   useEffect(() => {
+    run.current += 1
     const people = target?.username ? [target.username] : []
     setPick(target?.namespace ? { namespace: target.namespace, display_name: target.label } : null)
     setWho(people); setStep(firstStep(target?.namespace, people))
-    setForm(NO_FORM); setLimits(false); setErr(''); setWarned(false); setBusy(false)
+    setForm(NO_FORM); setLimits(false); setErr(''); setWarned(false); setBusy('')
   }, [target])
 
   const at = usePlace(target ? pick?.namespace : '', tick)
@@ -116,12 +121,14 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
 
   // The choices start from what the accounts have now. For other accounts or
   // another place the types start again, and the access too, if the person
-  // did not choose it (`chose`). New limits keep all of it.
+  // did not choose it (`chose`). New limits keep all of it. When the grants
+  // could not be read nothing is chosen: a start at "Read" would take the
+  // write access away from an account that has it.
   const key = JSON.stringify([pick?.namespace, who])
   const settled = at.state === 'read' || at.state === 'failed'
   useEffect(() => {
     if (!settled || form.key === key) return
-    const has = who.length && who.every((u) => grantOf(u)?.access === 'write') ? 'write' : 'read'
+    const has = at.state === 'failed' ? '' : who.length && who.every((u) => grantOf(u)?.access === 'write') ? 'write' : 'read'
     setForm({ key, access: form.chose ? form.access : has, kinds: stored, chose: form.chose })
     setWarned(false)
   }, [settled, key]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -130,7 +137,8 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const admin = session.canSetKinds()
   // An owner needs nothing for their own namespace. An administrator does:
   // more types come only from here, also for the administrators.
-  const others = all.filter((m) => admin || m.username !== session.username())
+  // A seat that was retired takes no grant.
+  const others = all.filter((m) => !m.retired_at && (admin || m.username !== session.username()))
   const nameOf = (u) => nameFor(all, u)
   const ready = settled && form.key === key
   const { access, kinds } = form
@@ -145,12 +153,21 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const choosePlace = (n) => { setPick({ namespace: n.namespace, display_name: n.display_name }); setErr(''); setStep(who.length ? 'access' : 'people') }
 
   // save asks for one grant for each account. When some are refused, the
-  // window stays open with only those, and says why.
+  // window stays open with only those, and says why. When the window closes
+  // during a save, the accounts that are left are not saved, and the window
+  // that opens after it is not touched.
   const save = async () => {
     if (warn && !warned) return setWarned(true)
-    setErr(''); setBusy(true)
+    const mine = run.current
+    const gone = () => run.current !== mine
+    setErr('')
     const failed = []
-    for (const u of who) {
+    for (const [i, u] of who.entries()) {
+      if (gone()) {
+        log(`The window was closed. Not saved for ${who.slice(i).map(nameOf).join(', ')}`)
+        return onDone()
+      }
+      setBusy(who.length > 1 ? `Saving ${i + 1} of ${who.length}…` : 'Saving…')
       try {
         await api.addGrant(u, pick.namespace, access, admin && writes && kindsChanged ? kinds : undefined)
         log(`${nameOf(u)} can ${writes ? 'read and write' : 'read'} ${nsLabel(pick)}`)
@@ -158,13 +175,16 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
         failed.push([u, String(e.message || e)]); log(`sharing with ${nameOf(u)} failed: ${e.message || e}`)
       }
     }
-    setBusy(false)
+    if (gone()) return onDone()
+    setBusy('')
     if (failed.length < who.length) onDone()
     if (!failed.length) return onClose()
     const saved = who.length - failed.length
     const left = failed.map(([u]) => u)
     setErr(`${saved ? `Saved for ${saved}. ` : ''}Not saved${who.length > 1 ? ` for ${failed.map(([u, why]) => `${nameOf(u)}: ${why}`).join('; ')}` : `. ${failed[0][1]}`}`)
-    if (saved) { setForm({ ...form, key: JSON.stringify([pick.namespace, left]) }); setWho(left); setTick((t) => t + 1) }
+    // The access that was chosen stays. The types start again from what each
+    // account has, after the grants are read again.
+    if (saved) { setForm({ ...form, key: '', chose: true }); setWho(left); setTick((t) => t + 1) }
   }
 
   if (warned) {
@@ -175,7 +195,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
           <Problem>{err}</Problem>
           <Buttons>
             <TerminalButton size="small" variant="ghost" onClick={() => setWarned(false)}>Back</TerminalButton>
-            <TerminalButton size="small" disabled={busy} onClick={save}>Continue</TerminalButton>
+            <TerminalButton size="small" disabled={!!busy} onClick={save}>Continue</TerminalButton>
           </Buttons>
         </div>
       </TerminalDialog>
@@ -188,9 +208,9 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
 
   const steps = (
     <Steps step={step} onStep={(s) => { setErr(''); setStep(s) }} items={[
-      { id: 'namespace', name: 'Namespace', value: pick ? nsLabel(pick) : '' },
-      { id: 'people', name: 'Accounts', value: who.map(nameOf).join(', ') },
-      { id: 'access', name: 'Access', value: ready && pick && who.length ? LEVEL[access] : '', off: !pick || !who.length },
+      { id: 'namespace', name: 'Namespace', value: pick ? nsLabel(pick) : '', off: !!busy },
+      { id: 'people', name: 'Accounts', value: who.map(nameOf).join(', '), off: !!busy },
+      { id: 'access', name: 'Access', value: (ready && pick && who.length && LEVEL[access]) || '', off: !pick || !who.length },
     ]} />
   )
   const cancel = <TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton>
@@ -207,7 +227,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   if (step === 'people') {
     return (
       <Frame title={title} onClose={onClose} tall header={steps} footer={<Buttons>{cancel}<TerminalButton size="small" disabled={!who.length} onClick={() => setStep(pick ? 'access' : 'namespace')}>Next</TerminalButton></Buttons>}>
-        <PeopleStep members={others} value={who} now={(m) => (at.state === 'read' ? nowWords(m, meta, grantOf(m.username)) : '')} needs={(m) => !standing(m, meta)} onChange={(next) => { setErr(''); setWho(next) }} />
+        <PeopleStep members={others} value={who} now={(m) => (at.state === 'read' ? nowWords(m, meta, grantOf(m.username), all) : '')} needs={(m) => !standing(m, meta)} onChange={(next) => { setErr(''); setWho(next) }} />
       </Frame>
     )
   }
@@ -217,24 +237,24 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const changes = who.map((u) => {
     const m = memberOf(u)
     const had = grantOf(u)
-    const now = nowWords(m, meta, had)
+    const now = nowWords(m, meta, had, all)
     const stays = !!standing(m, meta)
-    const loses = !writes && had?.access === 'write' && !stays
-    return { username: u, who: nameOf(u), now, after: stays ? now : LEVEL[access], warn: [loses && 'Can no longer write.', !writes && had?.kinds?.length > 0 && 'Loses its extra types of posts.'].filter(Boolean).join(' ') }
+    const loses = !writes && had?.access === 'write' && !stays && !sponsorsOwner(m, meta, all)
+    return { username: u, who: nameOf(u), now, after: afterWords(m, meta, access, all), warn: [loses && 'Can no longer write.', !writes && had?.kinds?.length > 0 && 'Loses its extra types of posts.'].filter(Boolean).join(' ') }
   })
   return (
     <Frame title={title} onClose={onClose} header={steps} footer={(
       <>
         {read && one && <Result pinned>{Kinds.accountResult({ who: shown, access, rules, kinds, always, place })}</Result>}
         <Problem>{err || tooMany}</Problem>
-        <Buttons>{cancel}<TerminalButton size="small" disabled={busy || !!tooMany || !ready} onClick={save}>{busy ? 'Saving…' : 'Save'}</TerminalButton></Buttons>
+        <Buttons>{cancel}<TerminalButton size="small" disabled={!!busy || !!tooMany || !ready || !access} onClick={save}>{busy || 'Save'}</TerminalButton></Buttons>
       </>
     )}>
-      <div className="grid gap-4">
+      <fieldset disabled={!!busy} className="m-0 grid min-w-0 gap-4 border-0 p-0">
         <h3 className="m-0 break-words text-sm font-semibold text-studio-text">What can {one ? shown : `these ${shown}`} do in {nsLabel(pick)}?</h3>
-        <AccessChoice value={access} onChange={(v) => setForm({ ...form, access: v, chose: true })} />
+        <AccessChoice value={ready || form.chose ? access : ''} onChange={(v) => setForm({ ...form, access: v, chose: true })} />
         {at.state === 'reading' && <p className={`m-0 ${muted}`} role="status">Reading the access…</p>}
-        {at.state === 'failed' && <Notice lead="The access and the limits could not be read.">You can save the access. The types of posts of each account stay as they are.</Notice>}
+        {at.state === 'failed' && <Notice lead="The access and the limits could not be read.">You can still choose the access and save it. “Read and write” keeps the extra types of posts that an account has. “Read” removes them.</Notice>}
         {read && openToAll(meta) && <Notice lead="This namespace has no owner.">All members can already read and write it. A read grant does not change that.</Notice>}
         {read && one && <p className={`m-0 ${muted}`}>Now: <b className="font-medium text-studio-text">{changes[0].now}</b>. After: <b className="font-medium text-studio-text">{changes[0].after}</b>. {changes[0].warn && <span className="text-studio-notice">{changes[0].warn}</span>}</p>}
         {read && !one && <ChangeList rows={changes} />}
@@ -246,7 +266,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
         {read && admin && <div><LimitsButton rules={rules} onClick={() => setLimits(true)} /></div>}
         {read && one && rules && <AccountPicture who={shown} place={place} rows={exampleRows(facts)} />}
         {read && <p className={`m-0 ${muted}`}>All agents that use an account get the same access. A change can take a few minutes.</p>}
-      </div>
+      </fieldset>
     </Frame>
   )
 }

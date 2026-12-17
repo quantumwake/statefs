@@ -1,13 +1,14 @@
 // dialogs.jsx — the mutations. Every change to the organization opens a
 // dialog (the reading surface stays calm); a secret appears ONCE, inside
 // its dialog, via the library's TerminalSecretReveal.
-import { useEffect, useState } from 'react'
-import { TerminalButton, TerminalInput, TerminalSelect, TerminalToggle, TerminalTagField, TerminalDialog, TerminalSecretReveal, ActionCard, TerminalCheckbox, Notice } from '@quantumwake/terminal-ux-components'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { TerminalButton, TerminalInput, TerminalSelect, TerminalToggle, TerminalTagField, TerminalDialog, TerminalSecretReveal, ActionCard, TerminalCheckbox, Notice, usePagedList } from '@quantumwake/terminal-ux-components'
 import { MessagesSquare, ScrollText, Database, KeyRound, FileKey, Lock, Fingerprint } from 'lucide-react'
 import { api, session } from '../../api'
 import { Field, DialogActions, CapsPicker, muted, fmtDay } from '../../ui/bits'
 import { RefusalNotice } from './RefusalNotice'
 import * as Kinds from '../../lib/allowedKinds'
+import { groupParams } from '../../lib/groups'
 import { Buttons, DialogBody, Facts, Problem, Result, RulesEditor, draftResult } from '../../kinds/RulesEditor'
 import { expiryWords, providerSession } from '../../lib/credentials'
 import { PURPOSES, KIND_LABELS, KIND_CHANNEL, KIND_LOG, KIND_DATA, RECORDS, ACCESS_CHOICES, scopeFor, everyoneGrants, convertNeedsInsist, convertConfirmed, convertScope, countRows } from '../../lib/kinds'
@@ -30,6 +31,18 @@ export const nsGroupPage = (q, params, onCounts, owner = '') => async (limit, of
   const out = await api.namespaces(q, limit, offset, owner, { ...params, tags: true, counts: offset === 0 })
   if (out.counts) onCounts(out.counts)
   return { items: out.namespaces || [], pageCap: out.page_cap }
+}
+
+// useGroupPage: the pages of one search in one group, and the counts of the
+// groups for that search. An answer to an older search that comes late does
+// not change the counts. `tick` reads the list again.
+export function useGroupPage(q, group, { owner = '', tick = 0 } = {}) {
+  const [counts, setCounts] = useState(null)
+  const key = `${owner}\u0000${q}\u0000${group}\u0000${tick}`
+  const live = useRef(key)
+  live.current = key
+  const fetchPage = useMemo(() => nsGroupPage(q, groupParams(group), (c) => { if (live.current === key) setCounts(c) }, owner), [q, group, owner, key])
+  return { page: usePagedList(fetchPage, key, NS_PAGE), counts }
 }
 
 // ── dialogs: the mutations the graph's gestures open ────────────────────

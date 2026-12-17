@@ -19,8 +19,8 @@ import { RefusalNotice } from '../dialogs/RefusalNotice'
 // everyone: the organization's people (OrgShell puts the member list on
 // the graph as `people`; every member sees it), else the graph's seats.
 const everyone = (graph) => graph.people || graph.members
-import { nsPage, nsGroupPage, NS_PAGE, ConvertDialog } from '../dialogs/dialogs'
-import { DEFAULT_GROUP, GROUP_HELP, groupParams, groupChips, groupEmpty } from '../../lib/groups'
+import { nsPage, useGroupPage, NS_PAGE, ConvertDialog } from '../dialogs/dialogs'
+import { DEFAULT_GROUP, GROUP_HELP, groupChips, groupEmpty } from '../../lib/groups'
 import { IndexesSection } from './indexes'
 import { AllowedKindsSection, GrantKinds } from './allowedKinds'
 import { rulesOf } from '../../lib/allowedKinds'
@@ -491,9 +491,7 @@ function UseIt({ ns, kind, canShare, onShare, log }) {
 export function NamespaceList({ graph, tick = 0, onSelect, onNew, active = '' }) {
   const [q, setQ] = useState('')
   const [group, setGroup] = useState(DEFAULT_GROUP)
-  const [counts, setCounts] = useState(null)
-  const fetchPage = useMemo(() => nsGroupPage(q, groupParams(group), setCounts), [q, group])
-  const page = usePagedList(fetchPage, `${q}\u0000${group}\u0000${tick}`, NS_PAGE)
+  const { page, counts } = useGroupPage(q, group, { tick })
   const total = graph.namespace_count || 0
   const chips = useMemo(() => groupChips(counts, group), [counts, group])
   return (

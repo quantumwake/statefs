@@ -6,7 +6,7 @@ import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-li
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
-import { nowWords, ownerWords, sharedWords, standing } from '../../lib/access'
+import { afterWords, nowWords, ownerWords, sharedWords, standing } from '../../lib/access'
 import { GrantDialog } from './GrantDialog'
 
 const PEOPLE = [
@@ -64,7 +64,9 @@ const open = async (who, target, members = PEOPLE) => {
 }
 const button = (name) => screen.getByRole('button', { name })
 const click = (name) => fireEvent.click(button(name))
-const box = (name) => screen.getByRole('checkbox', { name })
+// The name of a row is the person first, then the type and the access.
+const starts = (name) => (accessible) => accessible === name || accessible.startsWith(`${name},`)
+const box = (name) => screen.getByRole('checkbox', { name: starts(name) })
 const steps = () => within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('button').map((b) => b.textContent.replace(/^\d/, ''))
 const search = (text) => fireEvent.change(screen.getByPlaceholderText(/^Search by/), { target: { value: text } })
 
@@ -112,9 +114,9 @@ describe('step 1: the namespace', () => {
   it('an owner sees only what they own, and no accounts that they cannot change', async () => {
     await open('bob', {})
     fireEvent.click(await screen.findByRole('button', { name: /^talk.*Owner: you/ }))
-    await screen.findByRole('checkbox', { name: 'carol' })
+    await screen.findByRole('checkbox', { name: starts('carol') })
     expect(searches.every((s) => s.owner === 'm-bob')).toBe(true)
-    expect(screen.queryByRole('checkbox', { name: 'bob@acme.example' })).toBeNull()
+    expect(screen.queryByRole('checkbox', { name: starts('bob@acme.example') })).toBeNull()
   })
 })
 
@@ -131,7 +133,7 @@ describe('step 2: the accounts', () => {
     expect(button('Remove coder')).toBeTruthy()
     search('')
     click('Services 1')
-    expect(screen.getAllByRole('checkbox').map((b) => b.getAttribute('aria-label'))).toEqual(['gw'])
+    expect(screen.getAllByRole('checkbox').map((b) => b.getAttribute('aria-label'))).toEqual(['gw, Service, No access given'])
     click('Remove coder')
     expect(button('Next').disabled).toBe(true)
   })
@@ -140,6 +142,12 @@ describe('step 2: the accounts', () => {
     await open('alice', { namespace: 'n-talk', label: 'talk' })
     fireEvent.click(await screen.findByRole('button', { name: 'Choose all (3)' }))
     expect(steps()[1]).toBe('Accountscarol, coder, gw')
+  })
+
+  it('a retired seat is not in the list', async () => {
+    await open('alice', { namespace: 'n-talk', label: 'talk' }, [...PEOPLE, { username: 'old', kind: 'agent', retired_at: '2026-12-01T00:00:00Z' }])
+    expect(await screen.findByRole('button', { name: 'Choose all (3)' })).toBeTruthy()
+    expect(screen.queryByRole('checkbox', { name: starts('old') })).toBeNull()
   })
 
   it('an older directory gives no list: the username is typed', async () => {
@@ -201,6 +209,14 @@ describe('step 3: the access', () => {
     expect(screen.getByRole('radio', { name: 'Read and write' }).checked).toBe(true)
   })
 
+  it('an administrator loses nothing with a read grant, and the window does not say so', async () => {
+    grants = [{ username: 'alice', namespace: 'n-talk', access: 'write' }]
+    await open('alice', { username: 'alice', namespace: 'n-talk', label: 'talk' })
+    await screen.findByText(/Now:/)
+    fireEvent.click(screen.getByRole('radio', { name: 'Read' }))
+    expect(screen.getByRole('dialog').textContent).not.toMatch(/Can no longer write/)
+  })
+
   it('says that a namespace with no owner is open to all members', async () => {
     await open('alice', { username: 'carol', namespace: 'n-open', label: 'open' })
     expect(await screen.findByText(/All members can already read and write it/)).toBeTruthy()
@@ -216,4 +232,16 @@ it('the words about access follow the rule of the directory', () => {
   expect(nowWords(undefined, talk)).toBe('No access given')
   expect([ownerWords(app, PEOPLE), ownerWords(free, PEOPLE), ownerWords({ owner_membership_id: 'gone' }, PEOPLE)]).toEqual(['Made by an application', 'No owner', ''])
   expect([sharedWords(talk, undefined), sharedWords(talk, []), sharedWords(free, [])]).toEqual(['', 'Access given to nobody else', 'All members can read and write'])
+})
+
+it('the sponsor of the owner reads without a grant, and the words say it', () => {
+  const agent = { id: 'm-agent', username: 'scout', kind: 'agent', sponsor: 'dana' }
+  const dana = { id: 'm-dana', username: 'dana', kind: 'person' }
+  const all = [agent, dana, PEOPLE[2]]
+  const meta = { owner_membership_id: 'm-agent' }
+  expect(nowWords(dana, meta, undefined, all)).toBe('Sponsor of the owner: at least reads')
+  expect(nowWords(dana, meta, { access: 'read' }, all)).toBe('Sponsor of the owner: at least reads')
+  expect(nowWords(dana, meta, { access: 'write' }, all)).toBe('Read and write')
+  expect(nowWords(PEOPLE[2], meta, undefined, all)).toBe('No access given')
+  expect([afterWords(dana, meta, 'read', all), afterWords(PEOPLE[2], meta, 'read', all)]).toEqual(['Sponsor of the owner: at least reads', 'Read'])
 })

@@ -11,7 +11,7 @@ import Guide from './pages/Guide'
 
 const CHANNELS = [{ namespace: 'n1', display_name: 'support', scope: { kind: 'conversation', class: ['shared'] }, pinned_at: '2026-12-01T00:00:00Z' }]
 const ids = (o) => guideFor(o).map((j) => j.id)
-const admin = { admin: true, plugins: true, members: 3, channels: CHANNELS }
+const admin = { admin: true, plugins: true, limits: true, channels: CHANNELS }
 
 beforeEach(() => hideGuide(false))
 afterEach(cleanup)
@@ -23,19 +23,22 @@ describe('the jobs', () => {
     expect(JSON.stringify(guideFor({ ...admin, plugins: false }))).not.toContain('Slack')
   })
 
+  it('an administrator that cannot set limits is not told to', () => {
+    expect(ids({ ...admin, limits: false })).toEqual(['channel', 'agent', 'people', 'plugins'])
+  })
+
   it('a member sees no job that only an administrator can do', () => {
     expect(ids({ ...admin, admin: false })).toEqual(['channel', 'agent', 'people'])
     expect(JSON.stringify(guideFor({ ...admin, admin: false }))).not.toMatch(/Invite|limits/)
   })
 
   it('says "done" only for what the console can see', () => {
-    expect(guideFor(admin).filter((j) => j.done).map((j) => j.id)).toEqual(['channel', 'people'])
+    expect(guideFor(admin).filter((j) => j.done).map((j) => j.id)).toEqual(['channel'])
     expect(guideFor({ ...admin, channels: undefined })[0].done).toBeFalsy()
   })
 
   it('opens the first job that is not done', () => {
     expect(firstOpen(guideFor({ ...admin, channels: [] }))).toBe('channel')
-    expect(firstOpen(guideFor({ ...admin, members: 1 }))).toBe('people')
     expect(firstOpen(guideFor(admin))).toBe('agent')
   })
 })
