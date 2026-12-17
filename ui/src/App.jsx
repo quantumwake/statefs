@@ -30,7 +30,7 @@ import ApplicationsPanel from './components/ApplicationsPanel'
 import NamespacesPanel from './components/NamespacesPanel'
 import HealthPage from './health/HealthPage'
 import TopologyGraph from './topology/TopologyGraph'
-import { DIRECTORY_ID, flowRates, namespaceLayer } from './topology/model'
+import { DIRECTORY_ID, flowRates, namespaceLayer, primaryOf } from './topology/model'
 import { GroupInspector, ClusterInspector } from './inspect/Inspectors'
 import { SECTIONS, sectionOf, describe, useSection } from './shell/sections'
 
@@ -159,7 +159,17 @@ function Console() {
   // ── the namespace layer of the topology: unfolded groups only ─────────
   const [layer, setLayer] = useState(readLayer)
   const [expanded, setExpanded] = useState([])
-  const [nsLayer, setNsLayer] = useState({})
+  // Per group: the namespace COUNT, from a one-row page of the listing
+  // (its `total`). The largest few come from `groups` (the 2 s read) at
+  // render, so this slow poll never lists a group's namespaces.
+  const [nsCounts, setNsCounts] = useState({})
+  const nsLayer = useMemo(() => {
+    const out = {}
+    for (const id of Object.keys(nsCounts)) {
+      out[id] = namespaceLayer({ total: nsCounts[id], sizes: primaryOf(groups[id]?.instances)?.sizes })
+    }
+    return out
+  }, [nsCounts, groups])
   const onLayer = useCallback((on) => { setLayer(on); writeLayer(on) }, [])
   const expandedKey = expanded.join('|')
   useEffect(() => {
@@ -167,11 +177,11 @@ function Console() {
     let live = true
     const load = async () => {
       const ids = expandedKey.split('|')
-      const got = await Promise.allSettled(ids.map((id) => api.groupNamespaces(id)))
+      const got = await Promise.allSettled(ids.map((id) => api.namespacesFind({ group: id, limit: 1 })))
       if (!live) return
-      setNsLayer((prevLayer) => {
-        const next = { ...prevLayer }
-        got.forEach((r, i) => { if (r.status === 'fulfilled') next[ids[i]] = namespaceLayer(r.value) })
+      setNsCounts((prev) => {
+        const next = { ...prev }
+        got.forEach((r, i) => { if (r.status === 'fulfilled' && r.value?.total != null) next[ids[i]] = r.value.total })
         return next
       })
     }
@@ -203,8 +213,11 @@ function Console() {
   }, [])
   const closeDetail = useCallback(() => { setSelected(null); setDetail(null) }, [])
   // The group a "Namespaces in this group" click hands to the Namespaces
-  // page as its starting filter. Any other way into the page starts clean.
+  // page as its starting filter. Any other way into the page starts clean:
+  // it is cleared whenever the page is not Namespaces, so Back/Forward or a
+  // typed #/namespaces never replays an old group.
   const [nsGroup, setNsGroup] = useState('')
+  useEffect(() => { if (section.id !== 'namespaces') setNsGroup('') }, [section.id])
   const openNamespaces = useCallback((group) => { setNsGroup(group); go('namespaces') }, [go])
   // The inspector belongs to the topology: it closes when the page changes.
   useEffect(() => { if (section.id !== 'topology') closeDetail() }, [section.id, closeDetail])
@@ -242,7 +255,7 @@ function Console() {
       )} />
   )
   const side = (
-    <SideMenu label="Console sections" current={section.id} onSelect={(id) => { setNsGroup(''); go(id) }}
+    <SideMenu label="Console sections" current={section.id} onSelect={(id) => go(id)}
       groups={SECTIONS.map((g) => ({
         id: g.id, label: g.label,
         items: g.items.map((s) => { const Icon = s.icon; return { id: s.id, label: s.label, description: describe(s.id, facts), icon: <Icon className="h-4 w-4" aria-hidden /> } }),

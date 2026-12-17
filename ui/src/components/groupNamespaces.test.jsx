@@ -9,6 +9,13 @@ import NamespacesPanel from './NamespacesPanel'
 // load; the header only needs its byte formatter.
 vi.mock('@quantumwake/terminal-ux-dashboard-components', () => ({ formatBytes: (n) => `${n} B` }))
 
+// Effects do not run under a static render, so capture the filter the panel
+// hands the listing hook: that object IS the request's query.
+const seen = vi.hoisted(() => ({ filters: [] }))
+vi.mock('./namespaces/useNamespaceListing', () => ({
+  useNamespaceListing: (filter) => { seen.filters.push(filter); return { rows: [], total: 0, loading: false, error: null } },
+}))
+
 const { GroupHeader } = groupsPanel
 const canon = { count: 40000, rows: 1234, bytes: 2048 }
 const nodes = [{ node_id: 'g1' }, { node_id: 'g2' }]
@@ -40,6 +47,12 @@ describe('the Namespaces page', () => {
     const html = renderToStaticMarkup(<NamespacesPanel onToast={() => {}} nodes={nodes} initialGroup="g2" />)
     expect(html).toContain('in g2')
     expect(html).not.toContain('pick a tenancy or a group above')
+  })
+
+  it('asks the listing for that group', () => {
+    seen.filters.length = 0
+    renderToStaticMarkup(<NamespacesPanel onToast={() => {}} nodes={nodes} initialGroup="g2" />)
+    expect(seen.filters.at(-1)).toMatchObject({ group: 'g2' })
   })
 
   it('starts empty when opened any other way', () => {

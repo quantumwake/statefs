@@ -7,9 +7,8 @@ import NamespaceLimitsDialog from './NamespaceLimitsDialog'
 import { PAGE_SIZE_OPTIONS } from './shared'
 
 // NamespaceViewerTable — the plain browse mode: a server-paged
-// TerminalTable with cordon/uncordon/delete row actions. Mutations reuse
-// the SAME api calls as GroupsPanel's NamespaceBrowser (see
-// NamespaceDangerDialogs for why the confirm UI is not a copy).
+// TerminalTable with cordon/uncordon/delete row actions. The confirm
+// dialogs are NamespaceDangerDialogs.
 //
 // `className="h-full"` is what PINS THE PAGER. A paging TerminalTable
 // renders as a flex column whose body is `min-h-0 flex-1 overflow-auto`

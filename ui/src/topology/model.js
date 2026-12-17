@@ -219,15 +219,20 @@ export function buildTopology({ nodes, groups, counts, rates, namespaces } = {})
   return out
 }
 
-// namespaceLayer reduces GET /cluster/groups/{id}/namespaces to what the
-// namespace layer draws: the count and the largest few by bytes.
-export function namespaceLayer(listing) {
-  const rows = (listing?.namespaces || []).map((n) => ({
-    namespace: n.namespace, label: n.display_name || n.description || n.namespace,
-    rows: n.rows || 0, bytes: n.total_bytes || 0, tenant: n.tenant || '',
+// namespaceLayer is what the namespace layer draws: the group's namespace
+// count and its largest few by bytes. The count is the TOTAL of the paged
+// listing (one row requested, so the cost does not grow with the group);
+// the largest few come from the primary's `sizes` map, which the console
+// already holds from its 2 s group read. That map is capped by the member's
+// heartbeat, so on a very large group "largest" means largest among those
+// it reports. Names are the namespace ids: the display name is only on the
+// listing rows, which this layer no longer fetches.
+export function namespaceLayer({ total, sizes }) {
+  const rows = Object.entries(sizes || {}).map(([namespace, n]) => ({
+    namespace, label: namespace, rows: n.rows || 0, bytes: n.total_bytes || 0, tenant: '',
   }))
   rows.sort((a, b) => b.bytes - a.bytes || b.rows - a.rows || a.namespace.localeCompare(b.namespace))
-  return { count: listing?.count ?? rows.length, top: rows.slice(0, NAMESPACE_ROWS) }
+  return { count: total ?? rows.length, top: rows.slice(0, NAMESPACE_ROWS) }
 }
 
 // structureKey changes when the graph's shape changes (a group or member
