@@ -84,15 +84,40 @@ export function summary(desc, item) {
   return `Goes out: ${ordered(now).map(nameOf).join(', ')}. The rest stays in statefs.`
 }
 
+// linkNow reads the link again: undefined when it is gone.
+async function linkNow(desc, base, item, deps) {
+  if (!desc.state) return item
+  const answer = await deps.api.plugin.call(base, desc.state.method, actionPath(desc.state, { tenant: deps.tenant }))
+  const keys = desc.links.add.fields.map((f) => f.name)
+  return (Array.isArray(answer?.links) ? answer.links : []).find((l) => keys.every((k) => (l?.[k] || '') === (item[k] || '')))
+}
+
+// check stops a save over a change of somebody else. Another admin can have removed it (a save would
+// then make it again) or changed its list (a save would undo that).
+async function check(desc, base, item, deps) {
+  const now = await linkNow(desc, base, item, deps)
+  if (!now) throw new StepError('This link was removed or changed. Close this list and look at the links again.', 'link_changed', 'link')
+  if (!same(strings(now.kinds), strings(item.kinds))) {
+    throw Object.assign(new StepError('Somebody else changed this list, so nothing was saved. You see their selection now.', 'list_changed', 'link'), { now })
+  }
+}
+
 // save sends the same link again, with its list. The plugin then replaces
 // the link and keeps its permissions. No grant changes. The fields go as the
 // plugin gave them: another conversation id would end the permissions.
+// `item` is the link as it was when the person began to select. It answers
+// what the plugin said, and the list that the link has now: a refused change
+// can be stored or not, so it reads that.
 export async function save(desc, base, item, kinds, deps) {
   if (!canChoose(desc, item)) throw new StepError('This plugin does not offer that.', 'not_offered', 'link')
   if (!kinds.length) throw new StepError('Select at least one type.', 'bad_request', 'link')
+  await check(desc, base, item, deps)
   const add = desc.links.add
   const body = {}
   for (const f of add.fields) if (typeof item[f.name] === 'string' && item[f.name]) body[f.name] = item[f.name]
   body.kinds = isDefault(desc, kinds) ? [] : ordered(kinds)
-  return deps.api.plugin.call(base, add.method, actionPath(add, { tenant: deps.tenant }), body)
+  const out = await deps.api.plugin.call(base, add.method, actionPath(add, { tenant: deps.tenant }), body)
+  const refused = out?.state === 'refused'
+  const now = refused ? await linkNow(desc, base, item, deps).catch(() => null) : null
+  return { state: out?.state || '', reason: out?.reason || '', kinds: refused ? strings((now || item).kinds) : body.kinds }
 }

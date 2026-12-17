@@ -39,9 +39,9 @@ describe('what a link can send', () => {
 
 describe('a save', () => {
   const run = async (d, it_, kinds) => {
-    const call = vi.fn(async () => ({ state: 'running' }))
+    const call = vi.fn(async (_, method) => (method === 'GET' ? { links: [it_] } : { state: 'running' }))
     await Posts.save(d, 'https://gw', it_, kinds, { api: { plugin: { call } }, tenant: 'acme' })
-    return call.mock.calls[0]
+    return call.mock.calls.find((c) => c[1] === 'POST')
   }
   it('sends the same link with the list, always in one order', async () => {
     const want = ['https://gw', 'POST', '/v1/slack/links', { conversation: 'support', conversation_id: 'ns-1', channel: 'C1', kinds: ['post.question', 'post.request', 'post.move'] }]

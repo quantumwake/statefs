@@ -10,16 +10,16 @@ import { HOSTED_ID_FIELD } from '../../test/pluginFixtures'
 const GW = 'https://slack-gw.example.com'
 const LINK = { conversation: 'support', conversation_id: 'ns-1', channel: 'C1', channel_name: '#support', state: 'running' }
 const log = vi.fn()
-let posts, stored, answer
+let posts, stored, answer, gone
 
 beforeEach(async () => {
-  signOut(); clear(); log.mockClear(); posts = []; stored = []; answer = null
+  signOut(); clear(); log.mockClear(); posts = []; stored = []; answer = null; gone = false
   global.fetch = vi.fn(async (url, init = {}) => {
     const key = `${init.method || 'GET'} ${String(url).split('?')[0]}`
     const ok = (body) => ({ ok: true, status: 200, json: async () => body })
     if (key === 'POST /auth/token') return ok({ token: 't', tenant: 'acme', memberships: ['acme'], claims: { sub: 'alice', tenant: 'acme', is_admin: true } })
     if (key === `GET ${GW}/v1/plugin`) return ok(HOSTED_ID_FIELD)
-    if (key === `GET ${GW}/v1/slack`) return ok({ connected: true, team_name: 'Acme', links: [stored === undefined ? LINK : { ...LINK, kinds: stored }] })
+    if (key === `GET ${GW}/v1/slack`) return ok({ connected: true, team_name: 'Acme', links: gone ? [] : [stored === undefined ? LINK : { ...LINK, kinds: stored }] })
     if (key === `POST ${GW}/v1/slack/links`) {
       const b = JSON.parse(init.body); posts.push(b)
       if (answer) return answer
@@ -82,6 +82,41 @@ describe('types of posts of a link', () => {
     expect(screen.queryByText(/^Saved/)).toBeNull()
     expect(on('Requests')).toBe(true)
     expect(log).not.toHaveBeenCalledWith(expect.stringContaining('saved'))
+    answer = null // the link has its old list still, so a new try is not somebody else's change
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('Saved. It applies to new posts.')
+  })
+
+  it('another admin changed the list meanwhile: nothing is saved, and their selection shows', async () => {
+    await openTypes()
+    fireEvent.click(box('Requests'))
+    stored = ['post.question', 'post.claim']
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText(/Somebody else changed this list/)
+    expect(posts).toEqual([])
+    expect([on('Requests'), on('Claims'), on('Comments')]).toEqual([false, true, false])
+    fireEvent.click(box('Requests')) // and a new try starts from there
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(posts.map((b) => b.kinds)).toEqual([['post.question', 'post.request', 'post.claim']]))
+  })
+
+  it('another admin removed the link meanwhile: a save does not make it again', async () => {
+    await openTypes()
+    gone = true
+    fireEvent.click(box('Requests'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByText('support → #support')).toBeNull())
+    expect(posts).toEqual([])
+  })
+
+  it('two saves, one after the other', async () => {
+    await openTypes()
+    for (const name of ['Requests', 'Claims']) {
+      fireEvent.click(box(name))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await screen.findByText('Saved. It applies to new posts.')
+    }
+    expect(posts.map((b) => b.kinds.length)).toEqual([7, 8])
   })
 
   it('a plugin whose links have no list shows no button', async () => {

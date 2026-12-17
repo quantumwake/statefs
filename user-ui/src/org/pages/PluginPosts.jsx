@@ -8,6 +8,10 @@ import * as Posts from '../../lib/pluginPosts'
 import { ErrorLine, muted } from '../../ui/bits'
 
 export function LinkPosts({ d, url, item, label, log, onSaved }) {
+  // The link as it was when the person began. The page reads the links again
+  // each 30 seconds; a change of somebody else must not slip in under a
+  // selection that began before it.
+  const [from, setFrom] = useState(item)
   const [picked, setPicked] = useState(() => Posts.selectionOf(d, item))
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -17,14 +21,20 @@ export function LinkPosts({ d, url, item, label, log, onSaved }) {
   const save = async () => {
     setBusy(true); setErr(''); setNote('')
     try {
-      const out = await Posts.save(d, url, item, picked, { api, tenant: session.tenant() })
-      if (out?.state === 'refused') setErr(P.reasonText(d, out.reason, item) || 'The plugin refused the change.')
+      const out = await Posts.save(d, url, from, picked, { api, tenant: session.tenant() })
+      if (out.state === 'refused') setErr(P.reasonText(d, out.reason, item) || 'The plugin refused the change.')
       else {
         log(`${d.title}: types of posts of ${label} saved`)
         setNote('Saved. It applies to new posts.')
       }
-      onSaved()
-    } catch (e) { setErr(P.errorWords(d, e)) } finally { setBusy(false) }
+      setFrom({ ...from, kinds: out.kinds })
+    } catch (e) {
+      setErr(P.errorWords(d, e))
+      if (e?.now) { setFrom(e.now); setPicked(Posts.selectionOf(d, e.now)) }
+    }
+    // The rows of the page follow, also after a refusal.
+    onSaved()
+    setBusy(false)
   }
   return (
     <div className="grid gap-4 border-t border-studio-rule bg-studio-ground px-4 py-3">
