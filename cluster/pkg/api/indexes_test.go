@@ -651,12 +651,15 @@ func rawBody(t *testing.T, resp *http.Response) string {
 
 // ─── console index visibility: the listing summary + the detail route ────
 //
-// Every state word in these tests is one the ENGINE can actually produce:
-// "ready" (pkg/index/point.go:49, vector_index.go:233 — the only one) or
-// the directory's own "unreported" for silence. "building" and "failed"
-// appear nowhere, because no build of the engine emits them; the honest
-// form of "still catching up" is `behind`, and it is tested against the
-// real arithmetic — positions are 0-based, heads are counts.
+// State words in these tests: "ready", "building" (pkg/index
+// StateBuilding — a background build is filling the index; see the
+// aggregate test above, which sends State "building"), and the
+// directory's own "unreported" for silence. There is no "failed": a
+// failed build step is retried and its error rides on the building
+// state. One test below sends "quarantined" on purpose, a word this
+// engine does not produce, to pin that an unrecognised state outranks
+// silence. "behind" is the derived row count, tested against the real
+// arithmetic — positions are 0-based, heads are counts.
 
 // indexDetailHarness is indexHarness plus a Read gate and identity, so the
 // detail route's gate (requireOperatorRead: authorizeRead then

@@ -258,22 +258,24 @@ NAMESPACES.push({
 // ---- P15/RFC-0018 index visibility demo fixtures (console indexes tab) --
 //
 // HONESTY RULE for this block: the mock may only send what a real
-// directory can send. A member reports exactly ONE state word today —
-// "ready" (pkg/index/point.go:49, pkg/index/vector_index.go:233; there is
-// no "building" and no "failed" anywhere in pkg/index) — and the directory
-// adds only its own "unreported" for a member that reported nothing, with
-// a reason. Everything an operator actually wants to watch ("is the twin's
-// vector index caught up?") is the DERIVED number `behind`, not a state.
+// directory can send. A member reports "ready" or "building" (pkg/index
+// StateBuilding: a background build is filling the index). There is no
+// "failed": a failed step is retried and its error rides on building.
+// The directory adds "unreported" for a member that reported nothing.
+// "behind" is still the derived row count for a member that reports
+// ready while a vector block has not sealed.
 //
-// Six deterministic, findable-by-name (?q=idx-demo) namespaces, all pinned
-// to group-a, covering every cell the column and the panel can render. The
-// per-MEMBER state is attached once GROUP_INSTANCES exists, further down.
+// Seven deterministic, findable-by-name (?q=idx-demo) namespaces, all
+// pinned to group-a, covering every cell the column and the panel can
+// render. The per-MEMBER state is attached once GROUP_INSTANCES exists,
+// further down.
 const IDX_NONE_NS = 'ns-idx-demo-none'
 const IDX_DROPPED_NS = 'ns-idx-demo-dropped'
 const IDX_READY_NS = 'ns-idx-demo-ready'
 const IDX_BEHIND_NS = 'ns-idx-demo-behind'
 const IDX_NOTOPEN_NS = 'ns-idx-demo-not-open'
 const IDX_CAPPED_NS = 'ns-idx-demo-capped'
+const IDX_BUILDING_NS = 'ns-idx-demo-building'
 
 function pushIdxDemo(ns, displayName, indexes, head) {
   NAMESPACES.push({
@@ -294,11 +296,10 @@ pushIdxDemo(IDX_DROPPED_NS, 'idx-demo-dropped', [], 800)
 // COUNT and built_through is the last 0-based POSITION, so caught up means
 // built_through == head - 1 (4999 of 5000 rows) and `behind` reads 0.
 pushIdxDemo(IDX_READY_NS, 'idx-demo-ready', [{ name: 'by_user', type: 'hash', column: 'user' }], 5000)
-// 4. A search twin's vector index: every member reports "ready" (the only
-// word there is) while one is genuinely far behind, because a vector
-// index's mark only advances when a BLOCK SEALS
-// (pkg/index/vector_index.go:315). This is what "still building" honestly
-// looks like on this surface.
+// 4. A search twin's vector index: every member reports "ready" while one
+// is genuinely far behind, because a vector index's mark only advances
+// when a BLOCK SEALS (pkg/index/vector_index.go). That gap is `behind`,
+// not the state word `building`.
 pushIdxDemo(IDX_BEHIND_NS, 'idx-demo-behind',
   [{ name: 'by_embedding', type: 'vector', column: 'embedding', dimensions: 384, metric: 'cosine', model: 'text-embed-3' }], 900000)
 // 5. Declared, and every member reported the NAMESPACE but no state for
@@ -310,6 +311,9 @@ pushIdxDemo(IDX_NOTOPEN_NS, 'idx-demo-not-open', [{ name: 'by_region', type: 'ha
 // (node/loops.go buildHeartbeat's MarksCap, 64 by footprint). Nothing is
 // wrong with the index; the directory simply cannot see it from there.
 pushIdxDemo(IDX_CAPPED_NS, 'idx-demo-capped', [{ name: 'by_user', type: 'hash', column: 'user' }], 42000)
+// 7. A background build. One member's last step failed and is retried;
+// the error rides on state "building". There is no "failed" word.
+pushIdxDemo(IDX_BUILDING_NS, 'idx-demo-building', [{ name: 'by_user', type: 'hash', column: 'user' }], 10000)
 
 const MOVES = [] // NamespaceMoveAudit rows
 let consoleEnabled = true
@@ -427,11 +431,14 @@ const GROUP_INSTANCES = {
 {
   const [a0, a1, a2] = GROUP_INSTANCES['group-a']
   const ready = (builtThrough) => ({ state: 'ready', built_through: builtThrough, epoch: 1 })
+  const building = (builtThrough, error) => ({
+    state: 'building', built_through: builtThrough, epoch: 1, ...(error ? { error } : {}),
+  })
   const sized = (...namespaces) => Object.fromEntries(namespaces.map((ns) => [ns, nsSize(1)]))
 
-  // Every member reports all six demo namespaces EXCEPT a2, which is the
+  // Every member reports the demo namespaces EXCEPT a2, which is the
   // capped one: it never reports IDX_CAPPED_NS at all.
-  const reportedByAll = [IDX_NONE_NS, IDX_DROPPED_NS, IDX_READY_NS, IDX_BEHIND_NS, IDX_NOTOPEN_NS]
+  const reportedByAll = [IDX_NONE_NS, IDX_DROPPED_NS, IDX_READY_NS, IDX_BEHIND_NS, IDX_NOTOPEN_NS, IDX_BUILDING_NS]
   a0.sizes = { ...a0.sizes, ...sized(...reportedByAll, IDX_CAPPED_NS) }
   a1.sizes = { ...a1.sizes, ...sized(...reportedByAll, IDX_CAPPED_NS) }
   // a2's detail list is FULL: 64 namespaces by footprint, and
@@ -450,16 +457,20 @@ const GROUP_INSTANCES = {
     [IDX_READY_NS]: { by_user: ready(4999) },
     [IDX_BEHIND_NS]: { by_embedding: ready(899999) },
     [IDX_CAPPED_NS]: { by_user: ready(41999) },
+    [IDX_BUILDING_NS]: { by_user: building(4000) },
   }
   a1.indexes = {
     [IDX_READY_NS]: { by_user: ready(4999) },
     // The deliberate gap: sealed through 120,000 of 900,000 rows.
     [IDX_BEHIND_NS]: { by_embedding: ready(119999) },
     [IDX_CAPPED_NS]: { by_user: ready(41999) },
+    // The last step failed. The state stays building, and the error rides on it.
+    [IDX_BUILDING_NS]: { by_user: building(2500, 'disk full') },
   }
   a2.indexes = {
     [IDX_READY_NS]: { by_user: ready(4999) },
     [IDX_BEHIND_NS]: { by_embedding: ready(879999) },
+    [IDX_BUILDING_NS]: { by_user: building(8000) },
     // IDX_CAPPED_NS: absent from `indexes` AND from `sizes` above.
   }
 }
@@ -502,18 +513,17 @@ const GROUP_TERMS = Object.fromEntries(ALL_GROUPS.map((g) => [g.id, 1]))
 // The index-visibility helpers below mirror cluster/pkg/api/indexes.go —
 // indexStateSeverity, worstIndexState, indexReportOf, indexRowsBehind,
 // summarizeIndexAcrossLive and namespaceIndexSummary — closely enough to
-// drive the console against real shapes. The vocabulary is the real one
-// and nothing more: "ready" (the only word a member sends) plus the
-// directory's "unreported" with a reason.
+// drive the console against real shapes. A member sends "ready" or
+// "building". The directory adds "unreported". Anything else ranks worst.
 
-// indexSeverity: silence is structurally expected (a member reports only
-// its MarksCap largest namespaces, and only indexes currently open), so it
-// ranks worse than ready but BETTER than a state word no build of the
-// engine produces — one of those would be news.
+// indexSeverity matches indexStateSeverity: ready, then unreported, then
+// building (expected, and the index does not answer yet), then a word
+// this build does not recognise.
 function indexSeverity(state) {
   if (state === 'ready') return 0
   if (state === 'unreported') return 1
-  return 2
+  if (state === 'building') return 2
+  return 3
 }
 function worstIndexState(a, b) { return indexSeverity(b) > indexSeverity(a) ? b : a }
 
@@ -933,6 +943,7 @@ on('GET', /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/indexes$/, (req, res, m) =>
       if (report.reported) {
         cell.built_through = report.built_through
         cell.epoch = report.epoch
+        if (report.error) cell.error = report.error
         const behind = indexRowsBehind(head, report.built_through)
         if (behind != null) cell.behind = behind
         return cell
