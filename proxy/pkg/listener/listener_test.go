@@ -842,3 +842,128 @@ func TestAMovedIsRelayedAndTheMemberForgotten(t *testing.T) {
 		t.Fatalf("the resolver was told to forget %v, want [ns]", res.forgot)
 	}
 }
+
+// cachedRoute is a resolver that keeps the old group's member until it is
+// told to forget it, as the proxy's own resolver does.
+type cachedRoute struct {
+	forgetful
+	stuck bool // the directory names the old member too
+}
+
+func (c *cachedRoute) Resolve(context.Context, string, upstream.Credential) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.forgot) == 0 || c.stuck {
+		return "http://old", nil
+	}
+	return "http://new", nil
+}
+
+// movedSource refuses each tail at the old member, before it opens.
+type movedSource struct{ *fakeSource }
+
+func (m movedSource) Tail(ctx context.Context, member, namespace string, from int64, cred upstream.Credential, opened func(), fn func(int64, []types.Record) error) (int64, error) {
+	if member == "http://old" {
+		m.tails.Add(1)
+		return from, &upstream.MovedError{}
+	}
+	return m.fakeSource.Tail(ctx, member, namespace, from, cred, opened, fn)
+}
+
+// A namespace that moved, with no stream open: the first viewer reaches the
+// new group on its first try, not after the resolver's memory ends. When the
+// directory's member refuses as well, the viewer's ticket is the old one, and
+// it gets the answer that makes it take a new one.
+func TestAMoveBeforeTheStreamOpensIsFollowed(t *testing.T) {
+	for _, stuck := range []bool{false, true} {
+		src := &fakeSource{}
+		src.append(3, 0)
+		r := newRig(t, Config{}, upstream.Config{}, src)
+		route := &cachedRoute{stuck: stuck}
+		h, err := New(Config{MaxDownstream: 4, MaxLife: time.Second}, ticket.NewVerifier(r.pub, 30*time.Second),
+			upstream.New(upstream.Config{MaxUpstreams: 4}, movedSource{src}), route)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux := http.NewServeMux()
+		h.Register(mux)
+		server := httptest.NewServer(mux)
+		defer server.Close()
+
+		req, _ := http.NewRequest(http.MethodGet, server.URL+"/api/v1/state/ns/events?from=0", nil)
+		if err := ticket.SignRequest(req, r.mint("ns", "alice", time.Minute), nil, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		want, wantBody := http.StatusOK, `"i":2`
+		if stuck {
+			want, wantBody = http.StatusMisdirectedRequest, ticket.CodeWrongGroup
+		}
+		if resp.StatusCode != want || !strings.Contains(string(body), wantBody) {
+			t.Errorf("stuck=%v: HTTP %d %s, want %d with %s", stuck, resp.StatusCode, body, want, wantBody)
+		}
+		if len(route.forgot) != 1 {
+			t.Errorf("stuck=%v: forgot %v, want one time", stuck, route.forgot)
+		}
+	}
+}
+
+// oldTicket is a member that serves the open tail, and refuses the page of a
+// viewer whose ticket names the group from before the move.
+type oldTicket struct{ *fakeSource }
+
+func (oldTicket) Page(context.Context, string, string, int64, int64, upstream.Credential, func(int64, []types.Record) error) error {
+	return &upstream.MovedError{WrongGroup: true}
+}
+
+// A viewer with a ticket from before a move joins a stream that is open at
+// the new group already. The status line is gone by then, so the last frame
+// says that its ticket is the old one; without that word its client keeps the
+// ticket, and each reconnect ends in the same way until the ticket ends.
+func TestALateJoinerWithAnOldTicketIsToldSo(t *testing.T) {
+	src := &fakeSource{}
+	src.append(5, 0)
+	r := newRig(t, Config{}, upstream.Config{}, src)
+	h, err := New(Config{MaxDownstream: 8, MaxLife: 5 * time.Second}, ticket.NewVerifier(r.pub, 30*time.Second),
+		upstream.New(upstream.Config{MaxUpstreams: 4}, oldTicket{src}), &forgetful{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.Register(mux)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	get := func(ctx context.Context, who, from string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/state/ns/events?from="+from, nil)
+		if err := ticket.SignRequest(req, r.mint("ns", who, time.Minute), nil, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := get(ctx, "alice", "5") // answered, so the upstream is open and live at 5
+	defer first.Body.Close()
+
+	late := get(context.Background(), "bob", "0")
+	defer late.Body.Close()
+	body, err := io.ReadAll(late.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if late.StatusCode != http.StatusOK || !strings.Contains(string(body), "event: moved") || !strings.Contains(string(body), `"reason":"wrong_group"`) {
+		t.Fatalf("HTTP %d, %q; want a moved frame that names wrong_group", late.StatusCode, body)
+	}
+}

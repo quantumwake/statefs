@@ -1127,6 +1127,26 @@ func (f *fakeIdentity) NamespaceOwner(_ context.Context, namespace string) (stri
 	return rec[0], &o, true, nil
 }
 
+// NamespacePin adds the node group: the rig's directory knows it, and a
+// namespace that a test only wrote into owners is on "fake-group".
+func (f *fakeIdentity) NamespacePin(ctx context.Context, namespace string) (postgres.NamespacePin, bool, error) {
+	tenantID, owner, ok, err := f.NamespaceOwner(ctx, namespace)
+	if err != nil || !ok {
+		return postgres.NamespacePin{}, false, err
+	}
+
+	pin := postgres.NamespacePin{NodeID: "fake-group", TenantID: tenantID, OwnerMembershipID: owner}
+	if f.trash == nil || f.trash.dir == nil {
+		return pin, true, nil
+	}
+
+	if group, pinned, _ := f.trash.dir.Lookup(ctx, namespace); pinned {
+		pin.NodeID = group
+	}
+
+	return pin, true, nil
+}
+
 // StampNamespaceCreator mirrors the store's no-overwrite rule (RFC-0019
 // amendment): a second stamp on a namespace that already has a creator is
 // a no-op.

@@ -207,3 +207,26 @@ func TestNamespaceClassFilterUsesScopeIndex(t *testing.T) {
 		t.Fatalf("class filter plan does not use idx_pin_scope:\n%s", plan.String())
 	}
 }
+
+// Tags are scope.tags: strings in a list, or a lone string. Any other shape
+// matches nothing and breaks nothing.
+func TestTagSearchShapes(t *testing.T) {
+	f := newClassFixture(t)
+	f.ns("list", map[string]any{"tags": []any{"red-team", 7, nil}})
+	f.ns("lone", map[string]any{"tags": "Red"})
+	f.ns("object", map[string]any{"tags": map[string]any{"red": "red"}})
+	f.ns("null", map[string]any{"tags": nil})
+	f.ns("none", map[string]any{"note": "red"})
+
+	if got := f.page(TenantNamespaceFilter{Query: "red", Tags: true}); fmt.Sprint(got) != "[list lone]" {
+		t.Fatalf("q=red with tags: %v", got)
+	}
+
+	if got := f.page(TenantNamespaceFilter{Query: "red"}); len(got) != 0 {
+		t.Fatalf("q=red without tags: %v", got)
+	}
+
+	if got := f.page(TenantNamespaceFilter{Tags: true}); len(got) != 5 {
+		t.Fatalf("no query lists everything: %v", got)
+	}
+}

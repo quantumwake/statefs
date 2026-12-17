@@ -1,5 +1,5 @@
 // namespaceclasses.go — the request side of the console's namespace
-// GROUPS: GET /api/v1/cluster/namespaces?q=… gains three optional
+// GROUPS: GET /api/v1/cluster/namespaces?q=… gains four optional
 // parameters, all additive (a request without them answers exactly the
 // keys and rows it always did):
 //
@@ -7,6 +7,9 @@
 //	unclassified=true  only namespaces with no class at all (the Data group)
 //	counts=true        also answer "counts" (every group's size) and
 //	                   "total" (the size of the filtered set being paged)
+//	tags=true          q also matches a part of a tag (scope.tags); without
+//	                   it q matches names and ids only, so a program that
+//	                   finds a namespace by its name gets no others
 //
 // A class is a label a PRODUCT writes into a namespace's scope
 // ({"class": ["shared"]}); the core knows no product's class names. It is
@@ -26,13 +29,14 @@ import (
 const maxClassLen = 128
 
 // classParams lists the group parameters, for hasClassParams.
-var classParams = []string{"class", "unclassified", "counts"}
+var classParams = []string{"class", "unclassified", "counts", "tags"}
 
 // classFilter is the parsed group parameters of one request.
 type classFilter struct {
 	class        string
 	unclassified bool
 	counts       bool
+	tags         bool
 }
 
 // hasClassParams answers whether r names any group parameter at all.
@@ -67,6 +71,11 @@ func classFilterFromQuery(w http.ResponseWriter, r *http.Request) (classFilter, 
 
 	if f.counts, ok = boolParam(q.Get("counts")); !ok {
 		writeError(w, http.StatusBadRequest, "counts must be true or false")
+		return f, false
+	}
+
+	if f.tags, ok = boolParam(q.Get("tags")); !ok {
+		writeError(w, http.StatusBadRequest, "tags must be true or false")
 		return f, false
 	}
 

@@ -45,7 +45,7 @@ func newTicketGate(verifier *ticket.Verifier, member *node.Node, adm admission) 
 
 // allow gates one request against the ticket AND the origin, writing its
 // own refusal: 401 when the ticket does not verify for this namespace and
-// verb, 403 when it does but the browser origin presenting it is not one
+// verb, 421 when it names another node group (RFC-0036), 403 when it does but the browser origin presenting it is not one
 // the ticket's own tenant admits. body must be the exact bytes the caller
 // sent — the ticket's MAC is computed over their SHA-256, so handing nil
 // to a request that has a body refuses every correctly signed caller. A
@@ -68,6 +68,14 @@ func (g ticketGate) allowWithTicket(w http.ResponseWriter, r *http.Request, name
 	payload, err := g.verifier.VerifyRequest(r, namespace, verb, body, time.Now())
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "valid grant ticket required"})
+		return ticket.Payload{}, false
+	}
+
+	// The namespace belongs to another group: this member can hold an old
+	// copy of it, from before a move. Serving it would give old rows, and an
+	// append would be lost (RFC-0036 §4).
+	if g.member != nil && !payload.ForGroup(g.member.GroupID()) {
+		writeCapError(w, http.StatusMisdirectedRequest, "this namespace belongs to another node group; ask the directory for its address", ticket.CodeWrongGroup)
 		return ticket.Payload{}, false
 	}
 

@@ -88,7 +88,7 @@ func TestPrepareAppendChecksTheKinds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req, gate := signedAppend(t, "kinds-ns", tc.body, tc.kinds)
 			w := httptest.NewRecorder()
-			records, ok := prepareAppend(w, req, gate, defaultTestCaps(), "kinds-ns")
+			records, ok := prepareAppend(w, req, newCapsTestMember(t, newCapsTestEngine(t)), gate, defaultTestCaps(), "kinds-ns")
 			if !tc.refused {
 				if !ok {
 					t.Fatalf("refused: %d %s", w.Code, w.Body.String())
@@ -126,7 +126,7 @@ func TestPrepareAppendWithTicketsOffChecksNoKinds(t *testing.T) {
 	body := []byte(`[{"text":"x"},{"kind":"post.decision"}]`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/state/open-ns", bytes.NewReader(body))
 	w := httptest.NewRecorder()
-	if _, ok := prepareAppend(w, req, newTicketGate(nil, nil, admission{}), defaultTestCaps(), "open-ns"); !ok {
+	if _, ok := prepareAppend(w, req, newCapsTestMember(t, newCapsTestEngine(t)), newTicketGate(nil, nil, admission{}), defaultTestCaps(), "open-ns"); !ok {
 		t.Fatalf("refused: %d %s", w.Code, w.Body.String())
 	}
 }

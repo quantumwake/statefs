@@ -96,13 +96,34 @@ func (c *Client) Events(
 		return from, ErrEventsUnsupported
 	}
 
+	// A namespace that moved: the caller connects again from this position,
+	// and Route then answers the new group.
+	_, _ = c.movedURL(ctx, resp, url, namespace)
 	if resp.StatusCode != http.StatusOK {
 		msg, text := readRefusalBody(resp.Body)
 		err := fmt.Errorf("%s answered HTTP %d: %s", url, resp.StatusCode, text)
 		return from, wrapIfOverBudget(err, resp.StatusCode, resp.Header, msg)
 	}
 
-	return consume(bufio.NewReader(resp.Body), from, fn, opts.OnEnd)
+	return consume(bufio.NewReader(resp.Body), from, fn, func(event string, data []byte) {
+		// A stream that a proxy opened before it learned that the ticket
+		// names the old group: the next connect needs a new ticket.
+		if event == "moved" && endReason(data) == ticket.CodeWrongGroup {
+			c.forgetOwner(namespace)
+		}
+		if opts.OnEnd != nil {
+			opts.OnEnd(event, data)
+		}
+	})
+}
+
+// endReason is the reason in the last frame of a stream, or "".
+func endReason(data []byte) string {
+	var end struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(data, &end)
+	return end.Reason
 }
 
 // consume reads the stream's frames until it ends, answering the position

@@ -148,6 +148,8 @@ type IdentityStore interface {
 
 	SetNamespaceOwner(ctx context.Context, namespace, tenantID string, ownerMembershipID *string) error
 	NamespaceOwner(ctx context.Context, namespace string) (tenantID string, ownerMembershipID *string, ok bool, err error)
+	// NamespacePin is NamespaceOwner with the node group, from one row.
+	NamespacePin(ctx context.Context, namespace string) (pin postgres.NamespacePin, ok bool, err error)
 	SetNamespaceDisplayName(ctx context.Context, namespace, displayName string) error
 	// order is delta 14 / RFC-0018 §11: "" (pinned_at desc, the historic
 	// order) or "last_append" — validated by findOrderFromQuery before
@@ -4055,7 +4057,9 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	nsTenant, owner, found, err := s.identity.NamespaceOwner(r.Context(), ns)
+	// One read answers the organization, the owner and the node group, so
+	// the group in the ticket (RFC-0036) is from the same row as the checks.
+	pin, found, err := s.identity.NamespacePin(r.Context(), ns)
 	if err != nil {
 		s.writeInternal(w, r, err)
 		return
@@ -4066,6 +4070,7 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	nsTenant, owner := pin.TenantID, pin.OwnerMembershipID
 	if nsTenant != id.TenantID {
 		writeError(w, http.StatusForbidden, "namespace not in your tenant")
 		return
@@ -4100,11 +4105,17 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		// application-created namespace, which has no owner to sponsor;
 		// sponsorAccess simply answers nothing there.
 		access := sponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner))
-		if access == "" {
-			var err error
-			if access, err = s.identity.GrantFor(r.Context(), id.MembershipID, ns); err != nil {
+		if access != ticket.VerbWrite {
+			// The grant can give more than a sponsorship that only reads,
+			// never less.
+			granted, err := s.identity.GrantFor(r.Context(), id.MembershipID, ns)
+			if err != nil {
 				s.writeInternal(w, r, err)
 				return
+			}
+
+			if access == "" || granted == ticket.VerbWrite {
+				access = granted
 			}
 		}
 
@@ -4151,7 +4162,7 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	// the record, not for the gate").
 	raw, err := ticket.MintSigned(r.Context(), s.ticketSigner, ticket.Payload{
 		Sub: id.Username, User: id.MembershipID, Tenant: id.TenantSlug, Namespace: ns, Verbs: verbs, Exp: exp.Unix(),
-		Act: id.Actor, ActMembership: id.ActorMembership, Kinds: kinds,
+		Act: id.Actor, ActMembership: id.ActorMembership, Kinds: kinds, Group: pin.NodeID,
 	})
 	if err != nil {
 		s.log.Error("ticket mint failed", "error", err)

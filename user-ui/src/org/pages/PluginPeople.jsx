@@ -33,20 +33,23 @@ const Who = ({ u }) => (
   </span>
 )
 
-// useUserSearch: the plugin's users whose name has q, at most 20.
-function useUserSearch(d, url) {
+// useUserSearch: the people of the link whose name has q, at most 20.
+// `done` = the search that `found` answers, or ''.
+const NOBODY = { people: [], more: false, done: '' }
+function useUserSearch(d, url, conversation) {
   const [q, setQ] = useState('')
-  const [found, setFound] = useState([])
+  const [found, setFound] = useState(NOBODY)
   const [err, setErr] = useState('')
   useEffect(() => {
-    if (!q.trim()) { setFound([]); return undefined }
+    setErr('')
+    if (!q.trim()) { setFound(NOBODY); return undefined }
     let live = true
     const t = setTimeout(async () => {
-      try { const out = await People.searchUsers(d, url, q, deps); if (live) { setFound(out); setErr('') } } catch (e) { if (live) setErr(People.peopleWords(d, e)) }
+      try { const out = await People.searchUsers(d, url, conversation, q, deps); if (live) setFound({ ...out, done: q.trim() }) } catch (e) { if (live) { setFound(NOBODY); setErr(People.peopleWords(d, e)) } }
     }, 250)
     return () => { live = false; clearTimeout(t) }
-  }, [d, url, q])
-  return { q, setQ, found, err }
+  }, [d, url, conversation, q])
+  return { q, setQ, ...found, err }
 }
 
 // Grid: one row for each person and one column for each permission, with a
@@ -126,15 +129,15 @@ function Grid({ d, perms, rows, onToggle, onSelectAgain, onRemove }) {
 }
 
 // AddPerson: find a person once, and add their row.
-function AddPerson({ d, url, has, onAdd }) {
-  const search = useUserSearch(d, url)
+function AddPerson({ d, url, conversation, has, onAdd }) {
+  const search = useUserSearch(d, url, conversation)
   return (
     <div className="grid gap-2">
       <Field title="Add a person">
         <TerminalInput size="small" name="user-search" value={search.q} placeholder={`Name in ${d.title}`} onChange={(e) => search.setQ(e.target.value)} />
       </Field>
       <ErrorLine error={search.err} />
-      {search.found.map((p) => (
+      {search.people.map((p) => (
         <div key={p.slack_user} className="flex flex-wrap items-center justify-between gap-2">
           <div className="grid min-w-0 gap-0.5">
             <Who u={p} />
@@ -143,6 +146,8 @@ function AddPerson({ d, url, has, onAdd }) {
           <TerminalButton size="small" variant="ghost" disabled={has(p.slack_user)} onClick={() => { onAdd(p); search.setQ('') }}>{has(p.slack_user) ? 'Added' : 'Add'}</TerminalButton>
         </div>
       ))}
+      {search.done && !search.people.length && <p className={`m-0 ${muted}`} role="status">{search.more ? 'Nobody found yet.' : `Nobody matches “${search.done}”.`}</p>}
+      {search.more && <p className={`m-0 ${muted}`}>{d.title} still reads the names of this channel, so more people can show later. A search for the exact user id works now.</p>}
     </div>
   )
 }
@@ -193,7 +198,7 @@ export function LinkPermissions({ d, url, conversation, label, log }) {
   return (
     <div className="grid gap-4 border-t border-studio-rule bg-studio-ground px-4 py-3">
       <Grid d={d} perms={perms} rows={rows} onToggle={toggle} onSelectAgain={again} onRemove={remove} />
-      {d.people?.search && <AddPerson d={d} url={url} has={(id) => rows.some((r) => r.slack_user === id)} onAdd={(p) => { setNote(''); keep({ slack_user: p.slack_user, name: p.name, connected: p.member }) }} />}
+      {People.canSearch(d) && <AddPerson d={d} url={url} conversation={conversation} has={(id) => rows.some((r) => r.slack_user === id)} onAdd={(p) => { setNote(''); keep({ slack_user: p.slack_user, name: p.name, connected: p.member }) }} />}
       <ErrorLine error={err} />
       <div className="flex items-center gap-3">
         <TerminalButton size="small" disabled={busy} onClick={save}>Save</TerminalButton>

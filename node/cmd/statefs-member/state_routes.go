@@ -104,12 +104,7 @@ func registerStateRoutes(mux *http.ServeMux, member *node.Node, eng *engine.Engi
 func appendHandler(member *node.Node, gate ticketGate, caps memberCaps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		namespace := r.PathValue("ns")
-		if member.Cordoned(namespace) {
-			writeJSON(w, http.StatusLocked, map[string]string{"error": "namespace is cordoned (writes frozen)"})
-			return
-		}
-
-		records, ok := prepareAppend(w, r, gate, caps, namespace)
+		records, ok := prepareAppend(w, r, member, gate, caps, namespace)
 		if !ok {
 			return
 		}
@@ -146,10 +141,10 @@ func appendHandler(member *node.Node, gate ticketGate, caps memberCaps) http.Han
 
 // prepareAppend is everything before the engine sees an append: the body
 // read whole under its byte cap, the ticket verified over those bytes, the
-// records decoded, held to the row caps and to the kinds that the ticket
+// cordon checked, the records decoded, held to the row caps and to the kinds that the ticket
 // allows (RFC-0035), and the writer stamp set from the verified ticket
 // (SR-45). It writes its own refusal; false means the handler is done.
-func prepareAppend(w http.ResponseWriter, r *http.Request, gate ticketGate, caps memberCaps, namespace string) ([]types.Record, bool) {
+func prepareAppend(w http.ResponseWriter, r *http.Request, member *node.Node, gate ticketGate, caps memberCaps, namespace string) ([]types.Record, bool) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, caps.AppendMaxBytes))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
@@ -165,6 +160,15 @@ func prepareAppend(w http.ResponseWriter, r *http.Request, gate ticketGate, caps
 
 	payload, ok := gate.allowWithTicket(w, r, namespace, ticket.VerbWrite, body)
 	if !ok {
+		return nil, false
+	}
+
+	// After the ticket, not before: a member of the group that a namespace
+	// left can still hold the cordon of the move, and its answer must be
+	// "wrong group" (RFC-0036). Nor does a caller with no ticket learn that
+	// a namespace is cordoned.
+	if member.Cordoned(namespace) {
+		writeJSON(w, http.StatusLocked, map[string]string{"error": "namespace is cordoned (writes frozen)"})
 		return nil, false
 	}
 

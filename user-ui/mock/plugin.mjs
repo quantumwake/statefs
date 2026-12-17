@@ -121,6 +121,10 @@ http.createServer(async (req, res) => {
     const q = (url.searchParams.get('q') || '').toLowerCase()
     return send(res, 200, users.filter((u) => u.name.toLowerCase().includes(q) || u.real_name.toLowerCase().includes(q)).map((u) => ({ ...u, member: connectedTo(u.slack_user) })))
   }
+  if (talk && /^\/v1\/slack\/links\/[^/]+\/users$/.test(p)) {
+    const q = (url.searchParams.get('q') || '').toLowerCase()
+    return send(res, 200, { users: users.filter((u) => u.name.toLowerCase().includes(q) || u.real_name.toLowerCase().includes(q)).map((u) => ({ ...u, member: connectedTo(u.slack_user) })), loading: false })
+  }
   const perm = /^\/v1\/slack\/links\/([^/]+)\/permissions$/.exec(p)
   if (talk && perm && M === 'GET') {
     const name = (id) => users.find((u) => u.slack_user === id)?.name || id

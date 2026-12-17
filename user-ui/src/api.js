@@ -309,11 +309,11 @@ export const api = {
   // ── namespaces: server-searched, paged (≤ page_cap per page); `owner`
   // (a membership id) narrows the page to what that seat created. `group`
   // (lib/groups.js) adds a class filter — `class` (one class) or
-  // `unclassified` (none) — and `counts` asks for every group's size and
-  // the filtered total beside the page ──
+  // `unclassified` (none) — `counts` asks for every group's size and the
+  // filtered total beside the page, and with `tags` q also finds tags ──
   async namespaces(q = '', limit = 100, offset = 0, owner = '', group = {}) {
     return get('/api/v1/cluster/namespaces?q=' + enc(q) + '&limit=' + limit + '&offset=' + offset + (owner ? '&owner=' + enc(owner) : '') +
-      (group.class ? '&class=' + enc(group.class) : '') + (group.unclassified ? '&unclassified=true' : '') + (group.counts ? '&counts=true' : ''))
+      (group.class ? '&class=' + enc(group.class) : '') + (group.unclassified ? '&unclassified=true' : '') + (group.counts ? '&counts=true' : '') + (group.tags ? '&tags=true' : ''))
   },
   namespaceMeta: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns)),
   // createNamespace: the scope is built by lib/kinds.js (what the

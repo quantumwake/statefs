@@ -222,21 +222,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cred := upstream.Credential{Raw: r.Header.Get(ticket.HeaderTicket), Exp: time.Unix(tk.Exp, 0), Subject: tk.User}
-	member, err := h.resolve.Resolve(r.Context(), namespace, cred)
-	if err != nil {
-		h.refuseUpstream(w, namespace, "resolve", err)
+	v, step, err := h.open(r.Context(), namespace, from, cred)
+	var moved *upstream.MovedError
+	if errors.As(err, &moved) {
+		// The remembered member no longer has the namespace (RFC-0036):
+		// forget it, ask the directory, and try one more time.
+		h.forget(namespace)
+		v, step, err = h.open(r.Context(), namespace, from, cred)
+	}
+	if errors.As(err, &moved) {
+		// The directory's member refuses too: this viewer's ticket names the
+		// group that the namespace left. The member's own answer tells the
+		// client to take a new ticket; a 503 would make it send this one again.
+		h.refused.Add(1)
+		h.refusedUp.Add(1)
+		writeCapError(w, http.StatusMisdirectedRequest,
+			"this namespace belongs to another node group; take a new ticket and connect again", ticket.CodeWrongGroup)
 		return
 	}
-	v, err := h.mgr.Attach(r.Context(), member, namespace, from, cred)
 	if err != nil {
-		h.refuseUpstream(w, namespace, "attach", err)
+		h.refuseUpstream(w, namespace, step, err)
 		return
 	}
 	defer v.Close()
-	if err := v.WaitOpen(r.Context()); err != nil {
-		h.refuseUpstream(w, namespace, "open", err)
-		return
-	}
 
 	// The viewer's own ticket ends the stream (I-2); MaxLife is the wall
 	// behind it.
@@ -258,6 +266,31 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	s := &stream{w: w, rc: rc, h: h, v: v, at: from, exp: exp, namespace: namespace}
 	s.run(r.Context())
+}
+
+// open attaches a viewer to the namespace's upstream and waits until the
+// member accepted it. step names what failed: resolve, attach or open.
+func (h *Handler) open(ctx context.Context, namespace string, from int64, cred upstream.Credential) (v *upstream.Viewer, step string, err error) {
+	member, err := h.resolve.Resolve(ctx, namespace, cred)
+	if err != nil {
+		return nil, "resolve", err
+	}
+	v, err = h.mgr.Attach(ctx, member, namespace, from, cred)
+	if err != nil {
+		return nil, "attach", err
+	}
+	if err := v.WaitOpen(ctx); err != nil {
+		v.Close()
+		return nil, "open", err
+	}
+	return v, "", nil
+}
+
+// forget tells a caching resolver that its member no longer has a namespace.
+func (h *Handler) forget(namespace string) {
+	if f, ok := h.resolve.(Forgetter); ok {
+		f.Forget(namespace)
+	}
 }
 
 // refuseUpstream answers a member or manager the proxy could not open a
@@ -371,13 +404,18 @@ func (s *stream) end(e upstream.End) {
 	case "gap":
 		s.h.gaps.Add(1)
 	case "moved":
-		if f, ok := s.h.resolve.(Forgetter); ok {
-			f.Forget(s.namespace)
-		}
+		s.h.forget(s.namespace)
 		data := map[string]any{"reason": "not_here"}
 		var moved *upstream.MovedError
-		if errors.As(e.Err, &moved) && moved.Head != nil {
-			data["head"] = *moved.Head
+		if errors.As(e.Err, &moved) {
+			if moved.Head != nil {
+				data["head"] = *moved.Head
+			}
+			// The viewer's own ticket names the old group. Its client must
+			// ask for a new one, or each reconnect ends here again.
+			if moved.WrongGroup {
+				data["reason"] = ticket.CodeWrongGroup
+			}
 		}
 		_ = s.emit("moved", "", data)
 	case "upstream":

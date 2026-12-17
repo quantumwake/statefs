@@ -539,7 +539,8 @@ async function route(req, res) {
     const owner = url.searchParams.get('owner')
     const limit = Number(url.searchParams.get('limit') || 100)
     const offset = Number(url.searchParams.get('offset') || 0)
-    const searched = tenantNs().filter((n) => (!q || n.display_name.toLowerCase().includes(q) || n.namespace.startsWith(q)) && (!owner || n.owner_membership_id === owner))
+    const inTags = (n) => url.searchParams.get('tags') === 'true' && (n.scope?.tags || []).some((t) => t.toLowerCase().includes(q))
+    const searched = tenantNs().filter((n) => (!q || n.display_name.toLowerCase().includes(q) || n.namespace.startsWith(q) || inTags(n)) && (!owner || n.owner_membership_id === owner))
       .sort((x, y) => y.pinned_at.localeCompare(x.pinned_at))
     // Namespace groups: class=<name> | unclassified=true, and counts=true
     // for every group's size over the same search (the directory's

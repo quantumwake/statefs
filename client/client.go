@@ -482,9 +482,12 @@ func (c *Client) Scan(
 
 		var res types.ReadResult
 		url := base + "?offset=" + strconv.FormatInt(cur, 10) + "&limit=" + strconv.FormatInt(limit, 10)
-		if err := c.getJSONData(ctx, url, namespace, &res); err != nil {
+		served, err := c.getJSONDataAt(ctx, url, namespace, &res)
+		if err != nil {
 			return delivered, fmt.Errorf("scan %s at %d: %w", namespace, cur, err)
 		}
+
+		base, _, _ = strings.Cut(served, "?") // the next page goes where this one was answered
 
 		normalizeNumbers(res.Records)
 
@@ -730,6 +733,7 @@ func (a *Appender) Append(ctx context.Context, records []types.Record) (types.Ap
 		return res, err
 	}
 
+	moved := false // this append already followed a move to another group once
 	for attempt := 0; attempt < 5; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 			strings.TrimRight(a.url, "/")+"/api/v1/state/"+a.namespace, strings.NewReader(string(body)))
@@ -788,6 +792,27 @@ func (a *Appender) Append(ctx context.Context, records []types.Record) (types.Ap
 			}
 
 			if t, err := a.c.resolveForCredential(ctx, a.namespace); err == nil && t.ReadURL() != "" {
+				a.url = t.ReadURL()
+			}
+
+		case http.StatusMisdirectedRequest:
+			// The namespace moved to another node group (RFC-0036). Nothing
+			// was stored. Ask the directory who owns it, and write there.
+			msg, text := readRefusalBody(resp.Body)
+			resp.Body.Close()
+			refused := fmt.Errorf("append %s: HTTP 421: %s", a.namespace, text)
+			if moved || parseCapCode(msg) != ticket.CodeWrongGroup {
+				return res, refused // a second one: the directory still names a group that refuses
+			}
+
+			moved = true
+			a.c.forgetOwner(a.namespace)
+			t, err := a.c.resolveForCredential(ctx, a.namespace)
+			if err != nil {
+				return res, fmt.Errorf("%w; asking the directory for the new group: %w", refused, err)
+			}
+
+			if t.ReadURL() != "" {
 				a.url = t.ReadURL()
 			}
 

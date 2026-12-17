@@ -180,22 +180,31 @@ func (c *Client) rememberTicket(key, raw string, exp time.Time) {
 
 // getJSONData is the member data-plane GET: ticket-signed when the
 // deployment mints, with ONE refresh-and-retry on 401 (a grant can be
-// revoked mid-TTL) — a second 401 surfaces honestly.
+// revoked mid-TTL) — a second 401 surfaces honestly. A namespace that moved
+// to another node group is asked for there, once.
 func (c *Client) getJSONData(ctx context.Context, url, namespace string, out any) error {
+	_, err := c.getJSONDataAt(ctx, url, namespace, out)
+	return err
+}
+
+// getJSONDataAt is getJSONData that also answers the address that served the
+// request: another one than url when the namespace moved to another group.
+func (c *Client) getJSONDataAt(ctx context.Context, url, namespace string, out any) (served string, err error) {
+	moved := false
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return err
+			return "", err
 		}
 
 		req.Header.Set("Accept", "application/json")
 		if err := c.signDataPlane(ctx, req, namespace, ticket.VerbRead, nil); err != nil {
-			return err
+			return "", err
 		}
 
 		resp, err := c.HTTP.Do(req)
 		if err != nil {
-			return err
+			return "", err
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && c.hasCustomerCredential() {
@@ -205,16 +214,21 @@ func (c *Client) getJSONData(ctx context.Context, url, namespace string, out any
 			continue
 		}
 
+		if next, ok := c.movedURL(ctx, resp, url, namespace); ok && !moved {
+			url, moved = next, true
+			continue
+		}
+
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			msg, text := readRefusalBody(resp.Body)
 			err := fmt.Errorf("%s answered HTTP %d: %s", url, resp.StatusCode, text)
-			return wrapIfOverBudget(err, resp.StatusCode, resp.Header, msg)
+			return "", wrapIfOverBudget(err, resp.StatusCode, resp.Header, msg)
 		}
 
 		dec := json.NewDecoder(resp.Body)
 		dec.UseNumber() // exact int64s — float64 corrupts values past 2^53
-		return dec.Decode(out)
+		return url, dec.Decode(out)
 	}
 }
 

@@ -64,8 +64,11 @@ type Credential struct {
 
 // MovedError is a tail the member ended with `moved`: the namespace is
 // not (or no longer) at that member, whose head, if it said, is Head.
+// WrongGroup: the member refused the ticket, which names another node group
+// (RFC-0036), so either the member or the ticket is from before a move.
 type MovedError struct {
-	Head *int64
+	Head       *int64
+	WrongGroup bool
 }
 
 func (e *MovedError) Error() string { return "upstream: the member answered moved" }
@@ -713,7 +716,10 @@ func (v *Viewer) end(err error) End {
 // reasonFor names an End: this viewer's fault (slow), the proxy's (gap), or
 // the member's (upstream: the tail ended or the backfill read failed).
 func reasonFor(err error) string {
+	var moved *MovedError
 	switch {
+	case errors.As(err, &moved): // the backfill's member no longer has the namespace
+		return "moved"
 	case errors.Is(err, ErrSlowViewer):
 		return "slow"
 	case errors.Is(err, ErrGap):

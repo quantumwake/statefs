@@ -10,6 +10,7 @@ package member
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -74,6 +75,10 @@ func (s *Source) Page(ctx context.Context, memberURL, namespace string, from, en
 		page = 1024
 	}
 	_, err := c.Scan(ctx, memberURL, namespace, client.ScanOptions{Start: from, End: end, Page: page}, fn)
+	var moved *upstream.MovedError
+	if errors.As(tr.refusal(), &moved) {
+		return moved
+	}
 	return err
 }
 
@@ -92,7 +97,8 @@ func (s *Source) base() *http.Client {
 // signing stamps a request with the viewer's ticket (ticket, timestamp,
 // nonce and the MAC over method+path+body) and the via header, and reads
 // the member's status line: 200 is opened, a refusal is kept for Tail to
-// answer with.
+// answer with. A read is refused in the client's own words, except for a
+// namespace that moved.
 type signing struct {
 	raw    string
 	via    string
@@ -116,7 +122,7 @@ func (s *signing) RoundTrip(r *http.Request) (*http.Response, error) {
 		if s.opened != nil {
 			s.opened()
 		}
-	case s.opened != nil: // a tail the member refused: keep its code for the caller
+	case s.opened != nil || resp.StatusCode == http.StatusMisdirectedRequest: // refused: keep the member's code for the caller
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		var refusal struct {
@@ -129,9 +135,15 @@ func (s *signing) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// refusal is why the member refused, nil when it did not. A namespace that
+// moved to another node group (RFC-0036) is a *upstream.MovedError, so the
+// resolver forgets this member, as after a "moved" event.
 func (s *signing) refusal() error {
 	if s.ref == nil {
 		return nil
+	}
+	if s.ref.Status == http.StatusMisdirectedRequest && s.ref.Code == ticket.CodeWrongGroup {
+		return &upstream.MovedError{WrongGroup: true}
 	}
 	return s.ref
 }
