@@ -80,7 +80,7 @@ function MoreTypes({ rules, kinds, stored, place, onChange }) {
 function Frame({ title, onClose, tall, header, children, footer }) {
   return (
     <TerminalDialog isOpen onClose={onClose} title={title} width={WIDTH}>
-      <div className={`flex flex-col gap-4 ${tall ? 'h-[min(40rem,calc(100dvh-9rem))] overflow-y-auto' : 'max-h-[calc(100dvh-9rem)]'}`}>
+      <div className={`flex flex-col gap-4 ${tall ? '-mx-3 h-[min(40rem,calc(100dvh-9rem))] overflow-y-auto px-3' : 'max-h-[calc(100dvh-9rem)]'}`}>
         {header}
         <div className={`flex-1 ${tall ? 'min-h-[22rem]' : '-mr-3 min-h-0 overflow-y-auto pr-3'}`}>{children}</div>
         <div className="flex-none">{footer}</div>
