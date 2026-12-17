@@ -198,6 +198,20 @@ jobs:
       - name: Check relative links and anchors
         run: python3 deploy/ci/check-md-links.py
 
+  devs3:
+    name: S3 stand-in starts in the bad order
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: The bucket loop finishes when the volume server joins after its shell
+        run: deploy/ci/devs3-start-order.sh
+      - name: Without the time limit the same order hangs (proves the check)
+        run: |
+          if SHELL_TIMEOUT=off READY_WAIT=40 deploy/ci/devs3-start-order.sh; then
+            echo "the loop finished with no time limit: the check no longer shows the hang"
+            exit 1
+          fi
+
   badge:
     name: Coverage badge (main only)
     needs: [ go, integration ]
