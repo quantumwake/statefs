@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 
 	"github.com/quantumwake/statefs/pkg/types"
 )
@@ -280,4 +281,153 @@ func isBlockIDByte(c byte) bool {
 // append.go and wal_view.go seal under it, and InstallBlock installs under it.
 func blockPath(namespace, blockID string) string {
 	return fmt.Sprintf("%s/blocks/%s.parquet", namespace, blockID)
+}
+
+// ErrNamespaceFrozen answers an append to a namespace that a transfer froze
+// (SealTail with freeze). The member maps it to the answer a cordoned write
+// gets.
+var ErrNamespaceFrozen = errors.New("statefs: the namespace is frozen for a transfer")
+
+func (e *Engine) isFrozen(namespace string) bool {
+	_, frozen := e.frozen.Load(namespace)
+	return frozen
+}
+
+// ReleaseTransfer lifts every transfer mark on the namespace: the freeze
+// (SealTail with freeze) and the importing mark (MarkImporting). Only the
+// release route (a cancelled or failed transfer) and DeleteNamespace call it.
+// The cordon does NOT: the member's settings pull sets the cordon to false
+// whenever its snapshot predates a cordon, and that must not lift a freeze.
+// It takes the namespace lock, so it waits out an append in flight. It is
+// idempotent.
+func (e *Engine) ReleaseTransfer(namespace string) {
+	lock := e.getNamespaceLock(namespace)
+	lock.Lock()
+	defer lock.Unlock()
+	e.frozen.Delete(namespace)
+	e.importing.Delete(namespace)
+}
+
+// MarkImporting marks the namespace as the target of an import. Compaction
+// skips it until ReleaseTransfer (see transferHeld). The mark stays after the
+// import returns: a retry or a resume must find the blocks it copied with the
+// ids and row ranges the source lists.
+func (e *Engine) MarkImporting(namespace string) {
+	e.importing.Store(namespace, struct{}{})
+}
+
+// transferHeld says whether a transfer holds the namespace: frozen as the
+// source of a move, or importing as the target. Compaction merges blocks into
+// new blocks with new ids; the import compares block ids and row ranges with
+// the source's, so a merge on either side after the copy started would make a
+// resume or a retry stop with "other data". Compact skips such a namespace.
+func (e *Engine) transferHeld(namespace string) bool {
+	if _, held := e.frozen.Load(namespace); held {
+		return true
+	}
+
+	_, held := e.importing.Load(namespace)
+	return held
+}
+
+// SealTail seals the namespace's whole WAL tail into blocks NOW and answers
+// the head: the next row position, which is also the number of rows.
+//
+// WHY: a move (RFC-0036) copies sealed blocks only. The WAL tail is not in a
+// block, so the source must seal it first, or the copy would miss the newest
+// rows. The seal is the same one a clean shutdown runs (forceRotate, the
+// twin of sealNamespaceOnClose, which returns its errors where the shutdown
+// path only logs them).
+//
+// It holds the namespace write lock from the seal to the read of the head.
+// Every append takes that lock, so no row can arrive between the two: when
+// this call answers, every acknowledged row is in a sealed block, and the
+// sealed watermark equals the head it answers. A namespace with nothing in
+// the WAL is a no-op that answers the head.
+//
+// freeze is for a move. Under the same lock, it marks the namespace frozen,
+// and every later append refuses with ErrNamespaceFrozen (checked under the
+// lock). The cordon alone is not enough: an append that passed the member's
+// cordon check before the directory cordoned, and then waited (body decode,
+// admission), would land after this call and add a row the copy misses.
+// Replica apply is not refused: a leader takes none, and a follower must
+// keep applying.
+//
+// The freeze is NOT tied to the cordon: the cordon pull can set the cordon to
+// false from a stale snapshot, and that must not reopen the namespace. Only
+// ReleaseTransfer (a cancelled or failed transfer) and DeleteNamespace lift
+// it. After a successful move the old copy stays frozen. The freeze is in
+// memory only: a restart clears it, and until the first cordon pull after the
+// restart the namespace may take writes (RFC-0036 §6).
+func (e *Engine) SealTail(ctx context.Context, namespace string, freeze bool) (int64, error) {
+	if err := ValidateNamespace(namespace); err != nil {
+		return 0, err
+	}
+
+	done, err := e.enter()
+	if err != nil {
+		return 0, err
+	}
+
+	defer done()
+	head, err := e.sealTailLocked(ctx, namespace, freeze)
+	if err != nil || !freeze {
+		return head, err
+	}
+
+	// A merge that was already running when the freeze was set would still
+	// change the block ids after this answer. Pass the compaction gate once
+	// (outside the namespace lock): a running pass finishes first, and every
+	// later pass sees the mark behind the gate (Compact checks it there).
+	e.compactGate.RLock()
+	e.compactGate.RUnlock()
+	return head, nil
+}
+
+// sealTailLocked is SealTail's work under the namespace lock.
+func (e *Engine) sealTailLocked(ctx context.Context, namespace string, freeze bool) (int64, error) {
+	lock := e.getNamespaceLock(namespace)
+	lock.Lock()
+	defer lock.Unlock()
+	if err := e.forceRotateLocked(ctx, namespace); err != nil {
+		return 0, err
+	}
+
+	head, err := e.logicalRowCount(ctx, namespace)
+	if err != nil {
+		return 0, err
+	}
+
+	// Marked only after the seal worked, still under the lock: a failed seal
+	// leaves no freeze. A prepare that refuses AFTER the seal (a gap, a head
+	// that differs from the watermark) leaves the namespace frozen until the
+	// directory releases it, which is the safe side.
+	if freeze {
+		e.frozen.Store(namespace, struct{}{})
+	}
+
+	return head, nil
+}
+
+// CheckContiguous refuses a block list that does not cover rows 0 to head-1
+// exactly once: a gap (a block missing from the list) or an overlap. A move
+// copies the list, so a gap would lose rows without any other sign.
+func CheckContiguous(blocks []*types.Block, head int64) error {
+	sorted := append([]*types.Block(nil), blocks...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RowStart < sorted[j].RowStart })
+
+	var next int64
+	for _, b := range sorted {
+		if b.RowStart != next {
+			return fmt.Errorf("statefs: the blocks are not contiguous: expected a block at row %d, found one at %d", next, b.RowStart)
+		}
+
+		next = b.RowEnd + 1
+	}
+
+	if next != head {
+		return fmt.Errorf("statefs: the blocks end at row %d but the head is %d", next, head)
+	}
+
+	return nil
 }

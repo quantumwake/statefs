@@ -74,6 +74,10 @@ func (e *Engine) appendWAL(ctx context.Context, namespace string, records []type
 	lock.Lock()
 	defer lock.Unlock()
 
+	if e.isFrozen(namespace) {
+		return nil, ErrNamespaceFrozen
+	}
+
 	h, _ := e.nsHandleFor(namespace, true)
 	active, err := e.ensureActive(ctx, namespace, h)
 	if err != nil {
@@ -618,6 +622,12 @@ func (e *Engine) forceRotate(ctx context.Context, namespace string) error {
 	lock := e.getNamespaceLock(namespace)
 	lock.Lock()
 	defer lock.Unlock()
+	return e.forceRotateLocked(ctx, namespace)
+}
+
+// forceRotateLocked is forceRotate's body for a caller that already holds the
+// namespace lock (SealTail needs the lock to stay held while it reads the head).
+func (e *Engine) forceRotateLocked(ctx context.Context, namespace string) error {
 	h, ok := e.nsHandleFor(namespace, false)
 	if !ok {
 		return nil

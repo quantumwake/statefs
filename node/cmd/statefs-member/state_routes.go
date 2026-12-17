@@ -242,6 +242,13 @@ func writeAppendError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 
+	if errors.Is(err, engine.ErrNamespaceFrozen) {
+		// A transfer froze the namespace after this write passed the
+		// cordon check: the same answer a cordoned write gets.
+		writeJSON(w, http.StatusLocked, map[string]string{"error": "namespace is cordoned (writes frozen)"})
+		return
+	}
+
 	if errors.Is(err, engine.ErrIndexOpenBusy) {
 		// Transient: every index-store opener slot is taken by other
 		// namespaces' first touches (PERF-4). Refused, never queued — the

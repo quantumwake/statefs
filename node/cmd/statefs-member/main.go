@@ -148,6 +148,9 @@
 //	DELETE /admin/namespace/{ns}      delete a namespace on this member
 //	POST   /admin/durability/{ns}     set the durability floor, {"mode"}
 //	POST   /admin/cordon/{ns}         freeze or unfreeze writes, {"cordoned"}
+//	POST   /admin/transfer/prepare/{ns}  seal the tail, answer the head (move or clone)
+//	POST   /admin/transfer/import/{ns}   copy a namespace from a source leader's feed
+//	POST   /admin/transfer/release/{ns}  lift a transfer's freeze and importing mark
 //	POST   /admin/compact             run a compaction pass now, every namespace
 //	POST   /admin/compact/{ns}        run a compaction pass now, one namespace
 //	POST   /admin/indexes/{ns}        declare the namespace's indexes (P15 §1)
@@ -833,6 +836,10 @@ func apiHandler(member *node.Node, eng *engine.Engine, logger *slog.Logger, admi
 		logger.Info("cordon updated", "namespace", ns, "cordoned", req.Cordoned)
 		writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "cordoned": req.Cordoned})
 	})
+
+	// Move a namespace to another group (RFC-0036 §5.2): prepare on the
+	// source leader, import on the target leader.
+	registerTransferRoutes(mux, newTransferDeps(member, eng), adminToken)
 
 	// Index read surface + positions-to-rows (RFC-0018 §2): same read
 	// ticket as scan, above. Shares the read row cap with GET
