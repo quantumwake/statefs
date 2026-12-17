@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -117,13 +118,39 @@ func dialFeed(addr string) (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
-// ErrSourceAhead means the source's sealed history runs past the last row
-// the caller expected: the source took writes after the prepare step, so the
+// ErrSourceAhead means the source's sealed history runs past the head the
+// caller expected: the source took writes after the prepare step, so the
 // copy would not be the rows the caller asked for (RFC-0036 §5.2).
-var ErrSourceAhead = errors.New("node: the source namespace has rows past the expected last row")
+var ErrSourceAhead = errors.New("node: the source namespace has rows past the expected head")
 
-// noLimit tells bootstrapNamespaceTo to accept any source watermark.
-const noLimit int64 = -1
+// ErrTargetHoldsOtherData means this member already holds rows of the
+// namespace that are not the source's: a block the source does not list (or
+// lists with another row range), or rows that are only in the WAL. An import
+// would skip, mix or drop them, so it refuses.
+var ErrTargetHoldsOtherData = errors.New("node: the target already holds other data for this namespace")
+
+// ErrImportRunning means another import of the same namespace runs on this
+// member.
+var ErrImportRunning = errors.New("node: an import of this namespace runs")
+
+// ErrSourceBlocksNotContiguous means the source's block list has a gap or an
+// overlap, so a copy would lose or double rows.
+var ErrSourceBlocksNotContiguous = errors.New("node: the source's blocks are not contiguous")
+
+// importing holds the (engine, namespace) pairs with an import in flight.
+type importKey struct {
+	eng       *engine.Engine
+	namespace string
+}
+
+var importing sync.Map
+
+// importCheck makes bootstrapNamespaceTo behave as an import: refuse a
+// source above head, refuse a target that holds other data, check the
+// source's blocks are contiguous, and report a delete as an error.
+type importCheck struct {
+	head int64
+}
 
 // ImportNamespace copies ONE namespace's sealed blocks from a source
 // leader's feed address and answers the new head (RFC-0036 §5.2, step "import").
@@ -134,21 +161,33 @@ const noLimit int64 = -1
 // member's group get the blocks as today, through their normal bootstrap
 // from this leader.
 //
-// lastRow is the head the source answered at prepare. A source watermark
-// above it means the source took writes since: the call refuses with
-// ErrSourceAhead before it installs anything. The call is idempotent and
-// resumable: blocks already held are skipped, so a second call installs
-// nothing. The namespace need not be pinned to this member's group; the
-// directory switches the owner later.
-func (b *BlockBootstrap) ImportNamespace(ctx context.Context, sourceAddr, namespace string, lastRow int64) (int64, error) {
+// head is the head the source answered at prepare. The call refuses, before
+// it installs anything, when:
+//   - the source's watermark is above head (ErrSourceAhead: it took writes);
+//   - the source's blocks have a gap or an overlap;
+//   - this member holds other data for the namespace (ErrTargetHoldsOtherData).
+//
+// A target that holds only blocks the source also lists (same id, same row
+// range) is a resume: blocks already held are skipped, so a second call
+// installs nothing. A namespace being deleted here is an error
+// (engine.ErrNamespaceDeleted), unlike Bootstrap, which moves on. Two imports
+// of one namespace do not run together (ErrImportRunning). The namespace need
+// not be pinned to this member's group; the directory switches the owner later.
+func (b *BlockBootstrap) ImportNamespace(ctx context.Context, sourceAddr, namespace string, head int64) (int64, error) {
 	if err := engine.ValidateNamespace(namespace); err != nil {
 		return 0, err
 	}
 
+	key := importKey{b.Engine, namespace}
+	if _, running := importing.LoadOrStore(key, struct{}{}); running {
+		return 0, ErrImportRunning
+	}
+	defer importing.Delete(key)
+
 	// The delete token BEFORE the skip check, as Bootstrap does.
 	token := b.Engine.DeleteToken(namespace)
 	if b.Skip != nil && b.Skip(namespace) {
-		return 0, fmt.Errorf("import %s: the namespace is being deleted on this member", namespace)
+		return 0, fmt.Errorf("import %s: %w", namespace, engine.ErrNamespaceDeleted)
 	}
 
 	resume := b.Engine.PauseCompaction()
@@ -161,32 +200,92 @@ func (b *BlockBootstrap) ImportNamespace(ctx context.Context, sourceAddr, namesp
 	defer conn.Close()
 
 	feed := replicafeedpb.NewReplicaFeedClient(conn)
-	if _, err := b.bootstrapNamespaceTo(ctx, feed, namespace, token, lastRow); err != nil {
+	if _, err := b.bootstrapNamespaceTo(ctx, feed, namespace, token, &importCheck{head: head}); err != nil {
 		return 0, err
 	}
 
 	return b.Engine.Head(ctx, namespace)
 }
 
+// checkTargetMatches refuses a target that holds anything but a prefix of the
+// source's history: every block it holds must be in the manifest with the
+// same id and row range, and it must have no rows only in the WAL.
+func (b *BlockBootstrap) checkTargetMatches(ctx context.Context, namespace string, manifest *replicafeedpb.SnapshotManifestResponse) error {
+	held, err := b.Engine.SealedBlocks(ctx, namespace)
+	if err != nil {
+		return fmt.Errorf("import %s: %w", namespace, err)
+	}
+
+	offered := make(map[string]*replicafeedpb.BlockMeta, len(manifest.Blocks))
+	for _, meta := range manifest.Blocks {
+		offered[meta.Id] = meta
+	}
+
+	var sealed int64
+	for _, block := range held {
+		meta, ok := offered[block.ID]
+		if !ok || meta.RowStart != block.RowStart || meta.RowEnd != block.RowEnd {
+			return fmt.Errorf("%w: block %s is not in the source", ErrTargetHoldsOtherData, block.ID)
+		}
+
+		sealed = max(sealed, block.RowEnd+1)
+	}
+
+	head, err := b.Engine.Head(ctx, namespace)
+	if err != nil {
+		return fmt.Errorf("import %s: %w", namespace, err)
+	}
+
+	if head != sealed {
+		return fmt.Errorf("%w: %d rows are only in the WAL", ErrTargetHoldsOtherData, head-sealed)
+	}
+
+	return nil
+}
+
+// checkSourceContiguous refuses a manifest whose blocks do not cover rows 0
+// to its watermark exactly once.
+func checkSourceContiguous(manifest *replicafeedpb.SnapshotManifestResponse) error {
+	blocks := make([]*types.Block, 0, len(manifest.Blocks))
+	for _, meta := range manifest.Blocks {
+		blocks = append(blocks, &types.Block{ID: meta.Id, RowStart: meta.RowStart, RowEnd: meta.RowEnd})
+	}
+
+	if err := engine.CheckContiguous(blocks, manifest.Watermark); err != nil {
+		return fmt.Errorf("%w: %v", ErrSourceBlocksNotContiguous, err)
+	}
+
+	return nil
+}
+
 // bootstrapNamespace transfers ONE namespace's missing sealed blocks and
 // answers how many it installed. token is the namespace's delete token
 // from before the skip check.
 func (b *BlockBootstrap) bootstrapNamespace(ctx context.Context, feed replicafeedpb.ReplicaFeedClient, namespace string, token uint64) (int, error) {
-	return b.bootstrapNamespaceTo(ctx, feed, namespace, token, noLimit)
+	return b.bootstrapNamespaceTo(ctx, feed, namespace, token, nil)
 }
 
-// bootstrapNamespaceTo is bootstrapNamespace with a ceiling: limit is the
-// highest source watermark the caller accepts (noLimit: any). A manifest
-// above it fails with ErrSourceAhead before a block is fetched.
-func (b *BlockBootstrap) bootstrapNamespaceTo(ctx context.Context, feed replicafeedpb.ReplicaFeedClient, namespace string, token uint64, limit int64) (int, error) {
+// bootstrapNamespaceTo is bootstrapNamespace; with imp set it is an import
+// (see importCheck): the checks run before a block is fetched.
+func (b *BlockBootstrap) bootstrapNamespaceTo(ctx context.Context, feed replicafeedpb.ReplicaFeedClient, namespace string, token uint64, imp *importCheck) (int, error) {
 	// What does the leader's sealed history look like right now?
 	manifest, err := feed.SnapshotManifest(ctx, &replicafeedpb.SnapshotManifestRequest{Namespace: namespace})
 	if err != nil {
 		return 0, fmt.Errorf("bootstrap manifest %s: %w", namespace, err)
 	}
 
-	if limit != noLimit && manifest.Watermark > limit {
-		return 0, fmt.Errorf("%w: %s has %d sealed rows, expected at most %d", ErrSourceAhead, namespace, manifest.Watermark, limit)
+	if imp != nil {
+		if manifest.Watermark > imp.head {
+			return 0, fmt.Errorf("%w: %s has %d sealed rows, expected at most %d", ErrSourceAhead, namespace, manifest.Watermark, imp.head)
+		}
+
+		if err := checkSourceContiguous(manifest); err != nil {
+			return 0, err
+		}
+
+		if err := b.checkTargetMatches(ctx, namespace, manifest); err != nil {
+			return 0, err
+		}
 	}
 
 	// Nothing sealed, or we already cover the watermark — the WAL tail is
@@ -233,7 +332,7 @@ func (b *BlockBootstrap) bootstrapNamespaceTo(ctx context.Context, feed replicaf
 			CreatedAt: time.Now().UTC(),
 		}
 		err = b.Engine.InstallBlockSince(ctx, token, install, data)
-		if errors.Is(err, engine.ErrNamespaceDeleted) {
+		if errors.Is(err, engine.ErrNamespaceDeleted) && imp == nil {
 			// A delete began after this namespace's skip check (RFC-0029 C3
 			// step 9): the engine discarded the block, and every later one
 			// would be discarded too. Carry on with the next namespace; a
@@ -277,7 +376,7 @@ func fetchBlock(ctx context.Context, feed replicafeedpb.ReplicaFeedClient, meta 
 // ImportNamespace is BlockBootstrap.ImportNamespace for this member's own
 // engine, with the member's pending-delete skip: a namespace the directory is
 // deleting here is never imported (RFC-0029 I-5). The member route calls it.
-func (n *Node) ImportNamespace(ctx context.Context, sourceAddr, namespace string, lastRow int64) (int64, error) {
+func (n *Node) ImportNamespace(ctx context.Context, sourceAddr, namespace string, head int64) (int64, error) {
 	boot := &BlockBootstrap{Engine: n.eng, Skip: n.skipDeleted}
-	return boot.ImportNamespace(ctx, sourceAddr, namespace, lastRow)
+	return boot.ImportNamespace(ctx, sourceAddr, namespace, head)
 }

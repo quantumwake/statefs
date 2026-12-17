@@ -57,6 +57,10 @@ func (e *Engine) Append(
 	lock.Lock()
 	defer lock.Unlock()
 
+	if e.isFrozen(namespace) {
+		return nil, ErrNamespaceFrozen
+	}
+
 	rowCount, err := e.manifest.GetNamespaceRowCount(ctx, namespace)
 	if err != nil {
 		return nil, fmt.Errorf("get row count: %w", err)

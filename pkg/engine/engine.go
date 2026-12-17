@@ -45,6 +45,11 @@ type Engine struct {
 	closeMu sync.RWMutex
 	closed  bool
 
+	// frozen holds the namespaces a transfer froze (SealTail with freeze).
+	// Appends refuse them under the namespace lock. In memory only; see
+	// SealTail for why that is enough.
+	frozen sync.Map
+
 	manifest types.Manifest
 	local    types.TierStorage
 	s3       types.TierStorage // nil if not configured

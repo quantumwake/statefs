@@ -6,12 +6,12 @@ package main
 // Two admin routes, both behind the cluster token and both for the group
 // LEADER only:
 //
-//	POST /admin/transfer/prepare/{ns}  seal the WAL tail, answer the last row
+//	POST /admin/transfer/prepare/{ns}  seal the WAL tail, answer the head
 //	POST /admin/transfer/import/{ns}   copy the sealed blocks from a source
 //
 // The directory drives them (step 3). Prepare runs on the SOURCE leader after
 // the directory has cordoned the namespace; import runs on the TARGET leader
-// with the last row that prepare answered. The target group's followers need
+// with the head that prepare answered. The target group's followers need
 // nothing here: they get the blocks through their normal bootstrap from their
 // own leader.
 
@@ -28,6 +28,7 @@ import (
 	"github.com/quantumwake/statefs/node"
 	"github.com/quantumwake/statefs/pkg/clustercred"
 	"github.com/quantumwake/statefs/pkg/engine"
+	"github.com/quantumwake/statefs/pkg/types"
 )
 
 // transferImportTimeout bounds one import. It is generous, like the
@@ -49,7 +50,11 @@ type transferDeps struct {
 
 	// Import copies the namespace from the source feed address and answers
 	// the new head (node.Node.ImportNamespace).
-	Import func(ctx context.Context, source, namespace string, lastRow int64) (int64, error)
+	Import func(ctx context.Context, source, namespace string, head int64) (int64, error)
+
+	// Blocks lists the sealed blocks a target could fetch (Engine.SealedBlocks).
+	// A seam, so a test can give a list with a gap.
+	Blocks func(ctx context.Context, namespace string) ([]*types.Block, error)
 }
 
 // newTransferDeps wires the deps to a real member.
@@ -59,6 +64,7 @@ func newTransferDeps(member *node.Node, eng *engine.Engine) transferDeps {
 		IsLeader: func() bool { return member.Role() == node.RolePrimary },
 		Cordoned: member.Cordoned,
 		Import:   member.ImportNamespace,
+		Blocks:   eng.SealedBlocks,
 	}
 }
 
@@ -92,10 +98,14 @@ func registerTransferRoutes(mux *http.ServeMux, deps transferDeps, adminToken st
 
 // prepare seals the namespace's tail and answers where its history ends.
 //
-// For a move the directory has already stopped writes (cordon), so the answer
-// cannot change. Prepare checks that on this member and refuses if it does
-// not hold: a move on a namespace that still takes writes would lose rows.
-// A clone needs no cordon; it copies the rows that are sealed at this moment.
+// For a move the directory has already cordoned the namespace on this
+// member; prepare checks that, and refuses if not. The cordon alone does not
+// stop a write that passed the member's cordon check just before it and is
+// still waiting. So a move also freezes the namespace in the engine, under
+// the namespace lock, in the same step as the seal (Engine.SealTail): after
+// the answer, no append lands, and head is final. The freeze is lifted with
+// the cordon. A clone needs no cordon and no freeze; it copies the rows that
+// are sealed at this moment.
 func (d transferDeps) prepare(w http.ResponseWriter, r *http.Request) {
 	ns := r.PathValue("ns")
 	if err := engine.ValidateNamespace(ns); err != nil {
@@ -121,39 +131,16 @@ func (d transferDeps) prepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	head, err := d.Engine.SealTail(r.Context(), ns)
+	head, err := d.Engine.SealTail(r.Context(), ns, req.Kind == "move")
 	if err != nil {
 		writeEngineError(w, err)
 		return
 	}
 
-	watermark, err := d.sealedWatermark(r.Context(), ns)
+	blocks, err := d.Blocks(r.Context(), ns)
 	if err != nil {
 		writeEngineError(w, err)
 		return
-	}
-
-	// After a seal under the write lock the two are equal. If they are not,
-	// a sealed block is missing from the list a target can fetch (for
-	// example a tiered block this member cannot serve), and a move would
-	// lose rows.
-	if req.Kind == "move" && head != watermark {
-		writeJSON(w, http.StatusConflict, map[string]string{
-			"error": fmt.Sprintf("the sealed blocks end at row %d but the head is %d; the target could not copy every row", watermark, head)})
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"namespace": ns, "kind": req.Kind, "last_row": head, "watermark": watermark,
-	})
-}
-
-// sealedWatermark is the row after the last row that a sealed block holds,
-// as the feed's manifest answers it.
-func (d transferDeps) sealedWatermark(ctx context.Context, ns string) (int64, error) {
-	blocks, err := d.Engine.SealedBlocks(ctx, ns)
-	if err != nil {
-		return 0, err
 	}
 
 	var watermark int64
@@ -161,11 +148,28 @@ func (d transferDeps) sealedWatermark(ctx context.Context, ns string) (int64, er
 		watermark = max(watermark, b.RowEnd+1)
 	}
 
-	return watermark, nil
+	// After a seal under the write lock the watermark equals the head, and
+	// the blocks run from row 0 to it with no gap. If not, a sealed block is
+	// missing from the list a target can fetch (for example a tiered block
+	// this member cannot serve), and a move would lose rows.
+	if req.Kind == "move" && head != watermark {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": fmt.Sprintf("the sealed blocks end at row %d but the head is %d; the target could not copy every row", watermark, head)})
+		return
+	}
+
+	if err := engine.CheckContiguous(blocks, watermark); err != nil && req.Kind == "move" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"namespace": ns, "kind": req.Kind, "head": head, "watermark": watermark,
+	})
 }
 
 // importNamespace copies the namespace from the source leader and answers the
-// new head. done is true when the head is the last row prepare answered.
+// new head. done is true when it is the head that prepare answered.
 func (d transferDeps) importNamespace(w http.ResponseWriter, r *http.Request) {
 	ns := r.PathValue("ns")
 	if err := engine.ValidateNamespace(ns); err != nil {
@@ -179,19 +183,21 @@ func (d transferDeps) importNamespace(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Source  string `json:"source"`
-		LastRow *int64 `json:"last_row"`
+		Source string `json:"source"`
+		Head   *int64 `json:"head"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil ||
-		!validFeedAddr(req.Source) || req.LastRow == nil || *req.LastRow < 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": `body must be {"source":"host:port","last_row":N}`})
+		!validFeedAddr(req.Source) || req.Head == nil || *req.Head < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": `body must be {"source":"host:port","head":N}`})
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), transferImportTimeout)
 	defer cancel()
-	head, err := d.Import(ctx, req.Source, ns, *req.LastRow)
-	if errors.Is(err, node.ErrSourceAhead) {
+	head, err := d.Import(ctx, req.Source, ns, *req.Head)
+	if errors.Is(err, node.ErrSourceAhead) || errors.Is(err, node.ErrTargetHoldsOtherData) ||
+		errors.Is(err, node.ErrImportRunning) || errors.Is(err, node.ErrSourceBlocksNotContiguous) ||
+		errors.Is(err, engine.ErrNamespaceDeleted) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
@@ -207,7 +213,7 @@ func (d transferDeps) importNamespace(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"namespace": ns, "head": head, "last_row": *req.LastRow, "done": head == *req.LastRow,
+		"namespace": ns, "head": head, "done": head == *req.Head,
 	})
 }
 

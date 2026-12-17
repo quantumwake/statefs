@@ -148,6 +148,8 @@
 //	DELETE /admin/namespace/{ns}      delete a namespace on this member
 //	POST   /admin/durability/{ns}     set the durability floor, {"mode"}
 //	POST   /admin/cordon/{ns}         freeze or unfreeze writes, {"cordoned"}
+//	POST   /admin/transfer/prepare/{ns}  seal the tail, answer the head (move or clone)
+//	POST   /admin/transfer/import/{ns}   copy a namespace from a source leader's feed
 //	POST   /admin/compact             run a compaction pass now, every namespace
 //	POST   /admin/compact/{ns}        run a compaction pass now, one namespace
 //	POST   /admin/indexes/{ns}        declare the namespace's indexes (P15 §1)

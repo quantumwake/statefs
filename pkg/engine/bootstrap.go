@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 
 	"github.com/quantumwake/statefs/pkg/types"
 )
@@ -282,6 +283,26 @@ func blockPath(namespace, blockID string) string {
 	return fmt.Sprintf("%s/blocks/%s.parquet", namespace, blockID)
 }
 
+// ErrNamespaceFrozen answers an append to a namespace that a transfer froze
+// (SealTail with freeze). The member maps it to the answer a cordoned write
+// gets.
+var ErrNamespaceFrozen = errors.New("statefs: the namespace is frozen for a transfer")
+
+func (e *Engine) isFrozen(namespace string) bool {
+	_, frozen := e.frozen.Load(namespace)
+	return frozen
+}
+
+// Unfreeze lifts a transfer's freeze on the namespace. The member calls it
+// when the cordon is lifted, and DeleteNamespace calls it. It takes the
+// namespace lock, so it waits out an append in flight.
+func (e *Engine) Unfreeze(namespace string) {
+	lock := e.getNamespaceLock(namespace)
+	lock.Lock()
+	defer lock.Unlock()
+	e.frozen.Delete(namespace)
+}
+
 // SealTail seals the namespace's whole WAL tail into blocks NOW and answers
 // the head: the next row position, which is also the number of rows.
 //
@@ -296,7 +317,17 @@ func blockPath(namespace, blockID string) string {
 // this call answers, every acknowledged row is in a sealed block, and the
 // sealed watermark equals the head it answers. A namespace with nothing in
 // the WAL is a no-op that answers the head.
-func (e *Engine) SealTail(ctx context.Context, namespace string) (int64, error) {
+//
+// freeze is for a move. Under the same lock, it marks the namespace frozen,
+// and every later append refuses with ErrNamespaceFrozen (checked under the
+// lock). The cordon alone is not enough: an append that passed the member's
+// cordon check before the directory cordoned, and then waited (body decode,
+// admission), would land after this call and add a row the copy misses.
+// Replica apply is not refused: a leader takes none, and a follower must
+// keep applying. The freeze is in memory only. A restart clears it, and the
+// durable stop is the cordon, which the member pulls again after a restart.
+// Unfreeze lifts it; the member calls it when the cordon is lifted.
+func (e *Engine) SealTail(ctx context.Context, namespace string, freeze bool) (int64, error) {
 	if err := ValidateNamespace(namespace); err != nil {
 		return 0, err
 	}
@@ -310,9 +341,36 @@ func (e *Engine) SealTail(ctx context.Context, namespace string) (int64, error) 
 	lock := e.getNamespaceLock(namespace)
 	lock.Lock()
 	defer lock.Unlock()
+	if freeze {
+		e.frozen.Store(namespace, struct{}{})
+	}
+
 	if err := e.forceRotateLocked(ctx, namespace); err != nil {
 		return 0, err
 	}
 
 	return e.logicalRowCount(ctx, namespace)
+}
+
+// CheckContiguous refuses a block list that does not cover rows 0 to head-1
+// exactly once: a gap (a block missing from the list) or an overlap. A move
+// copies the list, so a gap would lose rows without any other sign.
+func CheckContiguous(blocks []*types.Block, head int64) error {
+	sorted := append([]*types.Block(nil), blocks...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].RowStart < sorted[j].RowStart })
+
+	var next int64
+	for _, b := range sorted {
+		if b.RowStart != next {
+			return fmt.Errorf("statefs: the blocks are not contiguous: expected a block at row %d, found one at %d", next, b.RowStart)
+		}
+
+		next = b.RowEnd + 1
+	}
+
+	if next != head {
+		return fmt.Errorf("statefs: the blocks end at row %d but the head is %d", next, head)
+	}
+
+	return nil
 }

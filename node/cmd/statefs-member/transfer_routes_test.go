@@ -56,6 +56,7 @@ func transferServer(t *testing.T, eng *engine.Engine, leader, cordoned bool) *ht
 		IsLeader: func() bool { return leader },
 		Cordoned: func(string) bool { return cordoned },
 		Import:   boot.ImportNamespace,
+		Blocks:   eng.SealedBlocks,
 	}, transferToken)
 
 	server := httptest.NewServer(mux)
@@ -102,21 +103,21 @@ func TestTransferRoutesRefuse(t *testing.T) {
 		want   int
 	}{
 		{"prepare, no token", ok, "/admin/transfer/prepare/a", "", `{"kind":"move"}`, 401},
-		{"import, no token", ok, "/admin/transfer/import/a", "", `{"source":"127.0.0.1:1","last_row":0}`, 401},
+		{"import, no token", ok, "/admin/transfer/import/a", "", `{"source":"127.0.0.1:1","head":0}`, 401},
 		{"prepare, wrong token", ok, "/admin/transfer/prepare/a", "bad", `{"kind":"move"}`, 401},
 		{"prepare, not leader", follower, "/admin/transfer/prepare/a", transferToken, `{"kind":"move"}`, 409},
-		{"import, not leader", follower, "/admin/transfer/import/a", transferToken, `{"source":"127.0.0.1:1","last_row":0}`, 409},
+		{"import, not leader", follower, "/admin/transfer/import/a", transferToken, `{"source":"127.0.0.1:1","head":0}`, 409},
 		{"move without cordon", uncordoned, "/admin/transfer/prepare/a", transferToken, `{"kind":"move"}`, 409},
 		{"bad kind", ok, "/admin/transfer/prepare/a", transferToken, `{"kind":"copy"}`, 400},
 		{"no kind", ok, "/admin/transfer/prepare/a", transferToken, `{}`, 400},
 		{"not json", ok, "/admin/transfer/prepare/a", transferToken, `nope`, 400},
 		{"bad namespace", ok, "/admin/transfer/prepare/a%01b", transferToken, `{"kind":"move"}`, 400},
-		{"import, no source", ok, "/admin/transfer/import/a", transferToken, `{"last_row":0}`, 400},
-		{"import, scheme in source", ok, "/admin/transfer/import/a", transferToken, `{"source":"http://h:80","last_row":0}`, 400},
-		{"import, path in source", ok, "/admin/transfer/import/a", transferToken, `{"source":"h:80/x","last_row":0}`, 400},
-		{"import, no port", ok, "/admin/transfer/import/a", transferToken, `{"source":"h","last_row":0}`, 400},
-		{"import, no last_row", ok, "/admin/transfer/import/a", transferToken, `{"source":"h:80"}`, 400},
-		{"import, negative last_row", ok, "/admin/transfer/import/a", transferToken, `{"source":"h:80","last_row":-1}`, 400},
+		{"import, no source", ok, "/admin/transfer/import/a", transferToken, `{"head":0}`, 400},
+		{"import, scheme in source", ok, "/admin/transfer/import/a", transferToken, `{"source":"http://h:80","head":0}`, 400},
+		{"import, path in source", ok, "/admin/transfer/import/a", transferToken, `{"source":"h:80/x","head":0}`, 400},
+		{"import, no port", ok, "/admin/transfer/import/a", transferToken, `{"source":"h","head":0}`, 400},
+		{"import, no head", ok, "/admin/transfer/import/a", transferToken, `{"source":"h:80"}`, 400},
+		{"import, negative head", ok, "/admin/transfer/import/a", transferToken, `{"source":"h:80","head":-1}`, 400},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -135,7 +136,7 @@ func TestPrepareCloneNeedsNoCordon(t *testing.T) {
 	}
 
 	status, out := postTransfer(t, transferServer(t, eng, true, false), "/admin/transfer/prepare/a", transferToken, `{"kind":"clone"}`)
-	if status != 200 || out["last_row"] != float64(1) || out["watermark"] != float64(1) || out["kind"] != "clone" {
+	if status != 200 || out["head"] != float64(1) || out["watermark"] != float64(1) || out["kind"] != "clone" {
 		t.Fatalf("status %d, %v", status, out)
 	}
 }
@@ -153,7 +154,7 @@ func TestPrepareThenImportMovesANamespace(t *testing.T) {
 	}
 
 	status, prep := postTransfer(t, transferServer(t, source, true, true), "/admin/transfer/prepare/mv", transferToken, `{"kind":"move"}`)
-	if status != 200 || prep["last_row"] != float64(23) || prep["watermark"] != float64(23) {
+	if status != 200 || prep["head"] != float64(23) || prep["watermark"] != float64(23) {
 		t.Fatalf("prepare: %d %v", status, prep)
 	}
 
@@ -168,19 +169,21 @@ func TestPrepareThenImportMovesANamespace(t *testing.T) {
 	t.Cleanup(gs.Stop)
 
 	tserver := transferServer(t, target, true, false)
-	body := `{"source":"` + lis.Addr().String() + `","last_row":23}`
+	body := `{"source":"` + lis.Addr().String() + `","head":23}`
 	status, out := postTransfer(t, tserver, "/admin/transfer/import/mv", transferToken, body)
 	if status != 200 || out["head"] != float64(23) || out["done"] != true {
 		t.Fatalf("import: %d %v", status, out)
 	}
 
-	// The source takes a write after prepare and seals it: a repeat import
-	// that still expects 23 rows is refused.
+	// The source takes a write after prepare and seals it (the freeze is
+	// lifted first, as lifting the cordon would): a repeat import that still
+	// expects 23 rows is refused.
+	source.Unfreeze("mv")
 	if _, err := source.Append(ctx, "mv", []types.Record{{"i": int64(23)}}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := source.SealTail(ctx, "mv"); err != nil {
+	if _, err := source.SealTail(ctx, "mv", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -191,8 +194,98 @@ func TestPrepareThenImportMovesANamespace(t *testing.T) {
 
 	// A source that cannot be reached is a 502.
 	status, out = postTransfer(t, transferServer(t, newTransferEngine(t), true, false), "/admin/transfer/import/mv", transferToken,
-		`{"source":"127.0.0.1:1","last_row":5}`)
+		`{"source":"127.0.0.1:1","head":5}`)
 	if status != 502 {
 		t.Fatalf("unreachable source: %d %v, want 502", status, out)
+	}
+}
+
+// gapDeps serves the prepare route over a block list with a hole, as when a
+// tiered block is left out of SealedBlocks.
+func gapServer(t *testing.T, eng *engine.Engine, blocks []*types.Block) *httptest.Server {
+	t.Helper()
+
+	mux := http.NewServeMux()
+	registerTransferRoutes(mux, transferDeps{
+		Engine:   eng,
+		IsLeader: func() bool { return true },
+		Cordoned: func(string) bool { return true },
+		Blocks:   func(context.Context, string) ([]*types.Block, error) { return blocks, nil },
+	}, transferToken)
+
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server
+}
+
+// TestPrepareRefusesBlocksWithAGap: the head is 30 but the list has no block
+// for rows 10-19, so a copy would lose them. Both a gap below the newest
+// block and a short list are 409 for a move.
+func TestPrepareRefusesBlocksWithAGap(t *testing.T) {
+	eng := newTransferEngine(t)
+	for i := 0; i < 30; i++ {
+		if _, err := eng.Append(context.Background(), "gap", []types.Record{{"i": int64(i)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	b := func(from, to int64) *types.Block { return &types.Block{RowStart: from, RowEnd: to} }
+	for name, blocks := range map[string][]*types.Block{
+		"gap below the newest block": {b(0, 9), b(20, 29)},
+		"short list":                 {b(0, 9), b(10, 19)},
+	} {
+		status, out := postTransfer(t, gapServer(t, eng, blocks), "/admin/transfer/prepare/gap", transferToken, `{"kind":"move"}`)
+		if status != 409 {
+			t.Fatalf("%s: status %d %v, want 409", name, status, out)
+		}
+	}
+}
+
+// TestLateAppendIsRefusedAfterPrepare: a write that reaches the engine after
+// a move's prepare gets the cordoned answer (423), and lands after the cordon
+// is lifted.
+func TestLateAppendIsRefusedAfterPrepare(t *testing.T) {
+	ctx := context.Background()
+	eng := newTransferEngine(t)
+	if _, err := eng.Append(ctx, "late", []types.Record{{"i": 1}}); err != nil {
+		t.Fatal(err)
+	}
+
+	status, _ := postTransfer(t, transferServer(t, eng, true, true), "/admin/transfer/prepare/late", transferToken, `{"kind":"move"}`)
+	if status != 200 {
+		t.Fatalf("prepare: %d", status)
+	}
+
+	_, err := eng.Append(ctx, "late", []types.Record{{"i": 2}})
+	rec := httptest.NewRecorder()
+	writeAppendError(rec, httptest.NewRequest(http.MethodPost, "/", nil), err)
+	if rec.Code != http.StatusLocked {
+		t.Fatalf("late append: err %v, status %d, want 423", err, rec.Code)
+	}
+
+	eng.Unfreeze("late")
+	if _, err := eng.Append(ctx, "late", []types.Record{{"i": 2}}); err != nil {
+		t.Fatalf("append after unfreeze: %v", err)
+	}
+}
+
+// TestLiftingTheCordonLiftsTheFreeze: the member's one cordon setter also
+// unfreezes the engine, so a failed move leaves the namespace writable.
+func TestLiftingTheCordonLiftsTheFreeze(t *testing.T) {
+	ctx := context.Background()
+	eng := newTransferEngine(t)
+	member := newCapsTestMember(t, eng)
+	if _, err := eng.SealTail(ctx, "lift", true); err != nil {
+		t.Fatal(err)
+	}
+
+	member.SetCordon("lift", true)
+	if _, err := eng.Append(ctx, "lift", []types.Record{{"i": 1}}); err == nil {
+		t.Fatal("append to a frozen namespace was accepted")
+	}
+
+	member.SetCordon("lift", false)
+	if _, err := eng.Append(ctx, "lift", []types.Record{{"i": 1}}); err != nil {
+		t.Fatalf("append after the cordon was lifted: %v", err)
 	}
 }

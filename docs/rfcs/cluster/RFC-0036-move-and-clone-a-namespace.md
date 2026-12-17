@@ -132,7 +132,7 @@ The leader of the new group pulls. It uses the two calls that a new member uses 
 | Directory, table `statefs_cluster_namespace_leftover` | one row for each copy that is left in a group (§4.2) |
 | Directory, cordon, trash, restore, `repin`, change of organization | refused while a transfer runs (§4.3) |
 | Member, ticket check | refuses a ticket that names another group, before it checks the cordon (built) |
-| Member, `POST /admin/transfer/prepare/{ns}` (built, move) | waits for running writes, writes the newest rows to files, answers the last row |
+| Member, `POST /admin/transfer/prepare/{ns}` (built, move) | stops new writes under the namespace lock, writes the newest rows to files, answers the head: the number of rows |
 | Member, `POST /admin/transfer/import/{ns}` (built, move) | copies the files, and continues after a break |
 | Go client, Python client, stream proxy | on `wrong_group`: forget the address and the ticket, ask the directory, try once more (built) |
 | Operator console | "Move to another group" and "Clone", a check before the start, progress, history |

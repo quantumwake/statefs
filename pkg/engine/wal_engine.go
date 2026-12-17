@@ -74,6 +74,10 @@ func (e *Engine) appendWAL(ctx context.Context, namespace string, records []type
 	lock.Lock()
 	defer lock.Unlock()
 
+	if e.isFrozen(namespace) {
+		return nil, ErrNamespaceFrozen
+	}
+
 	h, _ := e.nsHandleFor(namespace, true)
 	active, err := e.ensureActive(ctx, namespace, h)
 	if err != nil {
