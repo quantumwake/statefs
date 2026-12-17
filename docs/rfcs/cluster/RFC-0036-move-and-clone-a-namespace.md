@@ -165,7 +165,7 @@ Only the operator console, with its own credential, as for a move between organi
 |---|---|
 | Writes stop for the whole move | at least one ticket lifetime (5 minutes by default), and longer for a large namespace |
 | A live tail or socket ends at the switch | the client connects again and continues from its position |
-| Programs with an older client | they get an error after the move until they ask the directory again, so start them again |
+| Programs with an older client | they get an error after the move. They keep an address for 5 minutes at most (`routeCacheFor`), but a program that holds one open writer must be started again |
 | Searches through an index | slower or incomplete in the new group until the index is built |
 | The old copy | uses disk until an operator deletes it. statefs never deletes it by itself |
 | One installation only | not between two statefs installations |
