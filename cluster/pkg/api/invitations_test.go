@@ -361,6 +361,23 @@ func TestInvitationSponsorReadOnly(t *testing.T) {
 	if resp = call(t, ts, http.MethodDelete, "/api/v1/cluster/namespaces/ro-ns", dana, ""); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("read-only sponsor deleted its agent's namespace → %d, want 403", resp.StatusCode)
 	}
+
+	// A grant can give the sponsor more than the sponsorship does, and a
+	// read grant takes nothing away.
+	for _, step := range []struct {
+		access string
+		write  int
+	}{{"read", http.StatusForbidden}, {"write", http.StatusOK}} {
+		if resp = call(t, ts, http.MethodPost, "/api/v1/tenant/grants", alice, `{"username":"dana","namespace":"ro-ns","access":"`+step.access+`"}`); resp.StatusCode != http.StatusOK {
+			t.Fatalf("grant %s to the sponsor: %d", step.access, resp.StatusCode)
+		}
+
+		for verb, want := range map[string]int{"read": http.StatusOK, "write": step.write} {
+			if resp = call(t, ts, http.MethodGet, "/auth/ticket?ns=ro-ns&verbs="+verb, dana, ""); resp.StatusCode != want {
+				t.Errorf("sponsor with a %s grant: %s ticket → %d, want %d", step.access, verb, resp.StatusCode, want)
+			}
+		}
+	}
 }
 
 // TestTokenPassphrase is the security bar for the §1a second secret, on

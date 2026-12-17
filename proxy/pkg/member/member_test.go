@@ -221,3 +221,22 @@ func TestAPageIsSignedWithTheJoinersTicket(t *testing.T) {
 		}
 	}
 }
+
+// A page that the member refuses because the namespace moved is a move, not a
+// broken member: the viewer connects again and gets the new group.
+func TestAPageFromTheOldGroupIsAMove(t *testing.T) {
+	for code, want := range map[string]bool{ticket.CodeWrongGroup: true, "something_else": false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusMisdirectedRequest)
+			fmt.Fprintf(w, `{"error":"no","code":%q}`, code)
+		}))
+		defer srv.Close()
+
+		s := &Source{Replica: "r1"}
+		err := s.Page(context.Background(), srv.URL, "ns", 0, 5, upstream.Credential{Raw: "e30.AAAA"}, func(int64, []types.Record) error { return nil })
+		var moved *upstream.MovedError
+		if err == nil || errors.As(err, &moved) != want {
+			t.Errorf("%s: err = %v, moved = %v, want %v", code, err, !want, want)
+		}
+	}
+}

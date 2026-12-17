@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/quantumwake/statefs/pkg/ticket"
 	"github.com/quantumwake/statefs/pkg/types"
 )
 
@@ -84,12 +87,13 @@ func TestAppendDoesNotLoopOnAMove(t *testing.T) {
 	r := newMovedRig(t)
 	r.stillOld = true
 	app := &Appender{c: r.client, namespace: "ns", url: r.old.URL}
-	if _, err := app.Append(context.Background(), []types.Record{{"a": 1}}); err == nil {
-		t.Fatal("the append passed")
+	_, err := app.Append(context.Background(), []types.Record{{"a": 1}})
+	if err == nil || !strings.Contains(err.Error(), "another group") {
+		t.Fatalf("err = %v, want the refusal of the member", err)
 	}
 
-	if r.oldHits.Load() != 5 {
-		t.Fatalf("old = %d, want 5 attempts", r.oldHits.Load())
+	if r.oldHits.Load() != 2 {
+		t.Fatalf("old = %d, want one retry", r.oldHits.Load())
 	}
 }
 
@@ -121,5 +125,116 @@ func TestReadsFollowAMove(t *testing.T) {
 	err := r.client.getJSONData(ctx, r.old.URL+"/api/v1/state/ns?x=1", "ns", &out)
 	if err == nil || !strings.Contains(err.Error(), "another group") || r.oldHits.Load()-before != 2 {
 		t.Fatalf("a directory that names the old group: %v after %d requests", err, r.oldHits.Load()-before)
+	}
+}
+
+// A caller that holds the address of the old group pays for the move once for
+// each call, not once for each page.
+func TestScanFollowsAMoveOnce(t *testing.T) {
+	const total = 100
+	var oldHits, liveHits, mints atomic.Int32
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		oldHits.Add(1)
+		w.WriteHeader(http.StatusMisdirectedRequest)
+		_, _ = w.Write([]byte(`{"error":"another group","code":"wrong_group"}`))
+	}))
+	defer old.Close()
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		liveHits.Add(1)
+		offset, _ := strconv.Atoi(req.URL.Query().Get("offset"))
+		limit, _ := strconv.Atoi(req.URL.Query().Get("limit"))
+		records := []types.Record{}
+		for i := offset; i < min(offset+limit, total); i++ {
+			records = append(records, types.Record{"i": i})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"records": records, "total_rows": total})
+	}))
+	defer live.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/cluster/route/ns", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"namespace": "ns", "node_id": "g", "base_url": live.URL,
+			"primary": map[string]any{"base_url": live.URL}})
+	})
+	mux.HandleFunc("GET /auth/ticket", func(w http.ResponseWriter, _ *http.Request) {
+		mints.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ticket": "e30.AAAA", "exp": time.Now().Add(5 * time.Minute).Unix()})
+	})
+	directory := httptest.NewServer(mux)
+	defer directory.Close()
+
+	c := New(directory.URL, "", nil)
+	c.Bearer = "customer-jwt"
+	next := int64(0)
+	n, err := c.Scan(context.Background(), old.URL, "ns", ScanOptions{Page: 10}, func(offset int64, records []types.Record) error {
+		if offset != next {
+			t.Errorf("page at %d, want %d", offset, next)
+		}
+		next += int64(len(records))
+		return nil
+	})
+	if err != nil || n != total {
+		t.Fatalf("scan: %d rows, %v", n, err)
+	}
+
+	// The head and the first page each ask the old group; the other 9 pages do not.
+	if oldHits.Load() != 2 || liveHits.Load() != 11 || mints.Load() != 3 {
+		t.Fatalf("old = %d, live = %d, tickets = %d, want 2, 11 and 3: the first ticket, and one for each refusal",
+			oldHits.Load(), liveHits.Load(), mints.Load())
+	}
+}
+
+// After a move the ticket that names the old group must go: the new group
+// refuses it too.
+func TestAMoveTakesANewTicket(t *testing.T) {
+	var mints atomic.Int32
+	var live *httptest.Server
+	refuse := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusMisdirectedRequest)
+		_, _ = w.Write([]byte(`{"error":"another group","code":"wrong_group"}`))
+	}
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { refuse(w) }))
+	defer old.Close()
+	live = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !strings.HasPrefix(req.Header.Get(ticket.HeaderTicket), "bmV3.") {
+			refuse(w)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(types.AppendResult{Namespace: "ns", RowCount: 1})
+	}))
+	defer live.Close()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/cluster/route/ns", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"namespace": "ns", "node_id": "g", "base_url": live.URL})
+	})
+	mux.HandleFunc("GET /auth/ticket", func(w http.ResponseWriter, _ *http.Request) {
+		raw := "b2xk.AAAA" // the first ticket names the old group
+		if mints.Add(1) > 1 {
+			raw = "bmV3.AAAA"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ticket": raw, "exp": time.Now().Add(5 * time.Minute).Unix()})
+	})
+	directory := httptest.NewServer(mux)
+	defer directory.Close()
+
+	c := New(directory.URL, "", nil)
+	c.Bearer = "customer-jwt"
+	app := &Appender{c: c, namespace: "ns", url: old.URL}
+	if _, err := app.Append(context.Background(), []types.Record{{"a": 1}}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+}
+
+// A tail that the old group refuses: the client forgets the group, so its next
+// connection asks the directory.
+func TestATailForgetsTheOldGroup(t *testing.T) {
+	r := newMovedRig(t)
+	if _, err := r.client.Events(context.Background(), r.old.URL, "ns", EventsOptions{},
+		func(int64, []types.Record) error { return nil }); err == nil || !strings.Contains(err.Error(), "421") {
+		t.Fatalf("err = %v, want the 421", err)
+	}
+
+	if r.routeHits.Load() != 1 {
+		t.Fatalf("route = %d, want the directory asked again", r.routeHits.Load())
 	}
 }

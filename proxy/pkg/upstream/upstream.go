@@ -713,7 +713,10 @@ func (v *Viewer) end(err error) End {
 // reasonFor names an End: this viewer's fault (slow), the proxy's (gap), or
 // the member's (upstream: the tail ended or the backfill read failed).
 func reasonFor(err error) string {
+	var moved *MovedError
 	switch {
+	case errors.As(err, &moved): // the backfill's member no longer has the namespace
+		return "moved"
 	case errors.Is(err, ErrSlowViewer):
 		return "slow"
 	case errors.Is(err, ErrGap):

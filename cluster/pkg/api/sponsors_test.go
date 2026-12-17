@@ -115,11 +115,9 @@ func (s *sponsorRig) agentActing(t *testing.T, a agent) string {
 	return tok
 }
 
-// posts pins a namespace the agent owns and takes a write ticket for it as
-// the agent: what an agent posting data presents. The ticket route reads the
-// owner from the store and the node group from the directory. A deployment
-// has both in one Postgres; this rig's directory is in memory, so the pin is
-// written to both.
+// posts pins a namespace the agent owns (this rig's pins live in memory,
+// so the row the ticket route reads is written directly) and takes a
+// write ticket for it as the agent: what an agent posting data presents.
 func (s *sponsorRig) posts(t *testing.T, acting string) string {
 	t.Helper()
 	claims, ok := auth.IdentityFromClaims(s.claimsOfToken(t, acting))
@@ -135,10 +133,6 @@ func (s *sponsorRig) posts(t *testing.T, acting string) string {
 
 	if _, err := s.db.Exec(`INSERT INTO statefs_cluster_namespace_pin (namespace, node_id, tenant_id, owner_membership_id) VALUES ($1, 'sponsor-test', $2, $3)`,
 		ns, claims.TenantID, claims.MembershipID); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := s.ids.trash.dir.Pin(context.Background(), ns, "sponsor-test"); err != nil {
 		t.Fatal(err)
 	}
 

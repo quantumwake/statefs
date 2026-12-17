@@ -1343,23 +1343,38 @@ func (s *Store) SetNamespaceOwner(ctx context.Context, namespace, tenantID strin
 // NamespaceOwner answers a namespace's ownership (ok=false: not pinned;
 // empty tenantID: operator-created, unowned).
 func (s *Store) NamespaceOwner(ctx context.Context, namespace string) (tenantID string, ownerMembershipID *string, ok bool, err error) {
+	pin, ok, err := s.NamespacePin(ctx, namespace)
+	return pin.TenantID, pin.OwnerMembershipID, ok, err
+}
+
+// NamespacePin is who a namespace belongs to and which node group holds it.
+type NamespacePin struct {
+	NodeID            string  // the node group
+	TenantID          string  // empty: operator-created
+	OwnerMembershipID *string // nil: no owner
+}
+
+// NamespacePin reads a namespace's pin, all of it from one row (ok=false:
+// not pinned).
+func (s *Store) NamespacePin(ctx context.Context, namespace string) (pin NamespacePin, ok bool, err error) {
 	var tid, oid sql.NullString
 	err = s.db.QueryRowContext(ctx,
-		`SELECT tenant_id, owner_membership_id FROM statefs_cluster_namespace_pin WHERE namespace = $1`,
-		namespace).Scan(&tid, &oid)
+		`SELECT node_id, tenant_id, owner_membership_id FROM statefs_cluster_namespace_pin WHERE namespace = $1`,
+		namespace).Scan(&pin.NodeID, &tid, &oid)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil, false, nil
+		return NamespacePin{}, false, nil
 	}
 
 	if err != nil {
-		return "", nil, false, fmt.Errorf("namespace owner lookup: %w", err)
+		return NamespacePin{}, false, fmt.Errorf("namespace pin lookup: %w", err)
 	}
 
+	pin.TenantID = tid.String
 	if oid.Valid {
-		ownerMembershipID = &oid.String
+		pin.OwnerMembershipID = &oid.String
 	}
 
-	return tid.String, ownerMembershipID, true, nil
+	return pin, true, nil
 }
 
 // StampNamespaceCreator records the APPLICATION seat that created a fresh

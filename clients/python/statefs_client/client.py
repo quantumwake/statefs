@@ -330,7 +330,8 @@ class Client(QueryStreamMixin):
         # Taken ONCE, outside the loop: popping inside it left the retry
         # with no Content-Type (or X-Durability) at all.
         caller_headers = dict(kw.pop("headers", {}))
-        for attempt in range(2):
+        renewed = moved = False
+        while True:
             headers = dict(caller_headers)
             raw = self._grant_ticket(ns, verb)
             if raw:
@@ -338,14 +339,35 @@ class Client(QueryStreamMixin):
 
             resp = self._request(method, base, path, auth="none", headers=headers,
                                  data=body if body else None, **kw)
-            if resp.status_code == 401 and raw and attempt == 0:
+            if resp.status_code == 401 and raw and not renewed:
+                renewed = True
                 self._tickets.drop(f"{ns}|{verb}")
                 self._drop_bearer()
                 continue
 
+            # The namespace moved to another node group (RFC-0036). Nothing
+            # was read or stored here, so ask the directory for the new
+            # address and a new ticket, and send it once more.
+            if not moved and self._wrong_group(resp):
+                moved = True
+                self._tickets.drop(f"{ns}|read")
+                self._tickets.drop(f"{ns}|write")
+                base = self._leader(ns, refresh=True)
+                continue
+
             return resp
 
-        return resp
+    @staticmethod
+    def _wrong_group(resp: requests.Response) -> bool:
+        """True for a member's own 421: the ticket names another node
+        group. A 421 from a proxy has no such code and is a plain error."""
+        if resp.status_code != 421:
+            return False
+
+        try:
+            return resp.json().get("code") == "wrong_group"
+        except (ValueError, AttributeError):
+            return False
 
     # ── the credential exchange (RFC-0011 §12.2) ───────────────────────
 
@@ -647,7 +669,6 @@ class Client(QueryStreamMixin):
         memory. ``end=None`` pins to the head at scan start, so the scan
         terminates under live writes. Yields plain dicts; Python ints
         are exact (no float mangling)."""
-        member = self._leader(ns)
         cur = max(0, start)
         pinned = end
         if pinned is None:
@@ -662,7 +683,7 @@ class Client(QueryStreamMixin):
                 return
 
             resp = self._data_request(
-                "GET", member, f"/api/v1/state/{ns}?offset={cur}&limit={limit}", ns)
+                "GET", self._leader(ns), f"/api/v1/state/{ns}?offset={cur}&limit={limit}", ns)
             out = self._json(resp)
             records = out.get("records") or []
             if not records:
@@ -737,7 +758,6 @@ class Client(QueryStreamMixin):
         page — which is the second stop. A cursor that fails to advance is
         a server fault and is refused rather than followed: following it
         loops forever."""
-        member = self._leader(ns)
         positions: List[int] = []
         cursor: Optional[int] = None
 
@@ -747,7 +767,7 @@ class Client(QueryStreamMixin):
                 q["next"] = str(cursor)
 
             path = f"/api/v1/index/{ns}/{index}/{verb}?{urlencode(q)}"
-            out = self._json(self._data_request("GET", member, path, ns))
+            out = self._json(self._data_request("GET", self._leader(ns), path, ns))
             page = out.get("positions") or []
             positions.extend(page)
 
@@ -804,12 +824,11 @@ class Client(QueryStreamMixin):
         if not positions:
             return []
 
-        member = self._leader(ns)
         out: List[Dict[str, Any]] = []
         for start in range(0, len(positions), ROWS_PER_REQUEST):
             batch = positions[start:start + ROWS_PER_REQUEST]
             q = ",".join(str(p) for p in batch)
-            resp = self._data_request("GET", member, f"/api/v1/state/{ns}/rows?positions={q}", ns)
+            resp = self._data_request("GET", self._leader(ns), f"/api/v1/state/{ns}/rows?positions={q}", ns)
             out.extend(self._json(resp).get("rows") or [])
 
         return out
