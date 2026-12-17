@@ -157,4 +157,16 @@ export function pollTransfer({ id, load, onTransfer, onError, every = POLL_MS })
   return () => { alive = false; clearTimeout(timer) }
 }
 
+// watchAway keeps asking for a transfer whose dialog was left (the operator
+// opened the dialog of another namespace while it ran), and calls onEnded
+// once, when it is final. Without it the "moving" mark of that namespace
+// would stay for ever. Answers a stop function.
+export function watchAway({ transfer, load, onEnded, every }) {
+  return pollTransfer({
+    id: transfer.id, load, every,
+    onTransfer: (t) => { if (isFinal(t.state)) onEnded(t) },
+    onError: () => {},
+  })
+}
+
 export const POLL_MS = 2000

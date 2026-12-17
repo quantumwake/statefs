@@ -4,7 +4,7 @@ import { api } from '../../api'
 import { muted, fmtShort } from '../TenantsPanel'
 import {
   STEPS, LIMITS, canCancel, canConfirm, fmtBytes, groupChoices, initialMove, isFinal, moveReducer,
-  newestFirst, pollTransfer, reasonText, runningOf, stepStatus,
+  newestFirst, pollTransfer, reasonText, runningOf, stepStatus, watchAway,
 } from './transfers'
 
 // MoveToGroupDialog — RFC-0036 step 4. The operator moves one namespace to
@@ -126,12 +126,26 @@ export default function MoveToGroupDialog({ row, nodes, groups, onClose, onChang
   if (row) labelRef.current = row.display_name || ''
   const label = labelRef.current || ns
 
+  // Watches of moves whose dialog was left (see the open effect); all stop on unmount.
+  const away = useRef([])
+  useEffect(() => () => { away.current.forEach((stop) => stop()); away.current = [] }, [])
+
   const loadHistory = () => api.namespaceTransfers(ns).then((out) => { setHistory(out.transfers || []); return out.transfers || [] })
 
   // On open: read the history. A transfer that still runs is shown at once.
   useEffect(() => {
     if (!open) return undefined
     let alive = true
+    // The dialog of another namespace is open now while this one's move runs:
+    // keep watching it, so its mark clears when it ends.
+    const left = s.transfer
+    if (left && !isFinal(left.state) && left.namespace && left.namespace !== open) {
+      away.current.push(watchAway({
+        transfer: left, load: api.transfer,
+        onEnded: () => { onMoving?.(left.namespace, false); onChanged?.() },
+      }))
+    }
+
     setHistory(null)
     dispatch({ type: 'target', target: '' })
     api.namespaceTransfers(open).then((out) => {
@@ -139,6 +153,7 @@ export default function MoveToGroupDialog({ row, nodes, groups, onClose, onChang
       const list = out.transfers || []
       setHistory(list)
       const live = runningOf(list)
+      onMoving?.(open, !!live) // the mark follows what the directory says
       if (live) dispatch({ type: 'transfer', transfer: live })
     }, (e) => alive && dispatch({ type: 'error', error: errorText(e) }))
     return () => { alive = false }
