@@ -9,6 +9,9 @@
 // `load` answers {rules, writers, names}; writers = null when the accounts
 // could not be read. `save` takes the rules, or null to turn them off. `extra`
 // draws more under the choices, from the limits that are stored now.
+// `embedded` draws the same steps in the window that is already open, instead
+// of a second window. `compact` hides the pictures. `cancelLabel` is the word
+// on the button that leaves without saving.
 import { useEffect, useState } from 'react'
 import { TerminalButton, TerminalDialog, Notice } from '@quantumwake/terminal-ux-components'
 import * as Kinds from '../lib/allowedKinds'
@@ -38,7 +41,9 @@ function Losers({ rows, writers, names }) {
   )
 }
 
-export function RulesDialog({ open, title, place, channel, you, load, save, extra, onClose, onSaved }) {
+const WIDE = 'min(76rem, calc(100vw - 2rem))'
+
+export function RulesDialog({ open, title, place, channel, you, load, save, extra, onClose, onSaved, embedded = false, compact = false, cancelLabel = 'Cancel' }) {
   const [data, setData] = useState(null) // what load answered
   const [draft, setDraft] = useState(null)
   const [checking, setChecking] = useState(false)
@@ -74,8 +79,18 @@ export function RulesDialog({ open, title, place, channel, you, load, save, extr
     } finally { setBusy(false) }
   }
 
-  const cancel = <TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton>
-  const frame = (footer, body) => <TerminalDialog isOpen onClose={onClose} title={title} width="40rem"><DialogBody footer={footer}>{body}</DialogBody></TerminalDialog>
+  const cancel = <TerminalButton size="small" variant="ghost" onClick={onClose}>{cancelLabel}</TerminalButton>
+  const frame = (footer, body) => {
+    if (embedded) {
+      return (
+        <div className="flex max-h-[calc(100dvh-14rem)] flex-col">
+          <div className="min-h-0 flex-1 overflow-y-auto">{body}</div>
+          <div className="flex-none">{footer}</div>
+        </div>
+      )
+    }
+    return <TerminalDialog isOpen onClose={onClose} title={title} width={WIDE}><DialogBody footer={footer}>{body}</DialogBody></TerminalDialog>
+  }
 
   // Without the stored limits there is nothing safe to edit.
   if (!data) {
@@ -92,7 +107,7 @@ export function RulesDialog({ open, title, place, channel, you, load, save, extr
       </>,
       <>
         <Problem>{err}</Problem>
-        <RulesEditor draft={draft} onChange={setDraft} place={place} channel={channel} you={you} />
+        <RulesEditor draft={draft} onChange={setDraft} place={place} channel={channel} you={you} compact={compact} />
         {extra?.(data.rules)}
       </>)
   }

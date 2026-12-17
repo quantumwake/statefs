@@ -53,7 +53,7 @@ const mount = async (who, target) => {
   return { ...f, show: (t) => r.rerender(el(t)) }
 }
 const radio = (name) => screen.getByRole('radio', { name })
-const steps = () => within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('button').map((b) => b.textContent.replace(/^\d/, ''))
+const steps = () => within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('button').map((b) => b.getAttribute('aria-label'))
 
 beforeEach(() => { signOut(); clear(); log.mockClear(); saved = []; refuse = {}; metaFails = false; gate = null; grants = [{ username: 'carol', namespace: 'n-a', access: 'write', kinds: ['post.ask_merge'] }] })
 afterEach(cleanup)
@@ -145,7 +145,7 @@ describe('the window is closed while a save runs, then opened for another target
     f.show({ kind: 'grant', username: 'bob', namespace: 'n-b', label: 'beta' })
     await screen.findByText('What can bob do in beta?')
     await act(async () => { free(); await new Promise((r) => setTimeout(r, 50)) })
-    expect(steps()[1]).toBe('Accountsbob')
+    expect(steps()[1]).toBe('Seat, bob')
     expect(f.onClose).not.toHaveBeenCalled()
     expect(saved).toEqual([]) // dave was next: the window was closed before
     expect(log).toHaveBeenCalledWith('The window was closed. Not saved for dave')
