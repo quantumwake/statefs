@@ -554,20 +554,21 @@ A member reports one of two state strings: `ready` or `building`. `building` mea
 - the member's own word, verbatim (`ready` or `building`). `building` is expected. The index does not answer until the build is ready. It is not an unrecognised state;
 - `unreported` — the directory's own synthesis for a member that reported nothing for the pair — with a `reason` (below). `indexStateSeverity` ranks `ready`, then `unreported`, then `building`, then any word this build does not recognise. Silence ranks above `ready` and below `building`, because silence is structurally expected, not alarming; ranking it worst would paint the common case red. `building` ranks above silence because the index does not answer yet;
 - the member's `error`, when it sent one, on that same cell. It is how a failed build step is reported. There is no separate `failed` word;
-- `behind`, a DERIVED row count, which is the honest form of "still catching up". A vector index's mark advances only when a block SEALS (`pkg/index/vector_index.go:315`), so a busy vector namespace is legitimately and visibly behind while every member reports `ready`.
+- `behind`, a DERIVED row count, which is the honest form of "still catching up". A vector index's mark advances only when a block seals (`pkg/index/vector_index.go` `onSeal`, `index.mark.Store` at line 318), so a busy vector namespace is legitimately and visibly behind while every member reports `ready`.
 
 `behind` arithmetic: `built_through` is the last POSITION indexed and positions are 0-based (a fresh index sits at -1; five appended rows leave the mark at 4 — `pkg/engine/index_test.go`), while `head` is a row COUNT (`node/loops.go buildHeartbeat`: "Rows == Head: the same number"). So `behind = head - 1 - built_through`, clamped at 0. `head - built_through` would read "behind by 1" forever on a perfectly caught-up index. `behind` is omitted entirely when `head <= 0`: SQL NULL is a repin's "unknown" (`postgres.go`'s `Pin` sets `head = NULL`) and 0 is the pin column's DEFAULT meaning no rise has ever been recorded — neither is a measurement.
 
-#### `unreported` has two reasons, and neither says the index is missing
+#### `unreported` has three reasons, and none of them says the index is missing
 
-`indexReportOf` discriminates on `Sizes[ns]`, not `Indexes[ns]`, because `buildHeartbeat` fills `Sizes` for exactly the namespaces that made the capped detail list and `Indexes` only for those of them with at least one OPEN index:
+The first two come from `indexReportOf`'s discriminator, `Sizes[ns]`, not `Indexes[ns]`, because `buildHeartbeat` fills `Sizes` for exactly the namespaces that made the capped detail list and `Indexes` only for those of them with at least one OPEN index. The third is a report at an older epoch:
 
 | wire `reason` | what is actually true |
 | --- | --- |
 | `namespace_not_in_heartbeat` | The namespace was not in this member's last heartbeat detail at all. Its index state rides the same `MarksCap`-capped list as `Sizes`/`Marks` (`node/loops.go:388-399`, default 64, the top N **by footprint**), so a small namespace on a member holding thousands can stay silent indefinitely with nothing wrong. The cell carries `reported_namespaces`/`held_namespaces` so a console can say so with numbers. |
 | `index_not_open` | The member DID report the namespace and reported no state for this index. `Engine.IndexStates` reports only indexes currently OPEN and "never opens them" (`pkg/engine/index.go:166-184`), so an idle namespace says nothing even when its index is perfectly built on disk. |
+| `older_declaration` | The member reported the index at an epoch other than the declaration's (generation plus one). Right after a rebuild, its last heartbeat still describes the index being replaced. The numbers are omitted, so a console does not print that old report as `ready`. |
 
-Silence is never rendered as a claim: `built_through`, `behind` and `epoch` are OMITTED for an unreported cell rather than sent as 0, because a printed 0 reads as a fact. `epoch` itself is hard-coded to 1 by every index type today — it is a seam for a future re-declaration counter, not a signal anything currently moves.
+Silence is never rendered as a claim: `built_through`, `behind` and `epoch` are OMITTED for an unreported cell rather than sent as 0, because a printed 0 reads as a fact. On a report the directory accepts, `epoch` is the declaration's generation plus one (`pkg/index` `buildStatus.state`). A definition that was never rebuilt reports 1. A rebuild raises it, which is what `older_declaration` compares.
 
 **This is a real limit on the feature's main use, not a footnote.** A small search twin on a member that holds many namespaces is exactly the namespace the footprint cap excludes.
 
