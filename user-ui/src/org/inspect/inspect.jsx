@@ -1,8 +1,7 @@
 // inspect.jsx — INSPECT + ACT: one view per kind of thing (organization,
 // member, credential, sessions, session, namespace, the namespace list).
-// Each renders inside a WINDOW-like surface — today the shell's inspector
-// panel (or a dialog on a narrow screen), the library's Window once it
-// ships — so a page stays where it is while one thing is looked at.
+// Each renders inside the properties panel or its window (Properties.jsx), so
+// a page stays where it is while one thing is looked at.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   TerminalButton, TerminalInput, TerminalToggle, TerminalTabViewSection, TerminalDialogConfirmation,
@@ -175,7 +174,7 @@ export function GrantedList({ member, graph, onSelect, onRefresh, onChangeGrant,
   const revoke = async (g) => {
     try { await api.revokeGrant(member.username, g.namespace); log(`${personName(member)}'s ${g.access} on ${nsLabel(metas[g.namespace])} revoked`); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }
   }
-  if (grants.length === 0) return <Empty title="Granted nothing">Share a namespace from its inspector, or drag the member onto the namespaces node in the identity graph.</Empty>
+  if (grants.length === 0) return <Empty title="Granted nothing">Nothing is shared with this member yet.</Empty>
 
   return grants.map((g) => {
     const meta = metas[g.namespace] || { namespace: g.namespace }
@@ -197,7 +196,7 @@ export function GrantedList({ member, graph, onSelect, onRefresh, onChangeGrant,
   })
 }
 
-export function MemberProperties({ member, graph, grantsTick, onCredential, onSelect, onRefresh, onClear, onShare, onChangeGrant, log, enrollment }) {
+export function MemberProperties({ member, graph, grantsTick, onCredential, onGrant, onSelect, onRefresh, onClear, onShare, onChangeGrant, log, enrollment }) {
   const [confirm, setConfirm] = useState(false)
   const self = member.username === session.username()
   const creds = graph.authenticators.filter((a) => a.identity_id === member.identity_id)
@@ -222,6 +221,7 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onSe
         list: { content: <div className="flex max-h-72 flex-col"><OwnsList member={member} canShare={canShare} shared={shared} onSelect={onSelect} onShare={onShare} /></div> },
       }} />
       <TerminalTabViewSection look="studio" title={`Granted · ${(granted.read || 0) + (granted.write || 0)}`} depth={1} items={{
+        add: { content: session.isAdmin() && <Actions><TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onGrant(member.id)}>Add a grant</TerminalButton></Actions> },
         list: { content: <GrantedList member={member} graph={graph} onSelect={onSelect} onRefresh={onRefresh} onChangeGrant={onChangeGrant} log={log} /> },
       }} />
       <TerminalTabViewSection look="studio" title="Credentials" depth={1} items={{
@@ -251,8 +251,9 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onSe
 // anyone but themselves): the name, email, username, kind, role, the
 // provider's handle, and the member an agent or service acts for. All of
 // it is already on the members listing; nothing here asks the server for
-// more (their keys, sessions and grants are an admin's to see).
-export function PersonProperties({ member, graph }) {
+// more (their keys, sessions and grants are an admin's to see). Anyone can
+// share with them what they own.
+export function PersonProperties({ member, graph, onGrant }) {
   const sponsor = onBehalfOf(member, everyone(graph))
   return (
     <TerminalTabViewSection look="studio" title={personName(member)} items={{
@@ -264,6 +265,7 @@ export function PersonProperties({ member, graph }) {
       handle: { content: member.provider_username ? <Prop k="Sign-in handle" v={member.provider_username} mono /> : null },
       sponsor: { content: sponsor ? <Prop k="Acts" v={sponsor} /> : null },
       note: { content: <p className={`m-0 px-4 py-2 ${muted}`}>Their keys, sessions and grants are shown to admins only.</p> },
+      add: { content: member.username !== session.username() && <Actions><TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onGrant}>Add a grant</TerminalButton></Actions> },
     }} />
   )
 }
@@ -498,12 +500,12 @@ export function NamespaceList({ graph, tick = 0, onSelect, onNew, active = '' })
     <TerminalPagedList look="studio" page={page} rowKey={(n) => n.namespace} moreLabel="Show more"
       header={(
         <div className="flex flex-col gap-2">
-          <span>{total.toLocaleString()} namespace{total === 1 ? '' : 's'}, newest first. Search by name or id; pick one to inspect it.</span>
+          <span>{total.toLocaleString()} namespace{total === 1 ? '' : 's'}, newest first. Search by name, tag or id; pick one to inspect it.</span>
           <FilterChips label="Group" items={chips} value={group} onChange={setGroup} />
           <span className={muted}>{GROUP_HELP}</span>
         </div>
       )}
-      search={{ value: q, onChange: setQ, placeholder: 'Search by name or id', trailing: <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onNew} title="New namespace" aria-label="New namespace" /> }}
+      search={{ value: q, onChange: setQ, placeholder: 'Search by name, tag or id', trailing: <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onNew} title="New namespace" aria-label="New namespace" /> }}
       empty={(searching) => (searching ? 'Nothing matches' : groupEmpty(group))}
       renderRow={(n) => <NamespaceRow n={n} active={n.namespace === active} onClick={() => onSelect({ type: 'namespace', id: n.namespace })} />} />
   )

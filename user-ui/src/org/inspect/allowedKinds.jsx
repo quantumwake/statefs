@@ -19,22 +19,35 @@ async function loadRules(namespace, people) {
   return { rules: Kinds.rulesOf(meta), writers: grants && Kinds.writersOf(meta, grants.grants, people), names: (u) => nameFor(people, u) }
 }
 
+// LimitsButton: opens the dialog with the limits. The inspector and the
+// access dialog both have it, so the words are the same.
+export function LimitsButton({ rules, onClick }) {
+  return <TerminalButton size="small" variant="secondary" icon={<SlidersHorizontal className="h-4 w-4" />} onClick={onClick}>{rules ? 'Change the limits' : 'Set limits'}</TerminalButton>
+}
+
+// LimitsDialog: an administrator sets, changes or turns off the limits of
+// the namespace `ns` (namespace, display_name, scope).
+export function LimitsDialog({ ns, people, open, onClose, onSaved, log }) {
+  return (
+    <RulesDialog open={open} title={`What can be posted in ${nsLabel(ns)}?`} place={Kinds.placeWord(ns.scope)} channel={Kinds.isChannel(ns.scope)} you
+      load={() => loadRules(ns.namespace, people)}
+      save={(after) => (after ? api.setAllowedKinds(ns.namespace, after) : api.removeAllowedKinds(ns.namespace))}
+      onClose={onClose}
+      onSaved={(after) => { log(`limits of ${nsLabel(ns)} ${after ? 'saved' : 'turned off'}`); onSaved(after) }} />
+  )
+}
+
 export function AllowedKindsSection({ ns, people, onRefresh, log }) {
   const [editing, setEditing] = useState(false)
   const rules = Kinds.rulesOf(ns)
   const admin = session.canSetKinds()
-  const place = Kinds.placeWord(ns.scope)
   return (
     <div className="grid gap-3 px-4 py-3">
       <RulesSummary rules={rules} you={admin} />
       {admin
-        ? <div><TerminalButton size="small" variant="secondary" icon={<SlidersHorizontal className="h-4 w-4" />} onClick={() => setEditing(true)}>{rules ? 'Change the limits' : 'Set limits'}</TerminalButton></div>
+        ? <div><LimitsButton rules={rules} onClick={() => setEditing(true)} /></div>
         : <p className="m-0 text-[13px] text-studio-faint">Only an administrator can change this.</p>}
-      <RulesDialog open={editing} title={`What can be posted in ${nsLabel(ns)}?`} place={place} channel={Kinds.isChannel(ns.scope)} you
-        load={() => loadRules(ns.namespace, people)}
-        save={(after) => (after ? api.setAllowedKinds(ns.namespace, after) : api.removeAllowedKinds(ns.namespace))}
-        onClose={() => setEditing(false)}
-        onSaved={(after) => { setEditing(false); log(`limits of ${nsLabel(ns)} ${after ? 'saved' : 'turned off'}`); onRefresh() }} />
+      <LimitsDialog ns={ns} people={people} open={editing} log={log} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); onRefresh() }} />
     </div>
   )
 }

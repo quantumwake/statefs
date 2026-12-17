@@ -1,7 +1,8 @@
-// Overview — the organization at a glance: the counts that matter
-// (members, namespaces, credentials, live sessions), how the seats and
-// keys break down, the newest namespaces, who you are here, the next
-// things to do, and what happened in this session.
+// Overview — the first page of an organization. First what to do next (the
+// guide), then the newest namespaces and what happened in this session, and
+// last the numbers: members, namespaces, credentials, live sessions, how the
+// seats and keys break down, and who you are here.
+import { useState } from 'react'
 import { PanelGrid, ContentPanel, StatTile, TerminalButton, ListRows, studio } from '@quantumwake/terminal-ux-components'
 // The view's own subpath: the overview pulls in the bar chart only, not
 // the whole dashboard package (pivot tables, every nivo chart).
@@ -10,6 +11,11 @@ import { Plus, UserPlus, MailPlus, KeyRound } from 'lucide-react'
 import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
 import { Page, Prop, Empty, Link, NamespaceRow, fmtDate, muted } from '../../ui/bits'
+import { guideFor, firstOpen, guideHidden, hideGuide } from '../../lib/guide'
+import { GROUP_SHARED, groupParams } from '../../lib/groups'
+import { kindOf, KIND_CHANNEL } from '../../lib/kinds'
+import { visibleSections } from '../sections'
+import Guide from './Guide'
 
 // BAR: the overview's bar charts — counts, so whole-number ticks only, no
 // axis legends (the panel title says what is counted), the theme's first
@@ -29,12 +35,19 @@ export function countBy(list, key, order) {
   return keys.map((k) => ({ group: k.replace('_', ' '), value: by[k] || 0 }))
 }
 
-export default function Overview({ ctx }) {
-  const { g, people, go, select, openDialog, activity, loaded } = ctx
+export default function Overview({ ctx, config }) {
+  const { g, people, go, select, openDialog, activity, loaded, log } = ctx
   const everyone = people || g.members
   const isAdmin = session.isAdmin()
   const live = Object.values(g.session_counts || {}).reduce((a, b) => a + b, 0)
   const recent = useResource('ns-recent', () => api.namespaces('', 5))
+  const shared = useResource('ns-guide', () => api.namespaces('', 5, 0, '', groupParams(GROUP_SHARED)))
+  const channels = shared.data && (shared.data.namespaces || []).filter((n) => kindOf(n.scope) === KIND_CHANNEL)
+  const [hidden, setHidden] = useState(guideHidden)
+  const show = (on) => { hideGuide(!on); setHidden(!on) }
+  // The guide waits for the first answers, so the open job does not jump.
+  const ready = loaded && (shared.data || shared.error)
+  const jobs = guideFor({ admin: isAdmin, plugins: visibleSections(isAdmin, config).some((x) => x.id === 'plugins'), members: everyone.length, channels })
   const t = g.tenant || {}
 
   return (
@@ -43,10 +56,26 @@ export default function Overview({ ctx }) {
       actions={(
         <>
           <TerminalButton icon={<Plus className="h-4 w-4" />} onClick={() => openDialog('namespace')}>New namespace</TerminalButton>
+          {hidden && <TerminalButton variant="ghost" onClick={() => show(true)}>Show the guide</TerminalButton>}
           {isAdmin && <TerminalButton variant="secondary" icon={<MailPlus className="h-4 w-4" />} onClick={() => openDialog('invite')}>Invite a person</TerminalButton>}
         </>
       )}>
       <PanelGrid padding={0}>
+        {!hidden && ready && <Guide jobs={jobs} first={firstOpen(jobs)} channels={channels} openDialog={openDialog} go={go} select={select} log={log} onHide={() => show(false)} />}
+
+        <ContentPanel span={6} title="Newest namespaces" actions={<Link onClick={() => go('namespaces')}>All namespaces</Link>}>
+          {(recent.data?.namespaces || []).length === 0
+            ? <Empty title={recent.loading ? 'Loading…' : 'No namespaces yet'}>{recent.loading ? null : 'Create one to start writing data.'}</Empty>
+            : <ListRows>{recent.data.namespaces.map((n) => <NamespaceRow key={n.namespace} n={n} onClick={() => select({ type: 'namespace', id: n.namespace })} />)}</ListRows>}
+        </ContentPanel>
+        <ContentPanel span={6} title="This session" padding={0}>
+          {activity.events.length === 0
+            ? <p className={`m-0 px-4 py-3 ${muted}`}>Nothing yet — what you do here (seat, invite, grant, query) is listed, newest first.</p>
+            : activity.events.slice(0, 8).map((e, i) => (
+              <div key={i} className="flex gap-3 border-b border-studio-rule px-4 py-2 text-[13px] last:border-b-0"><span className="flex-none font-mono text-xs text-studio-faint">{e.at.toLocaleTimeString()}</span><span className="text-studio-text">{e.m}</span></div>
+            ))}
+        </ContentPanel>
+
         <StatTile span={3} label="Members" value={loaded ? everyone.length : '…'} note="Seated here" onClick={() => go('members')} title="Open members" />
         <StatTile span={3} label="Namespaces" value={loaded ? (g.namespace_count || 0).toLocaleString() : '…'} note={isAdmin ? 'In this organization' : 'Yours and shared with you'} onClick={() => go('namespaces')} title="Open namespaces" />
         <StatTile span={3} label="Credentials" value={loaded ? g.authenticators.length : '…'} note={isAdmin ? 'Keys and passwords' : 'Yours'} onClick={() => go('credentials')} title="Open credentials" />
@@ -69,19 +98,6 @@ export default function Overview({ ctx }) {
             <TerminalButton size="small" variant="secondary" icon={<KeyRound className="h-4 w-4" />} onClick={() => go('credentials')}>My keys</TerminalButton>
             {isAdmin && <TerminalButton size="small" variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => openDialog('seat')}>Seat a member</TerminalButton>}
           </div>
-        </ContentPanel>
-
-        <ContentPanel span={6} title="Newest namespaces" actions={<Link onClick={() => go('namespaces')}>All namespaces</Link>}>
-          {(recent.data?.namespaces || []).length === 0
-            ? <Empty title={recent.loading ? 'Loading…' : 'No namespaces yet'}>{recent.loading ? null : 'Create one to start writing data.'}</Empty>
-            : <ListRows>{recent.data.namespaces.map((n) => <NamespaceRow key={n.namespace} n={n} onClick={() => select({ type: 'namespace', id: n.namespace })} />)}</ListRows>}
-        </ContentPanel>
-        <ContentPanel span={6} title="This session" padding={0}>
-          {activity.events.length === 0
-            ? <p className={`m-0 px-4 py-3 ${muted}`}>Nothing yet — what you do here (seat, invite, grant, query) is listed, newest first.</p>
-            : activity.events.slice(0, 8).map((e, i) => (
-              <div key={i} className="flex gap-3 border-b border-studio-rule px-4 py-2 text-[13px] last:border-b-0"><span className="flex-none font-mono text-xs text-studio-faint">{e.at.toLocaleTimeString()}</span><span className="text-studio-text">{e.m}</span></div>
-            ))}
         </ContentPanel>
       </PanelGrid>
     </Page>

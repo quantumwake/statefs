@@ -1,11 +1,11 @@
 // dialogs.jsx — the mutations. Every change to the organization opens a
 // dialog (the reading surface stays calm); a secret appears ONCE, inside
 // its dialog, via the library's TerminalSecretReveal.
-import { useEffect, useMemo, useState } from 'react'
-import { TerminalButton, TerminalInput, TerminalSelect, TerminalToggle, TerminalTagField, TerminalDialog, TerminalSecretReveal, TerminalPagedList, usePagedList, ActionCard, TerminalCheckbox, Notice } from '@quantumwake/terminal-ux-components'
+import { useEffect, useState } from 'react'
+import { TerminalButton, TerminalInput, TerminalSelect, TerminalToggle, TerminalTagField, TerminalDialog, TerminalSecretReveal, ActionCard, TerminalCheckbox, Notice } from '@quantumwake/terminal-ux-components'
 import { MessagesSquare, ScrollText, Database, KeyRound, FileKey, Lock, Fingerprint } from 'lucide-react'
 import { api, session } from '../../api'
-import { Field, DialogActions, CapsPicker, NamespaceRow, muted, fmtDay } from '../../ui/bits'
+import { Field, DialogActions, CapsPicker, muted, fmtDay } from '../../ui/bits'
 import { RefusalNotice } from './RefusalNotice'
 import * as Kinds from '../../lib/allowedKinds'
 import { Buttons, DialogBody, Facts, Problem, Result, RulesEditor, draftResult } from '../../kinds/RulesEditor'
@@ -24,9 +24,10 @@ export const nsPage = (q, owner = '') => async (limit, offset) => {
 // nsGroupPage is nsPage for one group of the Namespaces list
 // (lib/groups.js): the group's filter on every page, and on the FIRST
 // page the counts of every group, handed to onCounts — the numbers follow
-// the search, so they are re-read whenever the search or group changes.
-export const nsGroupPage = (q, params, onCounts) => async (limit, offset) => {
-  const out = await api.namespaces(q, limit, offset, '', { ...params, counts: offset === 0 })
+// the search, so they are re-read whenever the search or group changes. The
+// search covers the tags too. `owner` (a membership id) narrows all of it.
+export const nsGroupPage = (q, params, onCounts, owner = '') => async (limit, offset) => {
+  const out = await api.namespaces(q, limit, offset, owner, { ...params, tags: true, counts: offset === 0 })
   if (out.counts) onCounts(out.counts)
   return { items: out.namespaces || [], pageCap: out.page_cap }
 }
@@ -304,19 +305,6 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
         <DialogActions onCancel={onClose} onOk={seat} ok="Seat" />
       </div>
     </TerminalDialog>
-  )
-}
-
-// NamespacePicker: the searchable, paged namespace list inside a dialog.
-export function NamespacePicker({ onPick }) {
-  const [q, setQ] = useState('')
-  const page = usePagedList(useMemo(() => nsPage(q), [q]), q, NS_PAGE)
-  return (
-    <div className="h-72 border border-midnight-border">
-      <TerminalPagedList page={page} rowKey={(n) => n.namespace} search={{ value: q, onChange: setQ, placeholder: 'search by name or id' }}
-        empty={(searching) => (searching ? 'nothing matches' : 'nothing here yet')}
-        renderRow={(n) => <NamespaceRow n={n} onClick={() => onPick(n)} />} />
-    </div>
   )
 }
 

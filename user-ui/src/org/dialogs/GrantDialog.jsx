@@ -1,49 +1,49 @@
-// GrantDialog.jsx: what one account can do in one place (RFC-0035 §4.7,
-// screen 2). It completes a drag of a member onto a namespace, or, opened
-// from a namespace, asks which member; it also changes the access that an
-// account has. Owners share what they own; administrators share anything.
+// GrantDialog.jsx: give accounts access to a namespace, or change it
+// (RFC-0035 §4.7, screen 2). Three steps, and the window always shows what
+// is chosen: one namespace, one or more accounts, then the access. It opens
+// at the first step that has no answer: from a member it asks for the
+// namespace, from a namespace it asks for the accounts, and from a grant (or
+// a drag of a member onto a namespace) it shows the access.
 //
-// With a member list (every member sees their own organization's) the member
-// is chosen from a select labelled by name and email, or typed as a username
-// or an email that names a listed member (resolved here to the username that
-// the directory takes). Only with no list at all is it a bare username box.
+// Owners share what they own; administrators share anything.
 //
-// The more types of posts (`kinds`) are for administrators only. The owner
-// of a namespace sees them and never sends them: the directory refuses the
-// full request of an owner that has the field. An administrator sends them
-// only when they changed, so a save of the access alone keeps them. A read
-// grant has no kinds: the directory clears them, so the dialog says it.
+// The more types of posts (`kinds`) are for one account at a time and for
+// administrators only. The owner of a namespace sees them and never sends
+// them: the directory refuses the full request of an owner that has the
+// field. An administrator sends them only when they changed, so a save of
+// the access alone keeps them. A read grant has no kinds: the directory
+// clears them, so the window says it.
 import { useEffect, useState } from 'react'
-import { TerminalButton, TerminalCheckbox, TerminalDialog, TerminalInput, TerminalSelect, Notice } from '@quantumwake/terminal-ux-components'
+import { TerminalButton, TerminalCheckbox, TerminalDialog, Notice } from '@quantumwake/terminal-ux-components'
 import { api, session } from '../../api'
-import { Field, muted, nsLabel } from '../../ui/bits'
-import { memberOption, resolveMember, nameFor } from '../../lib/people'
+import { muted, nsLabel } from '../../ui/bits'
+import { nameFor } from '../../lib/people'
+import { LEVEL, nowWords, openToAll, standing } from '../../lib/access'
 import * as Kinds from '../../lib/allowedKinds'
-import { Buttons, DialogBody, Problem, Result, TypeName } from '../../kinds/RulesEditor'
+import { Buttons, Problem, Result, TypeName } from '../../kinds/RulesEditor'
 import { AccountPicture, exampleRows } from '../../kinds/pictures'
-import { NamespacePicker } from './dialogs'
+import { LimitsButton, LimitsDialog } from '../inspect/allowedKinds'
+import { AccessChoice, ChangeList, NamespaceStep, PeopleStep, Steps } from './grantSteps'
 
-const ACCESS = [{ value: 'read', label: 'Read' }, { value: 'write', label: 'Read and write' }]
-const UNREAD = { state: 'none', rules: null, stored: [], place: 'channel' }
+const UNREAD = { state: 'none', rules: null, grants: [], place: 'channel' }
+const WIDTH = '50rem'
 
-// useAccount reads, for one account in one place, the limits and what the
-// account has now, again each time the dialog asks for another pair.
-function useAccount(username, namespace, onRead) {
+// usePlace reads the record of the namespace (its limits, its owner) and the
+// grants on it, again when `tick` changes (the limits or a grant are new).
+function usePlace(namespace, tick) {
   const [found, setFound] = useState(UNREAD)
   useEffect(() => {
     setFound(UNREAD)
-    if (!username || !namespace) return undefined
+    if (!namespace) return undefined
     let alive = true
     setFound({ ...UNREAD, state: 'reading' })
-    Promise.all([api.namespaceMeta(namespace), api.grants(namespace, username)]).then(([meta, out]) => {
+    Promise.all([api.namespaceMeta(namespace), api.grants(namespace)]).then(([meta, out]) => {
       if (!alive) return
-      const had = (out.grants || []).find((g) => g.username === username && g.namespace === namespace)
-      const stored = (had && had.kinds) || []
-      setFound({ state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), had, stored })
-      onRead(had, stored)
-    }, (e) => alive && setFound({ ...UNREAD, state: 'failed', error: String(e.message || e) }))
+      const grants = (out.grants || []).filter((g) => g.namespace === namespace)
+      setFound({ state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), grants })
+    }, () => alive && setFound({ ...UNREAD, state: 'failed' }))
     return () => { alive = false }
-  }, [username, namespace]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [namespace, tick])
   return found
 }
 
@@ -60,94 +60,116 @@ function MoreTypes({ rules, kinds, stored, place, onChange }) {
   return (
     <div className="grid gap-1">
       {open.length > 0 && <span className="text-xs font-medium text-studio-faint">Allow more types of posts for this account</span>}
-      {open.map(choice)}
+      {open.length > 0 && <div className="grid gap-x-4 sm:grid-cols-2">{open.map(choice)}</div>}
       {idle.length > 0 && (
         <div className="mt-1 grid gap-1 bg-studio-ground px-3 py-2">
           <span className="text-xs font-medium text-studio-faint">Not active in this {place}</span>
           <p className={`m-0 ${muted}`}>These types are stored for the account, but have no effect now. Clear one to remove it.</p>
-          {idle.map(choice)}
+          <div className="grid gap-x-4 sm:grid-cols-2">{idle.map(choice)}</div>
         </div>
       )}
     </div>
   )
 }
 
-// WhoPicker: the member, from the list or typed.
-function WhoPicker({ others, who, typed, resolved, onWho, onTyped }) {
-  if (!others.length) {
-    return (
-      <>
-        <Field title="Member (a statefs username in this organization)">
-          <TerminalInput placeholder="acct-name-1a2b3c4d5e6f or org.name" value={typed} onChange={(e) => onTyped(e.target.value)} />
-        </Field>
-        <p className={`m-0 ${muted}`}>The statefs username, as the members page shows it (acct-… for a person who signs in with the identity provider), not the name used at the provider.</p>
-      </>
-    )
-  }
+// Frame: the window. The lists get all the height that the screen has, so
+// nothing is cut off; the buttons stay in view.
+function Frame({ title, onClose, tall, header, children, footer }) {
   return (
-    <>
-      <Field title="Member">
-        <TerminalSelect value={typed.trim() ? '' : who} options={[{ value: '', label: 'choose a member…' }, ...others.map(memberOption)]} onChange={onWho} />
-      </Field>
-      <Field title="Or type a username or email">
-        <TerminalInput placeholder="name@example.com" value={typed} onChange={(e) => onTyped(e.target.value)} />
-      </Field>
-      {typed.trim() && !resolved && <Problem>No member of this organization has that username or email.</Problem>}
-    </>
+    <TerminalDialog isOpen onClose={onClose} title={title} width={WIDTH}>
+      <div className={`flex flex-col gap-4 ${tall ? 'h-[min(40rem,calc(100dvh-9rem))]' : 'max-h-[calc(100dvh-9rem)]'}`}>
+        {header}
+        <div className={`min-h-0 flex-1 ${tall ? '' : '-mr-3 overflow-y-auto pr-3'}`}>{children}</div>
+        <div className="flex-none">{footer}</div>
+      </div>
+    </TerminalDialog>
   )
 }
 
+const firstStep = (namespace, who) => (!namespace ? 'namespace' : who.length ? 'access' : 'people')
+const NO_FORM = { key: '', access: 'read', kinds: [], chose: false }
+
 export function GrantDialog({ target, members, onClose, onDone, log }) {
-  const [access, setAccess] = useState('read')
-  const [kinds, setKinds] = useState([])
+  const [step, setStep] = useState('namespace')
   const [pick, setPick] = useState(null) // { namespace, display_name }
-  const [who, setWho] = useState('') // the chosen username
-  const [typed, setTyped] = useState('') // a username or email, typed
+  const [who, setWho] = useState([]) // the chosen usernames
+  const [form, setForm] = useState(NO_FORM) // the choices, for the pair in `key`
   const [warned, setWarned] = useState(false) // the warning about decisions is on the screen
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [limits, setLimits] = useState(false) // the window with the limits is open
+  const [tick, setTick] = useState(0)
   useEffect(() => {
+    const people = target?.username ? [target.username] : []
     setPick(target?.namespace ? { namespace: target.namespace, display_name: target.label } : null)
-    setWho(target?.username || ''); setTyped(''); setAccess('read'); setKinds([]); setErr(''); setWarned(false); setBusy(false)
+    setWho(people); setStep(firstStep(target?.namespace, people))
+    setForm(NO_FORM); setLimits(false); setErr(''); setWarned(false); setBusy(false)
   }, [target])
+
+  const at = usePlace(target ? pick?.namespace : '', tick)
+  const { rules, place, meta } = at
+  const all = members || []
+  const memberOf = (u) => all.find((m) => m.username === u)
+  const grantOf = (u) => at.grants.find((g) => g.username === u)
+  const one = who.length === 1 ? who[0] : ''
+  const stored = (one && grantOf(one)?.kinds) || []
+
+  // The choices start from what the accounts have now. For other accounts or
+  // another place the types start again, and the access too, if the person
+  // did not choose it (`chose`). New limits keep all of it.
+  const key = JSON.stringify([pick?.namespace, who])
+  const settled = at.state === 'read' || at.state === 'failed'
+  useEffect(() => {
+    if (!settled || form.key === key) return
+    const has = who.length && who.every((u) => grantOf(u)?.access === 'write') ? 'write' : 'read'
+    setForm({ key, access: form.chose ? form.access : has, kinds: stored, chose: form.chose })
+    setWarned(false)
+  }, [settled, key]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!target) return null
 
   const admin = session.canSetKinds()
   // An owner needs nothing for their own namespace. An administrator does:
   // more types come only from here, also for the administrators.
-  const others = (members || []).filter((m) => admin || m.username !== session.username())
-  const resolved = typed.trim() ? resolveMember(others, typed) : ''
-  const username = typed.trim() ? (others.length ? resolved : typed.trim()) : who
-  const member = (members || []).find((m) => m.username === username)
-  const shown = username ? nameFor(members, username) : ''
-  const acct = useAccount(target ? username : '', pick?.namespace, (had, stored) => { setAccess(had?.access || 'read'); setKinds(stored); setWarned(false) })
-  if (!target) return null
-
-  const { rules, stored, place } = acct
-  const always = !!member && (member.is_admin || (!!member.id && member.id === acct.meta?.owner_membership_id))
+  const others = all.filter((m) => admin || m.username !== session.username())
+  const nameOf = (u) => nameFor(all, u)
+  const ready = settled && form.key === key
+  const { access, kinds } = form
   const writes = access === 'write'
-  const kindsChanged = kinds.length !== stored.length || kinds.some((k) => !stored.includes(k))
+  const shown = one ? nameOf(one) : `${who.length} accounts`
+  const member = memberOf(one)
+  const always = !!standing(member, meta)
+  const kindsChanged = !!one && (kinds.length !== stored.length || kinds.some((k) => !stored.includes(k)))
   const tooMany = kinds.length > Kinds.MAX_KINDS ? `An account can have ${Kinds.MAX_KINDS} more types. Remove some of them.` : ''
   const warn = admin && writes && Kinds.approvesOwn(member?.kind, Kinds.activeKinds(rules, stored), Kinds.activeKinds(rules, kinds))
 
+  const choosePlace = (n) => { setPick({ namespace: n.namespace, display_name: n.display_name }); setErr(''); setStep(who.length ? 'access' : 'people') }
+
+  // save asks for one grant for each account. When some are refused, the
+  // window stays open with only those, and says why.
   const save = async () => {
     if (warn && !warned) return setWarned(true)
     setErr(''); setBusy(true)
-    try {
-      await api.addGrant(username, pick.namespace, access, admin && writes && kindsChanged ? kinds : undefined)
-      log(`${shown} can ${writes ? 'read and write' : 'read'} ${nsLabel(pick)}`); onClose(); onDone()
-    } catch (e) {
-      setErr(`Not saved. ${e.message || e}`); log('sharing failed: ' + (e.message || e))
-    } finally { setBusy(false) }
+    const failed = []
+    for (const u of who) {
+      try {
+        await api.addGrant(u, pick.namespace, access, admin && writes && kindsChanged ? kinds : undefined)
+        log(`${nameOf(u)} can ${writes ? 'read and write' : 'read'} ${nsLabel(pick)}`)
+      } catch (e) {
+        failed.push([u, String(e.message || e)]); log(`sharing with ${nameOf(u)} failed: ${e.message || e}`)
+      }
+    }
+    setBusy(false)
+    if (failed.length < who.length) onDone()
+    if (!failed.length) return onClose()
+    const saved = who.length - failed.length
+    const left = failed.map(([u]) => u)
+    setErr(`${saved ? `Saved for ${saved}. ` : ''}Not saved${who.length > 1 ? ` for ${failed.map(([u, why]) => `${nameOf(u)}: ${why}`).join('; ')}` : `. ${failed[0][1]}`}`)
+    if (saved) { setForm({ ...form, key: JSON.stringify([pick.namespace, left]) }); setWho(left); setTick((t) => t + 1) }
   }
-
-  const both = !!username && !!pick
-  const ready = both && acct.state === 'read'
-  const title = both ? `What can ${shown} do in this ${place}?` : 'Share with a member'
-  const facts = { access, rules, always, ...Kinds.accountCan(rules, writes ? kinds : []) }
 
   if (warned) {
     return (
-      <TerminalDialog isOpen onClose={onClose} title={title} width="34rem">
+      <TerminalDialog isOpen onClose={onClose} title="Check this" width="34rem">
         <div className="grid gap-3">
           <Notice lead={`${shown} is an agent.`}>This agent could then approve its own requests. Continue?</Notice>
           <Problem>{err}</Problem>
@@ -160,35 +182,71 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     )
   }
 
+  if (limits) {
+    return <LimitsDialog ns={meta} people={all} open log={log} onClose={() => setLimits(false)} onSaved={() => { setLimits(false); setTick((t) => t + 1); onDone() }} />
+  }
+
+  const steps = (
+    <Steps step={step} onStep={(s) => { setErr(''); setStep(s) }} items={[
+      { id: 'namespace', name: 'Namespace', value: pick ? nsLabel(pick) : '' },
+      { id: 'people', name: 'Accounts', value: who.map(nameOf).join(', ') },
+      { id: 'access', name: 'Access', value: ready && pick && who.length ? LEVEL[access] : '', off: !pick || !who.length },
+    ]} />
+  )
+  const cancel = <TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton>
+  const title = target.namespace && target.username ? 'Change access' : 'Give access'
+
+  if (step === 'namespace') {
+    return (
+      <Frame title={title} onClose={onClose} tall header={steps} footer={<Buttons>{cancel}{pick && <TerminalButton size="small" onClick={() => setStep(who.length ? 'access' : 'people')}>Next</TerminalButton>}</Buttons>}>
+        <NamespaceStep value={pick?.namespace} owner={session.isAdmin() ? '' : session.claims().membership} members={all} chosen={who.map((u) => memberOf(u) || { username: u })} onPick={choosePlace} />
+      </Frame>
+    )
+  }
+
+  if (step === 'people') {
+    return (
+      <Frame title={title} onClose={onClose} tall header={steps} footer={<Buttons>{cancel}<TerminalButton size="small" disabled={!who.length} onClick={() => setStep(pick ? 'access' : 'namespace')}>Next</TerminalButton></Buttons>}>
+        <PeopleStep members={others} value={who} now={(m) => (at.state === 'read' ? nowWords(m, meta, grantOf(m.username)) : '')} needs={(m) => !standing(m, meta)} onChange={(next) => { setErr(''); setWho(next) }} />
+      </Frame>
+    )
+  }
+
+  const read = ready && at.state === 'read'
+  const facts = { access, rules, always, ...Kinds.accountCan(rules, writes ? kinds : []) }
+  const changes = who.map((u) => {
+    const m = memberOf(u)
+    const had = grantOf(u)
+    const now = nowWords(m, meta, had)
+    const stays = !!standing(m, meta)
+    const loses = !writes && had?.access === 'write' && !stays
+    return { username: u, who: nameOf(u), now, after: stays ? now : LEVEL[access], warn: [loses && 'Can no longer write.', !writes && had?.kinds?.length > 0 && 'Loses its extra types of posts.'].filter(Boolean).join(' ') }
+  })
   return (
-    <TerminalDialog isOpen onClose={onClose} title={title} width="34rem">
-      <DialogBody footer={(
-        <>
-          {ready && <Result pinned>{Kinds.accountResult({ who: shown, access, rules, kinds, always, place })}</Result>}
-          <Problem>{err || tooMany}</Problem>
-          <Buttons>
-            <TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton>
-            {pick && <TerminalButton size="small" disabled={busy || !!tooMany || !['read', 'failed'].includes(acct.state)} onClick={save}>{busy ? 'Saving…' : 'Save'}</TerminalButton>}
-          </Buttons>
-        </>
-      )}>
-        {both
-          ? <p className={`m-0 ${muted}`}><b className="text-studio-text">{nsLabel(pick)}</b>. Choose read or write. If the {place} has limits, {admin ? 'you' : 'an administrator'} can also allow more types of posts for this account.</p>
-          : <p className={`m-0 ${muted}`}>{pick ? <>Choose who can use <b className="text-studio-text">{nsLabel(pick)}</b>.</> : <>Choose what {shown || 'a member'} can use.</>} The owner and the administrators can already read and write.</p>}
-        {!target.username && <WhoPicker others={others} who={who} typed={typed} resolved={resolved} onWho={(v) => { setWho(v); setTyped('') }} onTyped={setTyped} />}
-        {!pick && <NamespacePicker onPick={setPick} />}
-        {pick && !target.namespace && <button type="button" onClick={() => setPick(null)} className="justify-self-start text-[13px] text-studio-link">Choose another one</button>}
-        {acct.state === 'reading' && <p className={`m-0 ${muted}`} role="status">Reading the access…</p>}
-        {ready && <AccountPicture who={shown} place={place} rows={exampleRows(facts)} />}
-        {pick && <Field title="Access"><TerminalSelect value={access} options={ACCESS} onChange={setAccess} /></Field>}
-        {acct.state === 'failed' && both && <Notice lead="The limits could not be read.">You can save the access. The types of posts of this account stay as they are.</Notice>}
-        {ready && always && !writes && <p className={`m-0 ${muted}`}>{shown} can already write here, as {member.is_admin ? 'an administrator' : 'the owner'}.{rules && rules.by_grant.length > 0 && admin ? ' Choose “Read and write” to allow more types of posts.' : ''}</p>}
-        {ready && !rules && writes && <p className={`m-0 ${muted}`}>This {place} has no limits. With write access, {shown} can post anything.</p>}
-        {ready && writes && admin && <MoreTypes rules={rules} kinds={kinds} stored={stored} place={place} onChange={setKinds} />}
-        {ready && !writes && stored.length > 0 && <Notice lead="Check this.">With read access, this account loses its extra types of posts.</Notice>}
-        {ready && writes && !admin && rules && rules.by_grant.length > 0 && <p className={`m-0 ${muted}`}>Only an administrator can allow more types of posts.</p>}
-        {ready && <p className={`m-0 ${muted}`}>All agents that use this account get the same access. A change can take a few minutes.</p>}
-      </DialogBody>
-    </TerminalDialog>
+    <Frame title={title} onClose={onClose} header={steps} footer={(
+      <>
+        {read && one && <Result pinned>{Kinds.accountResult({ who: shown, access, rules, kinds, always, place })}</Result>}
+        <Problem>{err || tooMany}</Problem>
+        <Buttons>{cancel}<TerminalButton size="small" disabled={busy || !!tooMany || !ready} onClick={save}>{busy ? 'Saving…' : 'Save'}</TerminalButton></Buttons>
+      </>
+    )}>
+      <div className="grid gap-4">
+        <h3 className="m-0 break-words text-sm font-semibold text-studio-text">What can {one ? shown : `these ${shown}`} do in {nsLabel(pick)}?</h3>
+        <AccessChoice value={access} onChange={(v) => setForm({ ...form, access: v, chose: true })} />
+        {at.state === 'reading' && <p className={`m-0 ${muted}`} role="status">Reading the access…</p>}
+        {at.state === 'failed' && <Notice lead="The access and the limits could not be read.">You can save the access. The types of posts of each account stay as they are.</Notice>}
+        {read && openToAll(meta) && <Notice lead="This namespace has no owner.">All members can already read and write it. A read grant does not change that.</Notice>}
+        {read && one && <p className={`m-0 ${muted}`}>Now: <b className="font-medium text-studio-text">{changes[0].now}</b>. After: <b className="font-medium text-studio-text">{changes[0].after}</b>. {changes[0].warn && <span className="text-studio-notice">{changes[0].warn}</span>}</p>}
+        {read && !one && <ChangeList rows={changes} />}
+        {read && one && !rules && writes && <p className={`m-0 ${muted}`}>This {place} has no limits. With write access, {shown} can post anything.</p>}
+        {read && one && always && !writes && rules && rules.by_grant.length > 0 && admin && <p className={`m-0 ${muted}`}>Choose “Read and write” to allow more types of posts.</p>}
+        {read && one && writes && admin && <MoreTypes rules={rules} kinds={kinds} stored={stored} place={place} onChange={(v) => setForm({ ...form, kinds: v })} />}
+        {read && !one && rules && writes && <p className={`m-0 ${muted}`}>This {place} has limits. {admin ? 'To allow more types of posts, choose one account at a time.' : 'Only an administrator can allow more types of posts.'} Types that an account has now stay.</p>}
+        {read && one && writes && !admin && rules && rules.by_grant.length > 0 && <p className={`m-0 ${muted}`}>Only an administrator can allow more types of posts.</p>}
+        {read && admin && <div><LimitsButton rules={rules} onClick={() => setLimits(true)} /></div>}
+        {read && one && rules && <AccountPicture who={shown} place={place} rows={exampleRows(facts)} />}
+        {read && <p className={`m-0 ${muted}`}>All agents that use an account get the same access. A change can take a few minutes.</p>}
+      </div>
+    </Frame>
   )
 }

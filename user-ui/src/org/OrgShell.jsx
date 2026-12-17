@@ -9,11 +9,11 @@
 //                the connection and version below them
 //   content      the section's page: a PageHeader, then its table, list
 //                or panels (ui/bits Page)
-//   Window       the inspector — one member, namespace, key… floating beside
-//                the page (maximized on a phone), so the page stays put
+//   properties   one member, namespace, key… in a panel beside the page, or
+//                in a window (Properties.jsx)
 //
 // Nothing of the shell is drawn here: the layout, the drawer below 760px,
-// the windows and the themes are the library's.
+// the split, the windows and the themes are the library's.
 //
 // App mounts this component KEYED BY THE ORGANIZATION: a switch remounts
 // it, so no page, list, selection or window state of the previous
@@ -21,11 +21,12 @@
 // the exchange itself.
 import { Suspense, lazy, useCallback, useMemo, useState } from 'react'
 import {
-  AppShell, useAppShell, TopMenu, SideMenu, WindowManager, Window, ThemeSwitch, CommandSearch, StatusDot,
+  AppShell, useAppShell, TopMenu, SideMenu, ThemeSwitch, CommandSearch, StatusDot,
   TerminalErrorBoundary, studio,
 } from '@quantumwake/terminal-ux-components'
 import { api, session } from '../api'
 import { useResource, invalidate } from '../lib/cache'
+import { WithProperties } from './Properties'
 import { navigate, orgPath } from '../lib/router'
 import { visibleSections, sectionOf, describe, upcoming } from './sections'
 import { Hint, nsLabel } from '../ui/bits'
@@ -55,20 +56,6 @@ const Graph = lazy(() => import('./pages/Graph'))
 export const EMPTY = { tenant: {}, members: [], authenticators: [], grants: [], namespace_count: 0, owned_counts: {}, granted_counts: {}, session_counts: {}, page_cap: 1000 }
 
 const TITLES = { tenant: 'Organization', member: 'Member', person: 'Member', credential: 'Credential', sessions: 'Sessions', session: 'Session', namespace: 'Namespace', namespaces: 'Namespaces', activity: 'Activity' }
-
-// InspectorWindow: the window onto the selection. One window, reused for
-// each selection (it keeps its place), opened against the right edge of
-// the content (the library measures it); a phone gets it maximized.
-function InspectorWindow({ sel, onClose, children }) {
-  const shell = useAppShell()
-  return (
-    <Window id="inspector" title={TITLES[sel.type] || 'Inspect'} titleText={TITLES[sel.type]} onClose={onClose}
-      defaultAnchor="end" defaultRect={{ x: 12, y: 12, width: 440, height: '94%' }}
-      defaultMaximized={!!shell?.narrow} minimizable maximizable padding={0}>
-      {children}
-    </Window>
-  )
-}
 
 // Search: the library's CommandSearch — the sections as static items,
 // members from the organization's member list (found by username, name
@@ -159,7 +146,14 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
   const nsMeta = nsRes.data && nsRes.data.namespace === ns ? nsRes.data : null
 
   const go = useCallback((id) => navigate(orgPath(tenant, id)), [tenant])
-  const select = useCallback((s) => setSel(s), [])
+  // The trail: what the properties showed before. A selection on a page starts
+  // a new one; a link inside the properties (a member's credential) adds to
+  // it, so "Back" returns to the member.
+  const [trail, setTrail] = useState([])
+  const select = useCallback((s) => { setTrail([]); setSel(s) }, [])
+  const follow = (s) => { setTrail([...trail, sel]); setSel(s) }
+  // back also runs when the thing on the screen is gone (a revoked key).
+  const back = () => { setSel(trail.at(-1) || null); setTrail(trail.slice(0, -1)) }
   const credential = useCallback((memberId) => {
     const m = g.members.find((x) => x.id === memberId)
     if (m) setDialog({ kind: 'credential', username: m.username, memberKind: m.kind, which: 'menu' })
@@ -189,7 +183,7 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
   }
 
   const pages = {
-    overview: () => <Overview ctx={ctx} />,
+    overview: () => <Overview ctx={ctx} config={config} />,
     members: () => <Members ctx={ctx} />,
     invitations: () => <Invitations ctx={ctx} />,
     credentials: () => <Credentials ctx={ctx} />,
@@ -204,14 +198,14 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
 
   // The inspector's view of the selection.
   const found = {
-    tenant: () => <TenantProperties graph={gi} onSeat={() => setDialog({ kind: 'seat' })} onNewNamespace={() => setDialog({ kind: 'namespace' })} onSelect={select} />,
-    person: () => { const m = people.find((x) => x.username === sel.id); return m && <PersonProperties member={m} graph={gi} /> },
-    member: () => { const m = g.members.find((x) => x.id === sel.id); return m && <MemberProperties member={m} graph={gi} grantsTick={grantsTick} onCredential={credential} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} onShare={share} onChangeGrant={changeGrant} log={log} enrollment={enrollment} /> },
-    credential: () => { const a = g.authenticators.find((x) => x.id === sel.id); return a && <CredentialProperties cred={a} graph={gi} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} log={log} /> },
-    sessions: () => <SessionList memberId={sel.id} graph={gi} onSelect={select} />,
-    session: () => sel.session && <SessionProperties s={sel.session} graph={gi} onSelect={select} />,
-    namespace: () => (nsMeta ? <NamespaceProperties ns={nsMeta} graph={gi} grantsTick={grantsTick} onQuery={() => go('query')} onSelect={select} onRefresh={refresh} onClear={() => setSel(null)} onShare={share} onChangeGrant={changeGrant} log={log} /> : <Hint>Loading namespace…</Hint>),
-    namespaces: () => <NamespaceList graph={gi} tick={nsTick} onSelect={select} onNew={() => setDialog({ kind: 'namespace' })} />,
+    tenant: () => <TenantProperties graph={gi} onSeat={() => setDialog({ kind: 'seat' })} onNewNamespace={() => setDialog({ kind: 'namespace' })} onSelect={follow} />,
+    person: () => { const m = people.find((x) => x.username === sel.id); return m && <PersonProperties member={m} graph={gi} onGrant={() => changeGrant(m.username)} /> },
+    member: () => { const m = g.members.find((x) => x.id === sel.id); return m && <MemberProperties member={m} graph={gi} grantsTick={grantsTick} onCredential={credential} onGrant={grant} onSelect={follow} onRefresh={refresh} onClear={back} onShare={share} onChangeGrant={changeGrant} log={log} enrollment={enrollment} /> },
+    credential: () => { const a = g.authenticators.find((x) => x.id === sel.id); return a && <CredentialProperties cred={a} graph={gi} onSelect={follow} onRefresh={refresh} onClear={back} log={log} /> },
+    sessions: () => <SessionList memberId={sel.id} graph={gi} onSelect={follow} />,
+    session: () => sel.session && <SessionProperties s={sel.session} graph={gi} onSelect={follow} />,
+    namespace: () => (nsMeta ? <NamespaceProperties ns={nsMeta} graph={gi} grantsTick={grantsTick} onQuery={() => go('query')} onSelect={follow} onRefresh={refresh} onClear={back} onShare={share} onChangeGrant={changeGrant} log={log} /> : <Hint>Loading namespace…</Hint>),
+    namespaces: () => <NamespaceList graph={gi} tick={nsTick} onSelect={follow} onNew={() => setDialog({ kind: 'namespace' })} />,
     activity: () => <ActivityPanel events={activity.events} />,
   }
   const inspector = sel && found[sel.type] ? found[sel.type]() : null
@@ -269,20 +263,17 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
 
   return (
     <AppShell height="100%" top={top} side={side} sideWidth={256} contentPadding={0} contentLabel={section.label}>
-      <WindowManager>
-        <div className="h-full min-h-0 overflow-auto">
-          <TerminalErrorBoundary label={section.label} resetKey={section.id} onError={(e) => log(`${section.label}: ${e.message}`)}>
-            <Suspense fallback={<Hint>Loading…</Hint>}>{pages[section.id]()}</Suspense>
+      <WithProperties sel={sel} title={(sel && TITLES[sel.type]) || 'Properties'} onClose={() => select(null)}
+        backTo={trail.length ? TITLES[trail.at(-1).type] : ''} onBack={back}
+        view={(
+          <TerminalErrorBoundary label="the inspector" resetKey={sel} onError={(e) => log('inspector: ' + e.message)}>
+            {inspector || <Hint>Gone — it may have been removed</Hint>}
           </TerminalErrorBoundary>
-        </div>
-        {sel && (
-          <InspectorWindow sel={sel} onClose={() => setSel(null)}>
-            <TerminalErrorBoundary label="the inspector" resetKey={sel} onError={(e) => log('inspector: ' + e.message)}>
-              {inspector || <Hint>Gone — it may have been removed</Hint>}
-            </TerminalErrorBoundary>
-          </InspectorWindow>
-        )}
-      </WindowManager>
+        )}>
+        <TerminalErrorBoundary label={section.label} resetKey={section.id} onError={(e) => log(`${section.label}: ${e.message}`)}>
+          <Suspense fallback={<Hint>Loading…</Hint>}>{pages[section.id]()}</Suspense>
+        </TerminalErrorBoundary>
+      </WithProperties>
 
       <SeatMemberDialog open={dialog?.kind === 'seat'} onClose={close} onDone={refresh} log={log} />
       <InviteDialog open={dialog?.kind === 'invite'} onClose={close} onDone={() => invalidate('person-invitations')} log={log} />

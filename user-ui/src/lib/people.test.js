@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { fullName, personName, shortName, personParts, memberOption, onBehalfOf, matchesMember, resolveMember, people, nameFor } from './people'
+import { fullName, personName, shortName, personParts, memberOption, onBehalfOf, matchesMember, people, nameFor } from './people'
 
 const ada = { username: 'acct-ada-1c5ad755302a', given_name: 'Ada', family_name: 'Lovelace', display_name: 'Ada Lovelace', email: 'ada@example.test', provider_username: 'ada', kind: 'person', is_admin: true }
 const k2 = { username: 'acct-ada-2e45e485ce7f', email: 'ada2@example.test', provider_username: 'ada2', kind: 'person', is_admin: false }
@@ -75,25 +75,6 @@ describe('matchesMember: search by name, email or username', () => {
     expect(matchesMember(k2, '2e45')).toBe(true)
     expect(matchesMember(svc, 'ada')).toBe(false)
     expect(matchesMember(svc, '  ')).toBe(true)
-  })
-})
-
-describe('resolveMember: what a typed value grants to', () => {
-  const list = [ada, k2, svc]
-  it('takes an exact username', () => {
-    expect(resolveMember(list, ' acme.ingest ')).toBe('acme.ingest')
-  })
-  it('resolves an email to its member, ignoring case', () => {
-    expect(resolveMember(list, 'ADA2@example.test')).toBe(k2.username)
-  })
-  it('refuses what names nobody listed — the provider handle included', () => {
-    expect(resolveMember(list, 'ada2')).toBe('')
-    expect(resolveMember(list, 'nobody@example.test')).toBe('')
-    expect(resolveMember(list, '')).toBe('')
-    expect(resolveMember(undefined, 'x')).toBe('')
-  })
-  it('refuses an email two members share', () => {
-    expect(resolveMember([k2, { ...k2, username: 'other' }], k2.email)).toBe('')
   })
 })
 
