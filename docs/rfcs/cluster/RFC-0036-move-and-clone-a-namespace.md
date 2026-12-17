@@ -156,6 +156,9 @@ stateDiagram-v2
 
 - **Before `switching`, nothing changes for the namespace** except that writes are stopped. A failed or cancelled move puts the cordon back to what it was before.
 - **`switching` is one transaction.** It sets the new owner only if the namespace is still in the old group, still stopped, and its last row there is the row that was copied. It also writes the record of the old copy (§4.2).
+- **The marks on a member are in memory.** The cordon mark, the freeze on the source and the importing mark on the target are not saved. A member restart clears all three. The cordon comes back at the next settings pull; until then, the member can take writes for the namespace. The freeze and the importing mark do not come back. The freeze is not tied to the cordon: a settings pull that sets the cordon to false does not lift it. Only `POST /admin/transfer/release/{ns}` and a delete of the namespace lift the freeze and the importing mark. After a successful move, the old copy stays frozen (§4.2).
+- **Compaction stays off for the namespace** on the source (frozen) and on the target (importing). A merge makes new file IDs, and the import compares IDs and row ranges with the source, so a merge after the copy started would stop a retry.
+- **Rule for the directory (step 3).** Before `switching`, it runs prepare again on the CURRENT source leader and requires the same head. After a change of leader on either side, it runs prepare and import again. A `409` after a restart and a compaction is a safe stop: the directory deletes the target copy and starts the transfer again.
 - **A clone gets new IDs for its files**, because a file ID can be in a member only one time (`pkg/manifest/sqlite.go`).
 
 ### 5.4 The check before the start
@@ -196,6 +199,7 @@ Only the operator console, with its own credential, as for a move between organi
 | One installation only | not between two statefs installations |
 | One transfer at a time | others wait |
 | A clone is not a mirror | rows that are written after the start are not in it |
+| Marks are in memory | a member restart clears the cordon mark (until the first pull), the freeze and the importing mark. The directory must run prepare again before `switching` (§5.3). A `409` after a restart and a compaction means: delete the target copy and start again |
 
 ## 7. Tests that must pass
 
@@ -220,7 +224,7 @@ Only the operator console, with its own credential, as for a move between organi
 ## 9. Build order
 
 1. The group in the ticket: first the member check and the clients, then the directory. **Built.**
-2. Prepare and import on the member. **Built for a move.** The clone import is not built.
+2. Prepare, import and release on the member. **Built for a move.** The clone import is not built. The release route `POST /admin/transfer/release/{ns}` lifts the freeze and the importing mark; the directory calls it when a transfer is cancelled or fails.
 3. The transfer record, the worker and the checks in the directory. Move, then clone.
 4. The operator console.
 5. "Delete the old copy", as its own action with its own confirmation.
