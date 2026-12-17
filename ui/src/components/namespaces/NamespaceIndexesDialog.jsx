@@ -30,9 +30,10 @@ export function stateTitle(row) {
   return 'reported by the member itself'
 }
 
-// REASONS turns the wire's reason code into the true sentence. Neither of
-// these says the index is missing or broken: both are limits of what a
-// heartbeat carries, and saying "not built" here would be a guess.
+// REASONS turns the wire's reason code into the true sentence. None of
+// these says the index is missing or broken. The first two are limits of
+// what a heartbeat carries. The third is a report from before a rebuild.
+// Saying "not built" here would be a guess.
 const REASONS = {
   namespace_not_in_heartbeat: {
     short: 'not in this beat',
@@ -41,6 +42,10 @@ const REASONS = {
   index_not_open: {
     short: 'index not open',
     text: 'reported the namespace but no state for this index. A member reports only indexes it currently has OPEN, so an idle namespace says nothing even when its index is built on disk.',
+  },
+  older_declaration: {
+    short: 'older declaration',
+    text: 'reported this index under an older declaration. It has not taken the rebuild yet, so its numbers describe the index being replaced.',
   },
 }
 

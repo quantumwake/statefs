@@ -68,6 +68,19 @@ describe('the state and why cells', () => {
     expect(cell).toContain('a member reports quarantined')
   })
 
+  it('puts the build error on the state cell title', () => {
+    const cell = html(column('state').render({ state: 'building', error: 'disk full' }))
+    expect(cell).toContain('building')
+    expect(cell).toContain('text-midnight-info-bright')
+    expect(cell).toContain('last build error: disk full')
+  })
+
+  it('names an older declaration instead of calling the index missing', () => {
+    const cell = html(column('why').render({ state: 'unreported', reason: 'older_declaration' }))
+    expect(cell).toContain('older declaration')
+    expect(cell).toContain('has not taken the rebuild yet')
+  })
+
   it('keeps the silence reason in why', () => {
     const cell = html(column('why').render({
       state: 'unreported',

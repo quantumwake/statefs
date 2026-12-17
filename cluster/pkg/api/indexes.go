@@ -873,11 +873,13 @@ type namespaceIndexDetailRow struct {
 // often trying to understand exactly why a group looks unhealthy, and a
 // dead member's own staleness is part of that picture, named via Status.
 //
-// State is what the member reported, verbatim — "ready" is the only word
-// the engine produces today — or IndexStateUnreported when it reported
-// nothing for the pair, with Reason naming WHICH silence it was
-// (see indexReportOf; cluster.IndexReasonNotInHeartbeat and
-// cluster.IndexReasonNotOpen). Silence is never rendered as a claim about
+// State is what the member reported, verbatim — "ready", or "building"
+// while a background build fills the index — or IndexStateUnreported when
+// the directory cannot use the report. Reason names which
+// (indexReportOf): IndexReasonNotInHeartbeat, IndexReasonNotOpen, or
+// IndexReasonOlderDeclaration. There is no "failed": a failed build step
+// is retried and its error rides on the building state. Silence is never
+// rendered as a claim about
 // the index: BuiltThrough, Behind and Epoch are all OMITTED rather than
 // sent as zero, because "built through 0" and "epoch 0" are readable
 // numbers that would be read as facts.

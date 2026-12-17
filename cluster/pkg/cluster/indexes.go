@@ -77,13 +77,14 @@ const IndexStateBuilding = "building"
 // (node/loops.go buildHeartbeat, default 64, chosen by FOOTPRINT) and only
 // for indexes currently OPEN on it (Engine.IndexStates "never opens
 // them"). Every unreported cell carries an IndexReason saying which of
-// those two silences it is.
+// the reasons below it is.
 const IndexStateUnreported = "unreported"
 
-// The reasons a member reported nothing for a declared index. Neither is
-// evidence about the index itself — that is the whole point of naming
-// them — and the discriminator is whether the namespace appears in the
-// member's reported Sizes at all (see the API's indexReportOf).
+// The reasons a member's report is not usable for a declared index. None
+// of them is evidence that the index is missing — that is the whole point
+// of naming them. The first two are whether the namespace appears in the
+// member's reported Sizes at all (see the API's indexReportOf). The third
+// is a report at an older epoch.
 const (
 	// IndexReasonNotInHeartbeat: the namespace was not in this member's
 	// last heartbeat detail at all. It may be outside the member's

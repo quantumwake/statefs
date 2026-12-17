@@ -265,7 +265,7 @@ NAMESPACES.push({
 // "behind" is still the derived row count for a member that reports
 // ready while a vector block has not sealed.
 //
-// Seven deterministic, findable-by-name (?q=idx-demo) namespaces, all
+// Eight deterministic, findable-by-name (?q=idx-demo) namespaces, all
 // pinned to group-a, covering every cell the column and the panel can
 // render. The per-MEMBER state is attached once GROUP_INSTANCES exists,
 // further down.
@@ -276,6 +276,7 @@ const IDX_BEHIND_NS = 'ns-idx-demo-behind'
 const IDX_NOTOPEN_NS = 'ns-idx-demo-not-open'
 const IDX_CAPPED_NS = 'ns-idx-demo-capped'
 const IDX_BUILDING_NS = 'ns-idx-demo-building'
+const IDX_OLD_NS = 'ns-idx-demo-old'
 
 function pushIdxDemo(ns, displayName, indexes, head) {
   NAMESPACES.push({
@@ -314,6 +315,10 @@ pushIdxDemo(IDX_CAPPED_NS, 'idx-demo-capped', [{ name: 'by_user', type: 'hash', 
 // 7. A background build. One member's last step failed and is retried;
 // the error rides on state "building". There is no "failed" word.
 pushIdxDemo(IDX_BUILDING_NS, 'idx-demo-building', [{ name: 'by_user', type: 'hash', column: 'user' }], 10000)
+// 8. One member still reports the index from before a rebuild (epoch 0).
+// The directory treats that report as unreported, reason older_declaration,
+// and omits the numbers so the old index is not shown as ready.
+pushIdxDemo(IDX_OLD_NS, 'idx-demo-old', [{ name: 'by_user', type: 'hash', column: 'user' }], 100)
 
 const MOVES = [] // NamespaceMoveAudit rows
 let consoleEnabled = true
@@ -438,7 +443,7 @@ const GROUP_INSTANCES = {
 
   // Every member reports the demo namespaces EXCEPT a2, which is the
   // capped one: it never reports IDX_CAPPED_NS at all.
-  const reportedByAll = [IDX_NONE_NS, IDX_DROPPED_NS, IDX_READY_NS, IDX_BEHIND_NS, IDX_NOTOPEN_NS, IDX_BUILDING_NS]
+  const reportedByAll = [IDX_NONE_NS, IDX_DROPPED_NS, IDX_READY_NS, IDX_BEHIND_NS, IDX_NOTOPEN_NS, IDX_BUILDING_NS, IDX_OLD_NS]
   a0.sizes = { ...a0.sizes, ...sized(...reportedByAll, IDX_CAPPED_NS) }
   a1.sizes = { ...a1.sizes, ...sized(...reportedByAll, IDX_CAPPED_NS) }
   // a2's detail list is FULL: 64 namespaces by footprint, and
@@ -458,6 +463,7 @@ const GROUP_INSTANCES = {
     [IDX_BEHIND_NS]: { by_embedding: ready(899999) },
     [IDX_CAPPED_NS]: { by_user: ready(41999) },
     [IDX_BUILDING_NS]: { by_user: building(4000) },
+    [IDX_OLD_NS]: { by_user: ready(99) },
   }
   a1.indexes = {
     [IDX_READY_NS]: { by_user: ready(4999) },
@@ -466,11 +472,15 @@ const GROUP_INSTANCES = {
     [IDX_CAPPED_NS]: { by_user: ready(41999) },
     // The last step failed. The state stays building, and the error rides on it.
     [IDX_BUILDING_NS]: { by_user: building(2500, 'disk full') },
+    // Epoch 0 is the index from before this declaration. The cell must
+    // not show those numbers as ready.
+    [IDX_OLD_NS]: { by_user: { state: 'ready', built_through: 40, epoch: 0 } },
   }
   a2.indexes = {
     [IDX_READY_NS]: { by_user: ready(4999) },
     [IDX_BEHIND_NS]: { by_embedding: ready(879999) },
     [IDX_BUILDING_NS]: { by_user: building(8000) },
+    [IDX_OLD_NS]: { by_user: ready(99) },
     // IDX_CAPPED_NS: absent from `indexes` AND from `sizes` above.
   }
 }
@@ -537,12 +547,17 @@ function indexRowsBehind(head, builtThrough) {
   return Math.max(0, head - 1 - builtThrough)
 }
 
-// indexReportOf classifies one member's report for (ns, name) exactly as
-// the directory does: sizes[ns] is the discriminator between the two
-// silences, never indexes[ns].
-function indexReportOf(ns, name, member) {
+// indexReportOf classifies one member's report for (ns, name) as the
+// directory does. sizes[ns] separates the two silences. A report whose
+// epoch is not the declaration's generation plus one is older_declaration,
+// and its numbers are dropped.
+function indexReportOf(ns, name, member, generation = 0) {
   const reported = (member.indexes || {})[ns]?.[name]
-  if (reported) return { reported: true, ...reported }
+  if (reported) {
+    const epoch = reported.epoch == null ? 1 : reported.epoch
+    if (epoch !== generation + 1) return { reported: false, reason: 'older_declaration' }
+    return { reported: true, ...reported }
+  }
   if ((member.sizes || {})[ns]) return { reported: false, reason: 'index_not_open' }
   return { reported: false, reason: 'namespace_not_in_heartbeat' }
 }
@@ -557,13 +572,13 @@ function liveMembersOf(groupId) {
 // summarizeIndexAcrossLive: worst state, the smallest built_through among
 // the members that actually REPORTED (a silent member never contributes a
 // 0), and how many reported.
-function summarizeIndexAcrossLive(ns, name, live) {
+function summarizeIndexAcrossLive(ns, name, live, generation = 0) {
   if (live.length === 0) return { state: 'unreported', built: null, reporting: 0 }
   let worst = 'ready'
   let built = null
   let reporting = 0
   for (const m of live) {
-    const report = indexReportOf(ns, name, m)
+    const report = indexReportOf(ns, name, m, generation)
     worst = worstIndexState(worst, report.reported ? report.state : 'unreported')
     if (!report.reported) continue
     if (built == null || report.built_through < built) built = report.built_through
@@ -585,7 +600,7 @@ function computeIndexSummary(row) {
   let lowest = null
   let reporting = live.length
   for (const def of declared) {
-    const got = summarizeIndexAcrossLive(row.namespace, def.name, live)
+    const got = summarizeIndexAcrossLive(row.namespace, def.name, live, def.generation || 0)
     worst = worstIndexState(worst, got.state)
     if (got.reporting < reporting) reporting = got.reporting
     if (got.built != null && (lowest == null || got.built < lowest)) lowest = got.built
@@ -935,7 +950,7 @@ on('GET', /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/indexes$/, (req, res, m) =>
   const indexes = declared.map((def) => ({
     ...def,
     members: members.map((mem) => {
-      const report = indexReportOf(ns, def.name, mem)
+      const report = indexReportOf(ns, def.name, mem, def.generation || 0)
       const cell = {
         instance_id: mem.instance_id, role: mem.role, status: mem.status,
         state: report.reported ? report.state : 'unreported', reported_at: mem.last_heartbeat,
