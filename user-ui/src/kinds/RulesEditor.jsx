@@ -120,14 +120,27 @@ function sectionsOf(groups) {
   return out
 }
 
+function answerName(answers) {
+  const kind = answers[0]?.kind || Kinds.DECISION
+  return Kinds.labelOf(kind) || kind
+}
+
+function decisionCopy(asks, answers, name) {
+  const covers = 'That answer covers an approval, a merge, a release and a delete. The post names which ask it answers.'
+  if (asks.length && answers.length) return `An ask and its answer are a pair. Each ask on the left is its own type. They share the one answer on the right, ${name}. ${covers}`
+  if (asks.length) return `Each ask is its own type. They share one answer, ${name}. ${covers}`
+  return `The answer is ${name}. The post names which ask it answers.`
+}
+
 function DecisionSection({ ask, decide, name, labels, onChoose }) {
   const asks = ask?.rows || []
   const answers = decide?.rows || []
+  const called = answerName(answers)
   return (
     <section aria-label="Decisions" className="grid gap-3 border border-studio-rule p-3 md:col-span-2">
       <div className="grid gap-1">
         <h3 className="m-0 text-xs font-semibold text-studio-muted">Decisions</h3>
-        <p className={`m-0 ${faint}`}>An ask and its answer are a pair. Each ask on the left is its own type. They share the one answer on the right, Approve requests. That one answer covers an approval, a merge, a release and a delete. The post names which ask it answers.</p>
+        <p className={`m-0 ${faint}`}>{decisionCopy(asks, answers, called)}</p>
       </div>
       <div className="grid items-start gap-4 md:grid-cols-2">
         {asks.length > 0 && (
@@ -142,7 +155,7 @@ function DecisionSection({ ask, decide, name, labels, onChoose }) {
             <GroupTable rows={answers} name={name} labels={labels} onChoose={onChoose} />
             {asks.length > 0 && (
               <ul className="m-0 grid gap-1 border-t border-studio-rule pt-2" style={{ listStyle: 'none', padding: 0 }}>
-                {asks.map((r) => <li key={r.kind} className="text-[13px] text-studio-muted">{Kinds.labelOf(r.kind)} → Approve requests</li>)}
+                {asks.map((r) => <li key={r.kind} className="text-[13px] text-studio-muted">{Kinds.labelOf(r.kind)} → {called}</li>)}
               </ul>
             )}
           </div>

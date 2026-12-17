@@ -79,12 +79,12 @@ function MoreTypes({ rules, kinds, stored, place, onChange }) {
 // keeps a useful height, and the whole window scrolls.
 const WIDE = 'min(76rem, calc(100vw - 2rem))'
 
-function Frame({ title, onClose, tall, wide, header, children, footer }) {
+function Frame({ title, onClose, tall, wide, fit, header, children, footer }) {
   return (
     <TerminalDialog isOpen onClose={onClose} title={title} width={wide ? WIDE : WIDTH}>
-      <div className={`flex flex-col gap-4 ${tall ? '-mx-3 h-[min(40rem,calc(100dvh-9rem))] overflow-y-auto px-3' : 'max-h-[calc(100dvh-9rem)]'}`}>
+      <div className={`flex flex-col gap-4 ${tall ? '-mx-3 h-[min(40rem,calc(100dvh-9rem))] overflow-y-auto px-3' : fit ? 'h-[min(40rem,calc(100dvh-9rem))]' : 'max-h-[calc(100dvh-9rem)]'}`}>
         {header}
-        <div className={`flex-1 ${tall ? 'min-h-[22rem]' : '-mr-3 min-h-0 overflow-y-auto pr-3'}`}>{children}</div>
+        <div className={`flex-1 ${tall ? 'min-h-[22rem]' : fit ? 'flex min-h-0 flex-col overflow-hidden' : '-mr-3 min-h-0 overflow-y-auto pr-3'}`}>{children}</div>
         {footer && <div className="flex-none">{footer}</div>}
       </div>
     </TerminalDialog>
@@ -205,8 +205,8 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     )
   }
 
-  const steps = (
-    <Steps step={step} onStep={(s) => { setErr(''); setLimits(false); setStep(s) }} items={[
+  const stepBar = (order) => (
+    <Steps order={order} step={step} onStep={(s) => { setErr(''); setLimits(false); setStep(s) }} items={[
       { id: 'namespace', name: 'Namespace', value: pick ? nsLabel(pick) : '', off: !!busy },
       { id: 'people', name: 'Seat', value: who.map(nameOf).join(', '), off: !!busy },
       { id: 'access', name: 'Access', value: (ready && pick && who.length && LEVEL[access]) || '', off: !pick || !who.length },
@@ -217,13 +217,15 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
 
   if (limits && meta) {
     return (
-      <Frame title={title} onClose={onClose} wide header={steps}>
-        <section aria-label={`Limits of this ${place}`} className="grid gap-3 border border-studio-rule bg-studio-ground p-3">
-          <div className="grid gap-1">
+      <Frame title={title} onClose={onClose} wide fit header={stepBar(false)}>
+        <section aria-label={`Limits of this ${place}`} className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden border border-studio-rule bg-studio-ground p-3">
+          <div className="grid flex-none gap-1">
             <h3 className="m-0 text-sm font-semibold text-studio-text">Limits of this {place}</h3>
             <p className={`m-0 ${muted}`}>These limits belong to this {place}. They are not part of one account's access. They apply to everyone who can write here.</p>
           </div>
-          <LimitsDialog ns={meta} people={all} open embedded compact cancelLabel="Back to the access" log={log} onClose={() => setLimits(false)} onSaved={() => { setLimits(false); setTick((t) => t + 1); onDone() }} />
+          <div className="min-h-0 flex-1">
+            <LimitsDialog ns={meta} people={all} open embedded compact cancelLabel="Back to the access" log={log} onClose={() => setLimits(false)} onSaved={() => { setLimits(false); setTick((t) => t + 1); onDone() }} />
+          </div>
         </section>
       </Frame>
     )
@@ -231,7 +233,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
 
   if (step === 'namespace') {
     return (
-      <Frame title={title} onClose={onClose} tall header={steps} footer={<Buttons>{cancel}{pick && <TerminalButton size="small" onClick={() => setStep(who.length ? 'access' : 'people')}>Next</TerminalButton>}</Buttons>}>
+      <Frame title={title} onClose={onClose} tall header={stepBar()} footer={<Buttons>{cancel}{pick && <TerminalButton size="small" onClick={() => setStep(who.length ? 'access' : 'people')}>Next</TerminalButton>}</Buttons>}>
         <NamespaceStep value={pick?.namespace} owner={session.isAdmin() ? '' : session.claims().membership} members={all} chosen={who.map((u) => memberOf(u) || { username: u })} onPick={choosePlace} />
       </Frame>
     )
@@ -239,7 +241,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
 
   if (step === 'people') {
     return (
-      <Frame title={title} onClose={onClose} tall header={steps} footer={<Buttons>{cancel}<TerminalButton size="small" disabled={!who.length} onClick={() => setStep(pick ? 'access' : 'namespace')}>Next</TerminalButton></Buttons>}>
+      <Frame title={title} onClose={onClose} tall header={stepBar()} footer={<Buttons>{cancel}<TerminalButton size="small" disabled={!who.length} onClick={() => setStep(pick ? 'access' : 'namespace')}>Next</TerminalButton></Buttons>}>
         <PeopleStep members={others} value={who} now={(m) => (at.state === 'read' ? nowWords(m, meta, grantOf(m.username), all) : '')} needs={(m) => !standing(m, meta)} onChange={(next) => { setErr(''); setWho(next) }} />
       </Frame>
     )
@@ -257,7 +259,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     return { username: u, who: nameOf(u), now, after: afterWords(m, meta, access, all), warn: [loses && `Can no longer write${still}.`, !writes && had?.kinds?.length > 0 && 'Loses its extra types of posts.'].filter(Boolean).join(' ') }
   })
   return (
-    <Frame title={title} onClose={onClose} header={steps} footer={(
+    <Frame title={title} onClose={onClose} header={stepBar()} footer={(
       <>
         {read && one && <Result pinned>{Kinds.accountResult({ who: shown, access, rules, kinds, always, place })}</Result>}
         <Problem>{err || tooMany}</Problem>

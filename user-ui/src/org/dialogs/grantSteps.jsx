@@ -29,11 +29,13 @@ function useSettled(value, ms = 200) {
 
 // Steps: namespace, then the seat, then the access. `items` = [{ id, name, value, off }].
 // The arrow between them is the order. A finished step shows a check. The
-// step you are on keeps its number, so the path stays readable.
-export function Steps({ items, step, onStep }) {
+// step you are on keeps its number, so the path stays readable. `order` is
+// the sentence. The limits screen leaves it off: that screen must not say
+// namespace or seat in a sentence. The step names stay.
+export function Steps({ items, step, onStep, order = true }) {
   return (
     <div className="grid flex-none gap-2">
-      <p className="m-0 text-xs text-studio-faint">Namespace, then the seat, then the access.</p>
+      {order && <p className="m-0 text-xs text-studio-faint">Namespace, then the seat, then the access.</p>}
       <ol aria-label="Steps" className="m-0 flex list-none flex-col gap-1 p-0 sm:flex-row sm:items-stretch">
         {items.map((s, i) => {
           const on = s.id === step

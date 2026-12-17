@@ -83,7 +83,7 @@ export function RulesDialog({ open, title, place, channel, you, load, save, extr
   const frame = (footer, body) => {
     if (embedded) {
       return (
-        <div className="flex max-h-[calc(100dvh-14rem)] flex-col">
+        <div className="flex h-full min-h-0 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto">{body}</div>
           <div className="flex-none">{footer}</div>
         </div>

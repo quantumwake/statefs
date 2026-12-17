@@ -183,7 +183,7 @@ describe('what one account can do', () => {
     expect(body()).toMatch(/coder can read, write comments, claim work and ask to merge\. coder cannot approve requests\./)
     expect(body()).toMatch(/All agents that use an account get the same access\./)
     expect(body()).toMatch(/Limits of this channel/)
-    expect(body()).not.toMatch(/\bticket\b/i)
+    expect(screen.getByRole('region', { name: 'Limits of this channel' }).textContent).not.toMatch(JARGON)
     fireEvent.click(box('Ask to merge'))
     expect(body()).toMatch(/coder cannot ask to merge or approve requests\./)
     click('Save')
@@ -267,6 +267,8 @@ describe('what one account can do', () => {
     choose('Read and write')
     click('Set limits of this channel')
     await waitFor(() => limitSwitch())
+    expect(screen.queryByText('Namespace, then the seat, then the access.')).toBeNull()
+    expect(screen.getByRole('region', { name: 'Limits of this channel' }).textContent).not.toMatch(JARGON)
     fireEvent.click(limitSwitch())
     click('Continue'); click('Turn on the limits')
     // Back on the account: the choice of access is still there, and nothing
