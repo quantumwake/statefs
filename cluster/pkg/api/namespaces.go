@@ -931,7 +931,7 @@ func (s *Server) handleNamespaceFind(w http.ResponseWriter, r *http.Request) {
 	// caller asking for one group would get every namespace and believe
 	// it filtered — so they are refused instead.
 	if hasClassParams(r) && (operatorListing || !r.URL.Query().Has("q")) {
-		writeError(w, http.StatusBadRequest, "class, unclassified and counts ride the name search: send q (it may be empty)")
+		writeError(w, http.StatusBadRequest, "class, unclassified, counts and tags ride the name search: send q (it may be empty)")
 		return
 	}
 
@@ -1141,7 +1141,7 @@ func (s *Server) findByName(w http.ResponseWriter, r *http.Request, q, order str
 	// tenant, search, owner and D-A10 viewer, so the numbers and the page
 	// are always about the same set (namespaceclasses.go).
 	filter := postgres.TenantNamespaceFilter{
-		TenantID: a.tenant.ID, Query: q, Owner: owner, Viewer: viewerFor(a),
+		TenantID: a.tenant.ID, Query: q, Tags: group.tags, Owner: owner, Viewer: viewerFor(a),
 		Class: group.class, Unclassified: group.unclassified,
 		Order: order, Limit: limit, Offset: offset,
 	}

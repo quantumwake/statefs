@@ -510,6 +510,8 @@ func TestNamespaceClassesAdditive(t *testing.T) {
 		"/api/v1/cluster/namespaces?q=&class=shared&unclassified=true",
 		"/api/v1/cluster/namespaces?q=&unclassified=maybe",
 		"/api/v1/cluster/namespaces?q=&counts=maybe",
+		"/api/v1/cluster/namespaces?q=&tags=maybe",
+		"/api/v1/cluster/namespaces?scope=%7B%7D&tags=true",
 	} {
 		if got, body := doJSON(t, r.ts, http.MethodGet, path, tok, ""); got != http.StatusBadRequest {
 			t.Fatalf("GET %s: %d %v, want 400", path, got, body)
@@ -519,5 +521,53 @@ func TestNamespaceClassesAdditive(t *testing.T) {
 	// No bearer at all is refused before any count is taken.
 	if got, _ := doJSON(t, r.ts, http.MethodGet, "/api/v1/cluster/namespaces?q=&counts=true", "", ""); got != http.StatusUnauthorized {
 		t.Fatalf("anonymous counts: %d, want 401", got)
+	}
+}
+
+// TestNamespaceTagSearch: tags=true makes q match a part of a tag too, for
+// the page and the counts, and it shows nobody a namespace that the plain
+// search hides from them. Without the parameter, tags match nothing.
+func TestNamespaceTagSearch(t *testing.T) {
+	r := newClassRig(t)
+	w := seedClassWorld(r)
+	for _, ns := range []string{w.channels[0], w.secret, w.trashed} {
+		if err := r.store.SetScope(context.Background(), ns, map[string]any{"tags": []string{"Finance", "daily"}}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	search := func(s seat, params url.Values) listing {
+		params.Set("q", "financ")
+		params.Set("counts", "true")
+		return r.list(r.token(s), params)
+	}
+
+	if out := search(r.admin, url.Values{}); len(out.Namespaces) != 0 || out.Counts.All != 0 {
+		t.Fatalf("no tags parameter: %v, counts %+v", names(out.Namespaces), out.Counts)
+	}
+
+	for _, tc := range []struct {
+		who  seat
+		want []string
+	}{
+		{r.admin, sorted(w.channels[0], w.secret)},
+		{r.carol, sorted(w.channels[0], w.secret)},
+		{r.alice, sorted(w.channels[0])}, // not carol's
+		{r.bAdmin, nil},                  // not tenant A's
+	} {
+		out := search(tc.who, url.Values{"tags": {"true"}})
+		if got := names(out.Namespaces); !sameNames(got, tc.want) {
+			t.Fatalf("%s: %v, want %v", tc.who.username, got, tc.want)
+		}
+
+		if out.Counts.All != len(tc.want) || *out.Total != len(tc.want) {
+			t.Fatalf("%s: counts %+v, total %d, want %d", tc.who.username, out.Counts, *out.Total, len(tc.want))
+		}
+	}
+
+	// It composes with the class filter: one WHERE.
+	out := search(r.carol, url.Values{"tags": {"true"}, "class": {"shared"}})
+	if got := names(out.Namespaces); !sameNames(got, []string{w.channels[0]}) {
+		t.Fatalf("shared only: %v", got)
 	}
 }

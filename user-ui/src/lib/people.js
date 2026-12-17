@@ -79,20 +79,6 @@ export function matchesMember(m, q) {
     .some((v) => (v || '').toLowerCase().includes(needle))
 }
 
-// resolveMember answers the username a typed value names among members:
-// an exact username, or an email matching exactly one member
-// (case-insensitive). '' when it names nobody listed — the caller then
-// says so rather than sending a name the directory will refuse.
-export function resolveMember(members, typed) {
-  const v = String(typed || '').trim()
-  if (!v) return ''
-  const list = members || []
-  if (list.some((m) => m.username === v)) return v
-  const lower = v.toLowerCase()
-  const byEmail = list.filter((m) => (m.email || '').toLowerCase() === lower)
-  return byEmail.length === 1 ? byEmail[0].username : ''
-}
-
 // people merges the members listing (every member; the directory view
 // for a non-admin) with the graph's members (full rows: ids, counts —
 // every seat for an admin, a non-admin's own seat). Each person carries

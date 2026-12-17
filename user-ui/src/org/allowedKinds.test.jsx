@@ -168,19 +168,19 @@ describe('what one account can do', () => {
   const target = { username: 'coder', namespace: 'n1', label: 'talk' }
   const open = (t = target) => { const onDone = vi.fn(); show(<GrantDialog target={t} members={PEOPLE} onClose={() => {}} onDone={onDone} log={log} />); return onDone }
   const box = (name) => screen.getByRole('checkbox', { name })
-  const access = () => screen.getByRole('dialog').querySelector('select')
+  const choose = (name) => fireEvent.click(screen.getByRole('radio', { name }))
 
   it('an administrator gives more types, only from the list of the channel; a stored type with no effect stays', async () => {
     await signIn('alice')
     const onDone = open({ ...target, username: 'coder' })
     await screen.findByText('Allow more types of posts for this account')
-    expect(screen.getByText('What can coder do in this channel?')).toBeTruthy()
+    expect(screen.getByText('What can coder do in talk?')).toBeTruthy()
     expect(screen.getAllByRole('checkbox')).toHaveLength(3)
     expect(screen.getByText('Not active in this channel')).toBeTruthy()
     expect(box('Ask to delete').getAttribute('aria-checked')).toBe('true')
     expect(body()).toMatch(/coder can read, write comments, claim work and ask to merge\. coder cannot approve requests\./)
-    expect(body()).toMatch(/All agents that use this account get the same access\./)
-    expect(body()).not.toMatch(JARGON)
+    expect(body()).toMatch(/All agents that use an account get the same access\./)
+    expect(body()).not.toMatch(/ticket|seat\b/i)
     fireEvent.click(box('Ask to merge'))
     expect(body()).toMatch(/coder cannot ask to merge or approve requests\./)
     click('Save')
@@ -215,9 +215,9 @@ describe('what one account can do', () => {
     await signIn('alice')
     const onDone = open()
     await screen.findByText('Allow more types of posts for this account')
-    fireEvent.change(access(), { target: { value: 'read' } })
+    choose('Read')
     expect(screen.queryByRole('checkbox')).toBeNull()
-    expect(screen.getByText(/With read access, this account loses its extra types of posts\./)).toBeTruthy()
+    expect(screen.getByText(/Can no longer write\. Loses its extra types of posts\./)).toBeTruthy()
     expect(body()).toMatch(/coder can read\. coder cannot post\./)
     click('Save')
     await waitFor(() => expect(onDone).toHaveBeenCalled())
@@ -239,7 +239,7 @@ describe('what one account can do', () => {
     await screen.findByText('Only an administrator can allow more types of posts.')
     expect(screen.queryByRole('checkbox')).toBeNull()
     for (const a of ['read', 'write']) {
-      fireEvent.change(access(), { target: { value: a } })
+      choose(a === 'read' ? 'Read' : 'Read and write')
       click('Save')
       await waitFor(() => expect(onDone).toHaveBeenCalledTimes(a === 'read' ? 1 : 2))
     }
@@ -261,7 +261,7 @@ describe('what one account can do', () => {
     const onClose = vi.fn()
     show(<GrantDialog target={{ kind: 'grant', username: 'gw', namespace: 'n1', label: 'talk' }} members={PEOPLE} onClose={onClose} onDone={vi.fn()} log={log} />)
     await screen.findByRole('button', { name: 'Set limits' })
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'write' } })
+    choose('Read and write')
     click('Set limits')
     await waitFor(() => limitSwitch())
     fireEvent.click(limitSwitch())
@@ -269,7 +269,7 @@ describe('what one account can do', () => {
     // Back on the account: the choice of access is still there, and nothing
     // is stored for the account before the person saves.
     const approve = await screen.findByRole('checkbox', { name: 'Approve requests' })
-    expect(screen.getByRole('combobox').value).toBe('write')
+    expect(screen.getByRole('radio', { name: 'Read and write' }).checked).toBe(true)
     expect(sent(PUT)).toHaveLength(1)
     expect(sent(GRANT)).toHaveLength(0)
     expect(onClose).not.toHaveBeenCalled()
@@ -281,12 +281,12 @@ describe('what one account can do', () => {
   it('shows the button for the limits to an administrator only', async () => {
     await signIn('bob')
     show(<GrantDialog target={{ kind: 'grant', username: 'coder', namespace: 'n1', label: 'talk' }} members={PEOPLE} onClose={vi.fn()} onDone={vi.fn()} log={log} />)
-    await screen.findByText(/All agents that use this account/)
+    await screen.findByText(/All agents that use an account/)
     expect(screen.queryByRole('button', { name: /limits/ })).toBeNull()
   })
 
   it('an administrator can choose themselves, and an owner cannot', async () => {
-    const options = () => [...screen.getByRole('dialog').querySelectorAll('select')[0].options].map((o) => o.value)
+    const options = () => screen.getAllByRole('checkbox').map((o) => o.getAttribute('aria-label'))
     await signIn('alice')
     open({ username: '', namespace: 'n1', label: 'talk' })
     expect(options()).toContain('alice')

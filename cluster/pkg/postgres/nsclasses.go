@@ -44,6 +44,7 @@ const classCountCap = 50
 type TenantNamespaceFilter struct {
 	TenantID string // the tenant wall; required
 	Query    string // display-name substring or namespace prefix; "" = no filter
+	Tags     bool   // Query also matches a part of one of the tags (scope.tags)
 	Owner    string // owner membership id; "" = no filter
 	// Viewer is D-A10's narrowing: the caller's membership id, or "" for
 	// the operator and an admin seat (the whole tenant wall).
@@ -84,6 +85,15 @@ const classElems = `(CASE jsonb_typeof(p.scope->'class')
 		WHEN 'string' THEN jsonb_build_array(p.scope->'class')
 		ELSE '[]'::jsonb END)`
 
+// tagMatches is the tag half of the search: $2 is a part of one tag. Tags
+// are scope.tags, a list of strings by convention; a lone string counts as
+// one tag and anything else as none, like the classes.
+const tagMatches = `EXISTS (SELECT 1 FROM jsonb_array_elements(CASE jsonb_typeof(p.scope->'tags')
+		WHEN 'array'  THEN p.scope->'tags'
+		WHEN 'string' THEN jsonb_build_array(p.scope->'tags')
+		ELSE '[]'::jsonb END) tag
+	WHERE jsonb_typeof(tag) = 'string' AND tag #>> '{}' ILIKE '%' || $2 || '%')`
+
 // classElemOK keeps only non-empty string elements as classes.
 const classElemOK = `jsonb_typeof(e) = 'string' AND e #>> '{}' <> ''`
 
@@ -98,7 +108,7 @@ const unclassifiedPredicate = `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(` 
 //
 //   - the tenant wall: the pin's own tenant_id, never the scope blob;
 //   - live namespaces only (the trash is its own listing);
-//   - the name search and the owner filter;
+//   - the name search (with f.Tags, also the tags) and the owner filter;
 //   - D-A10 (RFC-0019 §15.6/§15.10/§16): a non-empty viewer sees a pin it
 //     owns, an unowned pin with no creator (operator-made), a pin it holds
 //     a grant on, or a pin whose owner it sponsors — handleTicket's rule.
@@ -111,10 +121,15 @@ func tenantNamespaceBase(f TenantNamespaceFilter) (from, where string, args []an
 		   FROM statefs_cluster_namespace_pin p
 		   LEFT JOIN statefs_grant g ON g.membership_id::text = $4 AND g.namespace = p.namespace
 		   LEFT JOIN statefs_membership owner_m ON owner_m.id = p.owner_membership_id`
+	tags := ""
+	if f.Tags {
+		tags = ` OR ` + tagMatches
+	}
+
 	where = `
 		  WHERE p.tenant_id = $1
 		    AND p.deleted_at IS NULL
-		    AND ($2 = '' OR p.display_name ILIKE '%' || $2 || '%' OR p.namespace::text LIKE $2 || '%')
+		    AND ($2 = '' OR p.display_name ILIKE '%' || $2 || '%' OR p.namespace::text LIKE $2 || '%'` + tags + `)
 		    AND ($3 = '' OR p.owner_membership_id::text = $3)
 		    AND ($4 = '' OR p.owner_membership_id::text = $4
 		         OR (p.owner_membership_id IS NULL AND p.created_by_membership_id IS NULL)

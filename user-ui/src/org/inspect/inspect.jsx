@@ -500,12 +500,12 @@ export function NamespaceList({ graph, tick = 0, onSelect, onNew, active = '' })
     <TerminalPagedList look="studio" page={page} rowKey={(n) => n.namespace} moreLabel="Show more"
       header={(
         <div className="flex flex-col gap-2">
-          <span>{total.toLocaleString()} namespace{total === 1 ? '' : 's'}, newest first. Search by name or id; pick one to inspect it.</span>
+          <span>{total.toLocaleString()} namespace{total === 1 ? '' : 's'}, newest first. Search by name, tag or id; pick one to inspect it.</span>
           <FilterChips label="Group" items={chips} value={group} onChange={setGroup} />
           <span className={muted}>{GROUP_HELP}</span>
         </div>
       )}
-      search={{ value: q, onChange: setQ, placeholder: 'Search by name or id', trailing: <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onNew} title="New namespace" aria-label="New namespace" /> }}
+      search={{ value: q, onChange: setQ, placeholder: 'Search by name, tag or id', trailing: <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onNew} title="New namespace" aria-label="New namespace" /> }}
       empty={(searching) => (searching ? 'Nothing matches' : groupEmpty(group))}
       renderRow={(n) => <NamespaceRow n={n} active={n.namespace === active} onClick={() => onSelect({ type: 'namespace', id: n.namespace })} />} />
   )

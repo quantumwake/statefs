@@ -47,7 +47,7 @@ async function section(page, name) {
 async function openNamespace(page, name) {
   await page.locator('[data-window-id="inspector"] button[aria-label*="lose"], button[aria-label^="Close"]').first().click({ timeout: 800 }).catch(() => {})
   await section(page, 'Namespaces')
-  await page.getByPlaceholder('Search by name or id').first().fill(name)
+  await page.getByPlaceholder('Search by name, tag or id').first().fill(name)
   await page.getByText(name, { exact: true }).first().click()
   await page.getByText('Allowed kinds').first().waitFor()
   await page.getByText('Allowed kinds').first().scrollIntoViewIfNeeded()
