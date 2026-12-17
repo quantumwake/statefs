@@ -255,6 +255,36 @@ describe('what one account can do', () => {
     expect(screen.queryByRole('checkbox')).toBeNull()
   })
 
+  it('an administrator sets the limits of an existing channel from here, then chooses the types', async () => {
+    ns = { ...ns, allowed_kinds: undefined }; grants = []
+    await signIn('alice')
+    const onClose = vi.fn()
+    show(<GrantDialog target={{ kind: 'grant', username: 'gw', namespace: 'n1', label: 'talk' }} members={PEOPLE} onClose={onClose} onDone={vi.fn()} log={log} />)
+    await screen.findByRole('button', { name: 'Set limits' })
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'write' } })
+    click('Set limits')
+    await waitFor(() => limitSwitch())
+    fireEvent.click(limitSwitch())
+    click('Continue'); click('Turn on the limits')
+    // Back on the account: the choice of access is still there, and nothing
+    // is stored for the account before the person saves.
+    const approve = await screen.findByRole('checkbox', { name: 'Approve requests' })
+    expect(screen.getByRole('combobox').value).toBe('write')
+    expect(sent(PUT)).toHaveLength(1)
+    expect(sent(GRANT)).toHaveLength(0)
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(approve)
+    click('Save')
+    await waitFor(() => expect(sent(GRANT)).toEqual([{ username: 'gw', namespace: 'n1', access: 'write', kinds: ['post.decision'] }]))
+  })
+
+  it('shows the button for the limits to an administrator only', async () => {
+    await signIn('bob')
+    show(<GrantDialog target={{ kind: 'grant', username: 'coder', namespace: 'n1', label: 'talk' }} members={PEOPLE} onClose={vi.fn()} onDone={vi.fn()} log={log} />)
+    await screen.findByText(/All agents that use this account/)
+    expect(screen.queryByRole('button', { name: /limits/ })).toBeNull()
+  })
+
   it('an administrator can choose themselves, and an owner cannot', async () => {
     const options = () => [...screen.getByRole('dialog').querySelectorAll('select')[0].options].map((o) => o.value)
     await signIn('alice')

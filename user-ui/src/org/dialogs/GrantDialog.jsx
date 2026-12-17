@@ -13,7 +13,7 @@
 // full request of an owner that has the field. An administrator sends them
 // only when they changed, so a save of the access alone keeps them. A read
 // grant has no kinds: the directory clears them, so the dialog says it.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TerminalButton, TerminalCheckbox, TerminalDialog, TerminalInput, TerminalSelect, Notice } from '@quantumwake/terminal-ux-components'
 import { api, session } from '../../api'
 import { Field, muted, nsLabel } from '../../ui/bits'
@@ -21,16 +21,22 @@ import { memberOption, resolveMember, nameFor } from '../../lib/people'
 import * as Kinds from '../../lib/allowedKinds'
 import { Buttons, DialogBody, Problem, Result, TypeName } from '../../kinds/RulesEditor'
 import { AccountPicture, exampleRows } from '../../kinds/pictures'
+import { LimitsButton, LimitsDialog } from '../inspect/allowedKinds'
 import { NamespacePicker } from './dialogs'
 
 const ACCESS = [{ value: 'read', label: 'Read' }, { value: 'write', label: 'Read and write' }]
 const UNREAD = { state: 'none', rules: null, stored: [], place: 'channel' }
 
 // useAccount reads, for one account in one place, the limits and what the
-// account has now, again each time the dialog asks for another pair.
-function useAccount(username, namespace, onRead) {
+// account has now, again each time the dialog asks for another pair, or when
+// `tick` changes (the limits are new). onRead gets `again` for the second
+// case: the choices that the person made on the screen stay.
+function useAccount(username, namespace, tick, onRead) {
   const [found, setFound] = useState(UNREAD)
+  const last = useRef(tick)
   useEffect(() => {
+    const again = last.current !== tick
+    last.current = tick
     setFound(UNREAD)
     if (!username || !namespace) return undefined
     let alive = true
@@ -40,10 +46,10 @@ function useAccount(username, namespace, onRead) {
       const had = (out.grants || []).find((g) => g.username === username && g.namespace === namespace)
       const stored = (had && had.kinds) || []
       setFound({ state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), had, stored })
-      onRead(had, stored)
+      onRead(had, stored, again)
     }, (e) => alive && setFound({ ...UNREAD, state: 'failed', error: String(e.message || e) }))
     return () => { alive = false }
-  }, [username, namespace]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [username, namespace, tick]) // eslint-disable-line react-hooks/exhaustive-deps
   return found
 }
 
@@ -106,7 +112,10 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const [warned, setWarned] = useState(false) // the warning about decisions is on the screen
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [limits, setLimits] = useState(false) // the dialog with the limits is open
+  const [tick, setTick] = useState(0)
   useEffect(() => {
+    setLimits(false)
     setPick(target?.namespace ? { namespace: target.namespace, display_name: target.label } : null)
     setWho(target?.username || ''); setTyped(''); setAccess('read'); setKinds([]); setErr(''); setWarned(false); setBusy(false)
   }, [target])
@@ -119,7 +128,10 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const username = typed.trim() ? (others.length ? resolved : typed.trim()) : who
   const member = (members || []).find((m) => m.username === username)
   const shown = username ? nameFor(members, username) : ''
-  const acct = useAccount(target ? username : '', pick?.namespace, (had, stored) => { setAccess(had?.access || 'read'); setKinds(stored); setWarned(false) })
+  const acct = useAccount(target ? username : '', pick?.namespace, tick, (had, stored, again) => {
+    setWarned(false)
+    if (!again) { setAccess(had?.access || 'read'); setKinds(stored) }
+  })
   if (!target) return null
 
   const { rules, stored, place } = acct
@@ -160,6 +172,10 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     )
   }
 
+  if (limits) {
+    return <LimitsDialog ns={acct.meta} people={members || []} open log={log} onClose={() => setLimits(false)} onSaved={() => { setLimits(false); setTick((t) => t + 1); onDone() }} />
+  }
+
   return (
     <TerminalDialog isOpen onClose={onClose} title={title} width="34rem">
       <DialogBody footer={(
@@ -184,6 +200,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
         {acct.state === 'failed' && both && <Notice lead="The limits could not be read.">You can save the access. The types of posts of this account stay as they are.</Notice>}
         {ready && always && !writes && <p className={`m-0 ${muted}`}>{shown} can already write here, as {member.is_admin ? 'an administrator' : 'the owner'}.{rules && rules.by_grant.length > 0 && admin ? ' Choose “Read and write” to allow more types of posts.' : ''}</p>}
         {ready && !rules && writes && <p className={`m-0 ${muted}`}>This {place} has no limits. With write access, {shown} can post anything.</p>}
+        {ready && admin && <div><LimitsButton rules={rules} onClick={() => setLimits(true)} /></div>}
         {ready && writes && admin && <MoreTypes rules={rules} kinds={kinds} stored={stored} place={place} onChange={setKinds} />}
         {ready && !writes && stored.length > 0 && <Notice lead="Check this.">With read access, this account loses its extra types of posts.</Notice>}
         {ready && writes && !admin && rules && rules.by_grant.length > 0 && <p className={`m-0 ${muted}`}>Only an administrator can allow more types of posts.</p>}
