@@ -30,6 +30,12 @@ func (e *Engine) Compact(ctx context.Context, namespace string) error {
 		return err
 	}
 
+	// The one place both the scheduler and CompactAll pass through. A
+	// namespace that a transfer holds is left alone (see transferHeld).
+	if e.transferHeld(namespace) {
+		return nil
+	}
+
 	if !e.lockGate(ctx) {
 		return ctx.Err()
 	}

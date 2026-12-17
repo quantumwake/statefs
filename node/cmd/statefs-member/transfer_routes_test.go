@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -178,7 +179,7 @@ func TestPrepareThenImportMovesANamespace(t *testing.T) {
 	// The source takes a write after prepare and seals it (the freeze is
 	// lifted first, as lifting the cordon would): a repeat import that still
 	// expects 23 rows is refused.
-	source.Unfreeze("mv")
+	source.ReleaseTransfer("mv")
 	if _, err := source.Append(ctx, "mv", []types.Record{{"i": int64(23)}}); err != nil {
 		t.Fatal(err)
 	}
@@ -263,29 +264,48 @@ func TestLateAppendIsRefusedAfterPrepare(t *testing.T) {
 		t.Fatalf("late append: err %v, status %d, want 423", err, rec.Code)
 	}
 
-	eng.Unfreeze("late")
+	eng.ReleaseTransfer("late")
 	if _, err := eng.Append(ctx, "late", []types.Record{{"i": 2}}); err != nil {
 		t.Fatalf("append after unfreeze: %v", err)
 	}
 }
 
-// TestLiftingTheCordonLiftsTheFreeze: the member's one cordon setter also
-// unfreezes the engine, so a failed move leaves the namespace writable.
-func TestLiftingTheCordonLiftsTheFreeze(t *testing.T) {
+// TestStaleCordonPullDoesNotLiftTheFreeze: the reviewer's sequence. Prepare
+// freezes; a settings pull whose snapshot predates the cordon applies
+// SetCordon(ns, false); the next append must still refuse. Only the release
+// route reopens the namespace.
+func TestStaleCordonPullDoesNotLiftTheFreeze(t *testing.T) {
 	ctx := context.Background()
 	eng := newTransferEngine(t)
 	member := newCapsTestMember(t, eng)
-	if _, err := eng.SealTail(ctx, "lift", true); err != nil {
+	if _, err := eng.Append(ctx, "stale", []types.Record{{"i": 1}}); err != nil {
 		t.Fatal(err)
 	}
 
-	member.SetCordon("lift", true)
-	if _, err := eng.Append(ctx, "lift", []types.Record{{"i": 1}}); err == nil {
-		t.Fatal("append to a frozen namespace was accepted")
+	server := transferServer(t, eng, true, true)
+	if status, _ := postTransfer(t, server, "/admin/transfer/prepare/stale", transferToken, `{"kind":"move"}`); status != 200 {
+		t.Fatalf("prepare: %d", status)
 	}
 
-	member.SetCordon("lift", false)
-	if _, err := eng.Append(ctx, "lift", []types.Record{{"i": 1}}); err != nil {
-		t.Fatalf("append after the cordon was lifted: %v", err)
+	member.SetCordon("stale", false) // the stale pull
+	if _, err := eng.Append(ctx, "stale", []types.Record{{"i": 2}}); !errors.Is(err, engine.ErrNamespaceFrozen) {
+		t.Fatalf("append after a stale pull: %v, want ErrNamespaceFrozen", err)
+	}
+
+	if status, _ := postTransfer(t, server, "/admin/transfer/release/stale", "", ``); status != 401 {
+		t.Fatalf("release without a token: %d, want 401", status)
+	}
+
+	// Release works on a member that is not the leader, and twice.
+	follower := transferServer(t, eng, false, false)
+	for i := 0; i < 2; i++ {
+		status, out := postTransfer(t, follower, "/admin/transfer/release/stale", transferToken, ``)
+		if status != 200 || out["frozen"] != false {
+			t.Fatalf("release %d: %d %v", i, status, out)
+		}
+	}
+
+	if _, err := eng.Append(ctx, "stale", []types.Record{{"i": 2}}); err != nil {
+		t.Fatalf("append after release: %v", err)
 	}
 }

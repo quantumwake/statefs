@@ -190,6 +190,10 @@ func (b *BlockBootstrap) ImportNamespace(ctx context.Context, sourceAddr, namesp
 		return 0, fmt.Errorf("import %s: %w", namespace, engine.ErrNamespaceDeleted)
 	}
 
+	// Before any install, and kept after the call returns: compaction on this
+	// namespace stays off until the release route (see Engine.transferHeld).
+	b.Engine.MarkImporting(namespace)
+
 	resume := b.Engine.PauseCompaction()
 	defer resume()
 

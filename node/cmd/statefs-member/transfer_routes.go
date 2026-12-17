@@ -3,11 +3,12 @@ package main
 // transfer_routes.go — the member side of moving a namespace to another
 // group (RFC-0036 §5.2, step 2: move only; a clone import is a later step).
 //
-// Two admin routes, both behind the cluster token and both for the group
-// LEADER only:
+// Three admin routes, all behind the cluster token. Prepare and import are for
+// the group LEADER only. Release is for any member and is idempotent:
 //
 //	POST /admin/transfer/prepare/{ns}  seal the WAL tail, answer the head
 //	POST /admin/transfer/import/{ns}   copy the sealed blocks from a source
+//	POST /admin/transfer/release/{ns}  lift the freeze and the importing mark
 //
 // The directory drives them (step 3). Prepare runs on the SOURCE leader after
 // the directory has cordoned the namespace; import runs on the TARGET leader
@@ -86,6 +87,22 @@ func registerTransferRoutes(mux *http.ServeMux, deps transferDeps, adminToken st
 		}
 
 		deps.prepare(w, r)
+	})
+	// Release: the directory calls it when a transfer is cancelled or fails.
+	// Any member, leader or not; idempotent.
+	mux.HandleFunc("POST /admin/transfer/release/{ns}", func(w http.ResponseWriter, r *http.Request) {
+		if !adminOK(w, r) {
+			return
+		}
+
+		ns := r.PathValue("ns")
+		if err := engine.ValidateNamespace(ns); err != nil {
+			writeEngineError(w, err)
+			return
+		}
+
+		deps.Engine.ReleaseTransfer(ns)
+		writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "frozen": false})
 	})
 	mux.HandleFunc("POST /admin/transfer/import/{ns}", func(w http.ResponseWriter, r *http.Request) {
 		if !adminOK(w, r) {

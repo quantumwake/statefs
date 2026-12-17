@@ -262,3 +262,99 @@ func TestImportGuards(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNamespaceDeleted", err)
 	}
 }
+
+// blockIDs lists the namespace's sealed block ids in order, as one string.
+func blockIDs(t *testing.T, e *engine.Engine) string {
+	t.Helper()
+
+	blocks, err := e.SealedBlocks(context.Background(), ns)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ids := ""
+	for _, b := range blocks {
+		ids += b.ID + ","
+	}
+
+	return ids
+}
+
+// TestCompactionSkipsATransferNamespace: the premise first (a plain
+// namespace of six blocks does merge). Then (i) a finished import is not
+// merged on the target, so the same import again answers the same head and
+// installs nothing; (ii) a partial target with a frozen source: the source is
+// not merged either, and the resume completes. After release both compact.
+func TestCompactionSkipsATransferNamespace(t *testing.T) {
+	quiet := quietLogger()
+	ctx := context.Background()
+
+	control := bootEngine(t, quiet)
+	fillSealed(t, control, 60, "c", false)
+	before := blockIDs(t, control)
+	if err := control.Compact(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+
+	if blockIDs(t, control) == before {
+		t.Fatal("the premise failed: compaction did not merge six blocks")
+	}
+
+	source := bootEngine(t, quiet)
+	head := fillSealed(t, source, 60, "src", true)
+	addr := serveSourceFeed(t, source, quiet)
+
+	// (ii) a partial target: the first block only. The frozen source is not merged.
+	srcBefore := blockIDs(t, source)
+	if err := source.Compact(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+
+	if blockIDs(t, source) != srcBefore {
+		t.Fatal("compaction merged a frozen source")
+	}
+
+	target := bootEngine(t, quiet)
+	blocks, _ := source.SealedBlocks(ctx, ns)
+	data, meta, err := source.ReadBlockFile(ctx, ns, blocks[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := target.InstallBlock(ctx, meta, data); err != nil {
+		t.Fatal(err)
+	}
+
+	boot := &BlockBootstrap{Engine: target}
+	if got, err := boot.ImportNamespace(ctx, addr, ns, head); err != nil || got != head {
+		t.Fatalf("resume: head %d err %v", got, err)
+	}
+
+	// (i) the finished import is not merged; the same import answers again.
+	done := blockIDs(t, target)
+	if err := target.Compact(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+
+	if blockIDs(t, target) != done {
+		t.Fatal("compaction merged an import target")
+	}
+
+	if got, err := boot.ImportNamespace(ctx, addr, ns, head); err != nil || got != head {
+		t.Fatalf("second import: head %d err %v", got, err)
+	}
+
+	// After release, compaction works again on both.
+	source.ReleaseTransfer(ns)
+	target.ReleaseTransfer(ns)
+	for name, e := range map[string]*engine.Engine{"source": source, "target": target} {
+		prev := blockIDs(t, e)
+		if err := e.Compact(ctx, ns); err != nil {
+			t.Fatal(err)
+		}
+
+		if blockIDs(t, e) == prev {
+			t.Fatalf("compaction stayed off on the %s after release", name)
+		}
+	}
+}

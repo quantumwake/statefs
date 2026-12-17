@@ -50,6 +50,10 @@ type Engine struct {
 	// SealTail for why that is enough.
 	frozen sync.Map
 
+	// importing holds the namespaces an import copies into (MarkImporting).
+	// Compaction skips them, like the frozen ones.
+	importing sync.Map
+
 	manifest types.Manifest
 	local    types.TierStorage
 	s3       types.TierStorage // nil if not configured

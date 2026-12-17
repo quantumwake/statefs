@@ -48,10 +48,6 @@ func (n *Node) SetCordon(namespace string, cordoned bool) {
 	}
 
 	n.cordoned.Delete(namespace)
-
-	// Lifting the cordon also lifts a transfer's engine freeze (RFC-0036):
-	// the freeze (SealTail) is the in-memory twin of the cordon.
-	n.eng.Unfreeze(namespace)
 }
 
 // Cordoned reports whether namespace's write freeze is currently set.

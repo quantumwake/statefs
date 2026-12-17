@@ -140,7 +140,7 @@ func TestSealTailNeverLeavesAnAcknowledgedRowOut(test *testing.T) {
 }
 
 // TestFrozenNamespaceRefusesAppends: a move's seal freezes the namespace
-// under the lock. A later append, WAL or not, refuses until Unfreeze; a
+// under the lock. A later append, WAL or not, refuses until ReleaseTransfer; a
 // seal without freeze leaves appends open; delete lifts the freeze.
 func TestFrozenNamespaceRefusesAppends(test *testing.T) {
 	ctx := context.Background()
@@ -165,7 +165,7 @@ func TestFrozenNamespaceRefusesAppends(test *testing.T) {
 		test.Fatalf("head moved to %d under a freeze", h)
 	}
 
-	engine.Unfreeze("people")
+	engine.ReleaseTransfer("people")
 	appendRows(test, engine, "people", types.Record{"a": 3})
 
 	if _, err := engine.SealTail(ctx, "people", true); err != nil {
@@ -212,5 +212,24 @@ func TestCheckContiguous(test *testing.T) {
 		if err := CheckContiguous(c.blocks, c.head); (err == nil) != c.ok {
 			test.Fatalf("%s: err = %v, want ok=%v", c.name, err, c.ok)
 		}
+	}
+}
+
+// TestFailedSealLeavesNoFreeze: a seal that fails answers an error and does
+// not leave the namespace frozen.
+func TestFailedSealLeavesNoFreeze(test *testing.T) {
+	ctx := context.Background()
+	engine := newIndexedEngine(test, test.TempDir())
+	appendRows(test, engine, "people", types.Record{"a": 1}, types.Record{"a": 2})
+	engine.sealErr = func() error { return errors.New("seal held off by the test") }
+	if _, err := engine.SealTail(ctx, "people", true); err == nil {
+		test.Fatal("the seal error was not answered")
+	}
+
+	// Checked on the mark itself: after a failed seal the engine's own
+	// segment state is what it is (pre-existing), so an append would say
+	// nothing about the freeze.
+	if engine.isFrozen("people") {
+		test.Fatal("a failed seal left the namespace frozen")
 	}
 }

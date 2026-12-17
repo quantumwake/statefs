@@ -293,14 +293,41 @@ func (e *Engine) isFrozen(namespace string) bool {
 	return frozen
 }
 
-// Unfreeze lifts a transfer's freeze on the namespace. The member calls it
-// when the cordon is lifted, and DeleteNamespace calls it. It takes the
-// namespace lock, so it waits out an append in flight.
-func (e *Engine) Unfreeze(namespace string) {
+// ReleaseTransfer lifts every transfer mark on the namespace: the freeze
+// (SealTail with freeze) and the importing mark (MarkImporting). Only the
+// release route (a cancelled or failed transfer) and DeleteNamespace call it.
+// The cordon does NOT: the member's settings pull sets the cordon to false
+// whenever its snapshot predates a cordon, and that must not lift a freeze.
+// It takes the namespace lock, so it waits out an append in flight. It is
+// idempotent.
+func (e *Engine) ReleaseTransfer(namespace string) {
 	lock := e.getNamespaceLock(namespace)
 	lock.Lock()
 	defer lock.Unlock()
 	e.frozen.Delete(namespace)
+	e.importing.Delete(namespace)
+}
+
+// MarkImporting marks the namespace as the target of an import. Compaction
+// skips it until ReleaseTransfer (see transferHeld). The mark stays after the
+// import returns: a retry or a resume must find the blocks it copied with the
+// ids and row ranges the source lists.
+func (e *Engine) MarkImporting(namespace string) {
+	e.importing.Store(namespace, struct{}{})
+}
+
+// transferHeld says whether a transfer holds the namespace: frozen as the
+// source of a move, or importing as the target. Compaction merges blocks into
+// new blocks with new ids; the import compares block ids and row ranges with
+// the source's, so a merge on either side after the copy started would make a
+// resume or a retry stop with "other data". Compact skips such a namespace.
+func (e *Engine) transferHeld(namespace string) bool {
+	if _, held := e.frozen.Load(namespace); held {
+		return true
+	}
+
+	_, held := e.importing.Load(namespace)
+	return held
 }
 
 // SealTail seals the namespace's whole WAL tail into blocks NOW and answers
@@ -324,9 +351,14 @@ func (e *Engine) Unfreeze(namespace string) {
 // cordon check before the directory cordoned, and then waited (body decode,
 // admission), would land after this call and add a row the copy misses.
 // Replica apply is not refused: a leader takes none, and a follower must
-// keep applying. The freeze is in memory only. A restart clears it, and the
-// durable stop is the cordon, which the member pulls again after a restart.
-// Unfreeze lifts it; the member calls it when the cordon is lifted.
+// keep applying.
+//
+// The freeze is NOT tied to the cordon: the cordon pull can set the cordon to
+// false from a stale snapshot, and that must not reopen the namespace. Only
+// ReleaseTransfer (a cancelled or failed transfer) and DeleteNamespace lift
+// it. After a successful move the old copy stays frozen. The freeze is in
+// memory only: a restart clears it, and until the first cordon pull after the
+// restart the namespace may take writes (RFC-0036 §6).
 func (e *Engine) SealTail(ctx context.Context, namespace string, freeze bool) (int64, error) {
 	if err := ValidateNamespace(namespace); err != nil {
 		return 0, err
@@ -341,15 +373,22 @@ func (e *Engine) SealTail(ctx context.Context, namespace string, freeze bool) (i
 	lock := e.getNamespaceLock(namespace)
 	lock.Lock()
 	defer lock.Unlock()
-	if freeze {
-		e.frozen.Store(namespace, struct{}{})
-	}
-
 	if err := e.forceRotateLocked(ctx, namespace); err != nil {
 		return 0, err
 	}
 
-	return e.logicalRowCount(ctx, namespace)
+	head, err := e.logicalRowCount(ctx, namespace)
+	if err != nil {
+		return 0, err
+	}
+
+	// Marked only after the seal worked, still under the lock: an error
+	// leaves no freeze behind for a prepare that answered an error.
+	if freeze {
+		e.frozen.Store(namespace, struct{}{})
+	}
+
+	return head, nil
 }
 
 // CheckContiguous refuses a block list that does not cover rows 0 to head-1
