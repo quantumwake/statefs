@@ -27,7 +27,8 @@ import (
 
 const transferColumns = `id, namespace, kind, source_group, target_group, state, head, cordon_before,
 	error, created_by, source_leader, target_leader, rows_copied, attempts, import_started,
-	cancel_requested, tickets_end_at, compare_since, next_attempt_at, created_at, updated_at, finished_at`
+	cancel_requested, tickets_end_at, compare_since, next_attempt_at, created_at, updated_at, finished_at,
+	release_owed, release_attempts`
 
 func scanTransfer(sc scanner) (cluster.Transfer, error) {
 	var t cluster.Transfer
@@ -36,7 +37,7 @@ func scanTransfer(sc scanner) (cluster.Transfer, error) {
 	var state string
 	err := sc.Scan(&t.ID, &t.Namespace, &t.Kind, &t.SourceGroup, &t.TargetGroup, &state, &head, &t.CordonBefore,
 		&t.Error, &t.CreatedBy, &t.SourceLeader, &t.TargetLeader, &t.RowsCopied, &t.Attempts, &t.ImportStarted,
-		&t.CancelRequested, &t.TicketsEndAt, &compare, &t.NextAttemptAt, &t.CreatedAt, &t.UpdatedAt, &finished)
+		&t.CancelRequested, &t.TicketsEndAt, &compare, &t.NextAttemptAt, &t.CreatedAt, &t.UpdatedAt, &finished, pq.Array(&t.ReleaseOwed), &t.ReleaseAttempts)
 	if err != nil {
 		return cluster.Transfer{}, err
 	}
@@ -90,6 +91,10 @@ func (s *Store) CreateTransfer(ctx context.Context, in cluster.TransferNew) (clu
 		return cluster.Transfer{}, ErrNamespaceAlreadyDeleted
 	}
 
+	if source == in.TargetGroup {
+		return cluster.Transfer{}, ErrTransferSameGroup
+	}
+
 	id, err := newRandomUUID()
 	if err != nil {
 		return cluster.Transfer{}, err
@@ -98,8 +103,8 @@ func (s *Store) CreateTransfer(ctx context.Context, in cluster.TransferNew) (clu
 	row := tx.QueryRowContext(ctx,
 		`INSERT INTO statefs_cluster_namespace_transfer
 		   (id, namespace, kind, source_group, target_group, state, cordon_before, created_by, tickets_end_at)
-		 VALUES ($1, $2, 'move', $3, $4, 'checking', $5, $6, $7)
-		 RETURNING `+transferColumns, id, in.Namespace, source, in.TargetGroup, cordoned, in.CreatedBy, in.TicketsEndAt)
+		 VALUES ($1, $2, 'move', $3, $4, 'checking', $5, $6, clock_timestamp() + make_interval(secs => $7))
+		 RETURNING `+transferColumns, id, in.Namespace, source, in.TargetGroup, cordoned, in.CreatedBy, in.TicketsWait.Seconds())
 	t, err := scanTransfer(row)
 	var pqErr *pq.Error
 	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
@@ -318,6 +323,11 @@ func (s *Store) UpdateTransfer(ctx context.Context, id, owner string, p cluster.
 		sets = append(sets, "compare_since = NULL")
 	}
 
+	if p.ReleaseOwed != nil {
+		owed := append([]string{}, *p.ReleaseOwed...) // never NULL
+		add("release_owed", pq.Array(owed))
+	}
+
 	if p.NextAttemptIn != nil {
 		args = append(args, p.NextAttemptIn.Seconds())
 		sets = append(sets, fmt.Sprintf("next_attempt_at = now() + make_interval(secs => $%d)", len(args)))
@@ -453,6 +463,14 @@ func (s *Store) SwitchTransfer(ctx context.Context, id, owner string) error {
 		return err
 	}
 
+	// A partial copy that an earlier failed move left in the target is now the
+	// namespace's live copy (the import resumed on it): it is no leftover.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM statefs_cluster_namespace_leftover WHERE namespace = $1 AND group_id = $2 AND reason = $3`,
+		ns, target, cluster.LeftoverFailedCopy); err != nil {
+		return fmt.Errorf("switch transfer clear failed copy: %w", err)
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE statefs_cluster_namespace_transfer
 		    SET state = 'done', error = '', finished_at = now(), updated_at = now(), lease_owner = '', lease_until = NULL
@@ -494,20 +512,21 @@ func (s *Store) RecordLeftover(ctx context.Context, namespace, group, transferID
 	return insertLeftover(ctx, s.db, namespace, group, transferID, reason)
 }
 
-// LeftoverIn answers whether the group holds a recorded old copy of the name.
-func (s *Store) LeftoverIn(ctx context.Context, namespace, group string) (bool, error) {
-	var one int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT 1 FROM statefs_cluster_namespace_leftover WHERE namespace = $1 AND group_id = $2`, namespace, group).Scan(&one)
+// LeftoverIn answers the reason of the old copy that the group holds of the
+// name (cluster.LeftoverMoved or cluster.LeftoverFailedCopy), found=false if
+// it holds none.
+func (s *Store) LeftoverIn(ctx context.Context, namespace, group string) (reason string, found bool, err error) {
+	err = s.db.QueryRowContext(ctx,
+		`SELECT reason FROM statefs_cluster_namespace_leftover WHERE namespace = $1 AND group_id = $2`, namespace, group).Scan(&reason)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return "", false, nil
 	}
 
 	if err != nil {
-		return false, fmt.Errorf("leftover in: %w", err)
+		return "", false, fmt.Errorf("leftover in: %w", err)
 	}
 
-	return true, nil
+	return reason, true, nil
 }
 
 // Leftovers lists the recorded old copies of a namespace.
@@ -587,3 +606,59 @@ func (s *Store) TargetMembersOn(ctx context.Context, group, namespace string) ([
 
 	return members, nil
 }
+
+// ErrTransferSameGroup refuses a move to the group that already owns the
+// namespace. The check runs under the pin lock; the schema has the same rule.
+var ErrTransferSameGroup = errors.New("the namespace is already in the target group")
+
+// OwedReleases lists final transfers that still owe a release call and are due
+// (release_next_at). A namespace with a newer transfer is left out: that
+// transfer prepared and released on its own, and an old call now could unfreeze
+// the frozen old copy of a move that finished.
+func (s *Store) OwedReleases(ctx context.Context, limit int) ([]cluster.Transfer, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+transferColumns+` FROM statefs_cluster_namespace_transfer t
+		  WHERE state IN ('failed','cancelled') AND cardinality(release_owed) > 0 AND release_next_at <= now()
+		    AND NOT EXISTS (SELECT 1 FROM statefs_cluster_namespace_transfer n
+		                     WHERE n.namespace = t.namespace AND n.created_at > t.created_at)
+		  ORDER BY release_next_at LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("owed releases: %w", err)
+	}
+
+	defer rows.Close()
+	var out []cluster.Transfer
+	for rows.Next() {
+		t, err := scanTransfer(rows)
+		if err != nil {
+			return nil, fmt.Errorf("owed releases scan: %w", err)
+		}
+
+		out = append(out, t)
+	}
+
+	return out, rows.Err()
+}
+
+// SettleRelease records what a sweep left owed: the members that still failed
+// (empty = done) and when to try again. It needs no lease: the transfer is
+// final and only the sweeper reads it.
+func (s *Store) SettleRelease(ctx context.Context, id string, remaining []string, retryIn time.Duration) error {
+	if remaining == nil {
+		remaining = []string{}
+	}
+
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE statefs_cluster_namespace_transfer
+		    SET release_owed = $2, release_attempts = release_attempts + 1,
+		        release_next_at = now() + make_interval(secs => $3), updated_at = now()
+		  WHERE id = $1`, id, pq.Array(remaining), retryIn.Seconds())
+	if err != nil {
+		return fmt.Errorf("settle release: %w", err)
+	}
+
+	return nil
+}
+
+// The router reads the leftovers through this port (RFC-0036 §4.2).
+var _ cluster.LeftoverSource = (*Store)(nil)

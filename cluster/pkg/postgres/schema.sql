@@ -1025,8 +1025,23 @@ CREATE TABLE IF NOT EXISTS statefs_cluster_namespace_transfer (
     lease_until      TIMESTAMPTZ,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    finished_at      TIMESTAMPTZ
+    finished_at      TIMESTAMPTZ,
+    -- Instance ids whose release call failed when the transfer ended. The
+    -- worker repeats the call (release_next_at, release_attempts) until it
+    -- works or the member is gone: a prepared source stays frozen until then.
+    release_owed     TEXT[] NOT NULL DEFAULT '{}',
+    release_attempts INT NOT NULL DEFAULT 0,
+    release_next_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT namespace_transfer_groups_differ CHECK (source_group <> target_group)
 );
+ALTER TABLE statefs_cluster_namespace_transfer ADD COLUMN IF NOT EXISTS release_owed TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE statefs_cluster_namespace_transfer ADD COLUMN IF NOT EXISTS release_attempts INT NOT NULL DEFAULT 0;
+ALTER TABLE statefs_cluster_namespace_transfer ADD COLUMN IF NOT EXISTS release_next_at TIMESTAMPTZ NOT NULL DEFAULT now();
+DO $$ BEGIN
+    ALTER TABLE statefs_cluster_namespace_transfer
+        ADD CONSTRAINT namespace_transfer_groups_differ CHECK (source_group <> target_group);
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_namespace_transfer_active
     ON statefs_cluster_namespace_transfer(namespace)
     WHERE state IN ('checking','copying','comparing','switching');

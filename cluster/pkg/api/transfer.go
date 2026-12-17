@@ -41,8 +41,10 @@ type TransferStore interface {
 	UpdateTransfer(ctx context.Context, id, owner string, p cluster.TransferPatch) (cluster.Transfer, error)
 	RequestTransferCancel(ctx context.Context, id string) (cluster.Transfer, error)
 	SwitchTransfer(ctx context.Context, id, owner string) error
+	OwedReleases(ctx context.Context, limit int) ([]cluster.Transfer, error)
+	SettleRelease(ctx context.Context, id string, remaining []string, retryIn time.Duration) error
 	RecordLeftover(ctx context.Context, namespace, group, transferID, reason string) error
-	LeftoverIn(ctx context.Context, namespace, group string) (bool, error)
+	LeftoverIn(ctx context.Context, namespace, group string) (reason string, found bool, err error)
 	// TargetMembersOn is the compare's read of a group's members: their
 	// position on one namespace, without the pin join (see the store).
 	TargetMembersOn(ctx context.Context, group, namespace string) ([]cluster.Instance, error)
@@ -239,13 +241,17 @@ func (s *Server) checkTransferGroups(ctx context.Context, c *transferCheck, ns, 
 		return err
 	}
 
-	left, err := s.transfers.LeftoverIn(ctx, ns, target)
+	// Only a finished move leaves a full, frozen old copy: that one blocks a
+	// move back (§4.2). A failed copy is a prefix of the same history at most:
+	// the import resumes on it, or refuses when it holds other data (the
+	// member says so and the transfer fails with that text).
+	reason, left, err := s.transfers.LeftoverIn(ctx, ns, target)
 	if err != nil {
 		return err
 	}
 
-	if left {
-		c.refuse(refuseTargetLeftover, "the target group still has an old copy of this namespace")
+	if left && reason == cluster.LeftoverMoved {
+		c.refuse(refuseTargetLeftover, "the target group still has the old copy of this namespace from an earlier move")
 	}
 
 	return nil
@@ -339,11 +345,18 @@ func (s *Server) handleTransferCreate(w http.ResponseWriter, r *http.Request) {
 
 	t, err := s.transfers.CreateTransfer(r.Context(), cluster.TransferNew{
 		Namespace: ns, TargetGroup: req.TargetGroup, CreatedBy: consoleActor,
-		TicketsEndAt: time.Now().Add(s.ticketTTL + s.transferMargin),
+		TicketsWait: s.ticketTTL + s.transferMargin,
 	})
 	if errors.Is(err, cluster.ErrTransferRunning) {
 		check.OK = false
 		check.refuse(refuseTransferRunning, err.Error())
+		writeJSON(w, http.StatusConflict, map[string]any{"dry_run": false, "check": check})
+		return
+	}
+
+	if errors.Is(err, postgres.ErrTransferSameGroup) {
+		check.OK = false
+		check.refuse(refuseSameGroup, err.Error())
 		writeJSON(w, http.StatusConflict, map[string]any{"dry_run": false, "check": check})
 		return
 	}

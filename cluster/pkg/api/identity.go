@@ -4070,6 +4070,9 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	// commits, transfer check finds nothing running, ticket names the old
 	// group. The answer is acted on after the tenant check below, so a
 	// caller outside the tenant learns nothing about a move.
+	// The mint instant is taken HERE, before that read: a transfer created
+	// after the read has tickets_end_at after this instant plus the ttl.
+	mintedAt := time.Now()
 	var moving cluster.Transfer
 	if s.transfers != nil && slices.Contains(verbs, ticket.VerbWrite) {
 		t, running, err := s.transfers.ActiveTransferOf(r.Context(), ns)
@@ -4181,7 +4184,7 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	// acting token from an id_token ends at that id_token's exp, so the
 	// data plane (and an SSE stream, which ends at the ticket's exp) stops
 	// with it (idtoken.go).
-	exp := time.Now().Add(s.ticketTTL)
+	exp := mintedAt.Add(s.ticketTTL)
 	if bearerExp, ok := s.bearerExpiry(r); ok && bearerExp.Before(exp) {
 		exp = bearerExp
 	}

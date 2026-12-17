@@ -85,6 +85,14 @@ type Transfer struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
+
+	// ReleaseOwed lists the instances whose release call failed when the
+	// transfer ended. The worker repeats the call until it works or the member
+	// is gone. While the list is not empty a member may still be frozen: the
+	// console says "releasing the old group".
+	ReleaseOwed []string `json:"release_owed,omitempty"`
+	// ReleaseAttempts counts the sweeps that tried the owed releases.
+	ReleaseAttempts int `json:"release_attempts,omitempty"`
 }
 
 // TransferNew is what a caller gives to create a transfer.
@@ -92,24 +100,27 @@ type TransferNew struct {
 	Namespace   string
 	TargetGroup string
 	CreatedBy   string
-	// TicketsEndAt is set by the caller: now + ticket lifetime + skews.
-	TicketsEndAt time.Time
+	// TicketsWait is ticket lifetime + skews. The store adds it to ITS clock
+	// after it holds the name and pin locks, so the wait starts when the
+	// transfer exists, not when the caller began to build it (§4.1).
+	TicketsWait time.Duration
 }
 
 // TransferPatch is a change of the worker's fields. Each pointer that is nil
 // stays as it is. It is applied only by the holder of the lease.
 type TransferPatch struct {
-	State           *TransferState
-	Head            *int64
-	Error           *string
-	SourceLeader    *string
-	TargetLeader    *string
-	RowsCopied      *int64
-	Attempts        *int
-	ImportStarted   *bool
-	CompareSince    *time.Time
-	ClearCompare    bool
-	NextAttemptIn   *time.Duration
+	State         *TransferState
+	Head          *int64
+	Error         *string
+	SourceLeader  *string
+	TargetLeader  *string
+	RowsCopied    *int64
+	Attempts      *int
+	ImportStarted *bool
+	CompareSince  *time.Time
+	ClearCompare  bool
+	NextAttemptIn *time.Duration
+	ReleaseOwed   *[]string
 }
 
 // Leftover is a copy of a namespace that stays in a group after a move, or

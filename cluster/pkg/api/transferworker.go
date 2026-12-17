@@ -113,6 +113,11 @@ func (w *TransferWorker) RunOnce(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
+	// A failed sweep never holds the queue: it is logged and tried again.
+	if err := w.sweepReleases(ctx); err != nil && ctx.Err() == nil {
+		w.s.log.Warn("transfer: sweep of owed releases failed", "error", err)
+	}
+
 	t, ok, err := w.s.transfers.ClaimTransfer(ctx, w.owner, w.Lease)
 	if err != nil || !ok {
 		return false, err
@@ -551,7 +556,8 @@ func (w *TransferWorker) abort(ctx context.Context, t cluster.Transfer, final cl
 		return stepYield, t, err
 	}
 
-	notes := append([]string{reason}, w.releaseAll(ctx, t)...)
+	notes, owed := w.releaseAll(ctx, t)
+	notes = append([]string{reason}, notes...)
 	if err := w.restoreCordon(ctx, t); err != nil {
 		return stepYield, t, err
 	}
@@ -562,7 +568,7 @@ func (w *TransferWorker) abort(ctx context.Context, t cluster.Transfer, final cl
 		}
 	}
 
-	next, err := w.update(ctx, t, cluster.TransferPatch{State: &final, Error: ptr(strings.Join(notes, "; "))})
+	next, err := w.update(ctx, t, cluster.TransferPatch{State: &final, Error: ptr(strings.Join(notes, "; ")), ReleaseOwed: &owed})
 	if err == nil {
 		w.s.log.Warn("namespace transfer ended", "transfer", t.ID, "namespace", t.Namespace, "state", final, "reason", reason)
 		w.s.RecordEvent("warn", t.SourceGroup, "namespace-transfer", "transfer "+t.ID+" of "+t.Namespace+" "+string(final)+": "+reason)
@@ -578,10 +584,9 @@ func (w *TransferWorker) abort(ctx context.Context, t cluster.Transfer, final cl
 // leadership since. Each call stands alone: a group with no leader, or a
 // member that does not answer, never stops the others. The answer is one note
 // for each member that was called.
-func (w *TransferWorker) releaseAll(ctx context.Context, t cluster.Transfer) []string {
+func (w *TransferWorker) releaseAll(ctx context.Context, t cluster.Transfer) (notes, owed []string) {
 	recorded := map[string]bool{t.SourceLeader: true, t.TargetLeader: true}
 	seen := map[string]bool{}
-	var notes []string
 	for _, g := range []struct{ side, id string }{{"source", t.SourceGroup}, {"target", t.TargetGroup}} {
 		members, err := w.s.instances.InstancesByGroupLite(ctx, g.id)
 		if err != nil {
@@ -596,21 +601,76 @@ func (w *TransferWorker) releaseAll(ctx context.Context, t cluster.Transfer) []s
 			}
 
 			seen[m.ID] = true
-			notes = append(notes, w.releaseNote(ctx, g.side, m, t))
+			note, err := w.releaseNote(ctx, g.side, m, t)
+			notes = append(notes, note)
+			if err != nil {
+				owed = append(owed, m.ID)
+			}
 		}
 	}
 
-	return notes
+	return notes, owed
 }
 
-func (w *TransferWorker) releaseNote(ctx context.Context, side string, m cluster.Instance, t cluster.Transfer) string {
+func (w *TransferWorker) releaseNote(ctx context.Context, side string, m cluster.Instance, t cluster.Transfer) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, transferReleaseTimeout)
 	defer cancel()
 	if err := w.s.transferMembers.Release(ctx, m, t.Namespace); err != nil {
-		return "release on " + side + " " + m.ID + " failed: " + err.Error()
+		return "release on " + side + " " + m.ID + " failed: " + err.Error(), err
 	}
 
-	return "released " + side + " " + m.ID
+	return "released " + side + " " + m.ID, nil
+}
+
+// sweepReleases repeats the release calls that a final transfer still owes.
+// Why: prepare freezes the source leader, and the freeze lasts until a release
+// reaches it (or the member restarts). One failed call at the end of a failed
+// move would leave the namespace refusing every write in its old group. A
+// member that is gone (not in its group, or dead) owes nothing: its freeze
+// went with it. A call that fails again stays owed and waits Backoff(n).
+func (w *TransferWorker) sweepReleases(ctx context.Context) error {
+	owing, err := w.s.transfers.OwedReleases(ctx, 20)
+	if err != nil {
+		return err
+	}
+
+	for _, t := range owing {
+		var still []string
+		for _, id := range t.ReleaseOwed {
+			m, ok := w.owedMember(ctx, t, id)
+			if !ok {
+				continue
+			}
+
+			if _, err := w.releaseNote(ctx, "owed", m, t); err != nil {
+				still = append(still, id)
+			}
+		}
+
+		if err := w.s.transfers.SettleRelease(ctx, t.ID, still, w.Backoff(t.ReleaseAttempts+1)); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// owedMember finds a live instance of either group by id.
+func (w *TransferWorker) owedMember(ctx context.Context, t cluster.Transfer, id string) (cluster.Instance, bool) {
+	for _, g := range []string{t.SourceGroup, t.TargetGroup} {
+		members, err := w.s.instances.InstancesByGroupLite(ctx, g)
+		if err != nil {
+			continue
+		}
+
+		for _, m := range members {
+			if m.ID == id && m.Status != cluster.InstanceDead && m.ControlURL != "" {
+				return m, true
+			}
+		}
+	}
+
+	return cluster.Instance{}, false
 }
 
 // restoreCordon puts the cordon back to cordon_before. It does nothing for a

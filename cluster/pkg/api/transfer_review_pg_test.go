@@ -519,7 +519,7 @@ func TestTransferCheckSaysWhenTheSizeIsUnknown(t *testing.T) {
 func (r *xferRig) switching(owner string, lease time.Duration) cluster.Transfer {
 	r.t.Helper()
 	ctx := context.Background()
-	if _, err := r.store.CreateTransfer(ctx, cluster.TransferNew{Namespace: r.ns, TargetGroup: r.gb, TicketsEndAt: time.Now()}); err != nil {
+	if _, err := r.store.CreateTransfer(ctx, cluster.TransferNew{Namespace: r.ns, TargetGroup: r.gb, TicketsWait: 0}); err != nil {
 		r.t.Fatal(err)
 	}
 
@@ -597,7 +597,7 @@ func TestTransferCreateRefusesATrashedNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := r.store.CreateTransfer(ctx, cluster.TransferNew{Namespace: r.ns, TargetGroup: r.gb, TicketsEndAt: time.Now()})
+	_, err := r.store.CreateTransfer(ctx, cluster.TransferNew{Namespace: r.ns, TargetGroup: r.gb, TicketsWait: 0})
 	if !errors.Is(err, postgres.ErrNamespaceAlreadyDeleted) {
 		t.Fatalf("create on a trashed namespace: %v", err)
 	}

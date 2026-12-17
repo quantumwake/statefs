@@ -1083,7 +1083,7 @@ func TestTransferTargetLeaderChangeAfterImportCopiesAgain(t *testing.T) {
 // At most one transfer of a namespace is not final: the store enforces it.
 func TestTransferCreateIsExclusive(t *testing.T) {
 	r := newXferRig(t)
-	in := cluster.TransferNew{Namespace: r.ns, TargetGroup: r.gb, TicketsEndAt: time.Now()}
+	in := cluster.TransferNew{Namespace: r.ns, TargetGroup: r.gb, TicketsWait: 0}
 	first, err := r.store.CreateTransfer(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
