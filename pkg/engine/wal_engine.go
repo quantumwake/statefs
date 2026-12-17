@@ -636,6 +636,7 @@ func (e *Engine) forceRotateLocked(ctx context.Context, namespace string) error 
 	// Freeze the active segment into pending, then seal the whole tail INLINE in
 	// FIFO order — no async handoff, no waiting on the sealer (so a permanently
 	// failing seal returns an error instead of hanging Snapshot).
+	var dropped *segment
 	h.viewMu.Lock()
 	v := h.view.Load()
 	if v == nil || (len(v.pending) == 0 && v.active == nil) {
@@ -657,8 +658,26 @@ func (e *Engine) forceRotateLocked(ctx context.Context, namespace string) error 
 		// dropping the segment orphans it.
 		e.dropSegmentsBudget(v.active)
 		h.view.Store(&nsView{pending: v.pending, active: nil})
+		dropped = v.active
 	}
 	h.viewMu.Unlock()
+
+	// The dropped empty active still has its WAL file, named by its first row.
+	// The next append opens a fresh active at the same row (the sealed row
+	// count), and wal.Create refuses an existing file, so that append would
+	// fail with "file exists". A rotation leaves exactly such an empty active
+	// behind. Its file holds no acknowledged row (rows 0; any bytes there are
+	// from an append whose sync failed and was refused), so remove it.
+	if dropped != nil {
+		walPath := dropped.path()
+		if err := dropped.closeWAL(); err != nil {
+			e.logger.Warn("wal: close of an empty active failed", "namespace", namespace, "error", err)
+		}
+
+		if err := os.Remove(walPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("force rotate: remove empty wal %s: %w", walPath, err)
+		}
+	}
 
 	for {
 		progressed, err := e.sealHead(ctx, namespace, h)

@@ -233,3 +233,33 @@ func TestFailedSealLeavesNoFreeze(test *testing.T) {
 		test.Fatal("a failed seal left the namespace frozen")
 	}
 }
+
+// TestSealTailAfterARotationThenAppend: a rotation opens a fresh, EMPTY active
+// segment (and its WAL file) at the next row. A forced seal drops that empty
+// active; it must also remove its WAL file, or the next append opens a new
+// segment at the same row and fails with "file exists". Seen on CI as a flaky
+// TestSealTailNeverLeavesAnAcknowledgedRowOut.
+func TestSealTailAfterARotationThenAppend(test *testing.T) {
+	ctx := context.Background()
+	engine := newIndexedEngine(test, test.TempDir())
+
+	// MaxRowsPerFile is 3: the third row rotates, and an empty active opens at row 3.
+	for i := 0; i < 3; i++ {
+		if _, err := engine.Append(ctx, "rot", []types.Record{{"i": int64(i)}}); err != nil {
+			test.Fatal(err)
+		}
+	}
+
+	head, err := engine.SealTail(ctx, "rot", false)
+	if err != nil {
+		test.Fatal(err)
+	}
+
+	if head != 3 {
+		test.Fatalf("head %d, want 3", head)
+	}
+
+	if _, err := engine.Append(ctx, "rot", []types.Record{{"i": int64(3)}}); err != nil {
+		test.Fatalf("append after the seal: %v", err)
+	}
+}
