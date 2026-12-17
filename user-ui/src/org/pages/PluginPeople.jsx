@@ -233,7 +233,7 @@ export function PeoplePanel({ d, url, log }) {
   const list = rows || []
   return (
     <ContentPanel span={12} padding={0} title={`People · ${list.length}`} subtitle={`${d.title} users connected to a member. Each person connects their own user.`}>
-      <div className="grid gap-3 px-4 py-3">
+      <div className="m-3 grid gap-3 bg-studio-card px-4 py-3">
         {rows && list.length === 0 && <p className={`m-0 ${muted}`}>Nobody has connected yet.</p>}
         {!rows && !err && <p className={`m-0 ${muted}`}>Reading…</p>}
         {list.map((p) => (

@@ -35,7 +35,7 @@ afterEach(cleanup)
 
 const open = async () => {
   render(<ThemeProvider theme={defaultTheme}><Plugins ctx={{ log }} config={{ plugins: [GW] }} /></ThemeProvider>)
-  fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+  fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
   await screen.findByText('support → #support')
 }
 const openTypes = async () => { await open(); fireEvent.click(screen.getByRole('button', { name: 'Types of posts' })) }

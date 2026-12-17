@@ -39,7 +39,7 @@ const base = (over = {}) => ({
 const log = vi.fn()
 const open = async () => {
   render(<ThemeProvider theme={defaultTheme}><Plugins ctx={{ log }} config={{ plugins: [URL_] }} /></ThemeProvider>)
-  fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+  fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
 }
 
 describe('Plugins page: people and permissions (version 3)', () => {

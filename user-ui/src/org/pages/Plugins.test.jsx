@@ -64,10 +64,17 @@ describe('Plugins page', () => {
     expect(await screen.findByText(/This plugin could not be read/)).toBeTruthy()
   })
 
+  it('a plugin with no description shows no endless Loading, and its Open button names it', async () => {
+    await signIn(base({ [`GET ${RELAY_URL}/v1/plugin`]: [200, { ...RELAY, description: undefined }] }))
+    show([RELAY_URL])
+    expect(await screen.findByRole('button', { name: `Open ${RELAY.title}` })).toBeTruthy()
+    expect(screen.queryByText('Loading…')).toBeNull()
+  })
+
   it('opens a plugin: the steps, the link, password fields and Connect', async () => {
     await signIn(base())
     show([CHAT_URL])
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
     expect(await screen.findByText('Create the chat app')).toBeTruthy()
     expect(screen.getByText(/Turn on live mode/)).toBeTruthy()
     expect(screen.getByLabelText(/^Bot token/).type).toBe('password')
@@ -82,7 +89,7 @@ describe('Plugins page', () => {
       [`POST ${CHAT_URL}/v1/chat/connect`]: [200, { connected: true, team_name: 'acme.chat.example.com' }],
     }))
     show([CHAT_URL])
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
     await screen.findByText('Create the chat app')
     typeIn('Bot token', 'xoxb-SECRET-1'); typeIn('App-level token', 'xapp-SECRET-2')
     calls.length = 0
@@ -106,7 +113,7 @@ describe('Plugins page', () => {
   it('stops on identity_exists: says why, makes no enrollment, calls no plugin', async () => {
     const calls = await signIn(base({ 'POST /api/v1/tenant/members': [409, { error: 'exists', code: 'identity_exists' }] }))
     show([CHAT_URL])
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
     await screen.findByText('Create the chat app')
     typeIn('Bot token', 'xoxb-SECRET-1'); typeIn('App-level token', 'xapp-SECRET-2')
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -120,7 +127,7 @@ describe('Plugins page', () => {
   it('checks the pattern before anything is sent', async () => {
     const calls = await signIn(base())
     show([CHAT_URL])
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
     await screen.findByText('Create the chat app')
     typeIn('Bot token', 'wrong'); typeIn('App-level token', 'xapp-2')
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -135,7 +142,7 @@ describe('Plugins page', () => {
       [`POST ${CHAT_URL}/v1/chat/connect`]: [400, { error: 'raw words', code: 'socket_mode_off' }],
     }))
     show([CHAT_URL])
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
     await screen.findByText('Create the chat app')
     typeIn('Bot token', 'xoxb-SECRET-1'); typeIn('App-level token', 'xapp-SECRET-2')
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -151,10 +158,10 @@ describe('Plugins page', () => {
     show([CHAT_URL])
     expect(await screen.findByText('Unavailable')).toBeTruthy()
     expect(screen.getByText(/could not be reached: it may not be running yet/)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Open\b/ })).toBeNull()
     down = false
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(await screen.findByRole('button', { name: 'Open' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: /^Open\b/ })).toBeTruthy()
     expect(screen.queryByText('Unavailable')).toBeNull()
   })
 
@@ -162,11 +169,11 @@ describe('Plugins page', () => {
     await signIn(base())
     const real = global.fetch
     show([CHAT_URL])
-    expect(await screen.findByRole('button', { name: 'Open' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: /^Open\b/ })).toBeTruthy()
     global.fetch = vi.fn(async (url, init) => { if (String(url).startsWith(CHAT_URL)) throw new TypeError('Failed to fetch'); return real(url, init) })
     invalidate('') // what the shell's refresh does after a dialog
     expect(await screen.findByText('Unavailable')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Open' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Open\b/ })).toBeNull()
   })
 
   it('a plugin that cannot be reached is a sentence, not a stack', async () => {
@@ -185,7 +192,7 @@ describe('Plugins page', () => {
       [`DELETE ${CHAT_URL}/v1/chat`]: [204, null],
     }))
     show([CHAT_URL])
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
     expect(await screen.findByText('acme.chat.example.com')).toBeTruthy()
     expect(screen.getByText('support → #support')).toBeTruthy()
     expect(screen.getByText('In the chat app, type /invite @statefs in #support')).toBeTruthy()
@@ -206,7 +213,7 @@ describe('Plugins page', () => {
       [`POST ${CHAT_URL}/v1/chat/links`]: [200, { state: 'running' }],
     }))
     show([CHAT_URL])
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
     await screen.findByText(CHAT.link_actions.add.notice)
     await screen.findByRole('option', { name: 'support' })
     await screen.findByRole('option', { name: '#support' })
@@ -229,7 +236,7 @@ describe('Plugins page', () => {
       [`POST ${CHAT_URL}/v1/chat/reconnect`]: [200, { connected: true }],
     }))
     show([CHAT_URL])
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
     expect((await screen.findAllByText('Paused')).length).toBeGreaterThan(0)
     expect(screen.getByText(/Reconnect to resume/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
@@ -244,7 +251,7 @@ describe('Plugins page', () => {
   it('a second plugin, described differently, renders with no change in the console', async () => {
     const calls = await signIn(base({ [`PUT ${RELAY_URL}/v1/relay`]: [200, { connected: true }] }))
     show([RELAY_URL])
-    fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
     expect(await screen.findByText('Copy the signing secret from the relay dashboard.')).toBeTruthy()
     expect(screen.getByLabelText(/^Endpoint/).type).toBe('text')
     expect(screen.getByLabelText(/^Signing secret/).type).toBe('password')
@@ -273,7 +280,7 @@ describe('Plugins page', () => {
     it('shows Add to Slack as the main action, with the own-app form collapsed and expandable', async () => {
       await signIn(hosted())
       show([SLACK_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       expect(await screen.findByRole('button', { name: 'Add to Slack' })).toBeTruthy()
       expect(screen.queryByLabelText(/^Bot User OAuth Token/)).toBeNull()
       expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
@@ -289,7 +296,7 @@ describe('Plugins page', () => {
     it('click: member create_only, enrollment, install call with the Bearer, then navigation', async () => {
       const calls = await signIn(hosted({ ...install, [`POST ${SLACK_URL}/v1/slack/install`]: [200, { authorize_url: 'https://slack.com/oauth/v2/authorize?state=s' }] }))
       show([SLACK_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       await screen.findByRole('button', { name: 'Add to Slack' })
       calls.length = 0
       fireEvent.click(screen.getByRole('button', { name: 'Add to Slack' }))
@@ -305,7 +312,7 @@ describe('Plugins page', () => {
     it('identity_exists stops it: the words, no enrollment, no install, no navigation', async () => {
       const calls = await signIn(hosted({ 'POST /api/v1/tenant/members': [409, { error: 'exists', code: 'identity_exists' }] }))
       show([SLACK_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       fireEvent.click(await screen.findByRole('button', { name: 'Add to Slack' }))
       expect((await screen.findByRole('alert')).textContent).toBe('the name slack-bridge-acme is already used by another identity; remove it or ask an operator')
       expect(calls.some((c) => /enroll-tokens|install/.test(c.key))).toBe(false)
@@ -317,7 +324,7 @@ describe('Plugins page', () => {
         cleanup()
         await signIn(hosted({ ...install, [`POST ${SLACK_URL}/v1/slack/install`]: [200, { authorize_url: url }] }))
         show([SLACK_URL])
-        fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+        fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
         fireEvent.click(await screen.findByRole('button', { name: 'Add to Slack' }))
         expect((await screen.findByRole('alert')).textContent).toMatch(/will not open/)
         expect(to).not.toHaveBeenCalled()
@@ -348,7 +355,7 @@ describe('Plugins page', () => {
     it('an old description without install or advanced still shows the own-app form as the main view', async () => {
       await signIn(base())
       show([CHAT_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       expect(await screen.findByLabelText(/^Bot token/)).toBeTruthy()
       expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
       expect(screen.queryByRole('button', { name: 'Add to Slack' })).toBeNull()
@@ -358,7 +365,7 @@ describe('Plugins page', () => {
       const { install: _drop, ...noInstall } = HOSTED
       await signIn(hosted({ [`GET ${SLACK_URL}/v1/plugin`]: [200, noInstall] }))
       show([SLACK_URL])
-      fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+      fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       expect(await screen.findByLabelText(/^Bot User OAuth Token/)).toBeTruthy()
       expect(screen.queryByRole('button', { name: 'Use your own Slack app' })).toBeNull()
     })

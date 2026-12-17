@@ -16,8 +16,8 @@
 // Secrets: held in this component's state only, sent once to the plugin,
 // cleared the moment they are sent, never written to the activity log.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { PanelGrid, ContentPanel, TerminalSelect, TerminalButton, TerminalInput, TerminalDialogConfirmation, Notice } from '@quantumwake/terminal-ux-components'
-import { ArrowLeft, ExternalLink, ChevronRight, ChevronDown } from 'lucide-react'
+import { PanelGrid, ContentPanel, ListRow, ListRows, TerminalSelect, TerminalButton, TerminalInput, TerminalDialogConfirmation, Notice } from '@quantumwake/terminal-ux-components'
+import { ArrowLeft, ArrowRight, ExternalLink, ChevronRight, ChevronDown, Plug, MessageSquare } from 'lucide-react'
 import { api, session } from '../../api'
 import { useResource, peek } from '../../lib/cache'
 import { pluginEntries } from '../../lib/config'
@@ -95,18 +95,21 @@ function usePluginState(url, d) {
   return { state, reload, readState, known: !!d && (!act || (!state.error && state.data != null)) }
 }
 
+// The plugin's icon: a chat bubble for a chat tool, a plug otherwise.
+const iconOf = (d) => (/slack|chat/i.test(`${d?.name || ''} ${d?.title || ''}`) ? MessageSquare : Plug)
+
 function Overview({ url, onOpen }) {
   const desc = useDescription(url)
   const d = desc.data
+  const Icon = iconOf(d)
+  const ok = d && !desc.error
   return (
-    <ContentPanel span={6} title={d ? d.title : 'Plugin'} subtitle={d?.description || ''}
-      actions={d && !desc.error && <TerminalButton size="small" variant="ghost" onClick={onOpen}>Open</TerminalButton>}>
-      <div className="grid gap-2">
-        <span className={`font-mono ${muted}`}>{hostOf(url)}</span>
-        {!d && !desc.error && <p className={`m-0 ${muted}`}>Loading…</p>}
-        {desc.error && <Unavailable error={desc.error} onRetry={desc.reload} busy={desc.loading} />}
-      </div>
-    </ContentPanel>
+    <div className="grid gap-2">
+      <ListRow leading={<Icon className="h-4 w-4" aria-hidden />} title={d ? d.title : 'Plugin'} subtitle={d ? d.description : (desc.error ? '' : 'Loading…')}
+        meta={<span className="font-mono text-xs text-studio-quiet max-sm:hidden">{hostOf(url)}</span>}
+        trailing={ok && <TerminalButton size="small" variant="secondary" icon={<ArrowRight className="h-4 w-4" aria-hidden />} onClick={onOpen} aria-label={`Open ${d?.title || 'plugin'}`}>Open</TerminalButton>} />
+      {desc.error && <div className="px-4"><Unavailable error={desc.error} onRetry={desc.reload} busy={desc.loading} /></div>}
+    </div>
   )
 }
 
@@ -381,7 +384,7 @@ function Links({ d, url, answer, reload, log }) {
 
   return (
     <ContentPanel span={12} padding={0} title={`Links · ${items.length}`} subtitle={add ? `${add.label}: what is shown where.` : undefined}>
-      <div className="grid gap-3 px-4 py-3">
+      <div className="m-3 grid gap-3 bg-studio-card px-4 py-3">
         {items.length === 0 && <p className={`m-0 ${muted}`}>No links yet.</p>}
         {items.map((it) => {
           const word = P.stateWord(d, it.state)
@@ -412,7 +415,8 @@ function Links({ d, url, answer, reload, log }) {
         })}
       </div>
       {add && (
-        <div className="grid gap-3 border-t border-studio-rule px-4 py-3">
+        <div className="m-3 mt-0 grid gap-3 border border-studio-rule bg-studio-ground px-4 py-3">
+          <h3 className="m-0 text-[13px] font-semibold text-studio-text">{add.label}</h3>
           {conv && (
             <div className="grid gap-3 sm:grid-cols-2">
               <Field title="Find a channel">
@@ -554,7 +558,7 @@ export default function Plugins({ ctx, config }) {
   return (
     <Page title="Plugins" description="Other tools that connect to this organization. Each is a service that describes itself; this page draws what it describes.">
       <Section title="Available" count={entries.length}>
-        <PanelGrid padding={0}>{entries.map((e) => <Overview key={e.url} url={e.url} onOpen={() => setOpen(e.url)} />)}</PanelGrid>
+        <ListRows label="Plugins">{entries.map((e) => <Overview key={e.url} url={e.url} onOpen={() => setOpen(e.url)} />)}</ListRows>
       </Section>
     </Page>
   )
