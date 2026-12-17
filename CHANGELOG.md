@@ -33,6 +33,15 @@
   a read token that is not the same as the register token. The chart uses
   the register token for both when `readToken` is not set.
 
+- Local install: the S3 stand-in (`devS3`) no longer stays "not ready"
+  for ever. With SeaweedFS 3.97, a `weed shell` that connects after the
+  filer but before the volume server waits for ever, and the loop that
+  makes the bucket waited with it. Each shell call now has a time limit,
+  and the loop tries again. `deploy/ci/devs3-start-order.sh` starts the
+  parts in that order. **This change replaces the stand-in's pod, which
+  empties it:** run `make down`, then `make install`, and export first
+  what you want to keep.
+
 ## v0.7.1 — first public release (2026-12-07)
 
 This is the first public release of statefs. The version starts at 0.7.1

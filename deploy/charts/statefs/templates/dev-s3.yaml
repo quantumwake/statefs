@@ -5,7 +5,9 @@ One pod runs the master, a volume server, the filer and the S3 gateway,
 plus a second container that creates the bucket once the gateway answers
 and only then reports ready, so the s3 Service (and helm --wait) waits for
 the bucket. The bucket is made again on every start, because the data is
-on an emptyDir. SeaweedFS is Apache-2.0 and publishes arm64 and amd64
+on an emptyDir. The loop that makes it is files/dev-s3-mkbucket.sh, in
+the ConfigMap s3-mkbucket; a change to it replaces the pod, which empties
+the store. SeaweedFS is Apache-2.0 and publishes arm64 and amd64
 images; MinIO no longer publishes community images.
 
 The key pair is generated once into two Secrets and kept:
@@ -46,6 +48,14 @@ type: Opaque
 data:
   s3.json: {{ toJson $identities | b64enc | quote }}
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: s3-mkbucket
+data:
+  mkbucket.sh: |
+{{ .Files.Get "files/dev-s3-mkbucket.sh" | indent 4 }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -61,6 +71,7 @@ spec:
         # A new key pair restarts the store with the new identities file
         # (the access key alone is hashed: it changes with the pair).
         checksum/access-key: {{ $accessKey | sha256sum }}
+        checksum/mkbucket: {{ .Files.Get "files/dev-s3-mkbucket.sh" | sha256sum }}
     spec:
       containers:
         - name: seaweedfs
@@ -86,18 +97,16 @@ spec:
           volumeMounts:
             - { name: data, mountPath: /data }
             - { name: config, mountPath: /etc/seaweedfs, readOnly: true }
-        # Creates the bucket (idempotent: an existing bucket is reported and
-        # the loop goes on), then marks itself ready and idles.
+        # Creates the bucket (files/dev-s3-mkbucket.sh: each weed shell call
+        # has a time limit), then marks itself ready and idles.
         - name: mkbucket
           image: {{ .Values.devS3.image }}
-          command: ["/bin/sh", "-c"]
-          args:
-            - until echo "s3.bucket.list" | weed shell -master=localhost:9333 2>/dev/null | grep -q {{ $bucket | quote }}; do
-                echo "s3.bucket.create -name {{ $bucket }}" | weed shell -master=localhost:9333 >/dev/null 2>&1;
-                sleep 2;
-              done;
-              echo "bucket {{ $bucket }} ready"; touch /tmp/bucket-ready;
-              while true; do sleep 3600; done
+          command: ["/bin/sh", "/opt/statefs/mkbucket.sh"]
+          env:
+            - { name: BUCKET, value: {{ $bucket | quote }} }
+            - { name: MASTER, value: "localhost:9333" }
+          volumeMounts:
+            - { name: mkbucket, mountPath: /opt/statefs, readOnly: true }
           readinessProbe:
             exec: { command: ["test", "-f", "/tmp/bucket-ready"] }
             periodSeconds: 3
@@ -106,6 +115,8 @@ spec:
           emptyDir: {}
         - name: config
           secret: { secretName: statefs-s3-config }
+        - name: mkbucket
+          configMap: { name: s3-mkbucket }
 ---
 apiVersion: v1
 kind: Service
