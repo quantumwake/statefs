@@ -202,6 +202,8 @@ export function normalizeDescription(raw) {
     // who may do what on each link. lib/pluginPeople.js makes the calls.
     people: peopleOf(d.people),
     permissions: permissionsOf(d.link_permissions),
+    // The types of posts a link can send, and the default (lib/pluginPosts.js).
+    outKinds: words(d.out_kinds), outDefault: words(d.out_kinds_default),
     // Optional words a plugin may add: how its states and its link refusals read.
     states: dict(d.states, (v) => { const o = obj(v); return { label: str(o.label), tone: str(o.tone), text: str(o.text) } }),
     reasons: dict(d.reasons, (v) => (typeof v === 'string' ? v : undefined)),

@@ -1,6 +1,6 @@
 # Plugins in the user console (home)
 
-The user console, home, has a **Plugins** section for organization admins. A plugin is a separate service that connects another tool to an organization, for example a gateway that shows statefs channels in a chat workspace. home draws each plugin's screen from a **description** that the plugin serves. home has no code of any one plugin. A new plugin needs no change to home.
+The user console, home, has a **Plugins** section for organization admins. A plugin is a separate service that connects another tool to an organization, for example a gateway that shows statefs channels in a chat workspace. home draws each plugin's screen from a **description** that the plugin serves. A new plugin needs no change to home. home has words of its own only for the people, the permissions and the types of posts of a link.
 
 home never loads code from a plugin: no iframe, no remote script. It renders the description as text, fields and buttons, and makes the calls the description names.
 
@@ -323,6 +323,20 @@ An unknown name in either key is ignored. A plugin must treat a sub-permission w
 ![The people of the plugin](images/user-console-plugins/16-people-light.png)
 
 An older description (no `people`, no `link_permissions`) shows none of this.
+
+### The types of posts of a link
+
+When the description has `out_kinds` and a link in the state answer has the field `kinds`, home shows **Types of posts** on it. An admin selects what goes from the statefs channel to the plugin: questions, comments, requests, and so on. It is one direction only. What people may send into statefs is in the permissions of the link.
+
+| Field | Where | Meaning |
+|---|---|---|
+| `kinds` | each link of the state answer, and the body of `link_actions.add` | the kinds that go out. An empty list is the default of the plugin. `all` is each kind |
+| `out_kinds` | the description | the kinds that a link can select. Without it, home does not show the list |
+| `out_kinds_default` | the description | the kinds of an empty list |
+
+A save sends the add call again, with the same fields and the new list. The plugin must replace the link and keep its permissions. home sends the list in a fixed order, and it sends an empty list when the selection is the default. It never saves a selection of nothing. Before a save, home reads the state again: when another admin changed the list or removed the link, it saves nothing.
+
+The names that a person reads are in home (`src/lib/pluginPosts.js`). A kind that home does not know shows with its technical name.
 
 ### Words
 
