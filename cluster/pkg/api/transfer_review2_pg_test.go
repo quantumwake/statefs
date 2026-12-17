@@ -74,9 +74,10 @@ func TestFailedMoveLeavesSourceFrozenWhenReleaseFails(t *testing.T) {
 	}
 }
 
-// A member that is gone owes nothing: its freeze went with it. The sweep drops
-// the debt and stops calling.
-func TestOwedReleaseOfADeadMemberIsDropped(t *testing.T) {
+// DEAD is heartbeat silence, not a restart: the debt stays while the member's
+// row exists (the same process can come back with its freeze). The debt ends
+// when the row is purged from the roster.
+func TestOwedReleaseOfADeadMemberStaysUntilPurged(t *testing.T) {
 	r := newXferRig(t)
 	r.fake.ImportFn = func(cluster.Instance, string, string, int64) (cluster.TransferImported, error) {
 		return cluster.TransferImported{}, &cluster.MemberStatusError{Status: 409, Message: "boom"}
@@ -95,17 +96,21 @@ func TestOwedReleaseOfADeadMemberIsDropped(t *testing.T) {
 	}
 
 	r.sqlExec(`UPDATE statefs_cluster_node_instance SET status = 'DEAD' WHERE instance_id = $1`, r.inst(r.ga, 1))
-	calls := r.fake.Count("release:" + r.inst(r.ga, 1))
+	for i := 0; i < 3; i++ {
+		_, _ = r.worker.RunOnce(context.Background())
+	}
+
+	if after := r.get(done.ID); len(after.ReleaseOwed) != 1 {
+		t.Fatalf("the debt of a DEAD member was dropped: %v", after.ReleaseOwed)
+	}
+
+	r.sqlExec(`DELETE FROM statefs_cluster_node_instance WHERE instance_id = $1`, r.inst(r.ga, 1)) // the purge
 	for i := 0; i < 3; i++ {
 		_, _ = r.worker.RunOnce(context.Background())
 	}
 
 	if after := r.get(done.ID); len(after.ReleaseOwed) != 0 {
-		t.Fatalf("the dead member is still owed: %v", after.ReleaseOwed)
-	}
-
-	if n := r.fake.Count("release:" + r.inst(r.ga, 1)); n != calls {
-		t.Fatalf("the sweep called a dead member (%d -> %d)", calls, n)
+		t.Fatalf("a purged member is still owed: %v", after.ReleaseOwed)
 	}
 }
 

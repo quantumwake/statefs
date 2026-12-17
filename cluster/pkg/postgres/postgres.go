@@ -473,6 +473,17 @@ func (s *Store) Repin(ctx context.Context, namespace, nodeID string) error {
 		return err
 	}
 
+	var held bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM statefs_cluster_namespace_leftover WHERE namespace = $1 AND group_id = $2)`,
+		namespace, nodeID).Scan(&held); err != nil {
+		return fmt.Errorf("repin leftover: %w", err)
+	}
+
+	if held {
+		return cluster.ErrTargetHasLeftover
+	}
+
 	var pinned bool
 	if err := tx.QueryRowContext(ctx,
 		`SELECT EXISTS (SELECT 1 FROM statefs_cluster_namespace_pin WHERE namespace = $1)`, namespace).Scan(&pinned); err != nil {

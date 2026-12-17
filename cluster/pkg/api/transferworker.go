@@ -590,17 +590,34 @@ func (w *TransferWorker) releaseAll(ctx context.Context, t cluster.Transfer) (no
 	for _, g := range []struct{ side, id string }{{"source", t.SourceGroup}, {"target", t.TargetGroup}} {
 		members, err := w.s.instances.InstancesByGroupLite(ctx, g.id)
 		if err != nil {
+			// The roster is unknown: every leader the row recorded stays owed.
 			notes = append(notes, "release skipped on "+g.side+" group "+g.id+": "+err.Error())
+			for _, id := range []string{t.SourceLeader, t.TargetLeader} {
+				if id != "" && !seen[id] && ((g.side == "source") == (id == t.SourceLeader)) {
+					seen[id] = true
+					owed = append(owed, id)
+				}
+			}
+
 			continue
 		}
 
 		for _, m := range members {
-			dead := m.Status == cluster.InstanceDead && !recorded[m.ID]
-			if seen[m.ID] || dead || m.ControlURL == "" {
+			if seen[m.ID] || m.ControlURL == "" {
 				continue
 			}
 
 			seen[m.ID] = true
+			// DEAD is heartbeat silence, not a restart: the same process may
+			// register again with its freeze still in memory. A leader the row
+			// recorded is still called once (the silence may be only the
+			// heartbeat); any other dead member is not called but stays owed.
+			if m.Status == cluster.InstanceDead && !recorded[m.ID] {
+				notes = append(notes, "release owed on "+g.side+" "+m.ID+": the member is dead")
+				owed = append(owed, m.ID)
+				continue
+			}
+
 			note, err := w.releaseNote(ctx, g.side, m, t)
 			notes = append(notes, note)
 			if err != nil {
@@ -637,12 +654,15 @@ func (w *TransferWorker) sweepReleases(ctx context.Context) error {
 	for _, t := range owing {
 		var still []string
 		for _, id := range t.ReleaseOwed {
-			m, ok := w.owedMember(ctx, t, id)
-			if !ok {
+			m, st := w.owedMember(ctx, t, id)
+			switch st {
+			case memberGone:
 				continue
-			}
-
-			if _, err := w.releaseNote(ctx, "owed", m, t); err != nil {
+			case memberCalled:
+				if _, err := w.releaseNote(ctx, "owed", m, t); err != nil {
+					still = append(still, id)
+				}
+			default: // dead or unknown: it stays owed
 				still = append(still, id)
 			}
 		}
@@ -655,22 +675,50 @@ func (w *TransferWorker) sweepReleases(ctx context.Context) error {
 	return nil
 }
 
-// owedMember finds a live instance of either group by id.
-func (w *TransferWorker) owedMember(ctx context.Context, t cluster.Transfer, id string) (cluster.Instance, bool) {
+// What a sweep knows about an owed member.
+type owedState int
+
+const (
+	memberGone   owedState = iota // no instance row in either group: purged from the roster
+	memberCalled                  // alive: call it
+	memberKept                    // DEAD, unreachable list, or no control URL: keep the debt
+)
+
+// owedMember finds an owed instance by id. DEAD is heartbeat silence only:
+// the same process can register again and still holds its freeze (only a
+// release or a delete clears it), so a DEAD row keeps the debt. The debt ends
+// when the row is purged (PurgeInstances, after the purge TTL; default 15
+// minutes) or the member releases. The gap that remains: a member that is
+// purged and then comes back as the same process keeps its freeze and nobody
+// releases it; the next prepare/release of that namespace or a restart clears it.
+// A read error keeps the debt.
+func (w *TransferWorker) owedMember(ctx context.Context, t cluster.Transfer, id string) (cluster.Instance, owedState) {
+	failed := false
 	for _, g := range []string{t.SourceGroup, t.TargetGroup} {
 		members, err := w.s.instances.InstancesByGroupLite(ctx, g)
 		if err != nil {
+			failed = true
 			continue
 		}
 
 		for _, m := range members {
-			if m.ID == id && m.Status != cluster.InstanceDead && m.ControlURL != "" {
-				return m, true
+			if m.ID != id {
+				continue
 			}
+
+			if m.Status == cluster.InstanceDead || m.ControlURL == "" {
+				return m, memberKept
+			}
+
+			return m, memberCalled
 		}
 	}
 
-	return cluster.Instance{}, false
+	if failed {
+		return cluster.Instance{}, memberKept
+	}
+
+	return cluster.Instance{}, memberGone
 }
 
 // restoreCordon puts the cordon back to cordon_before. It does nothing for a

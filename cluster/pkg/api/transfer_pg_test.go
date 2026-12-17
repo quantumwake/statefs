@@ -55,6 +55,7 @@ type xferRig struct {
 	// server and the worker use. Set them, then call serve again.
 	identity    func(*postgres.Store) api.IdentityStore
 	transferStr func(*postgres.Store) api.TransferStore
+	instStr     func(*postgres.Store) api.InstanceStore
 }
 
 func newXferRig(t *testing.T) *xferRig {
@@ -123,7 +124,12 @@ func (r *xferRig) buildServer(store *postgres.Store) *api.Server {
 	srv.Read = clustercredStatic("op-token")
 	srv.ConsoleToken = consoleTok
 	srv.ChosenIDs = api.ChosenIDsAny
-	srv.WithInstances(store).WithScopes(store).WithTrash(store)
+	var insts api.InstanceStore = store
+	if r.instStr != nil {
+		insts = r.instStr(store)
+	}
+
+	srv.WithInstances(insts).WithScopes(store).WithTrash(store)
 	r.mint = auth.NewJWT([]byte("xfer-secret"), nil)
 	srv.WithAuth(auth.Chain{r.mint}, r.mint, 0)
 	srv.WithScopeAuthorizer(api.ClaimsAuthorizer{Srv: srv})

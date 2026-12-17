@@ -44,7 +44,7 @@ type TransferStore interface {
 	OwedReleases(ctx context.Context, limit int) ([]cluster.Transfer, error)
 	SettleRelease(ctx context.Context, id string, remaining []string, retryIn time.Duration) error
 	RecordLeftover(ctx context.Context, namespace, group, transferID, reason string) error
-	LeftoverIn(ctx context.Context, namespace, group string) (reason string, found bool, err error)
+	LeftoverIn(ctx context.Context, namespace, group string) (reason string, sameLife, found bool, err error)
 	// TargetMembersOn is the compare's read of a group's members: their
 	// position on one namespace, without the pin join (see the store).
 	TargetMembersOn(ctx context.Context, group, namespace string) ([]cluster.Instance, error)
@@ -245,13 +245,18 @@ func (s *Server) checkTransferGroups(ctx context.Context, c *transferCheck, ns, 
 	// move back (§4.2). A failed copy is a prefix of the same history at most:
 	// the import resumes on it, or refuses when it holds other data (the
 	// member says so and the transfer fails with that text).
-	reason, left, err := s.transfers.LeftoverIn(ctx, ns, target)
+	reason, sameLife, left, err := s.transfers.LeftoverIn(ctx, ns, target)
 	if err != nil {
 		return err
 	}
 
-	if left && reason == cluster.LeftoverMoved {
+	switch {
+	case left && reason == cluster.LeftoverMoved:
 		c.refuse(refuseTargetLeftover, "the target group still has the old copy of this namespace from an earlier move")
+	case left && !sameLife:
+		// The name was deleted and created again. A follower of the target may
+		// hold rows of the earlier life, and the import checks only the leader.
+		c.refuse(refuseTargetLeftover, "the target group holds files of an earlier namespace with this name")
 	}
 
 	return nil

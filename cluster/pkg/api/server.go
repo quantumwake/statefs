@@ -1015,6 +1015,11 @@ func (s *Server) handleRepin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if errors.Is(err, cluster.ErrTargetHasLeftover) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": refuseTargetLeftover})
+			return
+		}
+
 		s.log.Error("repin failed", "namespace", namespace, "node_id", req.NodeID, "error", err)
 		writeError(w, http.StatusInternalServerError, "repin failed")
 		return

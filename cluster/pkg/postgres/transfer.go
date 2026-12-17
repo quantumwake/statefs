@@ -496,9 +496,10 @@ func insertLeftover(ctx context.Context, q interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, namespace, group, transferID, reason string) error {
 	_, err := q.ExecContext(ctx,
-		`INSERT INTO statefs_cluster_namespace_leftover (namespace, group_id, transfer_id, reason)
-		 VALUES ($1, $2, $3, $4)
-		 ON CONFLICT (namespace, group_id) DO UPDATE SET transfer_id = EXCLUDED.transfer_id, reason = EXCLUDED.reason, created_at = now()`,
+		`INSERT INTO statefs_cluster_namespace_leftover (namespace, group_id, transfer_id, reason, incarnation)
+		 VALUES ($1, $2, $3, $4, (SELECT incarnation FROM statefs_cluster_namespace_pin WHERE namespace = $1))
+		 ON CONFLICT (namespace, group_id) DO UPDATE SET transfer_id = EXCLUDED.transfer_id, reason = EXCLUDED.reason,
+		   incarnation = EXCLUDED.incarnation, created_at = now()`,
 		namespace, group, transferID, reason)
 	if err != nil {
 		return fmt.Errorf("insert leftover: %w", err)
@@ -512,21 +513,24 @@ func (s *Store) RecordLeftover(ctx context.Context, namespace, group, transferID
 	return insertLeftover(ctx, s.db, namespace, group, transferID, reason)
 }
 
-// LeftoverIn answers the reason of the old copy that the group holds of the
-// name (cluster.LeftoverMoved or cluster.LeftoverFailedCopy), found=false if
-// it holds none.
-func (s *Store) LeftoverIn(ctx context.Context, namespace, group string) (reason string, found bool, err error) {
+// LeftoverIn answers the old copy that the group holds of the name:
+// its reason (cluster.LeftoverMoved or cluster.LeftoverFailedCopy), and
+// sameLife = the copy was recorded for the SAME life of the name as the
+// namespace has now (pin incarnation; a delete and a new create make a new one).
+// found=false if the group holds none.
+func (s *Store) LeftoverIn(ctx context.Context, namespace, group string) (reason string, sameLife, found bool, err error) {
 	err = s.db.QueryRowContext(ctx,
-		`SELECT reason FROM statefs_cluster_namespace_leftover WHERE namespace = $1 AND group_id = $2`, namespace, group).Scan(&reason)
+		`SELECT l.reason, COALESCE(l.incarnation = (SELECT incarnation FROM statefs_cluster_namespace_pin WHERE namespace = $1), false)
+		   FROM statefs_cluster_namespace_leftover l WHERE l.namespace = $1 AND l.group_id = $2`, namespace, group).Scan(&reason, &sameLife)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return "", false, false, nil
 	}
 
 	if err != nil {
-		return "", false, fmt.Errorf("leftover in: %w", err)
+		return "", false, false, fmt.Errorf("leftover in: %w", err)
 	}
 
-	return reason, true, nil
+	return reason, sameLife, true, nil
 }
 
 // Leftovers lists the recorded old copies of a namespace.
@@ -611,33 +615,105 @@ func (s *Store) TargetMembersOn(ctx context.Context, group, namespace string) ([
 // namespace. The check runs under the pin lock; the schema has the same rule.
 var ErrTransferSameGroup = errors.New("the namespace is already in the target group")
 
-// OwedReleases lists final transfers that still owe a release call and are due
-// (release_next_at). A namespace with a newer transfer is left out: that
-// transfer prepared and released on its own, and an old call now could unfreeze
-// the frozen old copy of a move that finished.
+// OwedReleases lists final transfers that still owe a release call and are
+// due (release_next_at). Two rules keep an old debt from undoing a newer
+// transfer's freeze:
+//   - a newer transfer that is not final, or is done, hides the whole debt: it
+//     owns the freeze now (a running one prepares and releases on its own; a
+//     done move leaves the old copy frozen on purpose, §4.2);
+//   - a newer transfer that failed or was cancelled hides the debt only for the
+//     members it prepared or imported on (its recorded leaders). One that ended
+//     before it prepared hides nothing.
+//
+// The list of each returned transfer is already cut to what is still owed.
 func (s *Store) OwedReleases(ctx context.Context, limit int) ([]cluster.Transfer, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+transferColumns+` FROM statefs_cluster_namespace_transfer t
 		  WHERE state IN ('failed','cancelled') AND cardinality(release_owed) > 0 AND release_next_at <= now()
 		    AND NOT EXISTS (SELECT 1 FROM statefs_cluster_namespace_transfer n
-		                     WHERE n.namespace = t.namespace AND n.created_at > t.created_at)
+		                     WHERE n.namespace = t.namespace AND n.created_at > t.created_at
+		                       AND n.state IN ('checking','copying','comparing','switching','done'))
 		  ORDER BY release_next_at LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("owed releases: %w", err)
 	}
 
-	defer rows.Close()
-	var out []cluster.Transfer
+	var all []cluster.Transfer
 	for rows.Next() {
 		t, err := scanTransfer(rows)
 		if err != nil {
+			_ = rows.Close()
 			return nil, fmt.Errorf("owed releases scan: %w", err)
 		}
 
-		out = append(out, t)
+		all = append(all, t)
 	}
 
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+
+	_ = rows.Close()
+	var out []cluster.Transfer
+	for _, t := range all {
+		kept, err := s.owedNotHandled(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+
+		if len(kept) == len(t.ReleaseOwed) {
+			out = append(out, t)
+			continue
+		}
+
+		if err := s.SettleRelease(ctx, t.ID, kept, 0); err != nil {
+			return nil, err
+		}
+
+		if len(kept) > 0 {
+			t.ReleaseOwed = kept
+			out = append(out, t)
+		}
+	}
+
+	return out, nil
+}
+
+// owedNotHandled removes from the owed list the members that a newer failed or
+// cancelled transfer recorded as its leaders: that transfer released them or
+// owes them itself.
+func (s *Store) owedNotHandled(ctx context.Context, t cluster.Transfer) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT source_leader, target_leader FROM statefs_cluster_namespace_transfer
+		  WHERE namespace = $1 AND created_at > $2`, t.Namespace, t.CreatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("owed releases newer: %w", err)
+	}
+
+	defer rows.Close()
+	handled := map[string]bool{}
+	for rows.Next() {
+		var a, b string
+		if err := rows.Scan(&a, &b); err != nil {
+			return nil, err
+		}
+
+		handled[a], handled[b] = true, true
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	kept := []string{}
+	for _, id := range t.ReleaseOwed {
+		if !handled[id] {
+			kept = append(kept, id)
+		}
+	}
+
+	return kept, nil
 }
 
 // SettleRelease records what a sweep left owed: the members that still failed

@@ -140,6 +140,10 @@ const (
 )
 
 var (
+	// ErrTargetHasLeftover refuses a repin into a group that holds an old copy
+	// of the name (RFC-0036 §4.2, rule 2).
+	ErrTargetHasLeftover = errors.New("the group holds an old copy of this namespace")
+
 	// ErrTransferRunning refuses a second transfer of a namespace, and any
 	// action that §4.3 forbids while a transfer runs.
 	ErrTransferRunning = errors.New("a transfer of this namespace runs")

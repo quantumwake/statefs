@@ -35,6 +35,8 @@ CREATE INDEX IF NOT EXISTS idx_pin_node    ON statefs_cluster_namespace_pin(node
 -- The GIN index serves containment search (scope @> '{"firm":"x"}').
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS scope JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS cordoned BOOLEAN NOT NULL DEFAULT false;
+-- One value for each life of a name: a delete drops the row and a new create gets a new value (RFC-0036 §4.2, leftover of the same incarnation).
+ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS incarnation UUID NOT NULL DEFAULT gen_random_uuid();
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS durability TEXT NOT NULL DEFAULT 'async';
 CREATE INDEX IF NOT EXISTS idx_pin_scope ON statefs_cluster_namespace_pin USING gin(scope);
 CREATE INDEX IF NOT EXISTS idx_node_status ON statefs_cluster_node(status);
@@ -1057,3 +1059,5 @@ CREATE TABLE IF NOT EXISTS statefs_cluster_namespace_leftover (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (namespace, group_id)
 );
+-- The pin's incarnation when the copy was recorded; NULL = not known (never the same life).
+ALTER TABLE statefs_cluster_namespace_leftover ADD COLUMN IF NOT EXISTS incarnation UUID;
