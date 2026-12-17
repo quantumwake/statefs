@@ -4,7 +4,7 @@ import { api } from '../../api'
 import { muted, fmtShort } from '../TenantsPanel'
 import {
   STEPS, LIMITS, canCancel, canConfirm, fmtBytes, groupChoices, initialMove, isFinal, moveReducer,
-  newestFirst, reasonText, runningOf, stepStatus,
+  newestFirst, pollTransfer, reasonText, runningOf, stepStatus,
 } from './transfers'
 
 // MoveToGroupDialog — RFC-0036 step 4. The operator moves one namespace to
@@ -14,8 +14,6 @@ import {
 //
 // The row listing does not say that a transfer runs, so this dialog asks for
 // the transfers of ONE namespace when it opens, and never polls the list.
-
-const POLL_MS = 2000
 
 export function Reasons({ reasons }) {
   if (!reasons?.length) return null
@@ -37,8 +35,14 @@ export function CheckResult({ check }) {
         { label: 'From', value: check.source_group, mono: true },
         { label: 'To', value: check.target_group, mono: true },
         { label: 'Size', value: fmtBytes(check.bytes) },
+        { label: 'Needed in the new group (size + 20%)', value: fmtBytes(check.needed_bytes) },
         { label: 'Free space in the new group', value: check.target_free_bytes == null ? 'unknown' : fmtBytes(check.target_free_bytes) },
       ]} />
+      {check.gaps?.length > 0 && (
+        <ul className={`m-0 grid gap-0.5 pl-5 ${muted}`} style={{ listStyle: 'disc' }} data-gaps>
+          {check.gaps.map((g) => <li key={g}>{g}</li>)}
+        </ul>
+      )}
       {check.ok ? <p className={`m-0 ${muted}`}>The check passed. You can start the move.</p> : <Reasons reasons={check.reasons} />}
     </div>
   )
@@ -133,15 +137,19 @@ export default function MoveToGroupDialog({ row, nodes, groups, onClose, onChang
 
   const id = s.transfer?.id
   const state = s.transfer?.state
-  // Poll the transfer every 2 s until it ends.
+  const final = isFinal(state)
+  // Poll the transfer every 2 s until it ends (pollTransfer). The effect
+  // depends on the id and on "final" only, NOT on the state: a copy stays in
+  // one state for minutes, and the poll must go on. An error is shown and the
+  // poll goes on; the next good answer clears it.
   useEffect(() => {
-    if (!id || isFinal(state)) return undefined
-    let alive = true
-    const timer = setTimeout(() => {
-      api.transfer(id).then((t) => alive && dispatch({ type: 'transfer', transfer: t }), (e) => alive && dispatch({ type: 'error', error: errorText(e) }))
-    }, POLL_MS)
-    return () => { alive = false; clearTimeout(timer) }
-  }, [id, state])
+    if (!id || final) return undefined
+    return pollTransfer({
+      id, load: api.transfer,
+      onTransfer: (t) => dispatch({ type: 'transfer', transfer: t }),
+      onError: (e) => dispatch({ type: 'error', error: errorText(e) }),
+    })
+  }, [id, final])
 
   // Tell the table whether this namespace is moving, and refresh at the end.
   useEffect(() => {

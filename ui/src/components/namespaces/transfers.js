@@ -69,12 +69,15 @@ export const canConfirm = (s) => s.phase === 'checked' && !!s.check && s.check.o
 // sends its own text too; this is the fallback for a code that has none.
 export const REASON_FALLBACK = {
   same_group: 'The namespace is in this group already.',
-  target_cordoned: 'The new group is cordoned.',
-  no_leader: 'The new group has no leader.',
-  not_enough_space: 'The new group has not enough free space.',
-  in_trash: 'The namespace is in the trash.',
+  namespace_deleted: 'The namespace is in the trash.',
   transfer_running: 'This namespace has a transfer already.',
-  leftover_copy: 'The new group still has an old copy of this namespace.',
+  target_unknown: 'The new group does not exist.',
+  target_cordoned: 'The new group is cordoned.',
+  target_no_leader: 'The new group has no leader.',
+  source_no_leader: 'The old group has no leader.',
+  target_no_space: 'The new group has not enough free space.',
+  target_has_old_copy: 'The new group still has an old copy of this namespace.',
+  tickets_off: 'The directory does not mint tickets, so a member could not refuse a write for another group.',
 }
 export const reasonText = (r) => r.text || REASON_FALLBACK[r.code] || r.code
 
@@ -110,7 +113,11 @@ export function toCheck(out) {
     namespace: c.namespace,
     source_group: c.source_group,
     target_group: c.target_group,
-    bytes: c.size_bytes ?? 0,
+    // size_known is false when the source leader reported no size: the size
+    // is then unknown (null), not 0, and the disk test was not run.
+    bytes: c.size_known === false ? null : (c.size_bytes ?? 0),
+    needed_bytes: c.size_known === false ? null : (c.needed_bytes ?? null),
+    gaps: c.gaps || [],
     target_free_bytes: c.target_free_bytes ?? null,
     reasons: (c.refusals || []).map((r) => ({ code: r.code, text: r.message })),
   }
@@ -123,3 +130,31 @@ export function refusedText(out) {
   if (!reasons.length) return out?.error || 'The directory refused the move.'
   return reasons.map(reasonText).join(' ')
 }
+
+// pollTransfer asks for one transfer every `every` ms until it is final, and
+// answers a stop function. An error is passed to onError and the poll goes
+// on: a short break in the connection must not end it, and the next good
+// answer clears the error. It does not depend on the state: it keeps asking
+// while the state stays the same (a long copy is `copying` for minutes).
+export function pollTransfer({ id, load, onTransfer, onError, every = POLL_MS }) {
+  let alive = true
+  let timer = null
+  const arm = () => {
+    timer = setTimeout(async () => {
+      try {
+        const t = await load(id)
+        if (!alive) return
+        onTransfer(t)
+        if (isFinal(t.state)) return
+      } catch (e) {
+        if (!alive) return
+        onError(e)
+      }
+      arm()
+    }, every)
+  }
+  arm()
+  return () => { alive = false; clearTimeout(timer) }
+}
+
+export const POLL_MS = 2000

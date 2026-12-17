@@ -156,8 +156,6 @@ export const api = {
     send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns)),
   cordonNamespace: (ns, on) =>
     send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + (on ? '/cordon' : '/uncordon')),
-  // RFC-0036: move a namespace to another group. dry_run:true answers 200
-  // {ok, reasons, ...}; dry_run:false answers 202 with the new transfer.
   // The transfer routes (RFC-0036): the dry run answers {check}; a start
   // answers 202 {transfer} or 409 {check} with the refusals.
   checkMove: (ns, targetGroup) =>

@@ -1166,7 +1166,7 @@ on('POST', /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/transfers$/, async (req, r
   if (target.status !== 'ACTIVE' || target.id === 'group-d') reasons.push({ code: 'target_cordoned', message: `The group ${target.id} is cordoned. It takes no new namespaces.` })
   const check = {
     ok: reasons.length === 0, refusals: reasons, namespace: ns, source_group: row.node_id, target_group: target.id,
-    size_bytes: (row.head ?? 0) * 180, needed_bytes: Math.ceil((row.head ?? 0) * 180 * 1.2),
+    size_known: true, size_bytes: (row.head ?? 0) * 180, needed_bytes: Math.ceil((row.head ?? 0) * 180 * 1.2),
     ...(target.id === 'group-c' ? {} : { target_free_bytes: 40 * 1024 ** 3 }),
   }
   // The directory's shape: the dry run is the default; answers wrap the check.
