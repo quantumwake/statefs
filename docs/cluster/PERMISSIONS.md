@@ -547,12 +547,13 @@ Indexes (hash, btree, vector) are declared per namespace (§3 of RFC-0018) and b
 
 Proof: `cluster/pkg/api/operatorread_test.go` (`TestOperatorReadRoutes_TenantBearersRefused`) drives the real mux for all eleven routes: an ordinary tenant member, a tenant admin, and an application all get 403; the cluster token, the read token, the service token, and a `_cluster` manage seat all pass; anonymous is 401 with the read token configured and allowed through without one. Failing-without proven by hand: pointing one route (`handleNodes`) back at `authorizeRead` makes the tenant-member/admin/application sub-assertions fail (200 instead of 403).
 
-#### The state vocabulary, and the one thing it must not claim
+#### The state vocabulary, and the one word it must not claim
 
-`pkg/index` has exactly ONE state: `ready`. Every index type returns `State{State: StateReady, …}` unconditionally (`pkg/index/point.go:49`, `pkg/index/vector_index.go:233`); `Open` recovers synchronously before returning (`pkg/index/index.go:83-86`), and a declaration that cannot be built is refused outright rather than leaving a failed index behind. **There is no `building` and no `failed` on this wire**, and a surface offering them to an operator would be describing software that does not exist. The console therefore shows:
+A member reports one of two state strings: `ready` or `building`. `building` means a background build is filling the index over rows that existed before it was declared (`pkg/index/index.go` `StateBuilding`, `pkg/index/build.go`). `Open` replays a small backlog before it returns and leaves a larger one `building` (`pkg/index/build.go`). Each index type's `State()` returns that build status (`pkg/index/point.go`, `pkg/index/vector_index.go`). **There is no `failed`.** A build step that fails is retried, and its error rides on the building state (`pkg/index` `State.Error`: the last failure, kept until a step succeeds; an index that is not building never carries one). A declaration that cannot be opened at all fails the declaration instead of leaving a failed index behind (`pkg/engine` `TestFailedDeclarationLeavesNamespaceWritable`). The detail route offers an operator:
 
-- the member's own word, verbatim (`ready` today);
-- `unreported` — the directory's own synthesis for a member that reported nothing for the pair — with a `reason` (below). It ranks worse than `ready` and BETTER than an unrecognised state (`indexStateSeverity`), because silence here is structurally expected, not alarming; ranking it worst would paint the common case red;
+- the member's own word, verbatim (`ready` or `building`). `building` is expected. The index does not answer until the build is ready. It is not an unrecognised state;
+- `unreported` — the directory's own synthesis for a member that reported nothing for the pair — with a `reason` (below). `indexStateSeverity` ranks `ready`, then `unreported`, then `building`, then any word this build does not recognise. Silence ranks above `ready` and below `building`, because silence is structurally expected, not alarming; ranking it worst would paint the common case red. `building` ranks above silence because the index does not answer yet;
+- the member's `error`, when it sent one, on that same cell. It is how a failed build step is reported. There is no separate `failed` word;
 - `behind`, a DERIVED row count, which is the honest form of "still catching up". A vector index's mark advances only when a block SEALS (`pkg/index/vector_index.go:315`), so a busy vector namespace is legitimately and visibly behind while every member reports `ready`.
 
 `behind` arithmetic: `built_through` is the last POSITION indexed and positions are 0-based (a fresh index sits at -1; five appended rows leave the mark at 4 — `pkg/engine/index_test.go`), while `head` is a row COUNT (`node/loops.go buildHeartbeat`: "Rows == Head: the same number"). So `behind = head - 1 - built_through`, clamped at 0. `head - built_through` would read "behind by 1" forever on a perfectly caught-up index. `behind` is omitted entirely when `head <= 0`: SQL NULL is a repin's "unknown" (`postgres.go`'s `Pin` sets `head = NULL`) and 0 is the pin column's DEFAULT meaning no rise has ever been recorded — neither is a measurement.
@@ -574,7 +575,7 @@ Proof: `cluster/pkg/api/indexes_test.go` (`TestNamespaceIndexesDetail_Gate`, `Te
 
 ### 5.7 Allowed kinds (RFC-0035, 2026-12-15)
 
-*Status: the directory and the member are built, not released. The consoles are not built.*
+*Status: the directory, the member, and the two consoles are built. They are not in a public module release yet. The latest public tag is v0.7.1 (2026-12-07). These screens are listed under Unreleased in CHANGELOG.md.*
 
 A namespace can have rules for the `kind` of its rows. The rules have two lists. Each account with write access can write the kinds in `everyone`. An account can write a kind in `by_grant` only when its own grant names that kind. A namespace with no rules accepts all rows.
 
