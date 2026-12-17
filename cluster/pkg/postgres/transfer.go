@@ -1,0 +1,534 @@
+// transfer.go — RFC-0036 step 3, the store side of a namespace transfer.
+//
+// One row in statefs_cluster_namespace_transfer is one move. The worker
+// (cluster/pkg/api/transferworker.go) holds a lease on the row while it
+// works: lease_owner and lease_until use the DATABASE clock only, so two
+// directory replicas never judge a lease by their own clocks. Every write by
+// the worker names its owner and fails with ErrTransferLeaseLost when the
+// lease went to another worker.
+//
+// SwitchTransfer is the one transaction that changes the owner group. It is
+// the authority on "nothing changed meanwhile": the worker's checks before
+// it are only there to fail early.
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/lib/pq"
+
+	"github.com/quantumwake/statefs/cluster/pkg/cluster"
+)
+
+const transferColumns = `id, namespace, kind, source_group, target_group, state, head, cordon_before,
+	error, created_by, source_leader, target_leader, rows_copied, attempts, import_started,
+	cancel_requested, tickets_end_at, compare_since, next_attempt_at, created_at, updated_at, finished_at`
+
+func scanTransfer(sc scanner) (cluster.Transfer, error) {
+	var t cluster.Transfer
+	var head sql.NullInt64
+	var compare, finished sql.NullTime
+	var state string
+	err := sc.Scan(&t.ID, &t.Namespace, &t.Kind, &t.SourceGroup, &t.TargetGroup, &state, &head, &t.CordonBefore,
+		&t.Error, &t.CreatedBy, &t.SourceLeader, &t.TargetLeader, &t.RowsCopied, &t.Attempts, &t.ImportStarted,
+		&t.CancelRequested, &t.TicketsEndAt, &compare, &t.NextAttemptAt, &t.CreatedAt, &t.UpdatedAt, &finished)
+	if err != nil {
+		return cluster.Transfer{}, err
+	}
+
+	t.State = cluster.TransferState(state)
+	if head.Valid {
+		t.Head = &head.Int64
+	}
+
+	if compare.Valid {
+		t.CompareSince = &compare.Time
+	}
+
+	if finished.Valid {
+		t.FinishedAt = &finished.Time
+	}
+
+	return t, nil
+}
+
+// CreateTransfer records a move in state `checking`. In ONE transaction,
+// under the namespace-name lock and the pin row lock, it reads the owner
+// group and the cordon (so cordon_before and source_group are what the pin
+// said at that moment) and inserts the row. A namespace with a transfer that
+// is not final gets *cluster.TransferRunningError.
+func (s *Store) CreateTransfer(ctx context.Context, in cluster.TransferNew) (cluster.Transfer, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return cluster.Transfer{}, fmt.Errorf("create transfer begin: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+	if err := lockName(ctx, tx, in.Namespace); err != nil {
+		return cluster.Transfer{}, err
+	}
+
+	var source string
+	var cordoned, deleted bool
+	err = tx.QueryRowContext(ctx,
+		`SELECT node_id, cordoned, deleted_at IS NOT NULL FROM statefs_cluster_namespace_pin
+		  WHERE namespace = $1 FOR UPDATE`, in.Namespace).Scan(&source, &cordoned, &deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cluster.Transfer{}, ErrNamespaceNotPinned
+	}
+
+	if err != nil {
+		return cluster.Transfer{}, fmt.Errorf("create transfer pin: %w", err)
+	}
+
+	if deleted {
+		return cluster.Transfer{}, ErrNamespaceAlreadyDeleted
+	}
+
+	id, err := newRandomUUID()
+	if err != nil {
+		return cluster.Transfer{}, err
+	}
+
+	row := tx.QueryRowContext(ctx,
+		`INSERT INTO statefs_cluster_namespace_transfer
+		   (id, namespace, kind, source_group, target_group, state, cordon_before, created_by, tickets_end_at)
+		 VALUES ($1, $2, 'move', $3, $4, 'checking', $5, $6, $7)
+		 RETURNING `+transferColumns, id, in.Namespace, source, in.TargetGroup, cordoned, in.CreatedBy, in.TicketsEndAt)
+	t, err := scanTransfer(row)
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
+		_ = tx.Rollback()
+		active, found, aerr := s.ActiveTransferOf(ctx, in.Namespace)
+		if aerr != nil || !found {
+			return cluster.Transfer{}, cluster.ErrTransferRunning
+		}
+
+		return cluster.Transfer{}, &cluster.TransferRunningError{Transfer: active}
+	}
+
+	if err != nil {
+		return cluster.Transfer{}, fmt.Errorf("create transfer: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return cluster.Transfer{}, fmt.Errorf("create transfer commit: %w", err)
+	}
+
+	return t, nil
+}
+
+// TransferByID answers one transfer; found=false for an unknown id.
+func (s *Store) TransferByID(ctx context.Context, id string) (cluster.Transfer, bool, error) {
+	if !uuidShape.MatchString(id) {
+		return cluster.Transfer{}, false, nil
+	}
+
+	t, err := scanTransfer(s.db.QueryRowContext(ctx,
+		`SELECT `+transferColumns+` FROM statefs_cluster_namespace_transfer WHERE id = $1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return cluster.Transfer{}, false, nil
+	}
+
+	if err != nil {
+		return cluster.Transfer{}, false, fmt.Errorf("transfer by id: %w", err)
+	}
+
+	return t, true, nil
+}
+
+// ActiveTransferOf answers the transfer of a namespace that is not final.
+func (s *Store) ActiveTransferOf(ctx context.Context, namespace string) (cluster.Transfer, bool, error) {
+	t, err := scanTransfer(s.db.QueryRowContext(ctx,
+		`SELECT `+transferColumns+` FROM statefs_cluster_namespace_transfer
+		  WHERE namespace = $1 AND state IN ('checking','copying','comparing','switching')`, namespace))
+	if errors.Is(err, sql.ErrNoRows) {
+		return cluster.Transfer{}, false, nil
+	}
+
+	if err != nil {
+		return cluster.Transfer{}, false, fmt.Errorf("active transfer: %w", err)
+	}
+
+	return t, true, nil
+}
+
+// TransfersOf lists the history of a namespace, newest first.
+func (s *Store) TransfersOf(ctx context.Context, namespace string, limit int) ([]cluster.Transfer, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+transferColumns+` FROM statefs_cluster_namespace_transfer
+		  WHERE namespace = $1 ORDER BY created_at DESC LIMIT $2`, namespace, limit)
+	if err != nil {
+		return nil, fmt.Errorf("transfers of: %w", err)
+	}
+
+	defer rows.Close()
+	var out []cluster.Transfer
+	for rows.Next() {
+		t, err := scanTransfer(rows)
+		if err != nil {
+			return nil, fmt.Errorf("transfers of: %w", err)
+		}
+
+		out = append(out, t)
+	}
+
+	return out, rows.Err()
+}
+
+// ClaimTransfer gives the lease of the OLDEST transfer that is not final to
+// owner, for lease. One transfer at a time (RFC-0036 §6): if the oldest is
+// held by another worker, or is waiting for its next attempt, nothing is
+// claimed, and a younger transfer does not jump ahead of it.
+func (s *Store) ClaimTransfer(ctx context.Context, owner string, lease time.Duration) (cluster.Transfer, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return cluster.Transfer{}, false, fmt.Errorf("claim transfer begin: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+	var id string
+	var due bool
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, next_attempt_at <= now()
+		        AND (lease_until IS NULL OR lease_until <= now() OR lease_owner = $1)
+		   FROM statefs_cluster_namespace_transfer
+		  WHERE state IN ('checking','copying','comparing','switching')
+		  ORDER BY created_at, id LIMIT 1 FOR UPDATE`, owner).Scan(&id, &due)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !due) {
+		return cluster.Transfer{}, false, nil
+	}
+
+	if err != nil {
+		return cluster.Transfer{}, false, fmt.Errorf("claim transfer: %w", err)
+	}
+
+	t, err := scanTransfer(tx.QueryRowContext(ctx,
+		`UPDATE statefs_cluster_namespace_transfer
+		    SET lease_owner = $2, lease_until = now() + make_interval(secs => $3), updated_at = now()
+		  WHERE id = $1 RETURNING `+transferColumns, id, owner, lease.Seconds()))
+	if err != nil {
+		return cluster.Transfer{}, false, fmt.Errorf("claim transfer lease: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return cluster.Transfer{}, false, fmt.Errorf("claim transfer commit: %w", err)
+	}
+
+	return t, true, nil
+}
+
+// RenewTransferLease extends the lease. ErrTransferLeaseLost if it is gone.
+func (s *Store) RenewTransferLease(ctx context.Context, id, owner string, lease time.Duration) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE statefs_cluster_namespace_transfer
+		    SET lease_until = now() + make_interval(secs => $3)
+		  WHERE id = $1 AND lease_owner = $2 AND lease_until > now()`, id, owner, lease.Seconds())
+	return leaseResult(res, err, "renew transfer lease")
+}
+
+// ReleaseTransferLease gives the lease up so the next tick may take it.
+func (s *Store) ReleaseTransferLease(ctx context.Context, id, owner string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE statefs_cluster_namespace_transfer SET lease_owner = '', lease_until = NULL
+		  WHERE id = $1 AND lease_owner = $2`, id, owner)
+	if err != nil {
+		return fmt.Errorf("release transfer lease: %w", err)
+	}
+
+	return nil
+}
+
+func leaseResult(res sql.Result, err error, what string) error {
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+
+	if n == 0 {
+		return cluster.ErrTransferLeaseLost
+	}
+
+	return nil
+}
+
+// UpdateTransfer applies the patch if owner still holds the lease, and
+// answers the row after the change.
+func (s *Store) UpdateTransfer(ctx context.Context, id, owner string, p cluster.TransferPatch) (cluster.Transfer, error) {
+	sets := []string{"updated_at = now()"}
+	args := []any{id, owner}
+	add := func(col string, v any) {
+		args = append(args, v)
+		sets = append(sets, fmt.Sprintf("%s = $%d", col, len(args)))
+	}
+
+	if p.State != nil {
+		add("state", string(*p.State))
+		if p.State.Final() {
+			sets = append(sets, "finished_at = now()", "lease_owner = ''", "lease_until = NULL")
+		}
+	}
+
+	if p.Head != nil {
+		add("head", *p.Head)
+	}
+
+	if p.Error != nil {
+		add("error", *p.Error)
+	}
+
+	if p.SourceLeader != nil {
+		add("source_leader", *p.SourceLeader)
+	}
+
+	if p.TargetLeader != nil {
+		add("target_leader", *p.TargetLeader)
+	}
+
+	if p.RowsCopied != nil {
+		add("rows_copied", *p.RowsCopied)
+	}
+
+	if p.Attempts != nil {
+		add("attempts", *p.Attempts)
+	}
+
+	if p.ImportStarted != nil {
+		add("import_started", *p.ImportStarted)
+	}
+
+	if p.CompareSince != nil {
+		add("compare_since", *p.CompareSince)
+	}
+
+	if p.ClearCompare {
+		sets = append(sets, "compare_since = NULL")
+	}
+
+	if p.NextAttemptIn != nil {
+		args = append(args, p.NextAttemptIn.Seconds())
+		sets = append(sets, fmt.Sprintf("next_attempt_at = now() + make_interval(secs => $%d)", len(args)))
+	}
+
+	t, err := scanTransfer(s.db.QueryRowContext(ctx,
+		`UPDATE statefs_cluster_namespace_transfer SET `+strings.Join(sets, ", ")+`
+		  WHERE id = $1 AND lease_owner = $2 AND lease_until > now()
+		  RETURNING `+transferColumns, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return cluster.Transfer{}, cluster.ErrTransferLeaseLost
+	}
+
+	if err != nil {
+		return cluster.Transfer{}, fmt.Errorf("update transfer: %w", err)
+	}
+
+	return t, nil
+}
+
+// RequestTransferCancel marks a transfer for cancel. The worker finishes the
+// job (release, cordon back). Refused with ErrTransferTooLate once the state
+// is `switching`; a final transfer is answered as it is.
+func (s *Store) RequestTransferCancel(ctx context.Context, id string) (cluster.Transfer, error) {
+	if !uuidShape.MatchString(id) {
+		return cluster.Transfer{}, cluster.ErrTransferNotFound
+	}
+
+	t, err := scanTransfer(s.db.QueryRowContext(ctx,
+		`UPDATE statefs_cluster_namespace_transfer SET cancel_requested = true, updated_at = now()
+		  WHERE id = $1 AND state IN ('checking','copying','comparing')
+		  RETURNING `+transferColumns, id))
+	if err == nil {
+		return t, nil
+	}
+
+	if !errors.Is(err, sql.ErrNoRows) {
+		return cluster.Transfer{}, fmt.Errorf("cancel transfer: %w", err)
+	}
+
+	cur, found, err := s.TransferByID(ctx, id)
+	if err != nil {
+		return cluster.Transfer{}, err
+	}
+
+	if !found {
+		return cluster.Transfer{}, cluster.ErrTransferNotFound
+	}
+
+	if cur.State == cluster.TransferSwitching {
+		return cur, cluster.ErrTransferTooLate
+	}
+
+	return cur, nil
+}
+
+// SwitchTransfer is the switch: ONE transaction that gives the namespace to
+// the target group, only if it is still in the source group, still cordoned,
+// and not in the trash; it also writes the record of the old copy (§4.2),
+// puts the cordon back to cordon_before, bumps both groups' settings
+// version (members pull the change) and ends the transfer as done. If any
+// condition fails it writes nothing and answers ErrTransferSwitchRefused
+// with the reason.
+//
+// Lock order is the same as Repin and the delete: the name, then the groups'
+// rows, then the pin.
+func (s *Store) SwitchTransfer(ctx context.Context, id, owner string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("switch transfer begin: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+	var ns, source, target, state string
+	var cordonBefore, cancel bool
+	err = tx.QueryRowContext(ctx,
+		`SELECT namespace, source_group, target_group, state, cordon_before, cancel_requested
+		   FROM statefs_cluster_namespace_transfer
+		  WHERE id = $1 AND lease_owner = $2 AND lease_until > now() FOR UPDATE`, id, owner).
+		Scan(&ns, &source, &target, &state, &cordonBefore, &cancel)
+	if errors.Is(err, sql.ErrNoRows) {
+		return cluster.ErrTransferLeaseLost
+	}
+
+	if err != nil {
+		return fmt.Errorf("switch transfer read: %w", err)
+	}
+
+	if state != string(cluster.TransferSwitching) || cancel {
+		return fmt.Errorf("%w: the transfer is %s", cluster.ErrTransferSwitchRefused, state)
+	}
+
+	if err := lockName(ctx, tx, ns); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE statefs_cluster_node SET settings_version = settings_version + 1 WHERE node_id IN ($1, $2)`,
+		source, target); err != nil {
+		return fmt.Errorf("switch transfer bump: %w", err)
+	}
+
+	var owner0 string
+	var cordoned, deleted bool
+	err = tx.QueryRowContext(ctx,
+		`SELECT node_id, cordoned, deleted_at IS NOT NULL FROM statefs_cluster_namespace_pin
+		  WHERE namespace = $1 FOR UPDATE`, ns).Scan(&owner0, &cordoned, &deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: the namespace is not pinned", cluster.ErrTransferSwitchRefused)
+	}
+
+	if err != nil {
+		return fmt.Errorf("switch transfer pin: %w", err)
+	}
+
+	switch {
+	case owner0 != source:
+		return fmt.Errorf("%w: the namespace is in group %s now", cluster.ErrTransferSwitchRefused, owner0)
+	case !cordoned:
+		return fmt.Errorf("%w: the cordon was lifted", cluster.ErrTransferSwitchRefused)
+	case deleted:
+		return fmt.Errorf("%w: the namespace is in the trash", cluster.ErrTransferSwitchRefused)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE statefs_cluster_namespace_pin
+		    SET node_id = $2, pinned_at = now(), head = NULL, cordoned = $3
+		  WHERE namespace = $1`, ns, target, cordonBefore); err != nil {
+		return fmt.Errorf("switch transfer pin write: %w", err)
+	}
+
+	if err := insertLeftover(ctx, tx, ns, source, id, cluster.LeftoverMoved); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE statefs_cluster_namespace_transfer
+		    SET state = 'done', error = '', finished_at = now(), updated_at = now(), lease_owner = '', lease_until = NULL
+		  WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("switch transfer done: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("switch transfer commit: %w", err)
+	}
+
+	// Metadata only, as after a Repin: the old group's per-member state of
+	// this namespace means nothing on the new group.
+	if err := s.DeleteNamespaceMemberStateOf(ctx, ns); err != nil {
+		return fmt.Errorf("switch transfer: %w", err)
+	}
+
+	s.invalidateStats()
+	return nil
+}
+
+func insertLeftover(ctx context.Context, q interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, namespace, group, transferID, reason string) error {
+	_, err := q.ExecContext(ctx,
+		`INSERT INTO statefs_cluster_namespace_leftover (namespace, group_id, transfer_id, reason)
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (namespace, group_id) DO UPDATE SET transfer_id = EXCLUDED.transfer_id, reason = EXCLUDED.reason, created_at = now()`,
+		namespace, group, transferID, reason)
+	if err != nil {
+		return fmt.Errorf("insert leftover: %w", err)
+	}
+
+	return nil
+}
+
+// RecordLeftover notes a copy that stays in a group (a failed copy).
+func (s *Store) RecordLeftover(ctx context.Context, namespace, group, transferID, reason string) error {
+	return insertLeftover(ctx, s.db, namespace, group, transferID, reason)
+}
+
+// LeftoverIn answers whether the group holds a recorded old copy of the name.
+func (s *Store) LeftoverIn(ctx context.Context, namespace, group string) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT 1 FROM statefs_cluster_namespace_leftover WHERE namespace = $1 AND group_id = $2`, namespace, group).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("leftover in: %w", err)
+	}
+
+	return true, nil
+}
+
+// Leftovers lists the recorded old copies of a namespace.
+func (s *Store) Leftovers(ctx context.Context, namespace string) ([]cluster.Leftover, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT namespace, group_id, transfer_id::text, reason, created_at
+		   FROM statefs_cluster_namespace_leftover WHERE namespace = $1 ORDER BY group_id`, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("leftovers: %w", err)
+	}
+
+	defer rows.Close()
+	var out []cluster.Leftover
+	for rows.Next() {
+		var l cluster.Leftover
+		if err := rows.Scan(&l.Namespace, &l.Group, &l.TransferID, &l.Reason, &l.CreatedAt); err != nil {
+			return nil, fmt.Errorf("leftovers: %w", err)
+		}
+
+		out = append(out, l)
+	}
+
+	return out, rows.Err()
+}

@@ -994,3 +994,51 @@ CREATE INDEX IF NOT EXISTS idx_enrollment_token_sponsor ON statefs_enrollment_to
 -- credential minted any other way.
 ALTER TABLE statefs_authenticator ADD COLUMN IF NOT EXISTS sponsor_id UUID REFERENCES statefs_membership(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS idx_authenticator_sponsor ON statefs_authenticator(sponsor_id) WHERE sponsor_id IS NOT NULL;
+
+-- NAMESPACE TRANSFER (RFC-0036 step 3): one row per move of a namespace to
+-- another node group. A worker drives it under a lease (lease_owner,
+-- lease_until), so a directory restart resumes it. At most ONE transfer of a
+-- namespace is not final: the partial unique index below is the guard, and
+-- CreateTransfer answers ErrTransferRunning when it fires. No foreign key to
+-- the node table: the history outlives a group.
+CREATE TABLE IF NOT EXISTS statefs_cluster_namespace_transfer (
+    id               UUID PRIMARY KEY,
+    namespace        TEXT NOT NULL,
+    kind             TEXT NOT NULL CHECK (kind IN ('move')),
+    source_group     TEXT NOT NULL,
+    target_group     TEXT NOT NULL,
+    state            TEXT NOT NULL CHECK (state IN ('checking','copying','comparing','switching','done','failed','cancelled')),
+    head             BIGINT,
+    cordon_before    BOOLEAN NOT NULL,
+    error            TEXT NOT NULL DEFAULT '',
+    created_by       TEXT NOT NULL DEFAULT '',
+    source_leader    TEXT NOT NULL DEFAULT '',
+    target_leader    TEXT NOT NULL DEFAULT '',
+    rows_copied      BIGINT NOT NULL DEFAULT 0,
+    attempts         INT NOT NULL DEFAULT 0,
+    import_started   BOOLEAN NOT NULL DEFAULT false,
+    cancel_requested BOOLEAN NOT NULL DEFAULT false,
+    tickets_end_at   TIMESTAMPTZ NOT NULL,
+    compare_since    TIMESTAMPTZ,
+    next_attempt_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    lease_owner      TEXT NOT NULL DEFAULT '',
+    lease_until      TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at      TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_namespace_transfer_active
+    ON statefs_cluster_namespace_transfer(namespace)
+    WHERE state IN ('checking','copying','comparing','switching');
+CREATE INDEX IF NOT EXISTS idx_namespace_transfer_ns ON statefs_cluster_namespace_transfer(namespace, created_at DESC);
+
+-- A copy that stays in a group after a move, or after a copy that failed
+-- (RFC-0036 §4.2). The old group must never serve it again; step 5 deletes it.
+CREATE TABLE IF NOT EXISTS statefs_cluster_namespace_leftover (
+    namespace   TEXT NOT NULL,
+    group_id    TEXT NOT NULL,
+    transfer_id UUID NOT NULL,
+    reason      TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (namespace, group_id)
+);

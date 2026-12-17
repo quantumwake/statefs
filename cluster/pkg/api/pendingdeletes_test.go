@@ -513,7 +513,7 @@ func TestPinOfDeletingNameIs409(t *testing.T) {
 	for _, c := range []struct{ name, method, path, body string }{
 		{"resolve", http.MethodPost, "/api/v1/cluster/resolve/ns", ``},
 		{"create", http.MethodPost, "/api/v1/cluster/namespaces", `{"namespace":"ns"}`},
-		{"repin", http.MethodPost, "/api/v1/cluster/state/ns/repin", `{"node_id":"g"}`},
+		{"repin", http.MethodPost, "/api/v1/cluster/state/ns/repin", `{"node_id":"g","without_data":true}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			resp := opCall(t, rig.ts, c.method, c.path, c.body)

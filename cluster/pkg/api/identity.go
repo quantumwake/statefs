@@ -4089,6 +4089,23 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// No write ticket while the namespace moves (RFC-0036 §4.1): a ticket
+	// from before the switch names the old group, so the switch waits for
+	// the last one to end. Read tickets are still fine.
+	if slices.Contains(verbs, ticket.VerbWrite) && s.transfers != nil {
+		t, moving, err := s.transfers.ActiveTransferOf(r.Context(), ns)
+		if err != nil {
+			s.writeInternal(w, r, err)
+			return
+		}
+
+		if moving {
+			writeErrorCode(w, http.StatusLocked, "namespace_moving",
+				"namespace is being moved to another group ("+t.ID+"); writes are refused until it ends")
+			return
+		}
+	}
+
 	// Who must hold a grant to open this namespace: see
 	// namespaceNeedsGrant, which the meta route reads the same way.
 	gated, err := s.namespaceNeedsGrant(r.Context(), ns, owner, id.MembershipID)

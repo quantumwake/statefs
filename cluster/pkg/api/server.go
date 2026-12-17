@@ -53,7 +53,13 @@ type Server struct {
 	accounts  AccountStore       // nil = no account routes (RFC-0031; accounts.go)
 	sponsors  SponsorStore       // nil = no sponsored agents (RFC-0031 phase 2; sponsors.go)
 	pending   PendingDeleteStore // nil = pending deletes off (RFC-0029; also needs ticketSigner)
-	trash     TrashStore         // nil = no trash: DELETE tears a namespace down at once (trash.go)
+	transfers TransferStore      // nil = no namespace transfers (RFC-0036; transfer.go)
+
+	// transferMembers is the port for the transfer's calls to members;
+	// transferMargin is the wait after the last old write ticket (§4.1).
+	transferMembers cluster.TransferMembers
+	transferMargin  time.Duration
+	trash           TrashStore // nil = no trash: DELETE tears a namespace down at once (trash.go)
 
 	// checkPassphrase is the KDF behind a seam (nil = auth.CheckPassphrase).
 	checkPassphrase func(stored, presented string) bool
@@ -334,6 +340,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/cluster/namespaces/move", s.handleNamespaceMove)
 	mux.HandleFunc("POST /api/v1/cluster/namespaces/move/{id}/reverse", s.handleNamespaceMoveReverse)
 	mux.HandleFunc("GET /api/v1/cluster/namespaces/moves", s.handleNamespaceMoveList)
+	// RFC-0036: moving a namespace to another node group. Console-only too.
+	mux.HandleFunc("POST /api/v1/cluster/namespaces/{ns}/transfers", s.handleTransferCreate)
+	mux.HandleFunc("GET /api/v1/cluster/namespaces/{ns}/transfers", s.handleTransferList)
+	mux.HandleFunc("GET /api/v1/cluster/transfers/{id}", s.handleTransferGet)
+	mux.HandleFunc("POST /api/v1/cluster/transfers/{id}/cancel", s.handleTransferCancel)
 	mux.HandleFunc("GET /api/v1/cluster/groups/{id}/instances", s.handleGroupInstances)
 	mux.HandleFunc("GET /api/v1/cluster/groups/{id}/namespaces", s.handleGroupNamespaces)
 	mux.HandleFunc("GET /api/v1/cluster/groups/{id}/settings", s.handleGroupSettings)
@@ -962,6 +973,10 @@ func (s *Server) handleEvict(w http.ResponseWriter, r *http.Request) {
 // RepinRequest moves a namespace to a different node.
 type RepinRequest struct {
 	NodeID string `json:"node_id"`
+	// WithoutData is required and must be true (RFC-0036 §5.6): repin
+	// changes the owner group and copies NO data, so the new owner is empty.
+	// Moving the data is a transfer.
+	WithoutData bool `json:"without_data"`
 }
 
 // handleRepin moves a single namespace to a target node (operator recovery).
@@ -978,6 +993,13 @@ func (s *Server) handleRepin(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.NodeID == "" {
 		writeError(w, http.StatusBadRequest, "node_id is required")
+		return
+	}
+	if !req.WithoutData {
+		writeError(w, http.StatusBadRequest, `repin copies no data; send "without_data": true to confirm, or use a transfer to move the data`)
+		return
+	}
+	if s.refuseIfTransferring(w, r, namespace) {
 		return
 	}
 	if _, ok, err := s.reg.Get(r.Context(), req.NodeID); err != nil {

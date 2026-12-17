@@ -1,6 +1,6 @@
 # RFC-0036 — Move or clone a namespace to another node group
 
-- **Decision:** Draft 2026-12-16. Steps 1 and 2 of §9 are built. Step 1 is the group in the ticket. Step 2 is prepare and import on the member; it is for a move only, and the clone import is not built. The rest is not built.
+- **Decision:** Draft 2026-12-16. Steps 1–3 of §9 are built (move); step 4 is not. Step 1 is the group in the ticket. Step 2 is prepare and import on the member; it is for a move only, and the clone import is not built. Step 3 is the transfer record, the worker, the checks and the refusals in the directory, for a move only; clone is not built. See the gaps in §9.
 - **Reviewed** 2026-12-16 against the code. The review found the two risks in §4.2 and §4.3.
 - **Series:** cluster
 - **Parent:** [RFC-0001](RFC-0001-replication-and-write-ordering.md) (groups, pins, the order of writes)
@@ -225,7 +225,13 @@ Only the operator console, with its own credential, as for a move between organi
 
 1. The group in the ticket: first the member check and the clients, then the directory. **Built.**
 2. Prepare, import and release on the member. **Built for a move.** The clone import is not built. The release route `POST /admin/transfer/release/{ns}` lifts the freeze and the importing mark; the directory calls it when a transfer is cancelled or fails.
-3. The transfer record, the worker and the checks in the directory. Move, then clone.
+3. The transfer record, the worker and the checks in the directory. **Built for a move**; clone is not built. Parts: table `statefs_cluster_namespace_transfer` and `statefs_cluster_namespace_leftover`; the routes `POST/GET /api/v1/cluster/namespaces/{ns}/transfers`, `GET /api/v1/cluster/transfers/{id}` and `POST .../cancel` (operator console credential only; `dry_run` defaults to true); the worker (`cluster/pkg/api/transferworker.go`) under a lease on the row; the refusals of §4.3 (cordon, uncordon, delete, restore, `repin`, change of organization); no write ticket while a transfer runs (`423 namespace_moving`); `repin` needs `without_data: true`. Gaps in this step, plainly:
+   - **The compare is on row counts.** Each live member of the target group must report `written == head` for the namespace in its heartbeat (the directory's per-namespace member state). It does not compare row content. The import checks block ids and row ranges against the source (step 2). A member that reports nothing is waited for (30 minutes by default), then the transfer fails.
+   - **The check of member versions is not built.** Members do not report a version, so the check in §5.4 cannot see a member older than step 1. It checks that the directory mints tickets. Step 1 must be live on all members first (the last line of this section).
+   - **The old copy is recorded, and nothing deletes it yet.** The leftover row is written at the switch (reason `moved`) and when a transfer fails after an import began (reason `failed_copy`). The check refuses a target group that has a row for the name. The three rules of §4.2 that delete the copy with the namespace, keep the name out of that group when it is placed, and clear the row after each member confirmed are step 5, and are not built. Until then, a failed copy blocks a new transfer of that namespace to the same group.
+   - **The cancel is a mark.** The route marks the transfer; the worker ends it (release, cordon back). With no worker running, nothing ends it.
+   - **The refusals are checked by the route, and by the switch.** A route reads "is there a transfer" and then acts; a transfer created between the two is caught by the switch, which refuses if the namespace left the old group, is not cordoned or is in the trash. The change of organization (RFC-0023) is refused inside its own transaction.
+   - Clone is not built.
 4. The operator console.
 5. "Delete the old copy", as its own action with its own confirmation.
 

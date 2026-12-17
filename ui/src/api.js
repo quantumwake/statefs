@@ -209,5 +209,5 @@ export const api = {
   cordon: (id) => send('POST', '/api/v1/cluster/nodes/' + enc(id) + '/cordon'),
   uncordon: (id) => send('POST', '/api/v1/cluster/nodes/' + enc(id) + '/uncordon'),
   evict: (id, force = false) => send('DELETE', '/api/v1/cluster/nodes/' + enc(id) + (force ? '?force=true' : '')),
-  repin: (stateID, nodeID) => send('POST', '/api/v1/cluster/state/' + enc(stateID) + '/repin', { node_id: nodeID }),
+  repin: (stateID, nodeID) => send('POST', '/api/v1/cluster/state/' + enc(stateID) + '/repin', { node_id: nodeID, without_data: true }),
 }
