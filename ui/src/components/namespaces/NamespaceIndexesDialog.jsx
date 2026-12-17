@@ -3,34 +3,37 @@ import { TerminalDialog, TerminalTable } from '@quantumwake/terminal-ux-componen
 import { api } from '../../api'
 import { muted } from '../TenantsPanel'
 import { fmtRelative, fmtAbsolute } from './shared'
+import { stateTone } from './indexState'
 
 // POLL_MS matches the console's own standard cadence (App.jsx, GroupsPanel,
 // ConnectivityPanel) — "no faster" than every other live-refreshing panel.
 const POLL_MS = 2000
 
-// The whole state vocabulary this panel can show, and why it is this
-// short. A member reports exactly one word today — "ready"
-// (pkg/index/point.go:49, pkg/index/vector_index.go:233; pkg/index has no
-// "building" and no "failed", because Open recovers synchronously before
-// returning and an unbuildable declaration is refused outright). The
-// directory adds "unreported" for a member that said nothing, with a
-// reason. So this panel never claims an index is "building" or "failed" —
-// what an operator actually wants to watch, "is this twin's vector index
-// caught up?", is the `behind` column, a derived row count.
+// The state vocabulary this panel can show. A member reports "ready" or
+// "building" (pkg/index StateBuilding: a background build is filling the
+// index over rows that existed before it was declared, and the index
+// refuses reads until it is ready). The directory adds "unreported" for a
+// member that said nothing, with a reason. There is no "failed": a build
+// step that fails is retried, and its error rides on the building state
+// (pkg/index State.Error). Any other word is one this engine does not
+// produce. "behind" is still the derived row count for "is this index
+// caught up?".
 
-// stateTone: ready is ordinary text, unreported is SUBDUED (silence is
-// structurally expected — see REASONS below — not a fault), and anything
-// else is a word no build of this engine produces, so it gets the loudest
-// tone rather than being waved through.
-function stateTone(state) {
-  if (state === 'ready') return 'text-midnight-text-body'
-  if (state === 'unreported') return 'text-midnight-text-subdued'
-  return 'text-midnight-danger-bright'
+export { stateTone }
+
+// stateTitle is the state cell's title. The error, when the member sent
+// one, is the last failed build step.
+export function stateTitle(row) {
+  if (row.state === 'unreported') return reasonText(row)
+  if (row.error) return `last build error: ${row.error}`
+  if (row.state === 'building') return 'a background build is filling this index. It does not answer until it is ready.'
+  return 'reported by the member itself'
 }
 
-// REASONS turns the wire's reason code into the true sentence. Neither of
-// these says the index is missing or broken: both are limits of what a
-// heartbeat carries, and saying "not built" here would be a guess.
+// REASONS turns the wire's reason code into the true sentence. None of
+// these says the index is missing or broken. The first two are limits of
+// what a heartbeat carries. The third is a report from before a rebuild.
+// Saying "not built" here would be a guess.
 const REASONS = {
   namespace_not_in_heartbeat: {
     short: 'not in this beat',
@@ -39,6 +42,10 @@ const REASONS = {
   index_not_open: {
     short: 'index not open',
     text: 'reported the namespace but no state for this index. A member reports only indexes it currently has OPEN, so an idle namespace says nothing even when its index is built on disk.',
+  },
+  older_declaration: {
+    short: 'older declaration',
+    text: 'reported this index under an older declaration. It has not taken the rebuild yet, so its numbers describe the index being replaced.',
   },
 }
 
@@ -74,7 +81,7 @@ function num(value, className = '') {
 
 // detailColumns flattens GET .../namespaces/{ns}/indexes' declaration x
 // member join into one row per (index, member) pair.
-function detailColumns() {
+export function detailColumns() {
   return [
     { key: 'name', label: 'index', render: (r) => <span className="font-mono text-midnight-text-primary">{r.name}</span> },
     { key: 'type', label: 'type' },
@@ -90,14 +97,18 @@ function detailColumns() {
       r.status === 'ACTIVE' ? <span>{r.status}</span> : <span className="text-midnight-warning-bright">{r.status}</span>
     ) },
     { key: 'state', label: 'state', render: (r) => (
-      <span className={stateTone(r.state)} title={r.state === 'unreported' ? reasonText(r) : `reported by the member itself`}>{r.state}</span>
+      <span className={stateTone(r.state)} title={stateTitle(r)}>{r.state}</span>
     ) },
     { key: 'why', label: 'why', render: (r) => (
       r.state === 'unreported'
         ? <span className="block max-w-[22ch] truncate text-midnight-text-subdued" title={reasonText(r)}>
             {REASONS[r.reason]?.short || 'no report'}
           </span>
-        : <span className="text-midnight-text-subdued">—</span>
+        : r.error
+          ? <span className="block max-w-[22ch] truncate text-midnight-warning-bright" title={`last build error: ${r.error}`}>
+              {r.error}
+            </span>
+          : <span className="text-midnight-text-subdued">—</span>
     ) },
     { key: 'built_through', label: 'built through', align: 'right', render: (r) => num(r.built_through) },
     // behind: head-1 minus built_through. Positions are 0-based and head

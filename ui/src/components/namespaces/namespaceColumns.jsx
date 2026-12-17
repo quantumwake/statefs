@@ -2,6 +2,7 @@ import { ListTree, SlidersHorizontal } from 'lucide-react'
 import { Chip } from '../TenantsPanel'
 import { fmtRelative, fmtAbsolute, scopeChips } from './shared'
 import { rulesOf, resultOf } from '../../lib/allowedKinds'
+import { stateTone } from './indexState'
 
 // copyToClipboard is best-effort — a console running over plain http in a
 // kind rig has no Clipboard API, and failing silently beats throwing over
@@ -18,26 +19,9 @@ function ShortId({ id }) {
   )
 }
 
-// indexToneClass colors the listing's compact index summary. The whole
-// vocabulary is two words, because that is all the engine and the
-// directory between them can say (cluster/pkg/cluster/indexes.go):
-//
-//   ready       every reporting member's own word — ordinary body text
-//   unreported  a member said nothing about this pair. SUBDUED, not red:
-//               a member reports only its MarksCap largest namespaces and
-//               only indexes currently open, so silence is the expected
-//               case for a small namespace, never by itself a fault.
-//   anything else  a state no build of this engine produces — news, so it
-//               gets the loudest tone rather than being waved through.
-//
-// "still catching up" is NOT a state here: it is the derived `behind` row
-// count beside it (indexSummaryCell), because that is a fact the directory
-// can actually establish.
-function indexToneClass(state) {
-  if (state === 'ready') return 'text-midnight-text-body'
-  if (state === 'unreported') return 'text-midnight-text-subdued'
-  return 'text-midnight-danger-bright'
-}
+// The listing uses the same tones as the index panel (indexState.js).
+// "still catching up" while a member reports ready is the derived
+// `behind` count, not a third state word.
 
 // indexSummaryCell renders row.index_summary: "<declared> · <worst state>"
 // plus "· behind N" when the directory can see a real gap between the
@@ -46,11 +30,16 @@ function indexToneClass(state) {
 // simply says nothing in that case rather than guessing a number.
 function indexSummaryCell(summary) {
   const { declared, worst_state: worst, behind, reporting, members } = summary
+  const gap = behind > 0 ? ` · slowest member is ${behind.toLocaleString()} rows behind the head` : ''
   const title = worst === 'unreported'
     ? `${declared} declared · ${reporting} of ${members} live members reported them in their last heartbeat`
-    : `${declared} declared · every live member reports ${worst}` + (behind ? ` · slowest member is ${behind.toLocaleString()} rows behind the head` : ' · caught up to the head')
+    : worst === 'building'
+      ? `${declared} declared · a background build is filling an index${gap}`
+      : worst === 'ready'
+        ? `${declared} declared · every live member reports ready${gap || ' · caught up to the head'}`
+        : `${declared} declared · a member reports ${worst}`
   return (
-    <span className={indexToneClass(worst)} title={title}>
+    <span className={stateTone(worst)} title={title}>
       {declared} · {worst}
       {behind > 0 && <span className="text-midnight-warning-bright"> · behind {behind.toLocaleString()}</span>}
     </span>
