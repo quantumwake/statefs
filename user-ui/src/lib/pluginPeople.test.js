@@ -149,6 +149,7 @@ describe('people', () => {
     expect(await People.searchUsers(old, BASE, '01ABC', 'bo', deps)).toMatchObject({ people: [{ slack_user: 'U4' }], more: false })
     expect(calls).toHaveLength(1)
     expect(People.canSearch(P.normalizeDescription({ ...OLDER, people: { ...TALK.people, search: undefined } }))).toBe(false)
+    expect(People.canSearch(P.normalizeDescription({ ...TALK, people: { ...TALK.people, search: undefined } }))).toBe(true) // only the search of a link
   })
 })
 

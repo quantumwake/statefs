@@ -2,7 +2,7 @@
 // selection must always show, whatever the person did with the last one.
 import { useState } from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, act } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { panelSizes, readPanel, widthOf, writePanel } from '../lib/panel'
 import { WithProperties } from './Properties'
@@ -32,6 +32,33 @@ function App({ backTo = '', onBack }) {
 }
 
 describe('the panel', () => {
+  // The observer of jsdom measures nothing, so the test gives the widths. The
+  // strip of a collapsed panel takes 36 pixels from what is beside it.
+  it('under 900 pixels it is a window; a collapse just above that stays collapsed', () => {
+    let width = 1000
+    const seen = new Set()
+    vi.stubGlobal('ResizeObserver', class { constructor(f) { this.f = f } observe() { seen.add(this.f) } unobserve() {} disconnect() { seen.delete(this.f) } })
+    const size = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function rect() {
+      const strip = this.querySelector(':scope > button[aria-label^="Show the properties"]') || !this.parentElement?.querySelector(':scope > button[aria-label^="Show the properties"]') ? 0 : 36
+      return { width: width - strip, height: 600, left: 0, top: 0, right: width - strip, bottom: 600, x: 0, y: 0 }
+    })
+    const measure = () => act(() => { for (const f of [...seen]) f([]) })
+    try {
+      render(<App />)
+      press('ada'); measure()
+      expect(screen.queryByRole('button', { name: 'Minimize Member' })).toBeNull()
+      width = 920 // 913 for the page and the panel, 877 without the strip
+      measure(); press('Collapse')
+      for (let i = 0; i < 4; i++) {
+        measure()
+        expect(screen.queryByRole('button', { name: 'Show the properties: Member' })).not.toBeNull()
+        expect(screen.queryByRole('button', { name: 'Minimize Member' })).toBeNull()
+      }
+      width = 880; measure()
+      expect(screen.queryByRole('button', { name: 'Minimize Member' })).not.toBeNull()
+    } finally { size.mockRestore() }
+  })
+
   it('shows nothing before a selection, and closes', () => {
     render(<App />)
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()

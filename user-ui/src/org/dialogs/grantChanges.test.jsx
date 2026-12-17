@@ -14,10 +14,12 @@ const PEOPLE = [
   { id: 'm-bob', username: 'bob', kind: 'person' },
   { id: 'm-carol', username: 'carol', kind: 'person' },
   { id: 'm-dave', username: 'dave', kind: 'person' },
+  { id: 'm-bot', username: 'bot', kind: 'agent', sponsor: 'carol' },
 ]
 const SPACES = [
   { namespace: 'n-a', display_name: 'alpha', owner_membership_id: 'm-alice', scope: { kind: 'conversation', mode: 'shared', class: ['shared'] }, allowed_kinds: RULES },
   { namespace: 'n-b', display_name: 'beta', owner_membership_id: 'm-alice', scope: { kind: 'conversation', mode: 'shared', class: ['shared'] }, allowed_kinds: RULES },
+  { namespace: 'n-c', display_name: 'gamma', owner_membership_id: 'm-bot', scope: { kind: 'conversation', mode: 'shared', class: ['shared'] } },
 ]
 let grants, saved, refuse, metaFails, gate
 const log = vi.fn()
@@ -147,6 +149,39 @@ describe('the window is closed while a save runs, then opened for another target
     expect(f.onClose).not.toHaveBeenCalled()
     expect(saved).toEqual([]) // dave was next: the window was closed before
     expect(log).toHaveBeenCalledWith('The window was closed. Not saved for dave')
+  })
+})
+
+describe('the words for what a change does', () => {
+  it('a sponsor of the owner who had a write grant: the write may end, and the window says when not', async () => {
+    grants = [{ username: 'carol', namespace: 'n-c', access: 'write' }]
+    await mount('alice', { username: 'carol', namespace: 'n-c', label: 'gamma' })
+    await screen.findByText(/Now:/)
+    fireEvent.click(radio('Read'))
+    expect(screen.getByText(/Now:/).textContent).toBe('Now: Read and write. After: Sponsor of the owner: at least reads. Can no longer write, unless the sponsorship gives it.')
+  })
+
+  it('an administrator keeps the write access after a save of "Read"', async () => {
+    await mount('alice', { username: 'alice', namespace: 'n-c', label: 'gamma' })
+    await screen.findByText(/Now:/)
+    fireEvent.click(radio('Read'))
+    expect(screen.getByText(/Now:/).textContent).toBe('Now: Administrator: reads and writes. After: Administrator: reads and writes. ')
+  })
+})
+
+describe('while a save runs', () => {
+  it('nothing in the window can change', async () => {
+    let free
+    gate = { carol: new Promise((r) => { free = r }) }
+    const f = await mount('alice', { username: 'carol', namespace: 'n-a', label: 'alpha' })
+    await screen.findByText(/Now:/)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const save = await screen.findByRole('button', { name: 'Saving…' })
+    expect(save.disabled).toBe(true)
+    expect(radio('Read').closest('fieldset').disabled).toBe(true)
+    expect(within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('button').slice(0, 2).map((b) => b.disabled)).toEqual([true, true])
+    await act(async () => { free() })
+    await waitFor(() => expect(f.onClose).toHaveBeenCalled())
   })
 })
 

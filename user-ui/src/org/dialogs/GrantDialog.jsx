@@ -129,7 +129,8 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   useEffect(() => {
     if (!settled || form.key === key) return
     const has = at.state === 'failed' ? '' : who.length && who.every((u) => grantOf(u)?.access === 'write') ? 'write' : 'read'
-    setForm({ key, access: form.chose ? form.access : has, kinds: stored, chose: form.chose })
+    // `f` and not `form`: a click can come between the render and this effect.
+    setForm((f) => ({ key, access: f.chose ? f.access : has, kinds: stored, chose: f.chose }))
     setWarned(false)
   }, [settled, key]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!target) return null
@@ -184,7 +185,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     setErr(`${saved ? `Saved for ${saved}. ` : ''}Not saved${who.length > 1 ? ` for ${failed.map(([u, why]) => `${nameOf(u)}: ${why}`).join('; ')}` : `. ${failed[0][1]}`}`)
     // The access that was chosen stays. The types start again from what each
     // account has, after the grants are read again.
-    if (saved) { setForm({ ...form, key: '', chose: true }); setWho(left); setTick((t) => t + 1) }
+    if (saved) { setForm((f) => ({ ...f, key: '', chose: true })); setWho(left); setTick((t) => t + 1) }
   }
 
   if (warned) {
@@ -239,8 +240,9 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     const had = grantOf(u)
     const now = nowWords(m, meta, had, all)
     const stays = !!standing(m, meta)
-    const loses = !writes && had?.access === 'write' && !stays && !sponsorsOwner(m, meta, all)
-    return { username: u, who: nameOf(u), now, after: afterWords(m, meta, access, all), warn: [loses && 'Can no longer write.', !writes && had?.kinds?.length > 0 && 'Loses its extra types of posts.'].filter(Boolean).join(' ') }
+    const loses = !writes && had?.access === 'write' && !stays
+    const still = sponsorsOwner(m, meta, all) ? ', unless the sponsorship gives it' : ''
+    return { username: u, who: nameOf(u), now, after: afterWords(m, meta, access, all), warn: [loses && `Can no longer write${still}.`, !writes && had?.kinds?.length > 0 && 'Loses its extra types of posts.'].filter(Boolean).join(' ') }
   })
   return (
     <Frame title={title} onClose={onClose} header={steps} footer={(
@@ -252,7 +254,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     )}>
       <fieldset disabled={!!busy} className="m-0 grid min-w-0 gap-4 border-0 p-0">
         <h3 className="m-0 break-words text-sm font-semibold text-studio-text">What can {one ? shown : `these ${shown}`} do in {nsLabel(pick)}?</h3>
-        <AccessChoice value={ready || form.chose ? access : ''} onChange={(v) => setForm({ ...form, access: v, chose: true })} />
+        <AccessChoice value={ready || form.chose ? access : ''} onChange={(v) => setForm((f) => ({ ...f, access: v, chose: true }))} />
         {at.state === 'reading' && <p className={`m-0 ${muted}`} role="status">Reading the access…</p>}
         {at.state === 'failed' && <Notice lead="The access and the limits could not be read.">You can still choose the access and save it. “Read and write” keeps the extra types of posts that an account has. “Read” removes them.</Notice>}
         {read && openToAll(meta) && <Notice lead="This namespace has no owner.">All members can already read and write it. A read grant does not change that.</Notice>}
@@ -260,7 +262,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
         {read && !one && <ChangeList rows={changes} />}
         {read && one && !rules && writes && <p className={`m-0 ${muted}`}>This {place} has no limits. With write access, {shown} can post anything.</p>}
         {read && one && always && !writes && rules && rules.by_grant.length > 0 && admin && <p className={`m-0 ${muted}`}>Choose “Read and write” to allow more types of posts.</p>}
-        {read && one && writes && admin && <MoreTypes rules={rules} kinds={kinds} stored={stored} place={place} onChange={(v) => setForm({ ...form, kinds: v })} />}
+        {read && one && writes && admin && <MoreTypes rules={rules} kinds={kinds} stored={stored} place={place} onChange={(v) => setForm((f) => ({ ...f, kinds: v }))} />}
         {read && !one && rules && writes && <p className={`m-0 ${muted}`}>This {place} has limits. {admin ? 'To allow more types of posts, choose one account at a time.' : 'Only an administrator can allow more types of posts.'} Types that an account has now stay.</p>}
         {read && one && writes && !admin && rules && rules.by_grant.length > 0 && <p className={`m-0 ${muted}`}>Only an administrator can allow more types of posts.</p>}
         {read && admin && <div><LimitsButton rules={rules} onClick={() => setLimits(true)} /></div>}

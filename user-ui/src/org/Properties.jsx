@@ -61,6 +61,9 @@ export function WithProperties({ sel, title, view, backTo, onBack, onClose, chil
   const phone = !!useAppShell()?.narrow
   const [panel, setPanel] = useState(readPanel)
   const [collapsed, setCollapsed] = useState(false)
+  // The measure is of the whole space, with the strip of a collapsed panel.
+  // Without the strip, a collapse could take the space under MIN_SPACE: the
+  // panel became a window, the strip went away, and the two changed for ever.
   const box = useRef(null)
   const total = Math.max(useWidth(box) - DIVIDER, 0)
   // Before the first measure (0) only the phone counts.
@@ -73,8 +76,8 @@ export function WithProperties({ sel, title, view, backTo, onBack, onClose, chil
   const back = backTo ? <IconButton label={`Back to ${backTo.toLowerCase()}`} icon={ArrowLeft} onClick={onBack} /> : null
   return (
     <WindowManager>
-      <div className="flex h-full min-h-0">
-        <div ref={box} className="flex min-w-0 flex-1">
+      <div ref={box} className="flex h-full min-h-0">
+        <div className="flex min-w-0 flex-1">
           <TerminalSplit className="min-w-0 flex-1" look="studio" dividerSize={DIVIDER} minSize={MIN_WIDTH} dividerLabels={['Resize the properties']}
             sizes={panelSizes(panel.width, total)} onSizesChange={([, share]) => total > 0 && change({ width: widthOf(share, total) })}
             collapsed={[false, !beside || collapsed]}>
