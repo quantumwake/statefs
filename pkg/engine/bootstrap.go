@@ -281,3 +281,38 @@ func isBlockIDByte(c byte) bool {
 func blockPath(namespace, blockID string) string {
 	return fmt.Sprintf("%s/blocks/%s.parquet", namespace, blockID)
 }
+
+// SealTail seals the namespace's whole WAL tail into blocks NOW and answers
+// the head: the next row position, which is also the number of rows.
+//
+// WHY: a move (RFC-0036) copies sealed blocks only. The WAL tail is not in a
+// block, so the source must seal it first, or the copy would miss the newest
+// rows. The seal is the same one a clean shutdown runs (forceRotate, the
+// twin of sealNamespaceOnClose, which returns its errors where the shutdown
+// path only logs them).
+//
+// It holds the namespace write lock from the seal to the read of the head.
+// Every append takes that lock, so no row can arrive between the two: when
+// this call answers, every acknowledged row is in a sealed block, and the
+// sealed watermark equals the head it answers. A namespace with nothing in
+// the WAL is a no-op that answers the head.
+func (e *Engine) SealTail(ctx context.Context, namespace string) (int64, error) {
+	if err := ValidateNamespace(namespace); err != nil {
+		return 0, err
+	}
+
+	done, err := e.enter()
+	if err != nil {
+		return 0, err
+	}
+
+	defer done()
+	lock := e.getNamespaceLock(namespace)
+	lock.Lock()
+	defer lock.Unlock()
+	if err := e.forceRotateLocked(ctx, namespace); err != nil {
+		return 0, err
+	}
+
+	return e.logicalRowCount(ctx, namespace)
+}

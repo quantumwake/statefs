@@ -834,6 +834,10 @@ func apiHandler(member *node.Node, eng *engine.Engine, logger *slog.Logger, admi
 		writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "cordoned": req.Cordoned})
 	})
 
+	// Move a namespace to another group (RFC-0036 §5.2): prepare on the
+	// source leader, import on the target leader.
+	registerTransferRoutes(mux, newTransferDeps(member, eng), adminToken)
+
 	// Index read surface + positions-to-rows (RFC-0018 §2): same read
 	// ticket as scan, above. Shares the read row cap with GET
 	// /api/v1/state/{ns} above (memberCaps.ReadMaxRows) — see

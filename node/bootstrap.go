@@ -61,14 +61,9 @@ func (b *BlockBootstrap) Bootstrap(ctx context.Context, primary cluster.Instance
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
-	// Dial the leader's feed endpoint (same address the subscriber uses).
-	// The manifest/block RPCs are unbounded by row size (SR-7 is about
-	// AppendBatch), but this is still a feed dial: replication.DialOptions
-	// applies uniformly so no feed dial site drifts from the others.
-	dialOpts := append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, replication.DialOptions()...)
-	conn, err := grpc.NewClient(primary.GRPCAddr, dialOpts...)
+	conn, err := dialFeed(primary.GRPCAddr)
 	if err != nil {
-		return fmt.Errorf("bootstrap dial %s: %w", primary.GRPCAddr, err)
+		return err
 	}
 	defer conn.Close()
 
@@ -107,14 +102,91 @@ func (b *BlockBootstrap) Bootstrap(ctx context.Context, primary cluster.Instance
 // as "wait before asking again" rather than a reason to ask at once.
 func (b *BlockBootstrap) LastInstalled() int64 { return b.lastInstalled.Load() }
 
+// dialFeed dials a leader's feed endpoint (the address the subscriber uses).
+// The manifest/block RPCs are unbounded by row size (SR-7 is about
+// AppendBatch), but this is still a feed dial: replication.DialOptions
+// applies uniformly so no feed dial site drifts from the others. Bootstrap
+// and ImportNamespace share it for that reason.
+func dialFeed(addr string) (*grpc.ClientConn, error) {
+	dialOpts := append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}, replication.DialOptions()...)
+	conn, err := grpc.NewClient(addr, dialOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("bootstrap dial %s: %w", addr, err)
+	}
+
+	return conn, nil
+}
+
+// ErrSourceAhead means the source's sealed history runs past the last row
+// the caller expected: the source took writes after the prepare step, so the
+// copy would not be the rows the caller asked for (RFC-0036 §5.2).
+var ErrSourceAhead = errors.New("node: the source namespace has rows past the expected last row")
+
+// noLimit tells bootstrapNamespaceTo to accept any source watermark.
+const noLimit int64 = -1
+
+// ImportNamespace copies ONE namespace's sealed blocks from a source
+// leader's feed address and answers the new head (RFC-0036 §5.2, step "import").
+//
+// WHY it is here: a move copies the history into the new group's leader with
+// the two calls a new member uses (SnapshotManifest, FetchBlock), so it
+// reuses bootstrapNamespace and does not copy it. The followers of this
+// member's group get the blocks as today, through their normal bootstrap
+// from this leader.
+//
+// lastRow is the head the source answered at prepare. A source watermark
+// above it means the source took writes since: the call refuses with
+// ErrSourceAhead before it installs anything. The call is idempotent and
+// resumable: blocks already held are skipped, so a second call installs
+// nothing. The namespace need not be pinned to this member's group; the
+// directory switches the owner later.
+func (b *BlockBootstrap) ImportNamespace(ctx context.Context, sourceAddr, namespace string, lastRow int64) (int64, error) {
+	if err := engine.ValidateNamespace(namespace); err != nil {
+		return 0, err
+	}
+
+	// The delete token BEFORE the skip check, as Bootstrap does.
+	token := b.Engine.DeleteToken(namespace)
+	if b.Skip != nil && b.Skip(namespace) {
+		return 0, fmt.Errorf("import %s: the namespace is being deleted on this member", namespace)
+	}
+
+	resume := b.Engine.PauseCompaction()
+	defer resume()
+
+	conn, err := dialFeed(sourceAddr)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+
+	feed := replicafeedpb.NewReplicaFeedClient(conn)
+	if _, err := b.bootstrapNamespaceTo(ctx, feed, namespace, token, lastRow); err != nil {
+		return 0, err
+	}
+
+	return b.Engine.Head(ctx, namespace)
+}
+
 // bootstrapNamespace transfers ONE namespace's missing sealed blocks and
 // answers how many it installed. token is the namespace's delete token
 // from before the skip check.
 func (b *BlockBootstrap) bootstrapNamespace(ctx context.Context, feed replicafeedpb.ReplicaFeedClient, namespace string, token uint64) (int, error) {
+	return b.bootstrapNamespaceTo(ctx, feed, namespace, token, noLimit)
+}
+
+// bootstrapNamespaceTo is bootstrapNamespace with a ceiling: limit is the
+// highest source watermark the caller accepts (noLimit: any). A manifest
+// above it fails with ErrSourceAhead before a block is fetched.
+func (b *BlockBootstrap) bootstrapNamespaceTo(ctx context.Context, feed replicafeedpb.ReplicaFeedClient, namespace string, token uint64, limit int64) (int, error) {
 	// What does the leader's sealed history look like right now?
 	manifest, err := feed.SnapshotManifest(ctx, &replicafeedpb.SnapshotManifestRequest{Namespace: namespace})
 	if err != nil {
 		return 0, fmt.Errorf("bootstrap manifest %s: %w", namespace, err)
+	}
+
+	if limit != noLimit && manifest.Watermark > limit {
+		return 0, fmt.Errorf("%w: %s has %d sealed rows, expected at most %d", ErrSourceAhead, namespace, manifest.Watermark, limit)
 	}
 
 	// Nothing sealed, or we already cover the watermark — the WAL tail is
@@ -200,4 +272,12 @@ func fetchBlock(ctx context.Context, feed replicafeedpb.ReplicaFeedClient, meta 
 	}
 
 	return data, nil
+}
+
+// ImportNamespace is BlockBootstrap.ImportNamespace for this member's own
+// engine, with the member's pending-delete skip: a namespace the directory is
+// deleting here is never imported (RFC-0029 I-5). The member route calls it.
+func (n *Node) ImportNamespace(ctx context.Context, sourceAddr, namespace string, lastRow int64) (int64, error) {
+	boot := &BlockBootstrap{Engine: n.eng, Skip: n.skipDeleted}
+	return boot.ImportNamespace(ctx, sourceAddr, namespace, lastRow)
 }
