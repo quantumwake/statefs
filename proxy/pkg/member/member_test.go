@@ -177,6 +177,23 @@ func TestAMovedEndIsTyped(t *testing.T) {
 	}
 }
 
+// A member of the old node group refuses the ticket after a move (RFC-0036):
+// that is a moved end, so the resolver forgets the member.
+func TestAWrongGroupRefusalIsMoved(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusMisdirectedRequest)
+		_, _ = w.Write([]byte(`{"error":"another group","code":"wrong_group"}`))
+	}))
+	defer srv.Close()
+	_, _, priv := rig(t)
+	s := &Source{Replica: "r1"}
+	_, err := s.Tail(context.Background(), srv.URL, "ns", 3, credFor(t, priv, "alice", "ns"), func() { t.Error("opened fired") }, func(int64, []types.Record) error { return nil })
+	var moved *upstream.MovedError
+	if !errors.As(err, &moved) {
+		t.Fatalf("err = %v, want MovedError", err)
+	}
+}
+
 // The backfill pages [from, end) under the joiner's own ticket, with the
 // via header, and never asks the member for its head.
 func TestAPageIsSignedWithTheJoinersTicket(t *testing.T) {

@@ -4134,6 +4134,20 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The node group that owns the namespace now (RFC-0036): a member of
+	// another group refuses the ticket. A failed read stops here: a ticket
+	// with no group is served by each group.
+	group, pinned, err := s.dir.Lookup(r.Context(), ns)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return
+	}
+
+	if !pinned { // deleted after the checks above
+		writeError(w, http.StatusNotFound, "namespace not pinned")
+		return
+	}
+
 	// A ticket never outlives the acting token it was minted with: an
 	// acting token from an id_token ends at that id_token's exp, so the
 	// data plane (and an SSE stream, which ends at the ticket's exp) stops
@@ -4151,7 +4165,7 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	// the record, not for the gate").
 	raw, err := ticket.MintSigned(r.Context(), s.ticketSigner, ticket.Payload{
 		Sub: id.Username, User: id.MembershipID, Tenant: id.TenantSlug, Namespace: ns, Verbs: verbs, Exp: exp.Unix(),
-		Act: id.Actor, ActMembership: id.ActorMembership, Kinds: kinds,
+		Act: id.Actor, ActMembership: id.ActorMembership, Kinds: kinds, Group: group,
 	})
 	if err != nil {
 		s.log.Error("ticket mint failed", "error", err)

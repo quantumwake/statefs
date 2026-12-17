@@ -96,6 +96,9 @@ func (c *Client) Events(
 		return from, ErrEventsUnsupported
 	}
 
+	// A namespace that moved: the caller connects again from this position,
+	// and Route then answers the new group.
+	_, _ = c.movedURL(ctx, resp, url, namespace)
 	if resp.StatusCode != http.StatusOK {
 		msg, text := readRefusalBody(resp.Body)
 		err := fmt.Errorf("%s answered HTTP %d: %s", url, resp.StatusCode, text)

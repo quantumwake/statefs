@@ -455,6 +455,7 @@ func (c *Client) postJSONData(ctx context.Context, requestURL, namespace string,
 
 	// One 401 earns a refresh-and-retry (a grant can be revoked mid-TTL);
 	// a second is an honest authorization failure and surfaces below.
+	moved := false
 	for attempt := 0; ; attempt++ {
 		resp, err := c.postSignedRead(ctx, requestURL, namespace, body)
 		if err != nil {
@@ -465,6 +466,11 @@ func (c *Client) postJSONData(ctx context.Context, requestURL, namespace string,
 			resp.Body.Close()
 			c.dropTicket(namespace)
 			c.dropBearer()
+			continue
+		}
+
+		if next, ok := c.movedURL(ctx, resp, requestURL, namespace); ok && !moved {
+			requestURL, moved = next, true
 			continue
 		}
 

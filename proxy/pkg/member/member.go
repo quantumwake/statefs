@@ -10,6 +10,7 @@ package member
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,6 +56,12 @@ func (s *Source) Tail(ctx context.Context, memberURL, namespace string, from int
 		moved = &upstream.MovedError{Head: where.Head}
 	}}, fn)
 	if r := tr.refusal(); r != nil {
+		// The namespace moved to another node group (RFC-0036): the resolver
+		// must forget this member, as after a "moved" event.
+		var refused *upstream.RefusedError
+		if errors.As(r, &refused) && refused.Status == http.StatusMisdirectedRequest && refused.Code == ticket.CodeWrongGroup {
+			return at, &upstream.MovedError{}
+		}
 		return at, r
 	}
 	if err == nil && moved != nil {
