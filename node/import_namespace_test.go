@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -355,6 +356,44 @@ func TestCompactionSkipsATransferNamespace(t *testing.T) {
 
 		if blockIDs(t, e) == prev {
 			t.Fatalf("compaction stayed off on the %s after release", name)
+		}
+	}
+}
+
+// A compaction pass that passed the transfer check and then waited at the
+// gate (behind a follower's fetch or an import) must not merge a namespace
+// that a transfer marked while it waited: Compact checks the mark again
+// behind the gate. Both sides: the source frozen by SealTail, the target
+// marked by MarkImporting.
+func TestCompactionWaitingAtTheGateSeesALateMark(t *testing.T) {
+	quiet := quietLogger()
+	ctx := context.Background()
+
+	for _, side := range []string{"source", "target"} {
+		e := bootEngine(t, quiet)
+		fillSealed(t, e, 60, side, false)
+		before := blockIDs(t, e)
+
+		resume := e.PauseCompaction()
+		passed := make(chan error, 1)
+		go func() { passed <- e.Compact(ctx, ns) }()
+		time.Sleep(150 * time.Millisecond) // the pass is past the first check, waiting at the gate
+
+		if side == "source" {
+			if _, err := e.SealTail(ctx, ns, true); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			e.MarkImporting(ns)
+		}
+
+		resume()
+		if err := <-passed; err != nil {
+			t.Fatal(err)
+		}
+
+		if blockIDs(t, e) != before {
+			t.Fatalf("%s: a pass that waited at the gate merged a namespace marked while it waited", side)
 		}
 	}
 }

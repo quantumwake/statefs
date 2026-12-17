@@ -370,6 +370,22 @@ func (e *Engine) SealTail(ctx context.Context, namespace string, freeze bool) (i
 	}
 
 	defer done()
+	head, err := e.sealTailLocked(ctx, namespace, freeze)
+	if err != nil || !freeze {
+		return head, err
+	}
+
+	// A merge that was already running when the freeze was set would still
+	// change the block ids after this answer. Pass the compaction gate once
+	// (outside the namespace lock): a running pass finishes first, and every
+	// later pass sees the mark behind the gate (Compact checks it there).
+	e.compactGate.RLock()
+	e.compactGate.RUnlock()
+	return head, nil
+}
+
+// sealTailLocked is SealTail's work under the namespace lock.
+func (e *Engine) sealTailLocked(ctx context.Context, namespace string, freeze bool) (int64, error) {
 	lock := e.getNamespaceLock(namespace)
 	lock.Lock()
 	defer lock.Unlock()
@@ -382,8 +398,10 @@ func (e *Engine) SealTail(ctx context.Context, namespace string, freeze bool) (i
 		return 0, err
 	}
 
-	// Marked only after the seal worked, still under the lock: an error
-	// leaves no freeze behind for a prepare that answered an error.
+	// Marked only after the seal worked, still under the lock: a failed seal
+	// leaves no freeze. A prepare that refuses AFTER the seal (a gap, a head
+	// that differs from the watermark) leaves the namespace frozen until the
+	// directory releases it, which is the safe side.
 	if freeze {
 		e.frozen.Store(namespace, struct{}{})
 	}

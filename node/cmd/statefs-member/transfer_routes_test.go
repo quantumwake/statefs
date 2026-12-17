@@ -177,7 +177,7 @@ func TestPrepareThenImportMovesANamespace(t *testing.T) {
 	}
 
 	// The source takes a write after prepare and seals it (the freeze is
-	// lifted first, as lifting the cordon would): a repeat import that still
+	// lifted first, as the release route would): a repeat import that still
 	// expects 23 rows is refused.
 	source.ReleaseTransfer("mv")
 	if _, err := source.Append(ctx, "mv", []types.Record{{"i": int64(23)}}); err != nil {

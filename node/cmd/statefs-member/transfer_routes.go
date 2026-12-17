@@ -69,7 +69,8 @@ func newTransferDeps(member *node.Node, eng *engine.Engine) transferDeps {
 	}
 }
 
-// registerTransferRoutes adds the two routes to mux.
+// registerTransferRoutes adds the transfer routes (prepare, import, release)
+// to mux.
 func registerTransferRoutes(mux *http.ServeMux, deps transferDeps, adminToken string) {
 	admin := clustercred.NewStatic(adminToken)
 	adminOK := func(w http.ResponseWriter, r *http.Request) bool {
@@ -120,8 +121,8 @@ func registerTransferRoutes(mux *http.ServeMux, deps transferDeps, adminToken st
 // stop a write that passed the member's cordon check just before it and is
 // still waiting. So a move also freezes the namespace in the engine, under
 // the namespace lock, in the same step as the seal (Engine.SealTail): after
-// the answer, no append lands, and head is final. The freeze is lifted with
-// the cordon. A clone needs no cordon and no freeze; it copies the rows that
+// the answer, no append lands, and head is final. Only the release route
+// and a delete lift the freeze, never the cordon. A clone needs no cordon and no freeze; it copies the rows that
 // are sealed at this moment.
 func (d transferDeps) prepare(w http.ResponseWriter, r *http.Request) {
 	ns := r.PathValue("ns")

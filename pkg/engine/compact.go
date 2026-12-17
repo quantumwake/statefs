@@ -42,6 +42,15 @@ func (e *Engine) Compact(ctx context.Context, namespace string) error {
 
 	defer e.compactGate.Unlock()
 
+	// Check again behind the gate: a pass that passed the first check, then
+	// waited at the gate (a follower's fetch, an import), must not merge a
+	// namespace that a transfer marked while it waited. SealTail and
+	// ImportNamespace mark first and then pass the gate, so after the gate
+	// the mark is visible.
+	if e.transferHeld(namespace) {
+		return nil
+	}
+
 	err := e.compactor.Compact(ctx, namespace)
 
 	// Metering: compaction merges/tombstones blocks, so the running size
