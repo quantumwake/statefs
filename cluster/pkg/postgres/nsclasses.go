@@ -44,8 +44,13 @@ const classCountCap = 50
 type TenantNamespaceFilter struct {
 	TenantID string // the tenant wall; required
 	Query    string // display-name substring or namespace prefix; "" = no filter
-	Tags     bool   // Query also matches a part of one of the tags (scope.tags)
-	Owner    string // owner membership id; "" = no filter
+	// Tags: Query also matches a part of one of the tags (scope.tags). No
+	// index helps here, so it reads the tags of every pin of the tenant:
+	// 100 to 110 ms on 100,000 pins, against 8.5 ms for the names alone
+	// (measured 2026-12-16). A caller that searches while a person types
+	// must wait for a pause, as the console does.
+	Tags  bool
+	Owner string // owner membership id; "" = no filter
 	// Viewer is D-A10's narrowing: the caller's membership id, or "" for
 	// the operator and an admin seat (the whole tenant wall).
 	Viewer       string
