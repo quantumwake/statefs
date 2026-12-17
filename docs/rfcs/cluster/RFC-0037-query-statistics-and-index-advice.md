@@ -96,16 +96,16 @@ flowchart LR
   M["members<br/>count in memory"] -- "with the heartbeat" --> D
 ```
 
-The query service holds no secret, and this stays so. The directory asks it for the counts, on a port that is not public.
+The query service signs nothing. It holds one credential, the limited service token of the installation (`CLUSTER_TOKEN`), and needs no new one. The directory asks it for the counts, on a port that is not public, and presents the same token: the answer has the names of namespaces and columns of all organizations, so a caller must prove who it is.
 
 ### 5.2 The parts (C3)
 
 | Part | Change |
 |---|---|
 | Query service | makes a *shape* from the parsed statement, and adds each finished query to a counter in memory |
-| Query service, internal port | `GET /internal/query-stats`: the counts since the last answer |
+| Query service, internal port | `GET /internal/query-stats`: the counts since this process started, and an ID of the process. An answer changes nothing, so a lost answer or a second caller loses no counts |
 | Members | count reads for each namespace: by position, by index, live. The heartbeat carries the 100 busiest |
-| Directory | collects, adds up for each day, deletes after 90 days |
+| Directory | asks each query process, not the address in front of them. One directory does this at a time, under a lease. It adds the difference to the last answer of that process for each day, deletes after 90 days |
 | Directory, `GET /api/v1/cluster/namespaces/{ns}/query-stats` | answers the table and the advice |
 | Home | section "Queries" on the page of a namespace |
 | Operator console | the slowest and the busiest namespaces, numbers only |
@@ -192,6 +192,6 @@ These values are guesses. Change them after one month of statistics.
 
 ## 11. Open questions
 
-1. Is the internal port enough, or must the directory prove who it is? Recommendation: a network rule is enough, because the answer has no content. A security review decides.
+1. How does the directory find each query process, when there is more than one? Recommendation: a headless service in Kubernetes. With one process, as today, its address is enough.
 2. The start line in the log has the first 120 characters of the SQL. When the shape exists, the log can have the shape instead. Recommendation: yes.
 3. Do owners need more than 90 days? Recommendation: no.

@@ -1,6 +1,7 @@
 # RFC-0036 — Move or clone a namespace to another node group
 
-- **Decision:** Draft 2026-12-17. Nothing is built.
+- **Decision:** Draft 2026-12-16. Step 1 of §9 (the group in the ticket) is built. The rest is not.
+- **Reviewed** 2026-12-16 against the code. The review found the two risks in §4.2 and §4.3.
 - **Series:** cluster
 - **Parent:** [RFC-0001](RFC-0001-replication-and-write-ordering.md) (groups, pins, the order of writes)
 - **Related:** [RFC-0029](RFC-0029-a-delete-that-finishes.md) (pending deletes), [RFC-0035](RFC-0035-allowed-kinds.md) (the last field that was added to the ticket)
@@ -55,7 +56,9 @@ Group `a` has little disk space left. The namespace `orders-2025` has 40 million
 - `statefs clone` copies row by row through the client. The member then stamps the person who runs the clone as the writer of each row (`node/cmd/statefs-member/stamp.go`).
 - A ticket names the namespace and not the group. It lives 5 minutes at most, unless the installation sets another time.
 
-## 4. The main risk: a late write to the old group
+## 4. The risks
+
+### 4.1 A late write to the old group
 
 After a move, a program can still have the address of the old group. If the old group accepts its rows, they are in a copy that nobody reads. They are lost without an error.
 
@@ -63,7 +66,9 @@ The cordon is not enough: a member that starts again gets its cordons from the d
 
 **Rule.** The directory writes the owner group in each ticket. A member refuses a ticket that names another group: `421`, code `wrong_group`. The member needs no list of moved namespaces, so a restart changes nothing.
 
-A ticket from before the switch names the old group. So during a move the directory makes no write tickets for this namespace, and the switch waits until all earlier ones have ended. The copy runs during this wait.
+The member checks the ticket before it checks the cordon. A member of the old group can still have the cordon of the move in its memory, and a client does not try again after "cordoned". With this order the client gets `wrong_group` and asks the directory.
+
+A ticket from before the switch names the old group. So during a move the directory makes no write tickets for this namespace, and the switch waits until all earlier ones have ended: one ticket lifetime, plus the 30 seconds that a member accepts a ticket after its end (`ticket.DefaultSkew`), plus 30 seconds for clocks that differ. The copy runs during this wait.
 
 ```mermaid
 sequenceDiagram
@@ -73,7 +78,7 @@ sequenceDiagram
   participant B as group b (new)
   Note over D,A: 10:00 writes stop, no new write tickets
   B->>A: copy the files
-  Note over D: 10:05 the last old ticket has ended
+  Note over D: 10:06 the last old ticket has ended
   D->>D: b is now the owner
   W->>D: ticket, please
   D-->>W: ticket for group b
@@ -82,6 +87,24 @@ sequenceDiagram
   W->>D: who owns it?
   W->>B: write
 ```
+
+### 4.2 The old copy must never come back
+
+A move leaves the old files in the old group, and so does a move that fails in the new group. A delete removes the files only in the group that owns the namespace (`cluster/pkg/postgres/pendingdelete.go`), and the name is then free again. A member serves each namespace that it has on its disk to a valid ticket.
+
+Without a rule, this could happen: organization X moves `orders` from `a` to `b`, and later deletes it. Organization Y makes a namespace with the same name, and the directory puts it in `a`. Y then reads the rows of X.
+
+**Rule.** The directory keeps a record of each copy that is left in a group: namespace, group, reason, time.
+
+- A delete of the namespace also deletes each recorded copy, with the same pending deletes as today (RFC-0029).
+- The directory never puts a namespace in a group that has a recorded copy of that name.
+- The record goes away only when each member of the group has answered that the files are gone.
+
+### 4.3 Someone changes the namespace during a transfer
+
+The cordon stops the writes, but the owner of a namespace can remove a cordon. A row could then arrive in the old group after the copy read its last row, and the move would lose it.
+
+**Rule.** While a namespace has a transfer, the directory refuses these actions with `409 transfer_running`: to change the cordon, delete, restore, `repin`, and to move it to another organization. Each names the transfer, and an operator can cancel it. The switch also reads the last row of the old group again after the wait. If it is not the row that was copied, the transfer fails and nothing changes.
 
 ## 5. Design
 
@@ -105,11 +128,13 @@ The leader of the new group pulls. It uses the two calls that a new member uses 
 |---|---|
 | Directory, table `statefs_cluster_namespace_transfer` | one row for each transfer: kind, source, target, state, rows, error, times |
 | Directory, transfer worker | takes one transfer at a time under a lease, so that a restart continues it |
-| Directory, ticket | a new field `group`. No write ticket while the namespace moves |
-| Member, ticket check | refuses a ticket that names another group |
+| Directory, ticket | a new field `group` (built). No write ticket while the namespace moves |
+| Directory, table `statefs_cluster_namespace_leftover` | one row for each copy that is left in a group (§4.2) |
+| Directory, cordon, trash, restore, `repin`, change of organization | refused while a transfer runs (§4.3) |
+| Member, ticket check | refuses a ticket that names another group, before it checks the cordon (built) |
 | Member, `POST /admin/transfer/prepare/{ns}` | waits for running writes, writes the newest rows to files, answers the last row |
 | Member, `POST /admin/transfer/import/{ns}` | copies the files, and continues after a break |
-| Go client | on `wrong_group`: forget the address, ask the directory, try once more |
+| Go client, Python client, stream proxy | on `wrong_group`: forget the address and the ticket, ask the directory, try once more (built) |
 | Operator console | "Move to another group" and "Clone", a check before the start, progress, history |
 
 ### 5.3 The states (C4)
@@ -130,7 +155,7 @@ stateDiagram-v2
 ```
 
 - **Before `switching`, nothing changes for the namespace** except that writes are stopped. A failed or cancelled move puts the cordon back to what it was before.
-- **`switching` is one transaction.** It sets the new owner only if the namespace is still in the old group and still stopped.
+- **`switching` is one transaction.** It sets the new owner only if the namespace is still in the old group, still stopped, and its last row there is the row that was copied. It also writes the record of the old copy (§4.2).
 - **A clone gets new IDs for its files**, because a file ID can be in a member only one time (`pkg/manifest/sqlite.go`).
 
 ### 5.4 The check before the start
@@ -141,7 +166,7 @@ The transfer is refused, with the reason, when:
 - the new group does not exist, is cordoned, or has no leader
 - a member of the new group has less free space than the namespace needs, plus 20%
 - the new group still has an old copy of this namespace
-- the members do not use tickets (§4 depends on them), or a member of either group is older than this feature
+- the members do not use tickets (§4 depends on them), or a member of either group, or a running directory, is older than this feature: an older directory makes tickets with no group, and each member accepts those
 
 ### 5.5 What goes with it
 
@@ -163,11 +188,11 @@ Only the operator console, with its own credential, as for a move between organi
 
 | Limit | What it means |
 |---|---|
-| Writes stop for the whole move | at least one ticket lifetime (5 minutes by default), and longer for a large namespace |
-| A live tail or socket ends at the switch | the client connects again and continues from its position |
-| Programs with an older client | they get an error after the move. They keep an address for 5 minutes at most (`routeCacheFor`), but a program that holds one open writer must be started again |
+| Writes stop for the whole move | at least one ticket lifetime and one minute (6 minutes by default), and longer for a large namespace |
+| Readers of the old group are late | a read ticket from before the switch works in the old group until it ends, 5 minutes at most. Its reader sees the old last row, and a live tail is silent. Then the client connects again, gets the new group and continues from its position. No row is lost or repeated |
+| Programs with an older client | they get an error after the move. A Go program with a cache keeps an address for 5 minutes at most (`routeCacheFor`). An older Python client, and a program that holds one open writer, must be started again |
 | Searches through an index | slower or incomplete in the new group until the index is built |
-| The old copy | uses disk until an operator deletes it. statefs never deletes it by itself |
+| The old copy | uses disk until an operator deletes it. statefs deletes it by itself only when the namespace is deleted (§4.2) |
 | One installation only | not between two statefs installations |
 | One transfer at a time | others wait |
 | A clone is not a mirror | rows that are written after the start are not in it |
@@ -180,6 +205,8 @@ Only the operator console, with its own credential, as for a move between organi
 4. Start the old group again after a move: it still refuses the namespace.
 5. Clone while a writer runs: the clone has the rows up to the noted position and no others.
 6. A full disk in the new group: the move fails, and the source works as before.
+7. Move a namespace, delete it, and make one with the same name in another organization: the new one is empty, in each group. The same after a move that failed.
+8. Remove the cordon, delete, and `repin` during a move: each is refused, and no row is lost.
 
 ## 8. Alternatives
 
@@ -192,7 +219,7 @@ Only the operator console, with its own credential, as for a move between organi
 
 ## 9. Build order
 
-1. The group in the ticket: first the member check and the client, then the directory.
+1. The group in the ticket: first the member check and the clients, then the directory. **Built.**
 2. Prepare and import on the member.
 3. The transfer record, the worker and the checks in the directory. Move, then clone.
 4. The operator console.
