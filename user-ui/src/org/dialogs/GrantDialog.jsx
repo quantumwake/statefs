@@ -154,7 +154,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
 
   const both = !!username && !!pick
   const ready = both && acct.state === 'read'
-  const title = both ? `What can ${shown} do in this ${place}?` : 'Share with a member'
+  const title = both ? `What can ${shown} do in this ${place}?` : target.username ? `Share with ${shown}` : 'Share with a member'
   const facts = { access, rules, always, ...Kinds.accountCan(rules, writes ? kinds : []) }
 
   if (warned) {
@@ -192,7 +192,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
           ? <p className={`m-0 ${muted}`}><b className="text-studio-text">{nsLabel(pick)}</b>. Choose read or write. If the {place} has limits, {admin ? 'you' : 'an administrator'} can also allow more types of posts for this account.</p>
           : <p className={`m-0 ${muted}`}>{pick ? <>Choose who can use <b className="text-studio-text">{nsLabel(pick)}</b>.</> : <>Choose what {shown || 'a member'} can use.</>} The owner and the administrators can already read and write.</p>}
         {!target.username && <WhoPicker others={others} who={who} typed={typed} resolved={resolved} onWho={(v) => { setWho(v); setTyped('') }} onTyped={setTyped} />}
-        {!pick && <NamespacePicker onPick={setPick} />}
+        {!pick && <NamespacePicker onPick={setPick} owner={session.isAdmin() ? '' : session.claims().membership} />}
         {pick && !target.namespace && <button type="button" onClick={() => setPick(null)} className="justify-self-start text-[13px] text-studio-link">Choose another one</button>}
         {acct.state === 'reading' && <p className={`m-0 ${muted}`} role="status">Reading the access…</p>}
         {ready && <AccountPicture who={shown} place={place} rows={exampleRows(facts)} />}

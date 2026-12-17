@@ -308,9 +308,10 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
 }
 
 // NamespacePicker: the searchable, paged namespace list inside a dialog.
-export function NamespacePicker({ onPick }) {
+// With `owner` (a member id), only the namespaces that this member owns.
+export function NamespacePicker({ onPick, owner = '' }) {
   const [q, setQ] = useState('')
-  const page = usePagedList(useMemo(() => nsPage(q), [q]), q, NS_PAGE)
+  const page = usePagedList(useMemo(() => nsPage(q, owner), [q, owner]), `${owner}:${q}`, NS_PAGE)
   return (
     <div className="h-72 border border-midnight-border">
       <TerminalPagedList page={page} rowKey={(n) => n.namespace} search={{ value: q, onChange: setQ, placeholder: 'search by name or id' }}
