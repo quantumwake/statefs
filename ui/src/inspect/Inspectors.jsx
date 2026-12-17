@@ -1,5 +1,5 @@
 import { TerminalButton, StatusDot, studio } from '@quantumwake/terminal-ux-components'
-import { GroupCard, NamespaceBrowser, fmtBytes } from '../components/GroupsPanel'
+import { GroupCard, fmtBytes } from '../components/GroupsPanel'
 import GroupInsights from '../components/GroupInsights'
 
 // Inspectors.jsx — what the inspector window shows for the cluster and for
@@ -44,7 +44,7 @@ function Heading({ children }) {
   return <h3 className="m-0 mb-2 mt-5 text-[11px] font-semibold uppercase tracking-[0.06em] text-studio-quiet">{children}</h3>
 }
 
-export function GroupInspector({ id, detail, instances, onCordon, onUncordon, onEvict, onToast }) {
+export function GroupInspector({ id, detail, instances, onCordon, onUncordon, onEvict, onToast, onOpenNamespaces }) {
   const n = detail?.node
   const rep = detail?.reported || {}
   const res = (instances || []).find((i) => i.role === 'PRIMARY' && i.status !== 'DEAD')?.resources
@@ -80,14 +80,9 @@ export function GroupInspector({ id, detail, instances, onCordon, onUncordon, on
       </div>
 
       <Heading>Members</Heading>
-      <GroupCard groupId={id} onToast={onToast} />
+      <GroupCard groupId={id} onToast={onToast} onOpenNamespaces={onOpenNamespaces} />
 
       <GroupInsights groupId={id} sizes={detail.primary_sizes || {}} instances={instances} />
-
-      <Heading>Namespaces {detail.namespaces ? `· ${detail.namespaces.length}` : '· reported only'}</Heading>
-      <div className="border border-studio-line">
-        <NamespaceBrowser rows={detail.namespaces || []} onToast={onToast} />
-      </div>
 
       <Heading>Recent events</Heading>
       <div className="max-h-72 overflow-auto bg-studio-card font-mono text-[11px]">

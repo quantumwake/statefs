@@ -30,7 +30,7 @@ import ApplicationsPanel from './components/ApplicationsPanel'
 import NamespacesPanel from './components/NamespacesPanel'
 import HealthPage from './health/HealthPage'
 import TopologyGraph from './topology/TopologyGraph'
-import { DIRECTORY_ID, flowRates, namespaceLayer } from './topology/model'
+import { DIRECTORY_ID, flowRates, namespaceLayer, primaryOf } from './topology/model'
 import { GroupInspector, ClusterInspector } from './inspect/Inspectors'
 import { SECTIONS, sectionOf, describe, useSection } from './shell/sections'
 
@@ -159,7 +159,17 @@ function Console() {
   // ── the namespace layer of the topology: unfolded groups only ─────────
   const [layer, setLayer] = useState(readLayer)
   const [expanded, setExpanded] = useState([])
-  const [nsLayer, setNsLayer] = useState({})
+  // Per group: the namespace COUNT, from a one-row page of the listing
+  // (its `total`). The largest few come from `groups` (the 2 s read) at
+  // render, so this slow poll never lists a group's namespaces.
+  const [nsCounts, setNsCounts] = useState({})
+  const nsLayer = useMemo(() => {
+    const out = {}
+    for (const id of Object.keys(nsCounts)) {
+      out[id] = namespaceLayer({ total: nsCounts[id], sizes: primaryOf(groups[id]?.instances)?.sizes })
+    }
+    return out
+  }, [nsCounts, groups])
   const onLayer = useCallback((on) => { setLayer(on); writeLayer(on) }, [])
   const expandedKey = expanded.join('|')
   useEffect(() => {
@@ -167,11 +177,11 @@ function Console() {
     let live = true
     const load = async () => {
       const ids = expandedKey.split('|')
-      const got = await Promise.allSettled(ids.map((id) => api.groupNamespaces(id)))
+      const got = await Promise.allSettled(ids.map((id) => api.namespacesFind({ group: id, limit: 1 })))
       if (!live) return
-      setNsLayer((prevLayer) => {
-        const next = { ...prevLayer }
-        got.forEach((r, i) => { if (r.status === 'fulfilled') next[ids[i]] = namespaceLayer(r.value) })
+      setNsCounts((prev) => {
+        const next = { ...prev }
+        got.forEach((r, i) => { if (r.status === 'fulfilled' && r.value?.total != null) next[ids[i]] = r.value.total })
         return next
       })
     }
@@ -188,19 +198,27 @@ function Console() {
       try { setDetail(await api.info()) } catch (e) { setDetail({ error: String(e.message || e) }) }
       return
     }
-    // A group: node detail + the FULL namespace listing (pins ∪ reported)
-    // + the primary's sizes for the footprint chart.
+    // A group: node detail + the primary's sizes for the footprint chart.
+    // NOT the namespace listing: a group holds tens of thousands, so the
+    // inspector links to the Namespaces page, which searches and pages
+    // them on the server.
     try {
-      const [d, ns, gv] = await Promise.all([
+      const [d, gv] = await Promise.all([
         api.nodeDetail(id),
-        api.groupNamespaces(id).catch(() => null),
         api.group(id).catch(() => null),
       ])
       const primary = gv && (gv.instances || []).find((i) => i.role === 'PRIMARY' && i.status !== 'DEAD')
-      setDetail({ ...d, namespaces: ns ? ns.namespaces : null, primary_sizes: primary ? primary.sizes : {} })
+      setDetail({ ...d, primary_sizes: primary ? primary.sizes : {} })
     } catch (e) { setDetail({ error: String(e.message || e) }) }
   }, [])
   const closeDetail = useCallback(() => { setSelected(null); setDetail(null) }, [])
+  // The group a "Namespaces in this group" click hands to the Namespaces
+  // page as its starting filter. Any other way into the page starts clean:
+  // it is cleared whenever the page is not Namespaces, so Back/Forward or a
+  // typed #/namespaces never replays an old group.
+  const [nsGroup, setNsGroup] = useState('')
+  useEffect(() => { if (section.id !== 'namespaces') setNsGroup('') }, [section.id])
+  const openNamespaces = useCallback((group) => { setNsGroup(group); go('namespaces') }, [go])
   // The inspector belongs to the topology: it closes when the page changes.
   useEffect(() => { if (section.id !== 'topology') closeDetail() }, [section.id, closeDetail])
 
@@ -263,7 +281,7 @@ function Console() {
   // Namespaces is a fixed-height workbench that scrolls inside its own
   // panels (a table under a pinned pager, a wizard step under a pinned
   // footer), so its frame does not scroll.
-  else if (section.id === 'namespaces') page = <div className="h-full min-h-0 overflow-hidden"><NamespacesPanel onToast={showToast} nodes={nodes} /></div>
+  else if (section.id === 'namespaces') page = <div className="h-full min-h-0 overflow-hidden"><NamespacesPanel onToast={showToast} nodes={nodes} initialGroup={nsGroup} /></div>
   else if (section.id === 'health') page = <div className="h-full min-h-0 overflow-auto"><HealthPage nodes={nodes} perNode={perNode} nodeMetrics={nodeMetrics} groups={groups} events={events} rps={rps} p95hist={p95hist} metrics={metrics} /></div>
   else if (!loaded && !error) page = <Centered>Connecting to the directory…</Centered>
   else if (nodes.length === 0) page = <Centered>{error ? 'The directory is not answering. The console retries every 2 seconds.' : 'No groups are registered. Start a statefs member with CLUSTER_URL set.'}</Centered>
@@ -282,7 +300,7 @@ function Console() {
               {selected === DIRECTORY_ID
                 ? <ClusterInspector detail={detail} />
                 : <GroupInspector id={selected} detail={detail} instances={groups[selected]?.instances || []}
-                  onCordon={ask('cordon')} onUncordon={ask('uncordon')} onEvict={ask('evict')} onToast={showToast} />}
+                  onCordon={ask('cordon')} onUncordon={ask('uncordon')} onEvict={ask('evict')} onToast={showToast} onOpenNamespaces={openNamespaces} />}
             </TerminalErrorBoundary>
           </InspectorWindow>
         )}

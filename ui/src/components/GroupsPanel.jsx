@@ -411,9 +411,8 @@ function promoteToast(instanceId, res, overrode) {
   return `FAILOVER — ${instanceId} leads at term ${term} (leader was unreachable; unshipped rows lost)`
 }
 
-export function GroupCard({ groupId, onToast, namespaces }) {
+export function GroupCard({ groupId, onToast, onOpenNamespaces }) {
   const [view, setView] = useState(null)
-  const [openNs, setOpenNs] = useState(false)
   // switchoverTarget: the ordinary far-behind-replica confirm (>10,000 rows
   // lag, a live primary in charge) — a small library dialog, replacing the
   // `window.confirm` this used before (mutations belong in dialogs).
@@ -588,24 +587,7 @@ export function GroupCard({ groupId, onToast, namespaces }) {
 
   return (
     <div className="border border-midnight-border">
-      <div className="flex items-center justify-between bg-midnight-elevated px-3 py-1.5">
-        <div className="flex min-w-0 items-baseline gap-3 font-mono text-xs">
-          <span className="truncate text-midnight-text-primary">{groupId}</span>
-          <span className="text-midnight-text-subdued">term {view.term}</span>
-          <span className="text-midnight-text-subdued">{canon.count} namespaces · {canon.rows.toLocaleString()} rows · {fmtBytes(canon.bytes)}</span>
-          {blocked && (
-            <span
-              className="border border-midnight-danger/50 bg-midnight-danger/10 px-1 text-[10px] text-midnight-danger-bright"
-              title={`leaderless: ${blocked.best_candidate} is short on ${blocked.namespace} (primary wrote ${blocked.primary_written.toLocaleString()}, candidate has ${blocked.candidate_written.toLocaleString()}) — promotion held back until it catches up, or override with a manual promote`}
-            >
-              promotion blocked
-            </span>
-          )}
-        </div>
-        <TerminalButton size="small" variant="ghost" onClick={() => setOpenNs((o) => !o)}>
-          {openNs ? 'hide namespaces' : 'namespaces'}
-        </TerminalButton>
-      </div>
+      <GroupHeader groupId={groupId} term={view.term} canon={canon} blocked={blocked} onOpenNamespaces={onOpenNamespaces} />
 
       <TerminalTable
         columns={[
@@ -675,10 +657,6 @@ export function GroupCard({ groupId, onToast, namespaces }) {
         rowKey={(m) => m.instance_id}
       />
 
-      {openNs && primary && (
-        <NamespaceBrowser rows={namespaces || sizesToRows(primary.sizes || {})} onToast={onToast} onChanged={refresh} />
-      )}
-
       {/* Ordinary switchover: a live primary, a candidate far enough behind
           (>10,000 rows) that the drain is worth calling out. Same wording
           as the window.confirm this replaces; mutations belong in a
@@ -710,92 +688,32 @@ export function GroupCard({ groupId, onToast, namespaces }) {
   )
 }
 
-// sizesToRows adapts a sizes MAP (heartbeat-capped) to browser rows.
-export function sizesToRows(sizes) {
-  return Object.entries(sizes).map(([ns, s]) => ({ namespace: ns, sized: true, ...s }))
-}
-
-// NamespaceBrowser: browse a group's namespaces — filter by name, sorted by
-// footprint (largest first; unsized ones — beyond the heartbeat cap — sort
-// last and show a dash). Fed the FULL listing when available.
-export function NamespaceBrowser({ rows: input, onToast, onChanged }) {
-  const [filter, setFilter] = useState('')
-
-  // Cordon = write freeze (reads untouched). Delete = data on every
-  // member + the pin — the strong confirm asks for the namespace name.
-  const cordon = async (ns, on) => {
-    try {
-      await api.cordonNamespace(ns, on)
-      onToast?.(`${ns} ${on ? 'cordoned (writes frozen)' : 'uncordoned'}`)
-    } catch (e) { onToast?.(`cordon failed: ${e.message || e}`) }
-    onChanged?.()
-  }
-
-  const destroy = async (ns) => {
-    if (window.prompt(`Delete ${ns} and ALL its data on every member?\nType the namespace to confirm:`) !== ns) return
-    try {
-      await api.deleteNamespace(ns)
-      onToast?.(`${ns} deleted and unpinned`)
-    } catch (e) { onToast?.(`delete failed: ${e.message || e}`) }
-    onChanged?.()
-  }
-
-  const all = input || []
-  const needle = filter.trim().toLowerCase()
-  const hay = (r) => [r.namespace, r.display_name, r.description, r.tenant, ...(r.tags || [])].filter(Boolean).join(' ').toLowerCase()
-  const rows = all
-    .filter((r) => !needle || hay(r).includes(needle))
-    .sort((a, b) => (b.total_bytes || 0) - (a.total_bytes || 0))
-
-  let totalRows = 0, totalBytes = 0
-  for (const r of all) { totalRows += r.rows || 0; totalBytes += r.total_bytes || 0 }
-
+// GroupHeader: the card's title line. It carries the group's footprint as
+// three numbers and ONE action to the Namespaces page, filtered to this
+// group. It never lists namespaces itself: a group holds tens of thousands,
+// and a list here meant fetching all of them just to open the card. The
+// Namespaces page searches and pages them on the server.
+export function GroupHeader({ groupId, term, canon, blocked, onOpenNamespaces }) {
   return (
-    <div className="border-t border-midnight-border/60 px-3 py-2">
-      <div className="mb-1.5 flex items-center justify-between gap-3">
-        <input
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder="filter by name, tag, tenant, id…"
-          className="w-56 border border-midnight-border bg-midnight-surface px-2 py-0.5 font-mono text-xs text-midnight-text-body placeholder:text-midnight-text-subdued focus:outline-none"
-        />
-        <span className="font-mono text-[10px] text-midnight-text-subdued">
-          {rows.length}/{all.length} namespaces · {totalRows.toLocaleString()} rows · {fmtBytes(totalBytes)}
-        </span>
+    <div className="flex items-center justify-between bg-midnight-elevated px-3 py-1.5">
+      <div className="flex min-w-0 items-baseline gap-3 font-mono text-xs">
+        <span className="truncate text-midnight-text-primary">{groupId}</span>
+        <span className="text-midnight-text-subdued">term {term}</span>
+        <span className="text-midnight-text-subdued">{canon.count} namespaces · {canon.rows.toLocaleString()} rows · {fmtBytes(canon.bytes)}</span>
+        {blocked && (
+          <span
+            className="border border-midnight-danger/50 bg-midnight-danger/10 px-1 text-[10px] text-midnight-danger-bright"
+            title={`leaderless: ${blocked.best_candidate} is short on ${blocked.namespace} (primary wrote ${blocked.primary_written.toLocaleString()}, candidate has ${blocked.candidate_written.toLocaleString()}) — promotion held back until it catches up, or override with a manual promote`}
+          >
+            promotion blocked
+          </span>
+        )}
       </div>
-      <TerminalTable
-        stickyHeader
-        maxHeight={224}
-        columns={[
-          // What it is called comes first; the id stays reachable (title + copy).
-          { key: 'namespace', label: 'namespace', render: (r) => (
-            <span className="flex flex-col" title={r.namespace}>
-              <span className={r.display_name ? 'text-midnight-text-primary' : 'text-midnight-text-secondary'}>{r.display_name || r.namespace}</span>
-              {(r.display_name || r.description) && <span className="truncate text-[10px] text-midnight-text-subdued" style={{ maxWidth: '22rem' }}>{r.description || r.namespace.slice(0, 8) + '…'}</span>}
-            </span>
-          ) },
-          { key: 'tenant', render: (r) => <span className="text-midnight-text-body">{r.tenant || <span className="text-midnight-text-subdued">—</span>}</span> },
-          { key: 'tags', render: (r) => (r.tags || []).length ? <span className="flex flex-wrap gap-1">{r.tags.map((t) => <span key={t} className="border border-midnight-accent/40 bg-midnight-accent/10 px-1 text-[10px] text-midnight-accent-bright">{t}</span>)}</span> : <span className="text-midnight-text-subdued">—</span> },
-          { key: 'rows', align: 'right', render: (r) => r.sized ? Number(r.rows).toLocaleString() : '—' },
-          { key: 'blocks', align: 'right', render: (r) => r.sized ? fmtBytes(r.block_bytes) : '—' },
-          { key: 'wal', align: 'right', render: (r) => r.sized ? fmtBytes(r.wal_bytes) : '—' },
-          { key: 'total', align: 'right', render: (r) => <span className="text-midnight-accent-bright">{r.sized ? fmtBytes(r.total_bytes) : '—'}</span> },
-          { key: 'avg', label: 'avg row', align: 'right', render: (r) => <span className="text-midnight-text-subdued">{r.sized ? fmtBytes(r.avg_row_bytes) : '—'}</span> },
-          {
-            key: 'actions', label: '', align: 'right',
-            render: (r) => (
-              <>
-                <button onClick={() => cordon(r.namespace, true)} title="cordon (freeze writes)" className="px-1 text-[11px] text-midnight-warning-bright hover:opacity-70">🔒</button>
-                <button onClick={() => cordon(r.namespace, false)} title="uncordon (thaw writes)" className="px-1 text-[11px] text-midnight-text-subdued hover:opacity-70">🔓</button>
-                <button onClick={() => destroy(r.namespace)} title="delete everywhere" className="px-1 text-[11px] text-midnight-danger-bright hover:opacity-70">🗑</button>
-              </>
-            ),
-          },
-        ]}
-        rows={rows}
-        rowKey={(r) => r.namespace}
-        empty={`no namespaces${filter ? ' match' : ' yet'}`}
-      />
+      {onOpenNamespaces && (
+        <TerminalButton size="small" variant="ghost" onClick={() => onOpenNamespaces(groupId)}>
+          Namespaces in this group
+        </TerminalButton>
+      )}
     </div>
   )
 }

@@ -4,16 +4,11 @@ import { api } from '../../api'
 import { DialogActions, muted } from '../TenantsPanel'
 
 // NamespaceDangerDialogs — cordon/uncordon/delete for the namespaces tab,
-// reusing the SAME api calls GroupsPanel's NamespaceBrowser already uses
-// (api.cordonNamespace / api.deleteNamespace). The confirmation UI is not
-// copied from there on purpose: that browser's delete uses
-// `window.prompt`, which this console's own rules (every mutation in a
-// dialog, no window.prompt/confirm/alert) forbid for new work — so delete
-// here is a TerminalDialog + TerminalInput type-to-confirm instead, and
-// cordon is the library's own TerminalDialogConfirmation. Extracting a
-// single shared component for both screens was not a small change (the
-// two now disagree on the confirm pattern for delete), so this is
-// deliberately a sibling, not a copy — noted in the build report.
+// through api.cordonNamespace / api.deleteNamespace. Delete is a
+// TerminalDialog + TerminalInput type-to-confirm and cordon is the
+// library's TerminalDialogConfirmation: this console's rules (every
+// mutation in a dialog, no window.prompt/confirm/alert) forbid the native
+// prompt the group card's old namespace list used.
 export default function NamespaceDangerDialogs({ pending, onClose, onDone, onToast }) {
   const [typed, setTyped] = useState('')
   if (!pending) return null

@@ -13,10 +13,9 @@ import { namespaceToItem } from './namespaces/namespaceColumns'
 import { labelsToScope, NAMESPACE_PAGE_CAP } from './namespaces/shared'
 
 // NamespacesPanel — the group/namespace viewer and bulk-move workbench
-// (RFC-0023 §6.1a). A group and namespace view
-// already exists on the cluster tab's node drawer (NamespaceBrowser in
-// GroupsPanel), but it is hard to read there — this tab gives it
-// its own screen, server-paged for the tens of thousands to millions of
+// (RFC-0023 §6.1a). The cluster tab's node drawer used to list every
+// namespace of a group, which meant fetching all of them. It now links here
+// instead. This tab is server-paged for the tens of thousands to millions of
 // namespaces a real deployment holds, plus the one-time bulk move a
 // tenancy handoff needs.
 //
@@ -29,12 +28,17 @@ import { labelsToScope, NAMESPACE_PAGE_CAP } from './namespaces/shared'
 // `chosen` and the filter/page state live HERE, above both modes, so
 // toggling move mode, changing a filter, or turning a page never loses
 // the operator's move list.
-export default function NamespacesPanel({ onToast, nodes }) {
+//
+// `initialGroup` seeds the group filter when another page sends the
+// operator here (the group inspector's "Namespaces in this group"). It is
+// only a starting value: the filter bar shows it and the operator can
+// change or clear it like any other.
+export default function NamespacesPanel({ onToast, nodes, initialGroup = '' }) {
   const [tenants, setTenants] = useState([])
   const [subview, setSubview] = useState('browse')
 
   const [tenant, setTenant] = useState('')
-  const [group, setGroup] = useState('')
+  const [group, setGroup] = useState(initialGroup)
   const [q, setQ] = useState('')
   const [labelPairs, setLabelPairs] = useState([])
   const [owner, setOwner] = useState('')

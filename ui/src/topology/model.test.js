@@ -99,13 +99,16 @@ describe('helpers', () => {
     expect(particleSpeed(1e9)).toBe(260)
   })
 
-  it('keeps the largest namespaces for the layer', () => {
-    const layer = namespaceLayer({ count: 7, namespaces: [
-      { namespace: 'a', total_bytes: 1 }, { namespace: 'b', total_bytes: 9, display_name: 'Bee' },
-      { namespace: 'c', total_bytes: 5 }, { namespace: 'd', total_bytes: 3 }, { namespace: 'e', total_bytes: 4 },
-    ] })
-    expect(layer.count).toBe(7)
-    expect(layer.top.map((n) => n.label)).toEqual(['Bee', 'c', 'e', 'd'])
+  it('takes the count from the listing total and the largest few from the primary sizes', () => {
+    const layer = namespaceLayer({ total: 40000, sizes: {
+      a: { total_bytes: 1 }, b: { total_bytes: 9 }, c: { total_bytes: 5 }, d: { total_bytes: 3 }, e: { total_bytes: 4 },
+    } })
+    expect(layer.count).toBe(40000)
+    expect(layer.top.map((n) => n.label)).toEqual(['b', 'c', 'e', 'd'])
+  })
+
+  it('falls back to the sizes count when the listing gave no total', () => {
+    expect(namespaceLayer({ sizes: { a: {}, b: {} } }).count).toBe(2)
   })
 })
 
