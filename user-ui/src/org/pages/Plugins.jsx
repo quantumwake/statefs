@@ -24,6 +24,8 @@ import { pluginEntries } from '../../lib/config'
 import * as P from '../../lib/plugins'
 import { Page, Field, Tag, Empty, ErrorLine, Section, muted } from '../../ui/bits'
 import { LinkPermissions, PeoplePanel } from './PluginPeople'
+import * as Posts from '../../lib/pluginPosts'
+import { LinkPosts } from './PluginPosts'
 
 const hostOf = (u) => { try { return new URL(u).host } catch { return u } }
 const descKey = (url) => 'plugin:' + url
@@ -326,7 +328,8 @@ function Links({ d, url, answer, reload, log }) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [removing, setRemoving] = useState(null)
-  // The link whose permissions are open (version 3), by its conversation.
+  // What is open under a link: its permissions (version 3) or its types of
+  // posts, as "<part> <conversation>".
   const [opened, setOpened] = useState('')
   const items = Array.isArray(answer?.links) ? answer.links : []
   const deps = () => ({ api, tenant: session.tenant() })
@@ -383,23 +386,27 @@ function Links({ d, url, answer, reload, log }) {
         {items.map((it) => {
           const word = P.stateWord(d, it.state)
           const why = P.reasonText(d, it.reason, it)
-          const conversation = d.permissions ? convOf(it) : ''
-          const open = !!conversation && opened === conversation
+          const conversation = convOf(it)
+          const posts = !!conversation && Posts.canChoose(d, it)
+          const part = (name) => ({ 'aria-expanded': opened === `${name} ${conversation}`, onClick: () => setOpened((o) => (o === `${name} ${conversation}` ? '' : `${name} ${conversation}`)) })
           return (
             <div key={P.linkLabel(d, it) || JSON.stringify(it)} className="border-b border-studio-rule pb-2 last:border-b-0">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="grid min-w-0 gap-0.5">
                 <span className="truncate text-[13px] text-studio-text">{P.linkLabel(d, it)}</span>
                 {why && <span className={muted}>{why}</span>}
+                {posts && <span className={muted}>{Posts.summary(d, it)}</span>}
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <Tag tone={word.tone}>{word.label}</Tag>
                 {it.state === 'refused' && <TerminalButton size="small" variant="ghost" onClick={reload}>Check again</TerminalButton>}
-                {conversation && <TerminalButton size="small" variant="ghost" aria-expanded={open} onClick={() => setOpened(open ? '' : conversation)}>Permissions</TerminalButton>}
+                {posts && <TerminalButton size="small" variant="ghost" {...part('posts')}>Types of posts</TerminalButton>}
+                {conversation && d.permissions && <TerminalButton size="small" variant="ghost" {...part('permissions')}>Permissions</TerminalButton>}
                 {d.links.remove && <TerminalButton size="small" variant="ghost" onClick={() => setRemoving(it)}>{d.links.remove.label || 'Remove'}</TerminalButton>}
               </div>
             </div>
-            {open && <div className="mt-2"><LinkPermissions d={d} url={url} conversation={conversation} label={P.linkLabel(d, it)} log={log} /></div>}
+            {posts && opened === `posts ${conversation}` && <div className="mt-2"><LinkPosts d={d} url={url} item={it} label={P.linkLabel(d, it)} log={log} onSaved={reload} /></div>}
+            {conversation && d.permissions && opened === `permissions ${conversation}` && <div className="mt-2"><LinkPermissions d={d} url={url} conversation={conversation} label={P.linkLabel(d, it)} log={log} /></div>}
             </div>
           )
         })}

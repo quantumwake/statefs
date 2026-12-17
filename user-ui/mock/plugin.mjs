@@ -100,7 +100,9 @@ http.createServer(async (req, res) => {
     const b = await body(req)
     const room = rooms.find((r) => r.id === b.channel)
     const refused = room && !room.member
-    st.links.push({ conversation: b.conversation, conversation_id: b.conversation_id, channel: b.channel, channel_name: room?.name, state: refused ? 'refused' : 'running', reason: refused ? 'not_member' : '' })
+    const had = st.links.findIndex((l) => l.conversation === b.conversation)
+    if (had >= 0) st.links.splice(had, 1)
+    st.links.splice(had >= 0 ? had : st.links.length, 0, { kinds: b.kinds || [], conversation: b.conversation, conversation_id: b.conversation_id, channel: b.channel, channel_name: room?.name, state: refused ? 'refused' : 'running', reason: refused ? 'not_member' : '' })
     return send(res, 200, { state: refused ? 'refused' : 'running', reason: refused ? 'not_member' : '' })
   }
   const one = new RegExp('^' + V + '/links/([^/]+)$').exec(p)

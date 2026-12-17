@@ -1,0 +1,92 @@
+// The types of posts of a link, on the page of the plugin.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
+import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
+import Plugins from './Plugins'
+import { api, signOut } from '../../api'
+import { clear } from '../../lib/cache'
+import { HOSTED_ID_FIELD } from '../../test/pluginFixtures'
+
+const GW = 'https://slack-gw.example.com'
+const LINK = { conversation: 'support', conversation_id: 'ns-1', channel: 'C1', channel_name: '#support', state: 'running' }
+const log = vi.fn()
+let posts, stored, answer
+
+beforeEach(async () => {
+  signOut(); clear(); log.mockClear(); posts = []; stored = []; answer = null
+  global.fetch = vi.fn(async (url, init = {}) => {
+    const key = `${init.method || 'GET'} ${String(url).split('?')[0]}`
+    const ok = (body) => ({ ok: true, status: 200, json: async () => body })
+    if (key === 'POST /auth/token') return ok({ token: 't', tenant: 'acme', memberships: ['acme'], claims: { sub: 'alice', tenant: 'acme', is_admin: true } })
+    if (key === `GET ${GW}/v1/plugin`) return ok(HOSTED_ID_FIELD)
+    if (key === `GET ${GW}/v1/slack`) return ok({ connected: true, team_name: 'Acme', links: [stored === undefined ? LINK : { ...LINK, kinds: stored }] })
+    if (key === `POST ${GW}/v1/slack/links`) {
+      const b = JSON.parse(init.body); posts.push(b)
+      if (answer) return answer
+      stored = b.kinds
+      return ok({ ...LINK, kinds: stored })
+    }
+    if (key.startsWith(`GET ${GW}`)) return ok([])
+    return ok({ members: [], namespaces: [], grants: [] })
+  })
+  await api.login('alice', 'demo', 'acme')
+})
+afterEach(cleanup)
+
+const open = async () => {
+  render(<ThemeProvider theme={defaultTheme}><Plugins ctx={{ log }} config={{ plugins: [GW] }} /></ThemeProvider>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Open' }))
+  await screen.findByText('support → #support')
+}
+const openTypes = async () => { await open(); fireEvent.click(screen.getByRole('button', { name: 'Types of posts' })) }
+const box = (name) => screen.getByRole('checkbox', { name })
+const on = (name) => (box(name).getAttribute('aria-checked') ?? String(box(name).checked)) === 'true'
+
+describe('types of posts of a link', () => {
+  it('the row says what goes out, and the list starts on it', async () => {
+    await openTypes()
+    expect(screen.getByText('Goes out: Questions, Answers, Comments, Status, Reports, Results. The rest stays in statefs.')).toBeTruthy()
+    expect([on('Questions'), on('Requests'), on('Claims')]).toEqual([true, false, false])
+    expect(within(screen.getByRole('group', { name: 'Work' })).getAllByRole('checkbox')).toHaveLength(3)
+  })
+
+  it('work posts turned on: the same link is sent with the list, and the row follows', async () => {
+    await openTypes()
+    fireEvent.click(box('Claims')); fireEvent.click(box('Requests'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('Saved. It applies to new posts.')
+    expect(posts).toEqual([{ conversation: 'support', conversation_id: 'ns-1', channel: 'C1',
+      kinds: ['post.question', 'post.answer', 'post.comment', 'post.status', 'post.report', 'post.artifact', 'post.request', 'post.claim'] }])
+    await screen.findByText(/^Goes out: .*Results, Requests, Claims\./)
+  })
+
+  it('without questions it warns, and with nothing selected there is no save', async () => {
+    stored = ['post.question']
+    await openTypes()
+    expect(screen.queryByText('Questions are off.')).toBeNull()
+    fireEvent.click(box('Questions'))
+    expect(screen.getByText('Questions are off.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Save' }).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Use the default' }))
+    expect([on('Questions'), on('Requests')]).toEqual([true, false])
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(posts[0].kinds).toEqual([]))
+  })
+
+  it('a refused change says why, does not say "Saved", and keeps the selection', async () => {
+    await openTypes()
+    answer = { ok: true, status: 200, json: async () => ({ state: 'refused', reason: 'conversation_mismatch' }) }
+    fireEvent.click(box('Requests'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('Conversation mismatch')
+    expect(screen.queryByText(/^Saved/)).toBeNull()
+    expect(on('Requests')).toBe(true)
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('saved'))
+  })
+
+  it('a plugin whose links have no list shows no button', async () => {
+    stored = undefined
+    await open()
+    expect(screen.queryByRole('button', { name: 'Types of posts' })).toBeNull()
+  })
+})
