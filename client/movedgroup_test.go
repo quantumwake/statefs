@@ -238,3 +238,35 @@ func TestATailForgetsTheOldGroup(t *testing.T) {
 		t.Fatalf("route = %d, want the directory asked again", r.routeHits.Load())
 	}
 }
+
+// A proxy that opened the stream before it learned that the ticket names the
+// old group can only say so in the last frame. The next connection then needs
+// a new ticket. Another "moved" (a truncation) keeps the ticket.
+func TestAStreamThatEndsForAnOldTicketTakesANewOne(t *testing.T) {
+	for reason, want := range map[string]int32{"wrong_group": 2, "not_here": 1} {
+		var mints atomic.Int32
+		stream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("event: moved\ndata: {\"reason\":\"" + reason + "\"}\n\n"))
+		}))
+		defer stream.Close()
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /auth/ticket", func(w http.ResponseWriter, _ *http.Request) {
+			mints.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ticket": "b2xk.AAAA", "exp": time.Now().Add(5 * time.Minute).Unix()})
+		})
+		directory := httptest.NewServer(mux)
+		defer directory.Close()
+
+		c := New(directory.URL, "", nil)
+		c.Bearer = "customer-jwt"
+		for range 2 {
+			if _, err := c.Events(context.Background(), stream.URL, "ns", EventsOptions{}, func(int64, []types.Record) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if mints.Load() != want {
+			t.Errorf("%s: %d tickets for two connections, want %d", reason, mints.Load(), want)
+		}
+	}
+}

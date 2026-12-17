@@ -105,7 +105,25 @@ func (c *Client) Events(
 		return from, wrapIfOverBudget(err, resp.StatusCode, resp.Header, msg)
 	}
 
-	return consume(bufio.NewReader(resp.Body), from, fn, opts.OnEnd)
+	return consume(bufio.NewReader(resp.Body), from, fn, func(event string, data []byte) {
+		// A stream that a proxy opened before it learned that the ticket
+		// names the old group: the next connect needs a new ticket.
+		if event == "moved" && endReason(data) == ticket.CodeWrongGroup {
+			c.forgetOwner(namespace)
+		}
+		if opts.OnEnd != nil {
+			opts.OnEnd(event, data)
+		}
+	})
+}
+
+// endReason is the reason in the last frame of a stream, or "".
+func endReason(data []byte) string {
+	var end struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(data, &end)
+	return end.Reason
 }
 
 // consume reads the stream's frames until it ends, answering the position

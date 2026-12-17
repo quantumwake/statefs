@@ -133,6 +133,7 @@ classDiagram
 - **`rows_in`.** The sum of the rows in the files that the query opened. DuckDB has its own counter, but it is wrong for this purpose: for a file of 200,000 rows it said 400,000, and for 1,000,000 rows it said 9,000,000.
 - **`first_copies`.** Blocks that the pod had to copy first. They explain a slow first query.
 - **Limit.** At most 20 shapes for each namespace and day. The rest goes into one row, `other`.
+- **Memory of a query process.** The counts of a namespace that had no query for one day go away, after at least two collections have read them. The answer names the day on which each count began, so the directory sees that a count began again and does not subtract.
 
 ### 5.4 The advice
 

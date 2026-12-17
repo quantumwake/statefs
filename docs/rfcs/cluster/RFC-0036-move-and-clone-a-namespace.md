@@ -189,7 +189,7 @@ Only the operator console, with its own credential, as for a move between organi
 | Limit | What it means |
 |---|---|
 | Writes stop for the whole move | at least one ticket lifetime and one minute (6 minutes by default), and longer for a large namespace |
-| Readers of the old group are late | a read ticket from before the switch works in the old group until it ends, 5 minutes at most. Its reader sees the old last row, and a live tail is silent. Then the client connects again, gets the new group and continues from its position. No row is lost or repeated |
+| Readers of the old group are late | a read ticket from before the switch works in the old group until it ends: 5 minutes, and the 30 seconds of §4.1. Its reader sees the old last row, and a live tail is silent. Then the client connects again, gets the new group and continues from its position. No row is lost or repeated |
 | Programs with an older client | they get an error after the move. A Go program with a cache keeps an address for 5 minutes at most (`routeCacheFor`). An older Python client, and a program that holds one open writer, must be started again |
 | Searches through an index | slower or incomplete in the new group until the index is built |
 | The old copy | uses disk until an operator deletes it. statefs deletes it by itself only when the namespace is deleted (§4.2) |

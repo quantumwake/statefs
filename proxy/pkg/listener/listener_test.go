@@ -913,3 +913,57 @@ func TestAMoveBeforeTheStreamOpensIsFollowed(t *testing.T) {
 		}
 	}
 }
+
+// oldTicket is a member that serves the open tail, and refuses the page of a
+// viewer whose ticket names the group from before the move.
+type oldTicket struct{ *fakeSource }
+
+func (oldTicket) Page(context.Context, string, string, int64, int64, upstream.Credential, func(int64, []types.Record) error) error {
+	return &upstream.MovedError{WrongGroup: true}
+}
+
+// A viewer with a ticket from before a move joins a stream that is open at
+// the new group already. The status line is gone by then, so the last frame
+// says that its ticket is the old one; without that word its client keeps the
+// ticket, and each reconnect ends in the same way until the ticket ends.
+func TestALateJoinerWithAnOldTicketIsToldSo(t *testing.T) {
+	src := &fakeSource{}
+	src.append(5, 0)
+	r := newRig(t, Config{}, upstream.Config{}, src)
+	h, err := New(Config{MaxDownstream: 8, MaxLife: 5 * time.Second}, ticket.NewVerifier(r.pub, 30*time.Second),
+		upstream.New(upstream.Config{MaxUpstreams: 4}, oldTicket{src}), &forgetful{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.Register(mux)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	get := func(ctx context.Context, who, from string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/state/ns/events?from="+from, nil)
+		if err := ticket.SignRequest(req, r.mint("ns", who, time.Minute), nil, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := get(ctx, "alice", "5") // answered, so the upstream is open and live at 5
+	defer first.Body.Close()
+
+	late := get(context.Background(), "bob", "0")
+	defer late.Body.Close()
+	body, err := io.ReadAll(late.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if late.StatusCode != http.StatusOK || !strings.Contains(string(body), "event: moved") || !strings.Contains(string(body), `"reason":"wrong_group"`) {
+		t.Fatalf("HTTP %d, %q; want a moved frame that names wrong_group", late.StatusCode, body)
+	}
+}

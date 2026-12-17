@@ -407,8 +407,15 @@ func (s *stream) end(e upstream.End) {
 		s.h.forget(s.namespace)
 		data := map[string]any{"reason": "not_here"}
 		var moved *upstream.MovedError
-		if errors.As(e.Err, &moved) && moved.Head != nil {
-			data["head"] = *moved.Head
+		if errors.As(e.Err, &moved) {
+			if moved.Head != nil {
+				data["head"] = *moved.Head
+			}
+			// The viewer's own ticket names the old group. Its client must
+			// ask for a new one, or each reconnect ends here again.
+			if moved.WrongGroup {
+				data["reason"] = ticket.CodeWrongGroup
+			}
 		}
 		_ = s.emit("moved", "", data)
 	case "upstream":

@@ -64,8 +64,11 @@ type Credential struct {
 
 // MovedError is a tail the member ended with `moved`: the namespace is
 // not (or no longer) at that member, whose head, if it said, is Head.
+// WrongGroup: the member refused the ticket, which names another node group
+// (RFC-0036), so either the member or the ticket is from before a move.
 type MovedError struct {
-	Head *int64
+	Head       *int64
+	WrongGroup bool
 }
 
 func (e *MovedError) Error() string { return "upstream: the member answered moved" }

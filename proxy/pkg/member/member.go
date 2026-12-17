@@ -143,7 +143,7 @@ func (s *signing) refusal() error {
 		return nil
 	}
 	if s.ref.Status == http.StatusMisdirectedRequest && s.ref.Code == ticket.CodeWrongGroup {
-		return &upstream.MovedError{}
+		return &upstream.MovedError{WrongGroup: true}
 	}
 	return s.ref
 }
