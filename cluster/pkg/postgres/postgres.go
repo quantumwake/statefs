@@ -309,6 +309,19 @@ func (s *Store) createPin(ctx context.Context, namespace, nodeID string) error {
 		if err := s.refuseIfDeleting(ctx, tx, namespace); err != nil {
 			return err
 		}
+
+		// The router filters groups with a leftover before it picks one;
+		// this check under the name lock is the backstop (RFC-0036 §4.2).
+		var held bool
+		if err := tx.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM statefs_cluster_namespace_leftover WHERE namespace = $1 AND group_id = $2)`,
+			namespace, nodeID).Scan(&held); err != nil {
+			return fmt.Errorf("pin leftover: %w", err)
+		}
+
+		if held {
+			return cluster.ErrTargetHasLeftover
+		}
 	}
 
 	// First writer wins; losers get the winner on re-read.
@@ -506,6 +519,10 @@ func (s *Store) Repin(ctx context.Context, namespace, nodeID string) error {
 	// (no current row) bumps the new group alone. A pin to a group that
 	// does not exist is refused by the pin table's FK, and the statement
 	// is one transaction, so the bump rolls back with it.
+	// A repin moves no data (without_data): the namespace starts a new
+	// history in the new group, so it gets a new incarnation. A failed copy
+	// recorded under the old one is then never taken for the same life
+	// (RFC-0036 §4.2).
 	if _, err := tx.ExecContext(ctx,
 		`WITH bumped AS (
 		   UPDATE statefs_cluster_node
@@ -514,7 +531,8 @@ func (s *Store) Repin(ctx context.Context, namespace, nodeID string) error {
 		       OR node_id = (SELECT node_id FROM statefs_cluster_namespace_pin WHERE namespace = $1)
 		   RETURNING node_id)
 		 INSERT INTO statefs_cluster_namespace_pin (namespace, node_id, head) VALUES ($1, $2, NULL)
-		 ON CONFLICT (namespace) DO UPDATE SET node_id = EXCLUDED.node_id, pinned_at = now(), head = NULL`,
+		 ON CONFLICT (namespace) DO UPDATE SET node_id = EXCLUDED.node_id, pinned_at = now(), head = NULL,
+		   incarnation = gen_random_uuid()`,
 		namespace, nodeID); err != nil {
 		return fmt.Errorf("repin: %w", err)
 	}

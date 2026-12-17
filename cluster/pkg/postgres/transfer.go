@@ -618,9 +618,11 @@ var ErrTransferSameGroup = errors.New("the namespace is already in the target gr
 // OwedReleases lists final transfers that still owe a release call and are
 // due (release_next_at). Two rules keep an old debt from undoing a newer
 // transfer's freeze:
-//   - a newer transfer that is not final, or is done, hides the whole debt: it
-//     owns the freeze now (a running one prepares and releases on its own; a
-//     done move leaves the old copy frozen on purpose, §4.2);
+//   - a newer transfer that is not final hides the whole debt: it prepares
+//     and releases on its own;
+//   - a newer move that is done hides the debt of the members of its source
+//     group: that is the old copy, frozen on purpose (§4.2). A debt on any
+//     other member (an importing mark on a target member, say) is still paid;
 //   - a newer transfer that failed or was cancelled hides the debt only for the
 //     members it prepared or imported on (its recorded leaders). One that ended
 //     before it prepared hides nothing.
@@ -632,7 +634,7 @@ func (s *Store) OwedReleases(ctx context.Context, limit int) ([]cluster.Transfer
 		  WHERE state IN ('failed','cancelled') AND cardinality(release_owed) > 0 AND release_next_at <= now()
 		    AND NOT EXISTS (SELECT 1 FROM statefs_cluster_namespace_transfer n
 		                     WHERE n.namespace = t.namespace AND n.created_at > t.created_at
-		                       AND n.state IN ('checking','copying','comparing','switching','done'))
+		                       AND n.state IN ('checking','copying','comparing','switching'))
 		  ORDER BY release_next_at LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("owed releases: %w", err)
@@ -681,39 +683,84 @@ func (s *Store) OwedReleases(ctx context.Context, limit int) ([]cluster.Transfer
 }
 
 // owedNotHandled removes from the owed list the members that a newer failed or
-// cancelled transfer recorded as its leaders: that transfer released them or
-// owes them itself.
+// cancelled transfer recorded as its leaders (that transfer released them or
+// owes them itself), and the members of the source group of a newer move that
+// is done (the old copy, frozen on purpose).
 func (s *Store) owedNotHandled(ctx context.Context, t cluster.Transfer) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT source_leader, target_leader FROM statefs_cluster_namespace_transfer
-		  WHERE namespace = $1 AND created_at > $2`, t.Namespace, t.CreatedAt)
+	handled, oldCopy, err := s.newerTransfersOf(ctx, t)
 	if err != nil {
-		return nil, fmt.Errorf("owed releases newer: %w", err)
-	}
-
-	defer rows.Close()
-	handled := map[string]bool{}
-	for rows.Next() {
-		var a, b string
-		if err := rows.Scan(&a, &b); err != nil {
-			return nil, err
-		}
-
-		handled[a], handled[b] = true, true
-	}
-
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
 	kept := []string{}
 	for _, id := range t.ReleaseOwed {
-		if !handled[id] {
-			kept = append(kept, id)
+		if handled[id] {
+			continue
 		}
+
+		inOld, err := s.memberInGroups(ctx, id, oldCopy)
+		if err != nil {
+			return nil, err
+		}
+
+		if inOld {
+			continue
+		}
+
+		kept = append(kept, id)
 	}
 
 	return kept, nil
+}
+
+// newerTransfersOf reads the transfers of t's namespace created after t: the
+// leaders that the failed or cancelled ones recorded, and the source groups of
+// the done ones.
+func (s *Store) newerTransfersOf(ctx context.Context, t cluster.Transfer) (map[string]bool, []string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT source_leader, target_leader, state, source_group FROM statefs_cluster_namespace_transfer
+		  WHERE namespace = $1 AND created_at > $2`, t.Namespace, t.CreatedAt)
+	if err != nil {
+		return nil, nil, fmt.Errorf("owed releases newer: %w", err)
+	}
+
+	defer rows.Close()
+	handled := map[string]bool{}
+	var oldCopy []string
+	for rows.Next() {
+		var a, b, state, source string
+		if err := rows.Scan(&a, &b, &state, &source); err != nil {
+			return nil, nil, err
+		}
+
+		if state == string(cluster.TransferDone) {
+			oldCopy = append(oldCopy, source)
+			continue
+		}
+
+		handled[a], handled[b] = true, true
+	}
+
+	return handled, oldCopy, rows.Err()
+}
+
+// memberInGroups says whether the instance is a member of one of the groups.
+// No groups, or an instance row that is gone: in none (the sweep settles a
+// gone member's debt).
+func (s *Store) memberInGroups(ctx context.Context, instanceID string, groups []string) (bool, error) {
+	if len(groups) == 0 {
+		return false, nil
+	}
+
+	var in bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM statefs_cluster_node_instance WHERE instance_id = $1 AND node_id = ANY($2))`,
+		instanceID, pq.Array(groups)).Scan(&in)
+	if err != nil {
+		return false, fmt.Errorf("owed member group: %w", err)
+	}
+
+	return in, nil
 }
 
 // SettleRelease records what a sweep left owed: the members that still failed

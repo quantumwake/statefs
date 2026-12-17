@@ -136,6 +136,9 @@ export function refusedText(out) {
 // on: a short break in the connection must not end it, and the next good
 // answer clears the error. It does not depend on the state: it keeps asking
 // while the state stays the same (a long copy is `copying` for minutes).
+// STOP: an onError that answers it ends the poll (a transfer that is gone).
+export const STOP = 'stop'
+
 export function pollTransfer({ id, load, onTransfer, onError, every = POLL_MS }) {
   let alive = true
   let timer = null
@@ -148,7 +151,7 @@ export function pollTransfer({ id, load, onTransfer, onError, every = POLL_MS })
         if (isFinal(t.state)) return
       } catch (e) {
         if (!alive) return
-        onError(e)
+        if (onError(e) === STOP) return
       }
       arm()
     }, every)
@@ -165,7 +168,8 @@ export function watchAway({ transfer, load, onEnded, every }) {
   return pollTransfer({
     id: transfer.id, load, every,
     onTransfer: (t) => { if (isFinal(t.state)) onEnded(t) },
-    onError: () => {},
+    // A transfer the directory no longer knows ends the watch, and its mark.
+    onError: (e) => { if (e?.status !== 404) return undefined; onEnded({ ...transfer, state: 'gone' }); return STOP },
   })
 }
 

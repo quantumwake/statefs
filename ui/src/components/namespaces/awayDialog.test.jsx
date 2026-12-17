@@ -42,4 +42,31 @@ describe('a move whose dialog was left', () => {
     expect(ended).toEqual(['failed'])
     stop()
   })
+
+  it('watchAway ends on a 404 (the transfer is gone) and clears the mark once', async () => {
+    let calls = 0
+    const ended = []
+    const stop = watchAway({
+      transfer: { id: 't', namespace: 'x' }, every: 100,
+      load: async () => { calls++; throw Object.assign(new Error('gone'), { status: 404 }) },
+      onEnded: (t) => ended.push(t.namespace + ':' + t.state),
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(ended).toEqual(['x:gone'])
+    expect(calls).toBe(1)
+    stop()
+  })
+
+  it('watchAway keeps going through a passing error', async () => {
+    let n = 0
+    const ended = []
+    const stop = watchAway({
+      transfer: { id: 't' }, every: 100,
+      load: async () => { n++; if (n === 1) throw Object.assign(new Error('down'), { status: 502 }); return { id: 't', state: n < 3 ? 'copying' : 'done' } },
+      onEnded: (t) => ended.push(t.state),
+    })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(ended).toEqual(['done'])
+    stop()
+  })
 })
