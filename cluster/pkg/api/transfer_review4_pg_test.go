@@ -72,3 +72,20 @@ func TestDoneMoveStillPaysATargetMemberDebt(t *testing.T) {
 		t.Fatalf("gb owns the namespace, %s is alive in gb and is never released: owed=%v attempts=%d calls=%d", b2, after.ReleaseOwed, after.ReleaseAttempts, r.fake.Count("release:"+b2))
 	}
 }
+
+// A repin to the group that already owns the namespace changes no history: a
+// failed copy recorded before it is still the same life, and may be retried.
+func TestRepinToTheSameGroupKeepsTheIncarnation(t *testing.T) {
+	r := newXferRig(t)
+	ctx := context.Background()
+	if err := r.store.RecordLeftover(ctx, r.ns, r.gb, "11111111-1111-1111-1111-111111111111", cluster.LeftoverFailedCopy); err != nil {
+		t.Fatal(err)
+	}
+	owner, _ := r.pin()
+	resp := opCall(t, r.ts, http.MethodPost, "/api/v1/cluster/state/"+r.ns+"/repin", `{"node_id":"`+owner+`","without_data":true}`)
+	wantStatus(t, resp, http.StatusOK, "repin to its own group")
+	_, same, found, err := r.store.LeftoverIn(ctx, r.ns, r.gb)
+	if err != nil || !found || !same {
+		t.Fatalf("after a repin to the same group: found=%v sameLife=%v err=%v; want the same life", found, same, err)
+	}
+}

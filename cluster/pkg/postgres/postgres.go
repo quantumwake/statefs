@@ -520,7 +520,8 @@ func (s *Store) Repin(ctx context.Context, namespace, nodeID string) error {
 	// does not exist is refused by the pin table's FK, and the statement
 	// is one transaction, so the bump rolls back with it.
 	// A repin moves no data (without_data): the namespace starts a new
-	// history in the new group, so it gets a new incarnation. A failed copy
+	// history in the new group, so it gets a new incarnation. A repin to the
+	// group that already holds it changes no history and keeps it. A failed copy
 	// recorded under the old one is then never taken for the same life
 	// (RFC-0036 §4.2).
 	if _, err := tx.ExecContext(ctx,
@@ -532,7 +533,8 @@ func (s *Store) Repin(ctx context.Context, namespace, nodeID string) error {
 		   RETURNING node_id)
 		 INSERT INTO statefs_cluster_namespace_pin (namespace, node_id, head) VALUES ($1, $2, NULL)
 		 ON CONFLICT (namespace) DO UPDATE SET node_id = EXCLUDED.node_id, pinned_at = now(), head = NULL,
-		   incarnation = gen_random_uuid()`,
+		   incarnation = CASE WHEN statefs_cluster_namespace_pin.node_id = EXCLUDED.node_id
+		                      THEN statefs_cluster_namespace_pin.incarnation ELSE gen_random_uuid() END`,
 		namespace, nodeID); err != nil {
 		return fmt.Errorf("repin: %w", err)
 	}
