@@ -25,6 +25,12 @@ const BAR = {
   seriesColors: [studio.series[0]], textColor: studio.textFaint, gridColor: studio.line, background: 'transparent',
   tooltipBg: studio.card, tooltipColor: studio.text,
 }
+// ROW_TOP / ROW_BOTTOM: each row of blocks has one fixed height, so the
+// blocks line up however many members, namespaces or events there are; what
+// does not fit scrolls inside its block (ContentPanel's height does this).
+// Below 720px the grid is one column, the same heights stack.
+const ROW_TOP = 360
+const ROW_BOTTOM = 340
 const whole = (v) => (Number.isInteger(Number(v)) ? String(v) : '')
 
 // countBy: [{group, value}] for a bar chart, in a fixed order.
@@ -63,12 +69,12 @@ export default function Overview({ ctx, config }) {
       <PanelGrid padding={0}>
         {!hidden && ready && <Guide jobs={jobs} first={firstOpen(jobs)} channels={channels} openDialog={openDialog} go={go} select={select} log={log} onHide={() => show(false)} />}
 
-        <ContentPanel span={6} title="Newest namespaces" actions={<Link onClick={() => go('namespaces')}>All namespaces</Link>}>
+        <ContentPanel span={6} height={ROW_TOP} title="Newest namespaces" actions={<Link onClick={() => go('namespaces')}>All namespaces</Link>}>
           {(recent.data?.namespaces || []).length === 0
             ? <Empty title={recent.loading ? 'Loading…' : 'No namespaces yet'}>{recent.loading ? null : 'Create one to start writing data.'}</Empty>
             : <ListRows>{recent.data.namespaces.map((n) => <NamespaceRow key={n.namespace} n={n} onClick={() => select({ type: 'namespace', id: n.namespace })} />)}</ListRows>}
         </ContentPanel>
-        <ContentPanel span={6} title="This session" padding={0}>
+        <ContentPanel span={6} height={ROW_TOP} title="This session" padding={0}>
           {activity.events.length === 0
             ? <p className={`m-0 px-4 py-3 ${muted}`}>Nothing yet — what you do here (seat, invite, grant, query) is listed, newest first.</p>
             : activity.events.slice(0, 8).map((e, i) => (
@@ -81,13 +87,13 @@ export default function Overview({ ctx, config }) {
         <StatTile span={3} label="Credentials" value={loaded ? g.authenticators.length : '…'} note={isAdmin ? 'Keys and passwords' : 'Yours'} onClick={() => go('credentials')} title="Open credentials" />
         <StatTile span={3} label="Live sessions" value={loaded ? live : '…'} note="Unexpired tokens" onClick={() => go('sessions')} title="Open sessions" />
 
-        <ContentPanel span={4} title="Members by kind" padding={0}>
+        <ContentPanel span={4} height={ROW_BOTTOM} title="Members by kind" padding={0} actions={<Link onClick={() => go('members')}>All members</Link>}>
           <div className="h-48">{everyone.length ? <BarView groupColumn="group" valueColumn="value" layout="horizontal" style={BAR} yFormat={whole} data={countBy(everyone, 'kind', ['person', 'service', 'agent'])} /> : <Empty>No members visible</Empty>}</div>
         </ContentPanel>
-        <ContentPanel span={4} title="Credentials by kind" padding={0}>
+        <ContentPanel span={4} height={ROW_BOTTOM} title="Credentials by kind" padding={0} actions={<Link onClick={() => go('credentials')}>All credentials</Link>}>
           <div className="h-48">{g.authenticators.length ? <BarView groupColumn="group" valueColumn="value" layout="horizontal" style={BAR} yFormat={whole} data={countBy(g.authenticators, 'kind', ['password', 'api_key', 'public_key'])} /> : <Empty>No credentials yet</Empty>}</div>
         </ContentPanel>
-        <ContentPanel span={4} title="You here" padding={0}>
+        <ContentPanel span={4} height={ROW_BOTTOM} title="You here" padding={0}>
           <Prop k="Signed in as" v={session.displayName()} />
           {session.displayName() !== session.username() && <Prop k="Seat" v={session.username()} mono />}
           <Prop k="Role" v={isAdmin ? 'Admin' : 'Member'} />
