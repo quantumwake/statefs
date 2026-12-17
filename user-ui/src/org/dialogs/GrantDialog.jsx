@@ -77,13 +77,15 @@ function MoreTypes({ rules, kinds, stored, place, onChange }) {
 // Frame: the window. The lists get all the height that the screen has, so
 // nothing is cut off; the buttons stay in view. On a short screen a list
 // keeps a useful height, and the whole window scrolls.
-function Frame({ title, onClose, tall, header, children, footer }) {
+const WIDE = 'min(76rem, calc(100vw - 2rem))'
+
+function Frame({ title, onClose, tall, wide, fit, header, children, footer }) {
   return (
-    <TerminalDialog isOpen onClose={onClose} title={title} width={WIDTH}>
-      <div className={`flex flex-col gap-4 ${tall ? '-mx-3 h-[min(40rem,calc(100dvh-9rem))] overflow-y-auto px-3' : 'max-h-[calc(100dvh-9rem)]'}`}>
+    <TerminalDialog isOpen onClose={onClose} title={title} width={wide ? WIDE : WIDTH}>
+      <div className={`flex flex-col gap-4 ${tall ? '-mx-3 h-[min(40rem,calc(100dvh-9rem))] overflow-y-auto px-3' : fit ? 'h-[min(40rem,calc(100dvh-9rem))]' : 'max-h-[calc(100dvh-9rem)]'}`}>
         {header}
-        <div className={`flex-1 ${tall ? 'min-h-[22rem]' : '-mr-3 min-h-0 overflow-y-auto pr-3'}`}>{children}</div>
-        <div className="flex-none">{footer}</div>
+        <div className={`flex-1 ${tall ? 'min-h-[22rem]' : fit ? 'flex min-h-0 flex-col overflow-hidden' : '-mr-3 min-h-0 overflow-y-auto pr-3'}`}>{children}</div>
+        {footer && <div className="flex-none">{footer}</div>}
       </div>
     </TerminalDialog>
   )
@@ -203,23 +205,35 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     )
   }
 
-  if (limits) {
-    return <LimitsDialog ns={meta} people={all} open log={log} onClose={() => setLimits(false)} onSaved={() => { setLimits(false); setTick((t) => t + 1); onDone() }} />
-  }
-
-  const steps = (
-    <Steps step={step} onStep={(s) => { setErr(''); setStep(s) }} items={[
+  const stepBar = (order) => (
+    <Steps order={order} step={step} onStep={(s) => { setErr(''); setLimits(false); setStep(s) }} items={[
       { id: 'namespace', name: 'Namespace', value: pick ? nsLabel(pick) : '', off: !!busy },
-      { id: 'people', name: 'Accounts', value: who.map(nameOf).join(', '), off: !!busy },
+      { id: 'people', name: 'Seat', value: who.map(nameOf).join(', '), off: !!busy },
       { id: 'access', name: 'Access', value: (ready && pick && who.length && LEVEL[access]) || '', off: !pick || !who.length },
     ]} />
   )
   const cancel = <TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton>
   const title = target.namespace && target.username ? 'Change access' : 'Give access'
 
+  if (limits && meta) {
+    return (
+      <Frame title={title} onClose={onClose} wide fit header={stepBar(false)}>
+        <section aria-label={`Limits of this ${place}`} className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden border border-studio-rule bg-studio-ground p-3">
+          <div className="grid flex-none gap-1">
+            <h3 className="m-0 text-sm font-semibold text-studio-text">Limits of this {place}</h3>
+            <p className={`m-0 ${muted}`}>These limits belong to this {place}. They are not part of one account's access. They apply to everyone who can write here.</p>
+          </div>
+          <div className="min-h-0 flex-1">
+            <LimitsDialog ns={meta} people={all} open embedded compact cancelLabel="Back to the access" log={log} onClose={() => setLimits(false)} onSaved={() => { setLimits(false); setTick((t) => t + 1); onDone() }} />
+          </div>
+        </section>
+      </Frame>
+    )
+  }
+
   if (step === 'namespace') {
     return (
-      <Frame title={title} onClose={onClose} tall header={steps} footer={<Buttons>{cancel}{pick && <TerminalButton size="small" onClick={() => setStep(who.length ? 'access' : 'people')}>Next</TerminalButton>}</Buttons>}>
+      <Frame title={title} onClose={onClose} tall header={stepBar()} footer={<Buttons>{cancel}{pick && <TerminalButton size="small" onClick={() => setStep(who.length ? 'access' : 'people')}>Next</TerminalButton>}</Buttons>}>
         <NamespaceStep value={pick?.namespace} owner={session.isAdmin() ? '' : session.claims().membership} members={all} chosen={who.map((u) => memberOf(u) || { username: u })} onPick={choosePlace} />
       </Frame>
     )
@@ -227,7 +241,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
 
   if (step === 'people') {
     return (
-      <Frame title={title} onClose={onClose} tall header={steps} footer={<Buttons>{cancel}<TerminalButton size="small" disabled={!who.length} onClick={() => setStep(pick ? 'access' : 'namespace')}>Next</TerminalButton></Buttons>}>
+      <Frame title={title} onClose={onClose} tall header={stepBar()} footer={<Buttons>{cancel}<TerminalButton size="small" disabled={!who.length} onClick={() => setStep(pick ? 'access' : 'namespace')}>Next</TerminalButton></Buttons>}>
         <PeopleStep members={others} value={who} now={(m) => (at.state === 'read' ? nowWords(m, meta, grantOf(m.username), all) : '')} needs={(m) => !standing(m, meta)} onChange={(next) => { setErr(''); setWho(next) }} />
       </Frame>
     )
@@ -245,7 +259,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     return { username: u, who: nameOf(u), now, after: afterWords(m, meta, access, all), warn: [loses && `Can no longer write${still}.`, !writes && had?.kinds?.length > 0 && 'Loses its extra types of posts.'].filter(Boolean).join(' ') }
   })
   return (
-    <Frame title={title} onClose={onClose} header={steps} footer={(
+    <Frame title={title} onClose={onClose} header={stepBar()} footer={(
       <>
         {read && one && <Result pinned>{Kinds.accountResult({ who: shown, access, rules, kinds, always, place })}</Result>}
         <Problem>{err || tooMany}</Problem>
@@ -260,12 +274,18 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
         {read && openToAll(meta) && <Notice lead="This namespace has no owner.">All members can already read and write it. A read grant does not change that.</Notice>}
         {read && one && <p className={`m-0 ${muted}`}>Now: <b className="font-medium text-studio-text">{changes[0].now}</b>. After: <b className="font-medium text-studio-text">{changes[0].after}</b>. {changes[0].warn && <span className="text-studio-notice">{changes[0].warn}</span>}</p>}
         {read && !one && <ChangeList rows={changes} />}
+        {read && admin && (
+          <section aria-label={`Limits of this ${place}`} className="grid gap-2 border border-studio-rule bg-studio-ground p-3">
+            <h3 className="m-0 text-sm font-semibold text-studio-text">Limits of this {place}</h3>
+            <p className={`m-0 ${muted}`}>These limits belong to this {place}. They are not part of {one ? `${shown}'s access` : "one account's access"}. They apply to everyone who can write here.</p>
+            <div><LimitsButton rules={rules} subject={`this ${place}`} onClick={() => setLimits(true)} /></div>
+          </section>
+        )}
         {read && one && !rules && writes && <p className={`m-0 ${muted}`}>This {place} has no limits. With write access, {shown} can post anything.</p>}
         {read && one && always && !writes && rules && rules.by_grant.length > 0 && admin && <p className={`m-0 ${muted}`}>Choose “Read and write” to allow more types of posts.</p>}
         {read && one && writes && admin && <MoreTypes rules={rules} kinds={kinds} stored={stored} place={place} onChange={(v) => setForm((f) => ({ ...f, kinds: v }))} />}
         {read && !one && rules && writes && <p className={`m-0 ${muted}`}>This {place} has limits. {admin ? 'To allow more types of posts, choose one account at a time.' : 'Only an administrator can allow more types of posts.'} Types that an account has now stay.</p>}
         {read && one && writes && !admin && rules && rules.by_grant.length > 0 && <p className={`m-0 ${muted}`}>Only an administrator can allow more types of posts.</p>}
-        {read && admin && <div><LimitsButton rules={rules} onClick={() => setLimits(true)} /></div>}
         {read && one && rules && <AccountPicture who={shown} place={place} rows={exampleRows(facts)} />}
         {read && <p className={`m-0 ${muted}`}>All agents that use an account get the same access. A change can take a few minutes.</p>}
       </fieldset>

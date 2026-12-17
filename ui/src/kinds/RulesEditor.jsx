@@ -46,7 +46,7 @@ export function TypeName({ kind }) {
   return (
     <span className="grid min-w-0">
       {words && <span className="text-[13px] text-studio-text">{words}</span>}
-      <span className="break-all font-mono text-[11px] text-studio-faint">{kind}</span>
+      <span className="break-words font-mono text-[11px] text-studio-faint" title={kind}>{kind}</span>
     </span>
   )
 }
@@ -55,20 +55,23 @@ const CHOICES = [Kinds.EVERYONE, Kinds.CHOSEN, Kinds.NOBODY]
 
 // ChoiceRow: one type and its three choices. The library has no radio
 // button, so this is the browser's own, in the colour of the theme.
+// On a narrow screen the three choices sit under the name, each with its
+// words, so a long name is never split to make room for the columns.
 function ChoiceRow({ row, name, labels, onChoose }) {
   const words = Kinds.labelOf(row.kind) || row.kind
   return (
-    <tr className="border-b border-studio-rule last:border-b-0">
-      <th scope="row" className="py-1.5 pr-2 text-left font-normal"><TypeName kind={row.kind} /></th>
-      {CHOICES.map((c) => (
-        <td key={c} className="p-0 text-center">
-          <label className="flex min-h-11 cursor-pointer items-center justify-center hover:bg-studio-selected">
+    <div className="grid gap-1 border-b border-studio-rule py-1.5 last:border-b-0 sm:grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(4.75rem,1fr))] sm:items-center sm:gap-1">
+      <div className="min-w-0 text-left font-normal"><TypeName kind={row.kind} /></div>
+      <div className="grid grid-cols-3 gap-1 sm:col-span-3 sm:col-start-2">
+        {CHOICES.map((c) => (
+          <label key={c} className="flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 px-0.5 hover:bg-studio-selected">
             <input type="radio" name={`${name}-${row.kind}`} checked={row.choice === c} onChange={() => onChoose(row.kind, c)} aria-label={`${words}: ${labels[c]}`}
               className="m-0 h-4 w-4 cursor-pointer" style={{ accentColor: 'var(--studio-accent)' }} />
+            <span className="text-center text-[11px] leading-tight text-studio-faint sm:hidden">{labels[c]}</span>
           </label>
-        </td>
-      ))}
-    </tr>
+        ))}
+      </div>
+    </div>
   )
 }
 
@@ -82,25 +85,100 @@ function groupsOf(kinds) {
   ].filter((g) => g.rows.length)
 }
 
+// GroupTable: one heading's types. Wide screens keep the three choices in
+// columns under one heading. Narrow screens repeat the words under each
+// radio, so the heading is not the only place they appear.
+function GroupTable({ rows, name, labels, onChoose }) {
+  return (
+    <div className="grid">
+      <div className="hidden grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(4.75rem,1fr))] gap-1 sm:grid" aria-hidden>
+        <span className="py-1 pr-2 text-xs font-medium text-studio-faint">Type of post</span>
+        {CHOICES.map((c) => <span key={c} title={labels[c]} className="px-1 py-1 text-center text-xs font-medium leading-tight text-studio-faint">{labels[c]}</span>)}
+      </div>
+      {rows.map((r) => <ChoiceRow key={r.kind} row={r} name={name} labels={labels} onChoose={onChoose} />)}
+    </div>
+  )
+}
+
+// sectionsOf keeps every group, and puts the asks and their one answer in
+// one section. The answer is a single type. It is not one approve for each ask.
+function sectionsOf(groups) {
+  const ask = groups.find((g) => g.id === 'ask')
+  const decide = groups.find((g) => g.id === 'decide')
+  const out = []
+  let placed = false
+  for (const g of groups) {
+    if (g.id === 'ask' || g.id === 'decide') {
+      if (!placed) {
+        out.push({ id: 'decisions', ask, decide })
+        placed = true
+      }
+      continue
+    }
+    out.push(g)
+  }
+  return out
+}
+
+function answerName(answers) {
+  const kind = answers[0]?.kind || Kinds.DECISION
+  return Kinds.labelOf(kind) || kind
+}
+
+function decisionCopy(asks, answers, name) {
+  const covers = 'That answer covers an approval, a merge, a release and a delete. The post names which ask it answers.'
+  if (asks.length && answers.length) return `An ask and its answer are a pair. Each ask on the left is its own type. They share the one answer on the right, ${name}. ${covers}`
+  if (asks.length) return `Each ask is its own type. They share one answer, ${name}. ${covers}`
+  return `The answer is ${name}. The post names which ask it answers.`
+}
+
+function DecisionSection({ ask, decide, name, labels, onChoose }) {
+  const asks = ask?.rows || []
+  const answers = decide?.rows || []
+  const called = answerName(answers)
+  return (
+    <section aria-label="Decisions" className="grid gap-3 border border-studio-rule p-3 md:col-span-2">
+      <div className="grid gap-1">
+        <h3 className="m-0 text-xs font-semibold text-studio-muted">Decisions</h3>
+        <p className={`m-0 ${faint}`}>{decisionCopy(asks, answers, called)}</p>
+      </div>
+      <div className="grid items-start gap-4 md:grid-cols-2">
+        {asks.length > 0 && (
+          <div className="grid gap-2">
+            <h4 className="m-0 text-xs font-medium text-studio-faint">Asks, one type each</h4>
+            <GroupTable rows={asks} name={name} labels={labels} onChoose={onChoose} />
+          </div>
+        )}
+        {answers.length > 0 && (
+          <div className="grid gap-2 border border-studio-rule bg-studio-ground p-3">
+            <h4 className="m-0 text-xs font-medium text-studio-faint">One answer for every ask</h4>
+            <GroupTable rows={answers} name={name} labels={labels} onChoose={onChoose} />
+            {asks.length > 0 && (
+              <ul className="m-0 grid gap-1 border-t border-studio-rule pt-2" style={{ listStyle: 'none', padding: 0 }}>
+                {asks.map((r) => <li key={r.kind} className="text-[13px] text-studio-muted">{Kinds.labelOf(r.kind)} → {called}</li>)}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+
 function ChoiceTable({ draft, you, onChoose }) {
   const name = useId()
   const labels = Kinds.choiceLabels(you)
   return (
-    <table className="w-full table-fixed border-collapse">
-      <colgroup><col />{CHOICES.map((c) => <col key={c} className="w-[4.1rem] sm:w-28" />)}</colgroup>
-      <thead>
-        <tr>
-          <th scope="col" className="sticky top-0 z-10 bg-midnight-surface py-2 pr-2 text-left align-bottom text-xs font-medium text-studio-faint">Type of post</th>
-          {CHOICES.map((c) => <th key={c} scope="col" className="sticky top-0 z-10 bg-midnight-surface px-1 py-2 text-center align-bottom text-xs font-medium leading-tight text-studio-faint">{labels[c]}</th>)}
-        </tr>
-      </thead>
-      {groupsOf(draft.kinds).map((g) => (
-        <tbody key={g.id}>
-          <tr><th scope="rowgroup" colSpan={4} className="bg-studio-ground px-2 py-1.5 text-left text-xs font-semibold text-studio-muted">{g.title}</th></tr>
-          {g.rows.map((r) => <ChoiceRow key={r.kind} row={r} name={name} labels={labels} onChoose={onChoose} />)}
-        </tbody>
-      ))}
-    </table>
+    <div className="grid items-start gap-3 md:grid-cols-2">
+      {sectionsOf(groupsOf(draft.kinds)).map((g) => (g.id === 'decisions'
+        ? <DecisionSection key="decisions" ask={g.ask} decide={g.decide} name={name} labels={labels} onChoose={onChoose} />
+        : (
+          <section key={g.id} aria-label={g.title} className="min-w-0 border border-studio-rule p-3">
+            <h3 className="m-0 mb-1 text-xs font-semibold text-studio-muted">{g.title}</h3>
+            <GroupTable rows={g.rows} name={name} labels={labels} onChoose={onChoose} />
+          </section>
+        )))}
+    </div>
   )
 }
 
@@ -133,17 +211,18 @@ function AddType({ kinds, onAdd }) {
 
 // RulesEditor edits a draft (Kinds.draftOf). `you` = the person is the
 // administrator who also chooses the accounts. `collapsed` shows the switch
-// alone, for a form where the limits are one option of many.
-export function RulesEditor({ draft, onChange, place, channel, you, collapsed = false }) {
+// alone, for a form where the limits are one option of many. `compact` hides
+// the pictures, for a window that already shows the choices beside other work.
+export function RulesEditor({ draft, onChange, place, channel, you, collapsed = false, compact = false }) {
   const [how, setHow] = useState(false)
   const set = (kinds) => onChange({ ...draft, kinds })
   return (
     <div className="grid gap-3">
       <TerminalToggle size="small" label="Limit what can be posted here (optional)" checked={draft.on} onChange={(on) => onChange({ ...draft, on })}
         description="Off: everyone who can write here can post anything. On: you choose which types of posts are allowed, and who can post them." />
-      {!collapsed && <AllowedPicture place={place} />}
-      {!collapsed && <button type="button" aria-expanded={how} onClick={() => setHow(!how)} className="justify-self-start text-[13px] text-studio-link underline-offset-2 hover:underline">{how ? 'Hide “How it works”' : 'How it works'}</button>}
-      {how && !collapsed && <RolesPicture place={place} you={you} />}
+      {!collapsed && !compact && <AllowedPicture place={place} />}
+      {!collapsed && !compact && <button type="button" aria-expanded={how} onClick={() => setHow(!how)} className="justify-self-start text-[13px] text-studio-link underline-offset-2 hover:underline">{how ? 'Hide “How it works”' : 'How it works'}</button>}
+      {how && !collapsed && !compact && <RolesPicture place={place} you={you} />}
       {draft.on && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">

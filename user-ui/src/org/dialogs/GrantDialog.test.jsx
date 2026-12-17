@@ -67,7 +67,7 @@ const click = (name) => fireEvent.click(button(name))
 // The name of a row is the person first, then the type and the access.
 const starts = (name) => (accessible) => accessible === name || accessible.startsWith(`${name},`)
 const box = (name) => screen.getByRole('checkbox', { name: starts(name) })
-const steps = () => within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('button').map((b) => b.textContent.replace(/^\d/, ''))
+const steps = () => within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('button').map((b) => b.getAttribute('aria-label'))
 const search = (text) => fireEvent.change(screen.getByPlaceholderText(/^Search by/), { target: { value: text } })
 
 beforeEach(() => { signOut(); clear(); log.mockClear(); spaces = SPACES; refuse = {}; searches = []; saved = []; grants = [{ username: 'carol', namespace: 'n-talk', access: 'write', kinds: ['post.ask_merge'] }] })
@@ -141,7 +141,7 @@ describe('step 2: the accounts', () => {
   it('"Choose all" takes the accounts that need access, not the owner or an administrator', async () => {
     await open('alice', { namespace: 'n-talk', label: 'talk' })
     fireEvent.click(await screen.findByRole('button', { name: 'Choose all (3)' }))
-    expect(steps()[1]).toBe('Accountscarol, coder, gw')
+    expect(steps()[1]).toBe('Seat, carol, coder, gw')
   })
 
   it('a retired seat is not in the list', async () => {
@@ -190,7 +190,7 @@ describe('step 3: the access', () => {
     click('Save')
     expect(await screen.findByText('Saved for 2. Not saved for coder: this seat is retired')).toBeTruthy()
     expect(f.onClose).not.toHaveBeenCalled()
-    expect(steps()[1]).toBe('Accountscoder')
+    expect(steps()[1]).toBe('Seat, coder')
     await waitFor(() => expect(button('Save').disabled).toBe(false))
     expect(screen.getByRole('radio', { name: 'Read and write' }).checked).toBe(true)
     refuse = {}
@@ -202,7 +202,7 @@ describe('step 3: the access', () => {
   it('a step before can change, and the access that the person chose stays', async () => {
     await three()
     fireEvent.click(screen.getByRole('radio', { name: 'Read and write' }))
-    fireEvent.click(screen.getByRole('button', { name: /Accounts/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Seat,/ }))
     click('Remove gw')
     click('Next')
     await screen.findByText('What can these 2 accounts do in talk?')

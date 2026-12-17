@@ -19,17 +19,18 @@ async function loadRules(namespace, people) {
   return { rules: Kinds.rulesOf(meta), writers: grants && Kinds.writersOf(meta, grants.grants, people), names: (u) => nameFor(people, u) }
 }
 
-// LimitsButton: opens the dialog with the limits. The inspector and the
-// access dialog both have it, so the words are the same.
-export function LimitsButton({ rules, onClick }) {
-  return <TerminalButton size="small" variant="secondary" icon={<SlidersHorizontal className="h-4 w-4" />} onClick={onClick}>{rules ? 'Change the limits' : 'Set limits'}</TerminalButton>
+// LimitsButton: opens the editor for the limits. `subject` names whose
+// limits, when the button sits beside something else (an account's access).
+export function LimitsButton({ rules, onClick, subject }) {
+  const verb = rules ? 'Change the limits' : 'Set limits'
+  return <TerminalButton size="small" variant="secondary" icon={<SlidersHorizontal className="h-4 w-4" />} onClick={onClick}>{subject ? `${verb} of ${subject}` : verb}</TerminalButton>
 }
 
 // LimitsDialog: an administrator sets, changes or turns off the limits of
 // the namespace `ns` (namespace, display_name, scope).
-export function LimitsDialog({ ns, people, open, onClose, onSaved, log }) {
+export function LimitsDialog({ ns, people, open, onClose, onSaved, log, embedded = false, compact = false, cancelLabel }) {
   return (
-    <RulesDialog open={open} title={`What can be posted in ${nsLabel(ns)}?`} place={Kinds.placeWord(ns.scope)} channel={Kinds.isChannel(ns.scope)} you
+    <RulesDialog open={open} embedded={embedded} compact={compact} cancelLabel={cancelLabel} title={`What can be posted in ${nsLabel(ns)}?`} place={Kinds.placeWord(ns.scope)} channel={Kinds.isChannel(ns.scope)} you
       load={() => loadRules(ns.namespace, people)}
       save={(after) => (after ? api.setAllowedKinds(ns.namespace, after) : api.removeAllowedKinds(ns.namespace))}
       onClose={onClose}

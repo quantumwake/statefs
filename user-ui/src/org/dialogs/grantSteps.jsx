@@ -27,26 +27,35 @@ function useSettled(value, ms = 200) {
   return settled
 }
 
-// Steps: what is chosen so far. `items` = [{ id, name, value, off }].
-export function Steps({ items, step, onStep }) {
+// Steps: namespace, then the seat, then the access. `items` = [{ id, name, value, off }].
+// The arrow between them is the order. A finished step shows a check. The
+// step you are on keeps its number, so the path stays readable. `order` is
+// the sentence. The limits screen leaves it off: that screen must not say
+// namespace or seat in a sentence. The step names stay.
+export function Steps({ items, step, onStep, order = true }) {
   return (
-    <ol aria-label="Steps" className="m-0 grid flex-none list-none grid-cols-3 gap-2 p-0">
-      {items.map((s, i) => {
-        const on = s.id === step
-        return (
-          <li key={s.id} className="min-w-0">
-            <button type="button" disabled={s.off} aria-current={on ? 'step' : undefined} onClick={() => onStep(s.id)} title={s.value || undefined}
-              className={`flex h-full w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left ${on ? 'bg-studio-selected' : 'bg-studio-card hover:bg-studio-selected'} disabled:cursor-default disabled:opacity-50 disabled:hover:bg-studio-card`}>
-              <span aria-hidden className={`flex h-5 w-5 flex-none items-center justify-center text-xs font-semibold max-sm:hidden ${on ? 'bg-studio-accent text-studio-ground' : 'bg-studio-ground text-studio-muted'}`}>{s.value && !on ? <Check className="h-3 w-3" /> : i + 1}</span>
-              <span className="grid min-w-0">
-                <span className="text-xs text-studio-faint">{s.name}</span>
-                <span className={`truncate text-[13px] ${s.value ? 'font-medium text-studio-text' : 'text-studio-faint'}`}>{s.value || 'Not chosen'}</span>
-              </span>
-            </button>
-          </li>
-        )
-      })}
-    </ol>
+    <div className="grid flex-none gap-2">
+      {order && <p className="m-0 text-xs text-studio-faint">Namespace, then the seat, then the access.</p>}
+      <ol aria-label="Steps" className="m-0 flex list-none flex-col gap-1 p-0 sm:flex-row sm:items-stretch">
+        {items.map((s, i) => {
+          const on = s.id === step
+          const done = !!s.value && !on
+          return (
+            <li key={s.id} className="flex min-w-0 flex-1 items-stretch gap-1">
+              {i > 0 && <span aria-hidden className="hidden w-4 flex-none items-center justify-center text-sm text-studio-faint sm:flex">→</span>}
+              <button type="button" disabled={s.off} aria-current={on ? 'step' : undefined} aria-label={`${s.name}, ${s.value || 'not chosen'}`} onClick={() => onStep(s.id)}
+                className={`flex h-full min-w-0 flex-1 items-center gap-2.5 border-l-4 px-3 py-2 text-left ${on ? 'border-studio-accent bg-studio-selected' : 'border-transparent bg-studio-card hover:bg-studio-selected'} disabled:cursor-default disabled:opacity-50 disabled:hover:bg-studio-card`}>
+                <span aria-hidden className={`flex h-6 w-6 flex-none items-center justify-center text-xs font-semibold ${on ? 'bg-studio-accent text-studio-ground' : done ? 'bg-studio-accent/20 text-studio-text' : 'bg-studio-ground text-studio-muted'}`}>{done ? <Check className="h-3.5 w-3.5" /> : i + 1}</span>
+                <span className="grid min-w-0">
+                  <span className={`text-[11px] font-medium uppercase tracking-wide ${on ? 'text-studio-text' : 'text-studio-faint'}`}>{s.name}</span>
+                  <span className={`truncate text-[13px] ${s.value ? 'font-medium text-studio-text' : 'text-studio-faint'}`}>{s.value || 'Not chosen'}</span>
+                </span>
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+    </div>
   )
 }
 
