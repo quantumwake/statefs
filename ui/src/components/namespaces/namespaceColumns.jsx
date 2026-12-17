@@ -1,4 +1,4 @@
-import { ListTree, SlidersHorizontal } from 'lucide-react'
+import { ArrowRightLeft, ListTree, SlidersHorizontal } from 'lucide-react'
 import { Chip } from '../TenantsPanel'
 import { fmtRelative, fmtAbsolute, scopeChips } from './shared'
 import { rulesOf, resultOf } from '../../lib/allowedKinds'
@@ -59,6 +59,19 @@ function LimitsMark({ row, onOpen }) {
   return <button type="button" className={`${look} hover:underline`} title={resultOf(rules)} onClick={(e) => { e.stopPropagation(); onOpen(row) }}>{words}</button>
 }
 
+// MovingBadge: a transfer of this namespace has not ended (RFC-0036). The
+// listing does not carry it, so it comes from `row.transfer_state` if the
+// directory sends it, or from `moving(row)`: the transfers this console has
+// seen run. It opens the move dialog, where the progress is.
+export function MovingBadge({ row, moving, onOpen }) {
+  const live = (row.transfer_state && !['done', 'failed', 'cancelled'].includes(row.transfer_state)) || (moving ? moving(row) : false)
+  if (!live) return null
+  const look = 'inline-flex flex-none items-center gap-1 text-[11px] text-midnight-info-bright'
+  const words = <><ArrowRightLeft size={11} aria-hidden />moving</>
+  if (!onOpen) return <span className={look} title="a move to another group runs">{words}</span>
+  return <button type="button" className={`${look} hover:underline`} title="a move to another group runs" onClick={(e) => { e.stopPropagation(); onOpen(row) }}>{words}</button>
+}
+
 // namespaceColumns — the column set shared by the
 // viewer table and (in `compact` form) the move mode's transfer-list left
 // pane, so the two never drift into two different ideas of what a
@@ -81,6 +94,7 @@ export function namespaceColumns({ withActions, compact } = {}) {
         <span className={`block max-w-[22ch] truncate ${r.display_name ? 'text-midnight-text-primary' : 'text-midnight-text-secondary italic'}`}
           title={r.display_name || r.namespace}>{r.display_name || r.namespace}</span>
         <LimitsMark row={r} onOpen={withActions?.onLimits} />
+        <MovingBadge row={r} moving={withActions?.moving} onOpen={withActions?.onMove} />
       </span>
     ) },
     ...(compact ? [] : [
@@ -167,6 +181,8 @@ export function namespaceColumns({ withActions, compact } = {}) {
           className="px-1 text-midnight-text-subdued hover:text-midnight-accent-bright"><ListTree size={12} /></button>
         <button onClick={(e) => { e.stopPropagation(); withActions.onLimits(r) }} title="what can be posted here" aria-label={`what can be posted in ${r.display_name || r.namespace}`}
           className="px-1 text-midnight-text-subdued hover:text-midnight-accent-bright"><SlidersHorizontal size={12} /></button>
+        <button onClick={(e) => { e.stopPropagation(); withActions.onMove(r) }} title="move to another group" aria-label={`move ${r.display_name || r.namespace} to another group`}
+          className="px-1 text-midnight-text-subdued hover:text-midnight-accent-bright"><ArrowRightLeft size={12} /></button>
         {r.cordoned
           ? <button onClick={(e) => { e.stopPropagation(); withActions.onUncordon(r) }} title="uncordon" className="px-1 text-[11px] text-midnight-text-subdued hover:opacity-70">🔓</button>
           : <button onClick={(e) => { e.stopPropagation(); withActions.onCordon(r) }} title="cordon (freeze writes)" className="px-1 text-[11px] text-midnight-warning-bright hover:opacity-70">🔒</button>}

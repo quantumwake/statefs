@@ -281,7 +281,7 @@ function Console() {
   // Namespaces is a fixed-height workbench that scrolls inside its own
   // panels (a table under a pinned pager, a wizard step under a pinned
   // footer), so its frame does not scroll.
-  else if (section.id === 'namespaces') page = <div className="h-full min-h-0 overflow-hidden"><NamespacesPanel onToast={showToast} nodes={nodes} initialGroup={nsGroup} /></div>
+  else if (section.id === 'namespaces') page = <div className="h-full min-h-0 overflow-hidden"><NamespacesPanel onToast={showToast} nodes={nodes} groups={groups} initialGroup={nsGroup} /></div>
   else if (section.id === 'health') page = <div className="h-full min-h-0 overflow-auto"><HealthPage nodes={nodes} perNode={perNode} nodeMetrics={nodeMetrics} groups={groups} events={events} rps={rps} p95hist={p95hist} metrics={metrics} /></div>
   else if (!loaded && !error) page = <Centered>Connecting to the directory…</Centered>
   else if (nodes.length === 0) page = <Centered>{error ? 'The directory is not answering. The console retries every 2 seconds.' : 'No groups are registered. Start a statefs member with CLUSTER_URL set.'}</Centered>

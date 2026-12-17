@@ -33,7 +33,7 @@ import { labelsToScope, NAMESPACE_PAGE_CAP } from './namespaces/shared'
 // operator here (the group inspector's "Namespaces in this group"). It is
 // only a starting value: the filter bar shows it and the operator can
 // change or clear it like any other.
-export default function NamespacesPanel({ onToast, nodes, initialGroup = '' }) {
+export default function NamespacesPanel({ onToast, nodes, groups, initialGroup = '' }) {
   const [tenants, setTenants] = useState([])
   const [subview, setSubview] = useState('browse')
 
@@ -215,7 +215,7 @@ export default function NamespacesPanel({ onToast, nodes, initialGroup = '' }) {
             onPageChange={setPage}
             onPageSizeChange={(size) => { setPageSize(size); setPage(0) }}
             onRetry={() => setListingVersion((v) => v + 1)}
-            onToast={onToast}
+            onToast={onToast} nodes={nodes} groups={groups}
             onChanged={() => setListingVersion((v) => v + 1)}
           />
         </Panel>

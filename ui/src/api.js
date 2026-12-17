@@ -155,6 +155,15 @@ export const api = {
     send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns)),
   cordonNamespace: (ns, on) =>
     send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + (on ? '/cordon' : '/uncordon')),
+  // RFC-0036: move a namespace to another group. dry_run:true answers 200
+  // {ok, reasons, ...}; dry_run:false answers 202 with the new transfer.
+  checkMove: (ns, targetGroup) =>
+    send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/transfers', { target_group: targetGroup, dry_run: true }),
+  startMove: (ns, targetGroup) =>
+    send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/transfers', { target_group: targetGroup, dry_run: false }),
+  namespaceTransfers: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns) + '/transfers'),
+  transfer: (id) => get('/api/v1/cluster/transfers/' + enc(id)),
+  cancelTransfer: (id) => send('POST', '/api/v1/cluster/transfers/' + enc(id) + '/cancel'),
   // namespaceIndexes: the operator's per-namespace index panel
   // (GET .../namespaces/{ns}/indexes, handleNamespaceIndexesDetail) — the
   // declaration joined with every group member's reported state, the
