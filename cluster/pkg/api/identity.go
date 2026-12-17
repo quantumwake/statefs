@@ -4057,6 +4057,35 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Is a transfer running? This is read BEFORE the pin, on purpose. A write
+	// ticket must never name a group that is not the owner when it is minted,
+	// and no transfer may run. Two orders are possible:
+	//   - the transfer is created after this read: the switch cannot commit
+	//     before TicketsEndAt = creation + ticket lifetime + skews, and this
+	//     ticket ends before that, so a ticket naming the old group is
+	//     already ended when the group changes (§4.1);
+	//   - the transfer was done before this read: the pin read below is
+	//     after it, so it names the new group.
+	// Reading the pin first would leave a gap: pin read (old group), switch
+	// commits, transfer check finds nothing running, ticket names the old
+	// group. The answer is acted on after the tenant check below, so a
+	// caller outside the tenant learns nothing about a move.
+	// The mint instant is taken HERE, before that read: a transfer created
+	// after the read has tickets_end_at after this instant plus the ttl.
+	mintedAt := time.Now()
+	var moving cluster.Transfer
+	if s.transfers != nil && slices.Contains(verbs, ticket.VerbWrite) {
+		t, running, err := s.transfers.ActiveTransferOf(r.Context(), ns)
+		if err != nil {
+			s.writeInternal(w, r, err)
+			return
+		}
+
+		if running {
+			moving = t
+		}
+	}
+
 	// One read answers the organization, the owner and the node group, so
 	// the group in the ticket (RFC-0036) is from the same row as the checks.
 	pin, found, err := s.identity.NamespacePin(r.Context(), ns)
@@ -4073,6 +4102,12 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	nsTenant, owner := pin.TenantID, pin.OwnerMembershipID
 	if nsTenant != id.TenantID {
 		writeError(w, http.StatusForbidden, "namespace not in your tenant")
+		return
+	}
+
+	if moving.ID != "" && slices.Contains(verbs, ticket.VerbWrite) {
+		writeErrorCode(w, http.StatusLocked, "namespace_moving",
+			"namespace is being moved to another group ("+moving.ID+"); writes are refused until it ends")
 		return
 	}
 
@@ -4149,7 +4184,7 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	// acting token from an id_token ends at that id_token's exp, so the
 	// data plane (and an SSE stream, which ends at the ticket's exp) stops
 	// with it (idtoken.go).
-	exp := time.Now().Add(s.ticketTTL)
+	exp := mintedAt.Add(s.ticketTTL)
 	if bearerExp, ok := s.bearerExpiry(r); ok && bearerExp.Before(exp) {
 		exp = bearerExp
 	}

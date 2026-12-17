@@ -4,6 +4,7 @@ import { namespaceColumns } from './namespaceColumns'
 import NamespaceDangerDialogs from './NamespaceDangerDialogs'
 import NamespaceIndexesDialog from './NamespaceIndexesDialog'
 import NamespaceLimitsDialog from './NamespaceLimitsDialog'
+import MoveToGroupDialog from './MoveToGroupDialog'
 import { PAGE_SIZE_OPTIONS } from './shared'
 
 // NamespaceViewerTable — the plain browse mode: a server-paged
@@ -17,10 +18,20 @@ import { PAGE_SIZE_OPTIONS } from './shared'
 // edge. Without it the table grows to its content, the panel scrolls the
 // table whole, and the pager ends up below the fold — which is what the
 // first round of screenshots showed.
-export default function NamespaceViewerTable({ rows, total, loading, error, page, pageSize, onPageChange, onPageSizeChange, onRetry, onToast, onChanged }) {
+export default function NamespaceViewerTable({ rows, total, loading, error, page, pageSize, onPageChange, onPageSizeChange, onRetry, onToast, onChanged, nodes, groups }) {
   const [pending, setPending] = useState(null) // {kind, row} — cordon/uncordon/delete (NamespaceDangerDialogs)
   const [indexesRow, setIndexesRow] = useState(null) // the read-only indexes panel is a SIBLING dialog, not a `pending` kind
   const [limitsRow, setLimitsRow] = useState(null) // what can be posted (RFC-0035): reads first, then can change
+  const [moveRow, setMoveRow] = useState(null) // RFC-0036: the namespace whose move dialog is open
+  // moving: the namespaces this console has seen with a transfer that runs.
+  // The listing does not say it, so it is not polled for every row.
+  const [moving, setMoving] = useState(() => new Set())
+  const markMoving = (ns, on) => setMoving((prev) => {
+    if (prev.has(ns) === on) return prev
+    const next = new Set(prev)
+    if (on) next.add(ns); else next.delete(ns)
+    return next
+  })
   return (
     <>
       <TerminalTable
@@ -28,6 +39,8 @@ export default function NamespaceViewerTable({ rows, total, loading, error, page
         columns={namespaceColumns({ withActions: {
           onIndexes: (row) => setIndexesRow(row),
           onLimits: (row) => setLimitsRow(row),
+          onMove: (row) => setMoveRow(row),
+          moving: (row) => moving.has(row.namespace),
           onCordon: (row) => setPending({ kind: 'cordon', row }),
           onUncordon: (row) => setPending({ kind: 'uncordon', row }),
           onDelete: (row) => setPending({ kind: 'delete', row }),
@@ -48,6 +61,7 @@ export default function NamespaceViewerTable({ rows, total, loading, error, page
       />
       <NamespaceDangerDialogs pending={pending} onClose={() => setPending(null)} onDone={onChanged} onToast={onToast} />
       <NamespaceIndexesDialog row={indexesRow} onClose={() => setIndexesRow(null)} />
+      <MoveToGroupDialog row={moveRow} nodes={nodes} groups={groups} onClose={() => setMoveRow(null)} onChanged={onChanged} onToast={onToast} onMoving={markMoving} />
       <NamespaceLimitsDialog row={limitsRow} onClose={() => setLimitsRow(null)} onDone={onChanged} onToast={onToast} />
     </>
   )

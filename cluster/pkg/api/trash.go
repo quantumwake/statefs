@@ -128,6 +128,10 @@ func trashAnswer(rec postgres.TrashRecord, now time.Time) map[string]any {
 // has until the purge. Deleting what is already in the trash is
 // idempotent: the same 200 with the ORIGINAL dates and already=true.
 func (s *Server) moveToTrash(w http.ResponseWriter, r *http.Request, ns string, deletedBy *string) {
+	if s.refuseIfTransferring(w, r, ns) {
+		return
+	}
+
 	rec, err := s.trash.TrashNamespace(r.Context(), ns, deletedBy)
 	if errors.Is(err, postgres.ErrNamespaceAlreadyDeleted) {
 		out := trashAnswer(rec, time.Now())
@@ -328,6 +332,10 @@ func (s *Server) handleNamespaceRestore(w http.ResponseWriter, r *http.Request) 
 // restoreFromTrash runs the restore once the route's guard has passed —
 // shared by the operator/tenant route and the application's own.
 func (s *Server) restoreFromTrash(w http.ResponseWriter, r *http.Request, ns string) {
+	if s.refuseIfTransferring(w, r, ns) {
+		return
+	}
+
 	rec, err := s.trash.RestoreNamespace(r.Context(), ns)
 	if errors.Is(err, postgres.ErrRestoreWindowClosed) {
 		writeJSON(w, http.StatusGone, map[string]any{

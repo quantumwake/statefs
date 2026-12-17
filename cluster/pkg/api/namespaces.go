@@ -1263,6 +1263,10 @@ func (s *Server) mayDeleteNamespace(w http.ResponseWriter, r *http.Request, ns s
 // store, and for an admin's purge now (handleNamespacePurge); the sweep
 // calls runTeardown directly. See runTeardown for the sequence.
 func (s *Server) tearDownNamespace(w http.ResponseWriter, r *http.Request, ns string) {
+	if s.refuseIfTransferring(w, r, ns) {
+		return
+	}
+
 	out := s.runTeardown(r.Context(), ns)
 	if out.err != nil {
 		s.writeInternal(w, r, out.err)
@@ -1463,7 +1467,7 @@ func (s *Server) handleNamespaceCordon(w http.ResponseWriter, r *http.Request) {
 	// Cordon and uncordon of a deleted namespace are refused: uncordon
 	// would reopen writes on it, and restore already puts back the cordon
 	// it had before the delete.
-	if s.refuseIfTrashed(w, r, ns) {
+	if s.refuseIfTrashed(w, r, ns) || s.refuseIfTransferring(w, r, ns) {
 		return
 	}
 

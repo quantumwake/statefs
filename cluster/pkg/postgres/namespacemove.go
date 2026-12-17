@@ -113,6 +113,10 @@ const (
 	// the same code). Read under the pin lock, so a delete committing
 	// mid-plan cannot slip a trashed namespace into another tenant.
 	MoveRefusalNamespaceDeleted = "namespace_deleted"
+	// MoveRefusalTransferRunning: a transfer of the namespace to another
+	// node group runs (RFC-0036 §4.3). A change of organization would race
+	// with the switch; the operator cancels the transfer first.
+	MoveRefusalTransferRunning = "transfer_running"
 )
 
 // ErrNamespaceMoveRefused marks a real run that refused the whole batch
@@ -276,6 +280,17 @@ func planNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequest
 
 		if pin.Deleted {
 			item.Refusal = MoveRefusalNamespaceDeleted
+			plan.Namespaces = append(plan.Namespaces, item)
+			continue
+		}
+
+		running, err := transferRunningTx(ctx, tx, pin.Namespace)
+		if err != nil {
+			return plan, fmt.Errorf("move namespaces: %w", err)
+		}
+
+		if running {
+			item.Refusal = MoveRefusalTransferRunning
 			plan.Namespaces = append(plan.Namespaces, item)
 			continue
 		}
@@ -918,6 +933,8 @@ const (
 	// ReversalRefusalNamespaceDeleted: the namespace went to the trash
 	// after the move; restore it first (the same rule as a forward move).
 	ReversalRefusalNamespaceDeleted = "namespace_deleted"
+	// ReversalRefusalTransferRunning: see MoveRefusalTransferRunning.
+	ReversalRefusalTransferRunning = "transfer_running"
 )
 
 // NamespaceMoveReversal is a completed (or refused) reversal.
@@ -1192,6 +1209,15 @@ func reversalRefusalFor(ctx context.Context, tx *sql.Tx, a NamespaceMoveAudit) (
 		return ReversalRefusalNamespaceDeleted, nil
 	}
 
+	running, err := transferRunningTx(ctx, tx, a.Namespace)
+	if err != nil {
+		return "", fmt.Errorf("reverse namespace move: %w", err)
+	}
+
+	if running {
+		return ReversalRefusalTransferRunning, nil
+	}
+
 	if a.FromOwnerMembershipID == nil {
 		return "", nil // it was unowned before the move; there is nothing to restore it to
 	}
@@ -1222,4 +1248,20 @@ func newRandomUUID() (string, error) {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// transferRunningTx answers whether the namespace has a transfer that is not
+// final (RFC-0036 §4.3). The caller holds the pin row lock, and the switch
+// takes the same lock, so the two cannot interleave.
+func transferRunningTx(ctx context.Context, tx *sql.Tx, namespace string) (bool, error) {
+	var running bool
+	err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM statefs_cluster_namespace_transfer
+		                 WHERE namespace = $1 AND state IN ('checking','copying','comparing','switching'))`,
+		namespace).Scan(&running)
+	if err != nil {
+		return false, fmt.Errorf("transfer running: %w", err)
+	}
+
+	return running, nil
 }

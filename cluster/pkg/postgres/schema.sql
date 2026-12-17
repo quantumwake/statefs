@@ -35,6 +35,8 @@ CREATE INDEX IF NOT EXISTS idx_pin_node    ON statefs_cluster_namespace_pin(node
 -- The GIN index serves containment search (scope @> '{"firm":"x"}').
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS scope JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS cordoned BOOLEAN NOT NULL DEFAULT false;
+-- One value for each life of a name: a delete drops the row and a new create gets a new value (RFC-0036 §4.2, leftover of the same incarnation).
+ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS incarnation UUID NOT NULL DEFAULT gen_random_uuid();
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS durability TEXT NOT NULL DEFAULT 'async';
 CREATE INDEX IF NOT EXISTS idx_pin_scope ON statefs_cluster_namespace_pin USING gin(scope);
 CREATE INDEX IF NOT EXISTS idx_node_status ON statefs_cluster_node(status);
@@ -994,3 +996,68 @@ CREATE INDEX IF NOT EXISTS idx_enrollment_token_sponsor ON statefs_enrollment_to
 -- credential minted any other way.
 ALTER TABLE statefs_authenticator ADD COLUMN IF NOT EXISTS sponsor_id UUID REFERENCES statefs_membership(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS idx_authenticator_sponsor ON statefs_authenticator(sponsor_id) WHERE sponsor_id IS NOT NULL;
+
+-- NAMESPACE TRANSFER (RFC-0036 step 3): one row per move of a namespace to
+-- another node group. A worker drives it under a lease (lease_owner,
+-- lease_until), so a directory restart resumes it. At most ONE transfer of a
+-- namespace is not final: the partial unique index below is the guard, and
+-- CreateTransfer answers ErrTransferRunning when it fires. No foreign key to
+-- the node table: the history outlives a group.
+CREATE TABLE IF NOT EXISTS statefs_cluster_namespace_transfer (
+    id               UUID PRIMARY KEY,
+    namespace        TEXT NOT NULL,
+    kind             TEXT NOT NULL CHECK (kind IN ('move')),
+    source_group     TEXT NOT NULL,
+    target_group     TEXT NOT NULL,
+    state            TEXT NOT NULL CHECK (state IN ('checking','copying','comparing','switching','done','failed','cancelled')),
+    head             BIGINT,
+    cordon_before    BOOLEAN NOT NULL,
+    error            TEXT NOT NULL DEFAULT '',
+    created_by       TEXT NOT NULL DEFAULT '',
+    source_leader    TEXT NOT NULL DEFAULT '',
+    target_leader    TEXT NOT NULL DEFAULT '',
+    rows_copied      BIGINT NOT NULL DEFAULT 0,
+    attempts         INT NOT NULL DEFAULT 0,
+    import_started   BOOLEAN NOT NULL DEFAULT false,
+    cancel_requested BOOLEAN NOT NULL DEFAULT false,
+    tickets_end_at   TIMESTAMPTZ NOT NULL,
+    compare_since    TIMESTAMPTZ,
+    next_attempt_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    lease_owner      TEXT NOT NULL DEFAULT '',
+    lease_until      TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at      TIMESTAMPTZ,
+    -- Instance ids whose release call failed when the transfer ended. The
+    -- worker repeats the call (release_next_at, release_attempts) until it
+    -- works or the member is gone: a prepared source stays frozen until then.
+    release_owed     TEXT[] NOT NULL DEFAULT '{}',
+    release_attempts INT NOT NULL DEFAULT 0,
+    release_next_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT namespace_transfer_groups_differ CHECK (source_group <> target_group)
+);
+ALTER TABLE statefs_cluster_namespace_transfer ADD COLUMN IF NOT EXISTS release_owed TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE statefs_cluster_namespace_transfer ADD COLUMN IF NOT EXISTS release_attempts INT NOT NULL DEFAULT 0;
+ALTER TABLE statefs_cluster_namespace_transfer ADD COLUMN IF NOT EXISTS release_next_at TIMESTAMPTZ NOT NULL DEFAULT now();
+DO $$ BEGIN
+    ALTER TABLE statefs_cluster_namespace_transfer
+        ADD CONSTRAINT namespace_transfer_groups_differ CHECK (source_group <> target_group);
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_namespace_transfer_active
+    ON statefs_cluster_namespace_transfer(namespace)
+    WHERE state IN ('checking','copying','comparing','switching');
+CREATE INDEX IF NOT EXISTS idx_namespace_transfer_ns ON statefs_cluster_namespace_transfer(namespace, created_at DESC);
+
+-- A copy that stays in a group after a move, or after a copy that failed
+-- (RFC-0036 §4.2). The old group must never serve it again; step 5 deletes it.
+CREATE TABLE IF NOT EXISTS statefs_cluster_namespace_leftover (
+    namespace   TEXT NOT NULL,
+    group_id    TEXT NOT NULL,
+    transfer_id UUID NOT NULL,
+    reason      TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (namespace, group_id)
+);
+-- The pin's incarnation when the copy was recorded; NULL = not known (never the same life).
+ALTER TABLE statefs_cluster_namespace_leftover ADD COLUMN IF NOT EXISTS incarnation UUID;

@@ -15,6 +15,24 @@ type Router struct {
 	reg   NodeRegistry
 	place Placement
 	log   *slog.Logger
+
+	// left, when set, lists the groups that hold an old copy of a name
+	// (RFC-0036 §4.2). Placement never picks one of them.
+	left LeftoverSource
+}
+
+// LeftoverSource answers where the old copies of a namespace name are.
+type LeftoverSource interface {
+	Leftovers(ctx context.Context, namespace string) ([]Leftover, error)
+}
+
+// WithLeftovers makes placement skip every group that holds a leftover of the
+// name being placed. Why: a name that was moved away and deleted, then created
+// again, must not land in the group that still holds the old frozen copy:
+// that group would serve the old rows as the new namespace (§4.2).
+func (r *Router) WithLeftovers(src LeftoverSource) *Router {
+	r.left = src
+	return r
 }
 
 // NewRouter wires a Router from its ports.
@@ -78,6 +96,11 @@ func (r *Router) placeAndPin(ctx context.Context, namespace string) (Node, error
 	if err != nil {
 		return Node{}, fmt.Errorf("list active nodes: %w", err)
 	}
+	candidates, err = r.withoutLeftovers(ctx, namespace, candidates)
+	if err != nil {
+		return Node{}, err
+	}
+
 	if len(candidates) == 0 {
 		return Node{}, ErrNoNodes
 	}
@@ -104,6 +127,36 @@ func (r *Router) placeAndPin(ctx context.Context, namespace string) (Node, error
 	r.log.Debug("placement race lost, honoring existing pin",
 		"namespace", namespace, "chosen", chosen.ID, "winner", winner)
 	return r.activeNode(ctx, winner, namespace)
+}
+
+// withoutLeftovers drops the candidates that hold an old copy of the name.
+func (r *Router) withoutLeftovers(ctx context.Context, namespace string, candidates []Node) ([]Node, error) {
+	if r.left == nil {
+		return candidates, nil
+	}
+
+	old, err := r.left.Leftovers(ctx, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("leftovers: %w", err)
+	}
+
+	if len(old) == 0 {
+		return candidates, nil
+	}
+
+	held := make(map[string]bool, len(old))
+	for _, l := range old {
+		held[l.Group] = true
+	}
+
+	kept := make([]Node, 0, len(candidates))
+	for _, n := range candidates {
+		if !held[n.ID] {
+			kept = append(kept, n)
+		}
+	}
+
+	return kept, nil
 }
 
 // InstanceDirectory is the instance-level port ResolveRoute needs on top of

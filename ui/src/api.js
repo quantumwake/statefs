@@ -1,6 +1,7 @@
 // Cluster API client. Base URL is empty by default so requests are same-origin
 // (the container's nginx proxies /api to the cluster and injects the control
 // token; the Vite dev server proxies /api too). Override with VITE_CLUSTER_URL.
+import { refusedText, toCheck } from './components/namespaces/transfers.js'
 const BASE = import.meta.env.VITE_CLUSTER_URL || ''
 const enc = encodeURIComponent
 
@@ -155,6 +156,19 @@ export const api = {
     send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns)),
   cordonNamespace: (ns, on) =>
     send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + (on ? '/cordon' : '/uncordon')),
+  // The transfer routes (RFC-0036): the dry run answers {check}; a start
+  // answers 202 {transfer} or 409 {check} with the refusals.
+  checkMove: (ns, targetGroup) =>
+    send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/transfers', { target_group: targetGroup, dry_run: true }).then(toCheck),
+  startMove: async (ns, targetGroup) => {
+    const { status, data, transportError } = await sendExpect('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/transfers', { target_group: targetGroup, dry_run: false })
+    if (transportError) throw failed(transportError, 0)
+    if (status === 202 && data?.transfer) return data.transfer
+    throw failed(status === 409 ? refusedText(data) : (data?.error || `start move -> ${status}`), status)
+  },
+  namespaceTransfers: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns) + '/transfers'),
+  transfer: (id) => get('/api/v1/cluster/transfers/' + enc(id)),
+  cancelTransfer: (id) => send('POST', '/api/v1/cluster/transfers/' + enc(id) + '/cancel'),
   // namespaceIndexes: the operator's per-namespace index panel
   // (GET .../namespaces/{ns}/indexes, handleNamespaceIndexesDetail) — the
   // declaration joined with every group member's reported state, the
@@ -209,5 +223,5 @@ export const api = {
   cordon: (id) => send('POST', '/api/v1/cluster/nodes/' + enc(id) + '/cordon'),
   uncordon: (id) => send('POST', '/api/v1/cluster/nodes/' + enc(id) + '/uncordon'),
   evict: (id, force = false) => send('DELETE', '/api/v1/cluster/nodes/' + enc(id) + (force ? '?force=true' : '')),
-  repin: (stateID, nodeID) => send('POST', '/api/v1/cluster/state/' + enc(stateID) + '/repin', { node_id: nodeID }),
+  repin: (stateID, nodeID) => send('POST', '/api/v1/cluster/state/' + enc(stateID) + '/repin', { node_id: nodeID, without_data: true }),
 }

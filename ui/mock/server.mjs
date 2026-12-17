@@ -1119,6 +1119,91 @@ on('POST', /^\/__mock__\/empty-tenancy\/([^/]+)\/([^/]+)$/, (req, res, m) => {
   json(res, 200, { moved })
 })
 
+// ---- RFC-0036: move a namespace to another group ------------------------
+//
+// A fake of the directory's transfer routes. A transfer advances one state
+// every 2 s: checking, copying, comparing, switching, done. At `done` the
+// namespace's group changes. The dry run refuses for the same group, a group
+// that is not ACTIVE (the mock's "cordoned"), and a namespace that already
+// has a transfer that runs. MOCK_TRANSFER_FAIL=1 makes each transfer fail
+// while copying, to see the error line.
+const TRANSFERS = new Map() // id -> transfer
+const TRANSFER_ORDER = ['checking', 'copying', 'comparing', 'switching', 'done']
+const transferFinal = (st) => ['done', 'failed', 'cancelled'].includes(st)
+const transferLive = (ns) => [...TRANSFERS.values()].find((t) => t.namespace === ns && !transferFinal(t.state))
+let transferSeq = 0
+
+setInterval(() => {
+  for (const t of TRANSFERS.values()) {
+    if (transferFinal(t.state)) continue
+    const now = new Date().toISOString()
+    t.updated_at = now
+    if (t.cancel_requested) { t.state = 'cancelled'; t.finished_at = now; continue }
+    if (process.env.MOCK_TRANSFER_FAIL && t.state === 'copying') {
+      t.state = 'failed'; t.error = 'the new group ran out of disk space'; t.finished_at = now
+      continue
+    }
+    t.state = TRANSFER_ORDER[TRANSFER_ORDER.indexOf(t.state) + 1]
+    if (t.state === 'copying') t.head = 1_000_000
+    if (t.state !== 'done') continue
+    t.finished_at = now
+    const row = NAMESPACES.find((n) => n.namespace === t.namespace)
+    if (row) row.node_id = t.target_group
+  }
+}, 2000)
+
+on('POST', /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/transfers$/, async (req, res, m) => {
+  const ns = decodeURIComponent(m[1])
+  const row = NAMESPACES.find((n) => n.namespace === ns)
+  if (!row) return json(res, 404, { error: 'namespace not pinned' })
+  const b = await readBody(req)
+  const target = ALL_GROUPS.find((g) => g.id === b.target_group)
+  if (!target) return json(res, 400, { error: 'target_group names no group' })
+  if (transferLive(ns)) return json(res, 409, { error: 'a transfer of this namespace runs', code: 'transfer_running' })
+
+  const reasons = []
+  if (target.id === row.node_id) reasons.push({ code: 'same_group', message: 'The namespace is in this group already.' })
+  if (target.status !== 'ACTIVE' || target.id === 'group-d') reasons.push({ code: 'target_cordoned', message: `The group ${target.id} is cordoned. It takes no new namespaces.` })
+  const check = {
+    ok: reasons.length === 0, refusals: reasons, namespace: ns, source_group: row.node_id, target_group: target.id,
+    size_known: true, size_bytes: (row.head ?? 0) * 180, needed_bytes: Math.ceil((row.head ?? 0) * 180 * 1.2),
+    ...(target.id === 'group-c' ? {} : { target_free_bytes: 40 * 1024 ** 3 }),
+  }
+  // The directory's shape: the dry run is the default; answers wrap the check.
+  if (b.dry_run !== false) return json(res, 200, { dry_run: true, check })
+  if (!check.ok) return json(res, 409, { dry_run: false, check })
+
+  const now = new Date().toISOString()
+  const t = {
+    id: `tr-${++transferSeq}`, namespace: ns, kind: 'move', source_group: row.node_id, target_group: target.id,
+    state: 'checking', head: null, error: '', created_by: 'operator', created_at: now, updated_at: now, finished_at: null,
+  }
+  TRANSFERS.set(t.id, t)
+  json(res, 202, { dry_run: false, check, transfer: t })
+})
+
+on('GET', /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/transfers$/, (req, res, m) => {
+  const ns = decodeURIComponent(m[1])
+  if (!NAMESPACES.some((n) => n.namespace === ns)) return json(res, 404, { error: 'namespace not pinned' })
+  const list = [...TRANSFERS.values()].filter((t) => t.namespace === ns).sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+  json(res, 200, { transfers: list })
+})
+
+on('GET', /^\/api\/v1\/cluster\/transfers\/([^/]+)$/, (req, res, m) => {
+  const t = TRANSFERS.get(decodeURIComponent(m[1]))
+  if (!t) return json(res, 404, { error: 'no such transfer' })
+  json(res, 200, t)
+})
+
+on('POST', /^\/api\/v1\/cluster\/transfers\/([^/]+)\/cancel$/, (req, res, m) => {
+  const t = TRANSFERS.get(decodeURIComponent(m[1]))
+  if (!t) return json(res, 404, { error: 'no such transfer' })
+  if (transferFinal(t.state) || t.state === 'switching') return json(res, 409, { error: `a transfer in state ${t.state} cannot be cancelled` })
+  // Like the directory: the route marks the transfer; the worker ends it.
+  t.cancel_requested = true; t.updated_at = new Date().toISOString()
+  json(res, 202, t)
+})
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`)
   for (const r of routes) {

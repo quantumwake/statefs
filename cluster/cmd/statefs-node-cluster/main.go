@@ -81,6 +81,9 @@ func main() {
 
 	// The router: resolves a namespace to its owning node group.
 	router := cluster.NewRouter(dir, reg, placement, logger)
+	if left, ok := any(dir).(cluster.LeftoverSource); ok {
+		router.WithLeftovers(left)
+	}
 
 	// The directory's HTTP surface.
 	srv := api.New(router, reg, dir, cfg.RegisterToken, logger)
@@ -103,6 +106,8 @@ func main() {
 		srv.WithInstances(inst)
 		srv.WithScopes(inst)
 		srv.WithPendingDeletes(inst)
+		// Namespace transfer (RFC-0036): the worker below drives each one.
+		srv.WithTransfers(inst)
 		// The namespace trash (soft delete with a per-tenant retention
 		// window): DELETE moves a namespace to the trash, trashPurgeLoop
 		// purges it once its window has passed.
@@ -263,6 +268,7 @@ func main() {
 		go instanceReapLoop(ctx, inst, srv, cfg, logger, lead)
 		go identityRetireLoop(ctx, inst, cfg, logger, lead)
 		go trashPurgeLoop(ctx, srv, cfg, logger, lead)
+		go srv.NewTransferWorker().Run(ctx, cfg.SweepInterval, lead, func(msg string, err error) { logger.Warn(msg, "error", err) })
 	}
 
 	httpSrv := &http.Server{

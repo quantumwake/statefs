@@ -111,7 +111,7 @@ func TestRepin_MovesState(t *testing.T) {
 	if owner == "n0" {
 		target = "n1"
 	}
-	resp, _ := h.do(http.MethodPost, "/api/v1/cluster/state/s/repin", api.RepinRequest{NodeID: target})
+	resp, _ := h.do(http.MethodPost, "/api/v1/cluster/state/s/repin", api.RepinRequest{NodeID: target, WithoutData: true})
 	if resp.StatusCode != 200 {
 		t.Fatalf("repin: %d", resp.StatusCode)
 	}
@@ -119,7 +119,7 @@ func TestRepin_MovesState(t *testing.T) {
 		t.Fatalf("after repin owner=%s want %s", got, target)
 	}
 	// repin to an unregistered node is rejected.
-	resp, _ = h.do(http.MethodPost, "/api/v1/cluster/state/s/repin", api.RepinRequest{NodeID: "ghost"})
+	resp, _ = h.do(http.MethodPost, "/api/v1/cluster/state/s/repin", api.RepinRequest{NodeID: "ghost", WithoutData: true})
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("repin to unregistered: %d, want 400", resp.StatusCode)
 	}
