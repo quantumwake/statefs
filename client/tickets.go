@@ -180,8 +180,10 @@ func (c *Client) rememberTicket(key, raw string, exp time.Time) {
 
 // getJSONData is the member data-plane GET: ticket-signed when the
 // deployment mints, with ONE refresh-and-retry on 401 (a grant can be
-// revoked mid-TTL) — a second 401 surfaces honestly.
+// revoked mid-TTL) — a second 401 surfaces honestly. A namespace that moved
+// to another node group is asked for there, once.
 func (c *Client) getJSONData(ctx context.Context, url, namespace string, out any) error {
+	moved := false
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
@@ -202,6 +204,11 @@ func (c *Client) getJSONData(ctx context.Context, url, namespace string, out any
 			resp.Body.Close()
 			c.dropTicket(namespace)
 			c.dropBearer()
+			continue
+		}
+
+		if next, ok := c.movedURL(ctx, resp, url, namespace); ok && !moved {
+			url, moved = next, true
 			continue
 		}
 

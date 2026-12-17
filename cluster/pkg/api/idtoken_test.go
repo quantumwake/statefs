@@ -875,7 +875,7 @@ func TestIDTokenActingTokenNeverOutlivesTheIDToken(t *testing.T) {
 
 	// A data-plane ticket minted with the short acting token ends with it,
 	// not ticketTTL (5 min) later.
-	r.ids.owners["ns-ttl"] = [2]string{r.ids.tenants["demo"].ID, ""}
+	wantStatus(t, call(t, r.ts, http.MethodPost, "/api/v1/cluster/namespaces", acting, `{"namespace":"ns-ttl"}`), http.StatusOK, "create ns-ttl")
 	resp := call(t, r.ts, http.MethodGet, "/auth/ticket?ns=ns-ttl", acting, "")
 	var tk struct {
 		Exp int64 `json:"exp"`

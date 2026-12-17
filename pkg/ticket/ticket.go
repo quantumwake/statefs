@@ -50,7 +50,25 @@ type Payload struct {
 	// which keeps an empty list. omitempty drops it, and the ticket then
 	// allows everything.
 	Kinds []string `json:"kinds,omitzero"`
+
+	// Group is the node group that owned the namespace when the directory
+	// made this ticket (RFC-0036). A member of another group refuses the
+	// ticket, so a writer with an old address can never write into a copy
+	// that a moved namespace left behind. Empty: an older directory, and the
+	// member does not check it.
+	Group string `json:"group,omitempty"`
 }
+
+// ForGroup answers whether a member of this group may serve the ticket. A
+// ticket with no group, and a member that does not know its own, do not
+// limit anything.
+func (p Payload) ForGroup(group string) bool {
+	return p.Group == "" || group == "" || p.Group == group
+}
+
+// CodeWrongGroup is the code of a member's 421 answer to a ticket for another
+// group: the caller must ask the directory again who owns the namespace.
+const CodeWrongGroup = "wrong_group"
 
 // AllowsKind answers whether the ticket permits a row of this kind. The
 // comparison is exact, so another letter case is another kind.

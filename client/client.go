@@ -791,6 +791,32 @@ func (a *Appender) Append(ctx context.Context, records []types.Record) (types.Ap
 				a.url = t.ReadURL()
 			}
 
+		case http.StatusMisdirectedRequest:
+			// The namespace moved to another node group (RFC-0036). Nothing
+			// was stored. Ask the directory who owns it, and write there.
+			msg, text := readRefusalBody(resp.Body)
+			resp.Body.Close()
+			refused := fmt.Errorf("append %s: HTTP 421: %s", a.namespace, text)
+			if parseCapCode(msg) != ticket.CodeWrongGroup {
+				return res, refused
+			}
+
+			a.c.forgetOwner(a.namespace)
+			t, err := a.c.resolveForCredential(ctx, a.namespace)
+			if err != nil {
+				return res, fmt.Errorf("%w; asking the directory for the new group: %w", refused, err)
+			}
+
+			if t.ReadURL() != "" {
+				a.url = t.ReadURL()
+			}
+
+			select {
+			case <-ctx.Done():
+				return res, ctx.Err()
+			case <-time.After(time.Duration(attempt) * 300 * time.Millisecond): // the first retry goes at once
+			}
+
 		case http.StatusUnauthorized:
 			// A refused ticket (revoked, or expired mid-flight) earns ONE
 			// refresh; a second 401 is an honest authorization failure.

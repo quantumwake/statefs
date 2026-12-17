@@ -797,6 +797,9 @@ func (n *Node) Door() door.State { return n.door.State() }
 // Term reports the last directory term this node has seen.
 func (n *Node) Term() int64 { return n.term.Load() }
 
+// GroupID answers the node group that this member belongs to.
+func (n *Node) GroupID() string { return n.cfg.GroupID }
+
 // Status snapshots the node for dashboards and tests.
 func (n *Node) Status() Status {
 	st := Status{
