@@ -1,6 +1,6 @@
 # RFC-0036 — Move or clone a namespace to another node group
 
-- **Decision:** Draft 2026-12-16. Steps 1–3 of §9 are built (move); step 4 is not. Step 1 is the group in the ticket. Step 2 is prepare and import on the member; it is for a move only, and the clone import is not built. Step 3 is the transfer record, the worker, the checks and the refusals in the directory, for a move only; clone is not built. See the gaps in §9.
+- **Decision:** Draft 2026-12-16. Steps 1–4 of §9 are built (move); step 5 is not. Step 1 is the group in the ticket. Step 2 is prepare and import on the member; it is for a move only, and the clone import is not built. Step 3 is the transfer record, the worker, the checks and the refusals in the directory, for a move only; clone is not built. See the gaps in §9.
 - **Reviewed** 2026-12-16 against the code. The review found the two risks in §4.2 and §4.3.
 - **Series:** cluster
 - **Parent:** [RFC-0001](RFC-0001-replication-and-write-ordering.md) (groups, pins, the order of writes)

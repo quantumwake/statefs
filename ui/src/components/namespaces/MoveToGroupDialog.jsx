@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import { TerminalButton, TerminalDialog, TerminalSelect, TerminalTable, KeyValueList, Notice, Callout } from '@quantumwake/terminal-ux-components'
 import { api } from '../../api'
 import { muted, fmtShort } from '../TenantsPanel'
@@ -75,6 +75,7 @@ export function Progress({ transfer }) {
       </ol>
       {transfer.state === 'failed' && <Notice lead="The move failed.">{transfer.error || 'The directory gave no reason.'} The namespace stays in {transfer.source_group}.</Notice>}
       {transfer.state === 'cancelled' && <Notice lead="The move was cancelled.">The namespace stays in {transfer.source_group}.</Notice>}
+      {!!transfer.release_owed?.length && <Notice lead="Releasing the old group.">The directory still asks {transfer.release_owed.length} member{transfer.release_owed.length === 1 ? '' : 's'} to accept writes again, and tries again until it works.</Notice>}
       {transfer.state === 'done' && <p className={`m-0 ${muted}`}>The namespace is now in {transfer.target_group}. The old copy is still in {transfer.source_group}.</p>}
     </div>
   )
@@ -115,17 +116,25 @@ const errorText = (e) => e?.message || String(e)
 export default function MoveToGroupDialog({ row, nodes, groups, onClose, onChanged, onToast, onMoving }) {
   const [s, dispatch] = useReducer(moveReducer, initialMove)
   const [history, setHistory] = useState(null)
-  const ns = row?.namespace
+  // The dialog stays mounted when the operator closes it while the move goes
+  // on (row becomes null), and the poll and the end of the move still need the
+  // namespace. `open` is the row's namespace; `ns` falls back to the one the
+  // transfer names, and `label` keeps the display name from the last row.
+  const open = row?.namespace
+  const ns = open ?? s.transfer?.namespace
+  const labelRef = useRef('')
+  if (row) labelRef.current = row.display_name || ''
+  const label = labelRef.current || ns
 
   const loadHistory = () => api.namespaceTransfers(ns).then((out) => { setHistory(out.transfers || []); return out.transfers || [] })
 
   // On open: read the history. A transfer that still runs is shown at once.
   useEffect(() => {
-    if (!ns) return undefined
+    if (!open) return undefined
     let alive = true
     setHistory(null)
     dispatch({ type: 'target', target: '' })
-    api.namespaceTransfers(ns).then((out) => {
+    api.namespaceTransfers(open).then((out) => {
       if (!alive) return
       const list = out.transfers || []
       setHistory(list)
@@ -133,7 +142,7 @@ export default function MoveToGroupDialog({ row, nodes, groups, onClose, onChang
       if (live) dispatch({ type: 'transfer', transfer: live })
     }, (e) => alive && dispatch({ type: 'error', error: errorText(e) }))
     return () => { alive = false }
-  }, [ns])
+  }, [open])
 
   const id = s.transfer?.id
   const state = s.transfer?.state
@@ -153,12 +162,12 @@ export default function MoveToGroupDialog({ row, nodes, groups, onClose, onChang
 
   // Tell the table whether this namespace is moving, and refresh at the end.
   useEffect(() => {
-    if (!id) return
+    if (!id || !ns) return
     onMoving?.(ns, !isFinal(state))
     if (!isFinal(state)) return
     loadHistory().catch(() => {})
     onChanged?.()
-    if (state === 'done') onToast?.(`${row.display_name || ns} moved to ${s.transfer.target_group}`)
+    if (state === 'done') onToast?.(`${label} moved to ${s.transfer.target_group}`)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, state])
 

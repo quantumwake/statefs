@@ -104,6 +104,11 @@ describe('the progress', () => {
   it('shows a cancelled move', () => {
     expect(text(<Progress transfer={transfer('cancelled')} />)).toContain('The move was cancelled.')
   })
+
+  it('says the old group is being released while releases are owed', () => {
+    expect(text(<Progress transfer={transfer('failed', { release_owed: ['i1'] })} />)).toContain('Releasing the old group.')
+    expect(text(<Progress transfer={transfer('failed')} />)).not.toContain('Releasing the old group.')
+  })
 })
 
 describe('Cancel', () => {

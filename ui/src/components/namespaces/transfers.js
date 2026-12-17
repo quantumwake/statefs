@@ -21,7 +21,7 @@ export const canCancel = (state) => CANCEL_STATES.includes(state)
 // The limits of this version (RFC-0036 §6), shown before the operator confirms.
 export const LIMITS = [
   'Writes stop from the start to the end of the move. Reads work.',
-  'The old copy stays in the old group until you delete it.',
+  'The old copy stays in the old group and still uses its disk. Removing it comes in a later release.',
   'Programs with an older client may need a restart.',
 ]
 
