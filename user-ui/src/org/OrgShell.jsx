@@ -189,7 +189,7 @@ export default function OrgShell({ config, route, activity, onSwitch, onAccount,
   }
 
   const pages = {
-    overview: () => <Overview ctx={ctx} />,
+    overview: () => <Overview ctx={ctx} config={config} />,
     members: () => <Members ctx={ctx} />,
     invitations: () => <Invitations ctx={ctx} />,
     credentials: () => <Credentials ctx={ctx} />,
