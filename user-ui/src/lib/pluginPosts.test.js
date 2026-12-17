@@ -11,11 +11,6 @@ const item = (kinds, more) => ({ conversation: 'support', conversation_id: 'ns-1
 const names = (d, it) => Posts.groupsOf(d, it).flatMap((g) => g.items.map((i) => i.kind))
 
 describe('what a link can send', () => {
-  it('an older gateway: eleven types, without the one that it would refuse', () => {
-    expect(names(desc(), item([]))).toHaveLength(11)
-    expect(names(desc(), item([]))).not.toContain('post.move')
-    expect(Posts.selectionOf(desc(), item([]))).not.toContain('post.request')
-  })
   it('a gateway that says its types: those, and one that home has no words for', () => {
     expect(Posts.groupsOf(desc(NEW), item([])).map((g) => [g.group, g.items.map((i) => i.name)])).toEqual([
       ['Talk', ['Questions']], ['Progress', ['Status']], ['Work', ['Requests', 'Moves']], ['Other', ['post.new_thing']],
@@ -27,13 +22,21 @@ describe('what a link can send', () => {
   it('an empty list is the default, and "all" is each type', () => {
     expect(Posts.selectionOf(desc(NEW), item([]))).toEqual(['post.question', 'post.status'])
     expect(Posts.selectionOf(desc(NEW), item(['all']))).toEqual(NEW.out_kinds)
-    expect(Posts.summary(desc(NEW), item(['all']))).toBe('All types of posts go out.')
+    expect(Posts.summary(desc(NEW), item(['all']))).toBe('All types in the list go out.')
     expect(Posts.summary(desc(NEW), item(['post.move', 'post.question']))).toBe('Goes out: Questions, Moves. The rest stays in statefs.')
   })
   it('a plugin whose links have no list has no screen for it', () => {
-    expect(Posts.canChoose(desc(), item([]))).toBe(true)
-    expect(Posts.canChoose(desc(), item(undefined))).toBe(false)
-    expect(Posts.canChoose(desc({ link_actions: {} }), item([]))).toBe(false)
+    expect(Posts.canChoose(desc(NEW), item([]))).toBe(true)
+    expect(Posts.canChoose(desc(NEW), item(undefined))).toBe(false)
+    expect(Posts.canChoose(desc({ ...NEW, link_actions: {} }), item([]))).toBe(false)
+  })
+  it('the gateway v0.7.1 has the list but does not say its kinds: no screen, because a change can delete the link there', () => {
+    expect(Posts.canChoose(desc(), item([]))).toBe(false)
+  })
+  it('a selection that the link has already is no change', () => {
+    expect(Posts.changed(desc(NEW), item(['all']), [...NEW.out_kinds].reverse())).toBe(false)
+    expect(Posts.changed(desc(NEW), item([]), ['post.status', 'post.question'])).toBe(false)
+    expect(Posts.changed(desc(NEW), item([]), ['post.status'])).toBe(true)
   })
 })
 
@@ -56,5 +59,24 @@ describe('a save', () => {
   })
   it('never sends nothing: that would turn the default on', async () => {
     await expect(run(desc(NEW), item([]), [])).rejects.toThrow('Select at least one type.')
+  })
+  it('looks at this link only, and not at another one of the same channel', async () => {
+    const call = vi.fn(async (_, method) => (method === 'GET' ? { links: [item(['post.move'], { channel: 'C9' })] } : {}))
+    await expect(Posts.save(desc(NEW), 'https://gw', item(['post.move']), ['post.status'], { api: { plugin: { call } }, tenant: 'acme' })).rejects.toThrow('This link was removed or changed.')
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+  it('a refused change that cannot be read again: the next save takes both lists as its own', async () => {
+    let reads = 0; let stored = []
+    const call = vi.fn(async (_, method, path, body) => {
+      if (method === 'POST') { stored = body.kinds; return { state: 'refused', reason: 'not_member' } }
+      reads += 1
+      if (reads === 2) throw new Error('down')
+      return { links: [item(stored)] }
+    })
+    const deps = { api: { plugin: { call } }, tenant: 'acme' }
+    const out = await Posts.save(desc(NEW), 'https://gw', item([]), ['post.move'], deps)
+    expect(out).toMatchObject({ state: 'refused', kinds: [], sent: ['post.move'] })
+    await Posts.save(desc(NEW), 'https://gw', item(out.kinds, { sent: out.sent }), ['post.status'], deps)
+    expect(stored).toEqual(['post.status'])
   })
 })

@@ -21,7 +21,7 @@
 //                      link. instruct: talk, plus a permission with
 //                      sub-permissions (a preview)
 import http from 'node:http'
-import { CHAT, RELAY, HOSTED, TALK, INSTRUCT } from '../src/test/pluginFixtures.js'
+import { CHAT, RELAY, HOSTED, TALK, INSTRUCT, POSTS } from '../src/test/pluginFixtures.js'
 
 const PORT = Number(process.env.MOCK_PLUGIN_PORT || 9151)
 const kind = process.env.MOCK_PLUGIN_KIND || 'chat'
@@ -62,7 +62,7 @@ http.createServer(async (req, res) => {
   const p = url.pathname
   const M = req.method
   if (M === 'OPTIONS') return send(res, 204)
-  if (p === '/v1/plugin') return send(res, 200, relay ? RELAY : instruct ? INSTRUCT : talk ? TALK : hosted ? HOSTED : CHAT)
+  if (p === '/v1/plugin') return send(res, 200, relay ? RELAY : instruct ? INSTRUCT : talk ? { ...TALK, out_kinds: POSTS.out_kinds, out_kinds_default: POSTS.out_kinds_default } : hosted ? HOSTED : CHAT)
   if (p === '/__state' && M === 'POST') { st = { ...st, ...(await body(req)) }; return send(res, 200, st) }
   // The fake authorize page: what the service's real one does after Allow or
   // Cancel is a redirect back to home. ?result=connected|cancelled|error&code=

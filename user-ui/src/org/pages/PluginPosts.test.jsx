@@ -5,7 +5,7 @@ import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components
 import Plugins from './Plugins'
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
-import { HOSTED_ID_FIELD } from '../../test/pluginFixtures'
+import { POSTS } from '../../test/pluginFixtures'
 
 const GW = 'https://slack-gw.example.com'
 const LINK = { conversation: 'support', conversation_id: 'ns-1', channel: 'C1', channel_name: '#support', state: 'running' }
@@ -18,7 +18,7 @@ beforeEach(async () => {
     const key = `${init.method || 'GET'} ${String(url).split('?')[0]}`
     const ok = (body) => ({ ok: true, status: 200, json: async () => body })
     if (key === 'POST /auth/token') return ok({ token: 't', tenant: 'acme', memberships: ['acme'], claims: { sub: 'alice', tenant: 'acme', is_admin: true } })
-    if (key === `GET ${GW}/v1/plugin`) return ok(HOSTED_ID_FIELD)
+    if (key === `GET ${GW}/v1/plugin`) return ok(POSTS)
     if (key === `GET ${GW}/v1/slack`) return ok({ connected: true, team_name: 'Acme', links: gone ? [] : [stored === undefined ? LINK : { ...LINK, kinds: stored }] })
     if (key === `POST ${GW}/v1/slack/links`) {
       const b = JSON.parse(init.body); posts.push(b)
@@ -47,7 +47,8 @@ describe('types of posts of a link', () => {
     await openTypes()
     expect(screen.getByText('Goes out: Questions, Answers, Comments, Status, Reports, Results. The rest stays in statefs.')).toBeTruthy()
     expect([on('Questions'), on('Requests'), on('Claims')]).toEqual([true, false, false])
-    expect(within(screen.getByRole('group', { name: 'Work' })).getAllByRole('checkbox')).toHaveLength(3)
+    expect(within(screen.getByRole('group', { name: 'Work' })).getAllByRole('checkbox')).toHaveLength(4)
+    expect(screen.getByRole('button', { name: 'Save' }).disabled).toBe(true) // nothing changed yet
   })
 
   it('work posts turned on: the same link is sent with the list, and the row follows', async () => {
@@ -117,6 +118,32 @@ describe('types of posts of a link', () => {
       await screen.findByText('Saved. It applies to new posts.')
     }
     expect(posts.map((b) => b.kinds.length)).toEqual([7, 8])
+  })
+
+  it('a refused link whose list was stored: the screen says both', async () => {
+    await openTypes()
+    answer = { ok: true, status: 200, json: async () => { stored = posts[0].kinds; return { state: 'refused', reason: 'not_member' } } }
+    fireEvent.click(box('Requests'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('The list is saved, but the link does not run now.')
+    expect(screen.getByText(/In Slack, type \/invite @statefs/)).toBeTruthy()
+  })
+
+  it('the page reads the links again while a person selects: the change of somebody else is still found', async () => {
+    await openTypes()
+    fireEvent.click(box('Requests'))
+    stored = ['post.question']
+    const reads = () => global.fetch.mock.calls.filter(([u, i]) => u === `${GW}/v1/slack` && (i?.method || 'GET') === 'GET').length
+    const before = reads()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31000) // the page reads again after 30 s
+    fireEvent(document, new Event('visibilitychange'))
+    clock.mockRestore()
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    await screen.findByText('Goes out: Questions. The rest stays in statefs.')
+    expect(on('Requests')).toBe(true) // the selection stays
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText(/Somebody else changed this list/)
+    expect(posts).toEqual([])
   })
 
   it('a plugin whose links have no list shows no button', async () => {

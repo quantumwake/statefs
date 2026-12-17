@@ -326,15 +326,15 @@ An older description (no `people`, no `link_permissions`) shows none of this.
 
 ### The types of posts of a link
 
-When a link in the state answer has the field `kinds`, home shows **Types of posts** on it. An admin selects what goes from the statefs channel to the plugin: questions, comments, requests, and so on. It is one direction only. What people may send into statefs is in the permissions of the link.
+When the description has `out_kinds` and a link in the state answer has the field `kinds`, home shows **Types of posts** on it. An admin selects what goes from the statefs channel to the plugin: questions, comments, requests, and so on. It is one direction only. What people may send into statefs is in the permissions of the link.
 
 | Field | Where | Meaning |
 |---|---|---|
 | `kinds` | each link of the state answer, and the body of `link_actions.add` | the kinds that go out. An empty list is the default of the plugin. `all` is each kind |
-| `out_kinds` | the description | the kinds that a link can select. Without it, home offers the kinds of the first Slack gateway |
+| `out_kinds` | the description | the kinds that a link can select. Without it, home does not show the list |
 | `out_kinds_default` | the description | the kinds of an empty list |
 
-A save sends the add call again, with the same fields and the new list. The plugin must replace the link and keep its permissions. home sends the list in a fixed order, and it sends an empty list when the selection is the default. It never saves a selection of nothing.
+A save sends the add call again, with the same fields and the new list. The plugin must replace the link and keep its permissions. home sends the list in a fixed order, and it sends an empty list when the selection is the default. It never saves a selection of nothing. Before a save, home reads the state again: when another admin changed the list or removed the link, it saves nothing.
 
 The names that a person reads are in home (`src/lib/pluginPosts.js`). A kind that home does not know shows with its technical name.
 

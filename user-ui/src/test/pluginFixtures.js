@@ -165,3 +165,10 @@ export const INSTRUCT = {
     ],
   },
 }
+
+// POSTS: a gateway that says which kinds of posts a link can send.
+export const POSTS = {
+  ...HOSTED_ID_FIELD,
+  out_kinds: ['post.question', 'post.answer', 'post.comment', 'post.report', 'post.artifact', 'post.status', 'post.request', 'post.claim', 'post.move', 'post.close', 'post.objective', 'post.assessment'],
+  out_kinds_default: ['post.question', 'post.answer', 'post.comment', 'post.report', 'post.artifact', 'post.status'],
+}

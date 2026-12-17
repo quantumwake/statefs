@@ -41,19 +41,16 @@ export const nameOf = (kind) => NAMES.get(kind) || kind
 const place = (kind) => { const at = [...NAMES.keys()].indexOf(kind); return at < 0 ? NAMES.size : at }
 const ordered = (kinds) => [...kinds].sort((a, b) => place(a) - place(b) || a.localeCompare(b))
 
-// What a gateway accepts that does not say it (statefs-slack before
-// out_kinds). It refuses the whole list for one kind that it does not know,
-// and it does not know post.move.
-const OLD_KINDS = [...NAMES.keys()].filter((k) => k !== 'post.move')
-const OLD_DEFAULT = ['post.question', 'post.answer', 'post.comment', 'post.report', 'post.artifact', 'post.status']
-
-// canChoose: the links of this plugin have a list.
-export const canChoose = (desc, item) => !!desc?.links?.add && !!channelField(desc) && Array.isArray(item?.kinds)
+// canChoose: the links of this plugin have a list that a person can change.
+// The plugin must say which kinds it takes (out_kinds). The Slack gateway
+// v0.7.1 has the list and does not say them, and it must not get a change: it
+// deletes a link, with its permissions, when the statefs channel was renamed.
+export const canChoose = (desc, item) => !!desc?.links?.add && !!channelField(desc) && strings(desc.outKinds).length > 0 && Array.isArray(item?.kinds)
 
 // offered: what a link can send, and what it sends when nobody chose.
 export function offered(desc) {
   const kinds = strings(desc?.outKinds)
-  return kinds.length ? { kinds, start: strings(desc.outDefault).filter((k) => kinds.includes(k)) } : { kinds: OLD_KINDS, start: OLD_DEFAULT }
+  return { kinds, start: strings(desc?.outDefault).filter((k) => kinds.includes(k)) }
 }
 
 // groupsOf: the groups for the screen. A kind that has no words here shows
@@ -76,11 +73,15 @@ export function selectionOf(desc, item) {
 const same = (a, b) => a.length === b.length && a.every((k) => b.includes(k))
 export const isDefault = (desc, kinds) => same(kinds, offered(desc).start)
 
+// changed: the selection is not what the link has. A save of the same would
+// start the link again for nothing, and would end an "all".
+export const changed = (desc, item, kinds) => !same(kinds, selectionOf(desc, item))
+
 // summary: one line for the row of the link.
 export function summary(desc, item) {
   const now = selectionOf(desc, item)
   const { kinds } = offered(desc)
-  if (kinds.every((k) => now.includes(k))) return 'All types of posts go out.'
+  if (kinds.every((k) => now.includes(k))) return 'All types in the list go out.'
   return `Goes out: ${ordered(now).map(nameOf).join(', ')}. The rest stays in statefs.`
 }
 
@@ -97,7 +98,8 @@ async function linkNow(desc, base, item, deps) {
 async function check(desc, base, item, deps) {
   const now = await linkNow(desc, base, item, deps)
   if (!now) throw new StepError('This link was removed or changed. Close this list and look at the links again.', 'link_changed', 'link')
-  if (!same(strings(now.kinds), strings(item.kinds))) {
+  const has = strings(now.kinds)
+  if (!same(has, strings(item.kinds)) && !(item.sent && same(has, item.sent))) {
     throw Object.assign(new StepError('Somebody else changed this list, so nothing was saved. You see their selection now.', 'list_changed', 'link'), { now })
   }
 }
@@ -107,7 +109,8 @@ async function check(desc, base, item, deps) {
 // plugin gave them: another conversation id would end the permissions.
 // `item` is the link as it was when the person began to select. It answers
 // what the plugin said, and the list that the link has now: a refused change
-// can be stored or not, so it reads that.
+// can be stored or not, so it reads that. When the read fails, `sent` is the
+// list that the link can also have.
 export async function save(desc, base, item, kinds, deps) {
   if (!canChoose(desc, item)) throw new StepError('This plugin does not offer that.', 'not_offered', 'link')
   if (!kinds.length) throw new StepError('Select at least one type.', 'bad_request', 'link')
@@ -119,5 +122,5 @@ export async function save(desc, base, item, kinds, deps) {
   const out = await deps.api.plugin.call(base, add.method, actionPath(add, { tenant: deps.tenant }), body)
   const refused = out?.state === 'refused'
   const now = refused ? await linkNow(desc, base, item, deps).catch(() => null) : null
-  return { state: out?.state || '', reason: out?.reason || '', kinds: refused ? strings((now || item).kinds) : body.kinds }
+  return { state: out?.state || '', reason: out?.reason || '', kinds: refused ? strings((now || item).kinds) : body.kinds, sent: refused && !now ? body.kinds : undefined }
 }

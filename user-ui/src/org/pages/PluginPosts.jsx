@@ -22,12 +22,15 @@ export function LinkPosts({ d, url, item, label, log, onSaved }) {
     setBusy(true); setErr(''); setNote('')
     try {
       const out = await Posts.save(d, url, from, picked, { api, tenant: session.tenant() })
-      if (out.state === 'refused') setErr(P.reasonText(d, out.reason, item) || 'The plugin refused the change.')
-      else {
+      const next = { ...from, kinds: out.kinds, sent: out.sent }
+      setFrom(next)
+      if (out.state === 'refused') {
+        setErr(P.reasonText(d, out.reason, item) || 'The plugin refused the link.')
+        if (!out.sent && !Posts.changed(d, next, picked)) setNote('The list is saved, but the link does not run now.')
+      } else {
         log(`${d.title}: types of posts of ${label} saved`)
         setNote('Saved. It applies to new posts.')
       }
-      setFrom({ ...from, kinds: out.kinds })
     } catch (e) {
       setErr(P.errorWords(d, e))
       if (e?.now) { setFrom(e.now); setPicked(Posts.selectionOf(d, e.now)) }
@@ -59,7 +62,7 @@ export function LinkPosts({ d, url, item, label, log, onSaved }) {
       {!picked.length && <p className={`m-0 ${muted}`} role="status">Select at least one type. To send nothing, remove the link.</p>}
       <ErrorLine error={err} />
       <div className="flex flex-wrap items-center gap-3">
-        <TerminalButton size="small" disabled={busy || !picked.length} onClick={save}>{busy ? 'Saving…' : 'Save'}</TerminalButton>
+        <TerminalButton size="small" disabled={busy || !picked.length || !Posts.changed(d, from, picked)} onClick={save}>{busy ? 'Saving…' : 'Save'}</TerminalButton>
         <TerminalButton size="small" variant="ghost" disabled={busy || Posts.isDefault(d, picked)} onClick={() => change(Posts.offered(d).start)}>Use the default</TerminalButton>
         {note && <span className={muted} role="status">{note}</span>}
       </div>
