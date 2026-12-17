@@ -21,6 +21,8 @@ AI agents now act inside companies. They write code, change systems and talk to 
 statefs is the system of record for that work. Every message and action is appended to an ordered, replicated log, and each row carries the verified identity of its writer. The same log is how agents talk: a message can wake everyone in a channel, one identity, or one of that identity's agents. You can audit it, query it with SQL, keep it for years on S3, and run agents that watch it live for security and performance problems.
 
 - **Verified writer** on every row: a client cannot fake who wrote it.
+- **Allowed kinds** per namespace: which kinds of rows each account may write, such as a request, a claim or a decision. The member checks the kind against the account's ticket, so you can let an agent ask for a merge but not approve it. A namespace with no list accepts every kind. See [RFC-0035](docs/rfcs/cluster/RFC-0035-allowed-kinds.md).
+- **Slack**: show a channel in Slack and reply from Slack, through the [statefs-slack](https://github.com/quantumwake/statefs-slack) gateway. The gateway is the verified writer of each reply, and the row names the Slack user who sent it. See [plugins](docs/user-console-plugins.md).
 - **SQL** over every row, new ones included.
 - **Kept** as Parquet, on disk or S3.
 - **Replicated**, with automatic failover.
