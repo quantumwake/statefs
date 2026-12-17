@@ -1138,6 +1138,7 @@ setInterval(() => {
     if (transferFinal(t.state)) continue
     const now = new Date().toISOString()
     t.updated_at = now
+    if (t.cancel_requested) { t.state = 'cancelled'; t.finished_at = now; continue }
     if (process.env.MOCK_TRANSFER_FAIL && t.state === 'copying') {
       t.state = 'failed'; t.error = 'the new group ran out of disk space'; t.finished_at = now
       continue
@@ -1158,17 +1159,19 @@ on('POST', /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/transfers$/, async (req, r
   const b = await readBody(req)
   const target = ALL_GROUPS.find((g) => g.id === b.target_group)
   if (!target) return json(res, 400, { error: 'target_group names no group' })
-  if (transferLive(ns)) return json(res, 409, { error: 'a transfer of this namespace runs' })
+  if (transferLive(ns)) return json(res, 409, { error: 'a transfer of this namespace runs', code: 'transfer_running' })
 
   const reasons = []
-  if (target.id === row.node_id) reasons.push({ code: 'same_group', text: 'The namespace is in this group already.' })
-  if (target.status !== 'ACTIVE' || target.id === 'group-d') reasons.push({ code: 'target_cordoned', text: `The group ${target.id} is cordoned. It takes no new namespaces.` })
+  if (target.id === row.node_id) reasons.push({ code: 'same_group', message: 'The namespace is in this group already.' })
+  if (target.status !== 'ACTIVE' || target.id === 'group-d') reasons.push({ code: 'target_cordoned', message: `The group ${target.id} is cordoned. It takes no new namespaces.` })
   const check = {
-    ok: reasons.length === 0, reasons, namespace: ns, source_group: row.node_id, target_group: target.id,
-    rows: row.head ?? 0, bytes: (row.head ?? 0) * 180, target_free_bytes: target.id === 'group-c' ? null : 40 * 1024 ** 3,
+    ok: reasons.length === 0, refusals: reasons, namespace: ns, source_group: row.node_id, target_group: target.id,
+    size_bytes: (row.head ?? 0) * 180, needed_bytes: Math.ceil((row.head ?? 0) * 180 * 1.2),
+    ...(target.id === 'group-c' ? {} : { target_free_bytes: 40 * 1024 ** 3 }),
   }
-  if (b.dry_run) return json(res, 200, check)
-  if (!check.ok) return json(res, 409, { error: reasons[0].text })
+  // The directory's shape: the dry run is the default; answers wrap the check.
+  if (b.dry_run !== false) return json(res, 200, { dry_run: true, check })
+  if (!check.ok) return json(res, 409, { dry_run: false, check })
 
   const now = new Date().toISOString()
   const t = {
@@ -1176,7 +1179,7 @@ on('POST', /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/transfers$/, async (req, r
     state: 'checking', head: null, error: '', created_by: 'operator', created_at: now, updated_at: now, finished_at: null,
   }
   TRANSFERS.set(t.id, t)
-  json(res, 202, t)
+  json(res, 202, { dry_run: false, check, transfer: t })
 })
 
 on('GET', /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/transfers$/, (req, res, m) => {
@@ -1196,8 +1199,9 @@ on('POST', /^\/api\/v1\/cluster\/transfers\/([^/]+)\/cancel$/, (req, res, m) => 
   const t = TRANSFERS.get(decodeURIComponent(m[1]))
   if (!t) return json(res, 404, { error: 'no such transfer' })
   if (transferFinal(t.state) || t.state === 'switching') return json(res, 409, { error: `a transfer in state ${t.state} cannot be cancelled` })
-  t.state = 'cancelled'; t.finished_at = t.updated_at = new Date().toISOString()
-  json(res, 200, t)
+  // Like the directory: the route marks the transfer; the worker ends it.
+  t.cancel_requested = true; t.updated_at = new Date().toISOString()
+  json(res, 202, t)
 })
 
 const server = http.createServer(async (req, res) => {

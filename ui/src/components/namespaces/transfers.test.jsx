@@ -46,7 +46,7 @@ describe('the calls', () => {
   afterEach(() => vi.unstubAllGlobals())
   it('check posts dry_run:true and confirm posts dry_run:false with the target', async () => {
     const calls = []
-    vi.stubGlobal('fetch', async (url, init = {}) => { calls.push([init.method || 'GET', url, init.body]); return { ok: true, status: 200, json: async () => ({}) } })
+    vi.stubGlobal('fetch', async (url, init = {}) => { calls.push([init.method || 'GET', url, init.body]); return { ok: true, status: 202, json: async () => ({ dry_run: false, check: { ok: true }, transfer: { id: 't1', state: 'checking' } }) } })
     await api.checkMove('n 1', 'b')
     await api.startMove('n 1', 'b')
     await api.namespaceTransfers('n 1')
@@ -59,6 +59,24 @@ describe('the calls', () => {
       ['GET', '/api/v1/cluster/transfers/t1', undefined],
       ['POST', '/api/v1/cluster/transfers/t1/cancel', undefined],
     ])
+  })
+
+  it('check reads the directory wire shape: refusals, size_bytes, free space', async () => {
+    vi.stubGlobal('fetch', async () => ({ ok: true, status: 200, json: async () => ({ dry_run: true, check: { ok: false, namespace: 'n1', source_group: 'a', target_group: 'b', size_bytes: 2048, needed_bytes: 2458, refusals: [{ code: 'target_cordoned', message: 'The group b is cordoned.' }] } }) }))
+    const c = await api.checkMove('n1', 'b')
+    expect(c).toMatchObject({ ok: false, target_group: 'b', bytes: 2048, target_free_bytes: null })
+    expect(c.reasons).toEqual([{ code: 'target_cordoned', text: 'The group b is cordoned.' }])
+    expect(text(<CheckResult check={c} />)).toContain('The group b is cordoned.')
+  })
+
+  it('a start answers the transfer from inside the 202 body', async () => {
+    vi.stubGlobal('fetch', async () => ({ ok: true, status: 202, json: async () => ({ dry_run: false, check: { ok: true }, transfer: { id: 'tr-9', state: 'checking' } }) }))
+    expect(await api.startMove('n1', 'b')).toEqual({ id: 'tr-9', state: 'checking' })
+  })
+
+  it('a refused start throws the refusal words, not a bare status', async () => {
+    vi.stubGlobal('fetch', async () => ({ ok: false, status: 409, json: async () => ({ dry_run: false, check: { ok: false, refusals: [{ code: 'transfer_running', message: 'A transfer of this namespace runs.' }] } }) }))
+    await expect(api.startMove('n1', 'b')).rejects.toMatchObject({ status: 409, message: 'A transfer of this namespace runs.' })
   })
 
   it('a refused cancel keeps the directory words and the status', async () => {

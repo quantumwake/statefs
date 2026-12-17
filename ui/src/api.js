@@ -1,6 +1,7 @@
 // Cluster API client. Base URL is empty by default so requests are same-origin
 // (the container's nginx proxies /api to the cluster and injects the control
 // token; the Vite dev server proxies /api too). Override with VITE_CLUSTER_URL.
+import { refusedText, toCheck } from './components/namespaces/transfers.js'
 const BASE = import.meta.env.VITE_CLUSTER_URL || ''
 const enc = encodeURIComponent
 
@@ -157,10 +158,16 @@ export const api = {
     send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + (on ? '/cordon' : '/uncordon')),
   // RFC-0036: move a namespace to another group. dry_run:true answers 200
   // {ok, reasons, ...}; dry_run:false answers 202 with the new transfer.
+  // The transfer routes (RFC-0036): the dry run answers {check}; a start
+  // answers 202 {transfer} or 409 {check} with the refusals.
   checkMove: (ns, targetGroup) =>
-    send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/transfers', { target_group: targetGroup, dry_run: true }),
-  startMove: (ns, targetGroup) =>
-    send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/transfers', { target_group: targetGroup, dry_run: false }),
+    send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/transfers', { target_group: targetGroup, dry_run: true }).then(toCheck),
+  startMove: async (ns, targetGroup) => {
+    const { status, data, transportError } = await sendExpect('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/transfers', { target_group: targetGroup, dry_run: false })
+    if (transportError) throw failed(transportError, 0)
+    if (status === 202 && data?.transfer) return data.transfer
+    throw failed(status === 409 ? refusedText(data) : (data?.error || `start move -> ${status}`), status)
+  },
   namespaceTransfers: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns) + '/transfers'),
   transfer: (id) => get('/api/v1/cluster/transfers/' + enc(id)),
   cancelTransfer: (id) => send('POST', '/api/v1/cluster/transfers/' + enc(id) + '/cancel'),

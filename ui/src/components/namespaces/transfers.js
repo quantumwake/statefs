@@ -98,3 +98,28 @@ export function groupChoices(nodes, groups, current) {
     return { value: n.node_id, label: `${n.node_id} — ${parts.join(', ')}` }
   })
 }
+
+// toCheck maps the directory's dry-run answer ({dry_run, check: {ok,
+// refusals[{code,message}], size_bytes, target_free_bytes?, ...}}) to the
+// shape this screen reads. One place owns the wire names, so the dialog
+// never reads a field the directory does not send.
+export function toCheck(out) {
+  const c = out?.check || out || {}
+  return {
+    ok: c.ok === true,
+    namespace: c.namespace,
+    source_group: c.source_group,
+    target_group: c.target_group,
+    bytes: c.size_bytes ?? 0,
+    target_free_bytes: c.target_free_bytes ?? null,
+    reasons: (c.refusals || []).map((r) => ({ code: r.code, text: r.message })),
+  }
+}
+
+// refusedText: one line for a start the directory refused (409 with the
+// check), so the operator sees why instead of a bare status.
+export function refusedText(out) {
+  const reasons = toCheck(out).reasons
+  if (!reasons.length) return out?.error || 'The directory refused the move.'
+  return reasons.map(reasonText).join(' ')
+}

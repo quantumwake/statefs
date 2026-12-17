@@ -36,7 +36,6 @@ export function CheckResult({ check }) {
       <KeyValueList items={[
         { label: 'From', value: check.source_group, mono: true },
         { label: 'To', value: check.target_group, mono: true },
-        { label: 'Rows', value: Number(check.rows ?? 0).toLocaleString() },
         { label: 'Size', value: fmtBytes(check.bytes) },
         { label: 'Free space in the new group', value: check.target_free_bytes == null ? 'unknown' : fmtBytes(check.target_free_bytes) },
       ]} />
@@ -100,7 +99,7 @@ export function MoveActions({ s, busy, running, onClose, onCheck, onConfirm, onC
   return (
     <div className="flex justify-end gap-2 pt-1">
       <TerminalButton size="small" variant="ghost" onClick={onClose}>{ended ? 'close' : running ? 'close (the move goes on)' : 'cancel'}</TerminalButton>
-      {s.transfer && canCancel(state) && <TerminalButton size="small" variant="ghost" onClick={onCancel}>cancel the move</TerminalButton>}
+      {s.transfer && canCancel(state) && <TerminalButton size="small" variant="ghost" disabled={!!s.transfer.cancel_requested} onClick={onCancel}>{s.transfer.cancel_requested ? 'cancelling…' : 'cancel the move'}</TerminalButton>}
       {!running && !s.transfer && <TerminalButton size="small" variant="ghost" disabled={!s.target || busy} onClick={onCheck}>{s.phase === 'checking' ? 'checking…' : 'check'}</TerminalButton>}
       {!running && !s.transfer && canConfirm(s) && <TerminalButton size="small" onClick={onConfirm}>move now</TerminalButton>}
     </div>
