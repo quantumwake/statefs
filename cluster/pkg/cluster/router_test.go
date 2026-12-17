@@ -231,3 +231,60 @@ func (f fixedPlacement) Place(_ string, candidates []cluster.Node) (cluster.Node
 	}
 	return cluster.Node{ID: f.id, Status: cluster.NodeActive}, nil
 }
+
+type stubLeftovers struct {
+	groups []string
+	err    error
+}
+
+func (s stubLeftovers) Leftovers(_ context.Context, ns string) ([]cluster.Leftover, error) {
+	var out []cluster.Leftover
+	for _, g := range s.groups {
+		out = append(out, cluster.Leftover{Namespace: ns, Group: g, Reason: cluster.LeftoverMoved})
+	}
+
+	return out, s.err
+}
+
+// RFC-0036 §4.2: a name that was moved away, deleted and created again must
+// never be placed in a group that holds the old copy of that name.
+func TestRouter_PlacementSkipsAGroupWithALeftover(t *testing.T) {
+	nodes := func() *clustertest.Registry {
+		return clustertest.NewRegistry(clustertest.ActiveNode("n0", "http://n0"), clustertest.ActiveNode("n1", "http://n1"))
+	}
+
+	// A name that the hash puts in n0 when nothing blocks it.
+	var name, home, other string
+	for i := 0; i < 100 && name == ""; i++ {
+		cand := fmt.Sprintf("orders-%d", i)
+		n, err := cluster.NewRouter(clustertest.NewDirectory(), nodes(), cluster.NewConsistentHash(0), nil).Resolve(context.Background(), cand)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		name, home = cand, n.ID
+	}
+
+	other = map[string]string{"n0": "n1", "n1": "n0"}[home]
+	r := cluster.NewRouter(clustertest.NewDirectory(), nodes(), cluster.NewConsistentHash(0), nil).WithLeftovers(stubLeftovers{groups: []string{home}})
+	got, err := r.Resolve(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.ID != other {
+		t.Fatalf("placed %s in %s, which holds an old copy; want %s", name, got.ID, other)
+	}
+
+	// Every group holds one: nothing to place on.
+	all := cluster.NewRouter(clustertest.NewDirectory(), nodes(), cluster.NewConsistentHash(0), nil).WithLeftovers(stubLeftovers{groups: []string{"n0", "n1"}})
+	if _, err := all.Resolve(context.Background(), name); !errors.Is(err, cluster.ErrNoNodes) {
+		t.Fatalf("all groups hold a leftover: err = %v, want ErrNoNodes", err)
+	}
+
+	// A failing read fails the placement closed.
+	bad := cluster.NewRouter(clustertest.NewDirectory(), nodes(), cluster.NewConsistentHash(0), nil).WithLeftovers(stubLeftovers{err: errors.New("db down")})
+	if _, err := bad.Resolve(context.Background(), name); err == nil {
+		t.Fatal("a failed leftover read must fail the placement")
+	}
+}

@@ -81,6 +81,9 @@ func main() {
 
 	// The router: resolves a namespace to its owning node group.
 	router := cluster.NewRouter(dir, reg, placement, logger)
+	if left, ok := any(dir).(cluster.LeftoverSource); ok {
+		router.WithLeftovers(left)
+	}
 
 	// The directory's HTTP surface.
 	srv := api.New(router, reg, dir, cfg.RegisterToken, logger)
