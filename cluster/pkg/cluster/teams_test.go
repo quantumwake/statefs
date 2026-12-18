@@ -1,0 +1,96 @@
+package cluster
+
+import (
+	"slices"
+	"testing"
+)
+
+// TestResolveGrant is the table of RFC-0039 §6.3 examples 1 to 8, plus a
+// direct none and an order check. Owner and administrator access are not
+// in this function (rule 1).
+func TestResolveGrant(t *testing.T) {
+	reviewers := TeamGrant{Name: "reviewers", Access: GrantWrite, Kinds: []string{"post.decision"}}
+	writers := TeamGrant{Name: "writers", Access: GrantWrite}
+	readers := TeamGrant{Name: "readers", Access: GrantRead}
+
+	cases := []struct {
+		name   string
+		direct DirectGrant
+		teams  []TeamGrant
+		want   EffectiveGrant
+	}{
+		{
+			name:  "example 1: higher access, kinds of the write team",
+			teams: []TeamGrant{readers, reviewers},
+			want:  EffectiveGrant{Access: GrantWrite, Kinds: []string{"post.decision"}, Source: []string{"readers", "reviewers"}},
+		},
+		{
+			name:  "example 2: write with no kinds",
+			teams: []TeamGrant{writers},
+			want:  EffectiveGrant{Access: GrantWrite, Source: []string{"writers"}},
+		},
+		{
+			name:   "example 3: a direct read replaces the team",
+			direct: DirectGrant{Exists: true, Access: GrantRead},
+			teams:  []TeamGrant{reviewers},
+			want:   EffectiveGrant{Access: GrantRead, Source: []string{GrantSourceDirect}},
+		},
+		{
+			name:   "example 4: a direct write replaces the team kinds",
+			direct: DirectGrant{Exists: true, Access: GrantWrite, Kinds: []string{}},
+			teams:  []TeamGrant{reviewers},
+			want:   EffectiveGrant{Access: GrantWrite, Kinds: []string{}, Source: []string{GrantSourceDirect}},
+		},
+		{
+			name:   "example 5: a direct write, no team",
+			direct: DirectGrant{Exists: true, Access: GrantWrite, Kinds: []string{"post.decision"}},
+			want:   EffectiveGrant{Access: GrantWrite, Kinds: []string{"post.decision"}, Source: []string{GrantSourceDirect}},
+		},
+		{
+			name: "example 6: no grant",
+		},
+		{
+			name: "example 7: the sponsor's teams are not passed in",
+		},
+		{
+			name:  "example 8: the agent seat is in the team",
+			teams: []TeamGrant{writers},
+			want:  EffectiveGrant{Access: GrantWrite, Source: []string{"writers"}},
+		},
+		{
+			name:   "a direct none removes the team grant",
+			direct: DirectGrant{Exists: true, Access: GrantNone, Kinds: []string{"post.decision"}},
+			teams:  []TeamGrant{reviewers},
+			want:   EffectiveGrant{Source: []string{GrantSourceDirect}},
+		},
+		{
+			name:  "row order does not change the kinds",
+			teams: []TeamGrant{{Name: "zeta", Access: GrantWrite, Kinds: []string{"b", "a"}}, {Name: "alpha", Access: GrantWrite, Kinds: []string{"a", "c"}}},
+			want:  EffectiveGrant{Access: GrantWrite, Kinds: []string{"a", "c", "b"}, Source: []string{"alpha", "zeta"}},
+		},
+		{
+			name:  "the same teams in the other order",
+			teams: []TeamGrant{{Name: "alpha", Access: GrantWrite, Kinds: []string{"a", "c"}}, {Name: "zeta", Access: GrantWrite, Kinds: []string{"b", "a"}}},
+			want:  EffectiveGrant{Access: GrantWrite, Kinds: []string{"a", "c", "b"}, Source: []string{"alpha", "zeta"}},
+		},
+		{
+			name:  "a read team gives no kinds",
+			teams: []TeamGrant{{Name: "readers", Access: GrantRead, Kinds: []string{"post.decision"}}},
+			want:  EffectiveGrant{Access: GrantRead, Source: []string{"readers"}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveGrant(tc.direct, tc.teams)
+			if got.Access != tc.want.Access || !slices.Equal(got.Source, tc.want.Source) || !slices.Equal(got.Kinds, tc.want.Kinds) {
+				t.Fatalf("got access %q kinds %q source %q, want access %q kinds %q source %q",
+					got.Access, got.Kinds, got.Source, tc.want.Access, tc.want.Kinds, tc.want.Source)
+			}
+
+			if tc.want.Access == "" && got.HasAccess() {
+				t.Fatal("empty access still reports access")
+			}
+		})
+	}
+}

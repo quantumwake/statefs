@@ -971,13 +971,14 @@ func (f *fakeIdentity) UpsertGrantKinds(ctx context.Context, membershipID, names
 }
 
 // KindsFor mirrors the store's one statement: the rules on the pin, and
-// the kinds of a WRITE grant only.
+// the kinds of an effective WRITE grant only. The fake has no teams, so
+// the direct row is the effective grant.
 func (f *fakeIdentity) KindsFor(_ context.Context, membershipID, namespace string) (*cluster.AllowedKinds, []string, error) {
 	if f.kindsErr != nil {
 		return nil, nil, f.kindsErr
 	}
 
-	if f.grants[membershipID+"|"+namespace] != "write" {
+	if f.grants[membershipID+"|"+namespace] != cluster.GrantWrite {
 		return f.scopes.rulesOf(namespace), nil, nil
 	}
 
@@ -1012,7 +1013,10 @@ func (f *fakeIdentity) ListGrants(_ context.Context, tenantID string) ([]postgre
 			continue
 		}
 
-		out = append(out, postgres.Grant{MembershipID: m.ID, Username: m.Username, Namespace: parts[1], Access: access, Kinds: f.kindsOfGrant(key)})
+		out = append(out, postgres.Grant{
+			MembershipID: m.ID, Username: m.Username, Namespace: parts[1], Access: access,
+			Kinds: f.kindsOfGrant(key), Source: cluster.GrantSourceDirect,
+		})
 	}
 
 	return out, nil
@@ -1022,6 +1026,10 @@ func (f *fakeIdentity) TenantGrantCounts(ctx context.Context, tenantID string) (
 	grants, _ := f.ListGrants(ctx, tenantID)
 	out := map[string]map[string]int{}
 	for _, g := range grants {
+		if g.Access != cluster.GrantRead && g.Access != cluster.GrantWrite {
+			continue
+		}
+
 		if out[g.MembershipID] == nil {
 			out[g.MembershipID] = map[string]int{}
 		}
@@ -1033,7 +1041,12 @@ func (f *fakeIdentity) TenantGrantCounts(ctx context.Context, tenantID string) (
 }
 
 func (f *fakeIdentity) GrantFor(_ context.Context, membershipID, namespace string) (string, error) {
-	return f.grants[membershipID+"|"+namespace], nil
+	access := f.grants[membershipID+"|"+namespace]
+	if access != cluster.GrantRead && access != cluster.GrantWrite {
+		return "", nil
+	}
+
+	return access, nil
 }
 
 func (f *fakeIdentity) CreateEnrollmentToken(_ context.Context, hash, identityID string, mintedInTenantID, _ *string, caps []string, expiresAt time.Time, passphraseHash string) error {

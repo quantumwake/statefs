@@ -53,8 +53,9 @@ func (s *Store) SetAllowedKinds(ctx context.Context, namespace, tenantID string,
 }
 
 // KindsFor reads, in one statement, what a write ticket needs: the rules of
-// the namespace (nil = none) and the kinds in this seat's grant. A read
-// grant gives no write kinds, so its kinds are not in the answer.
+// the namespace (nil = none) and the kinds in this seat's effective write
+// grant. A read grant, a direct none, and a team that only reads give no
+// write kinds. Owners and administrators use the same kinds.
 //
 // Each problem is an error, also a pin that is not there or not in the
 // tenant of this seat: the caller must not mint a ticket with no limit
@@ -65,8 +66,8 @@ func (s *Store) KindsFor(ctx context.Context, membershipID, namespace string) (*
 		`SELECT p.allowed_kinds::text, g.kinds::text
 		   FROM statefs_cluster_namespace_pin p
 		   JOIN statefs_membership m ON m.id = $1 AND m.tenant_id = p.tenant_id
-		   LEFT JOIN statefs_grant g
-		     ON g.namespace = p.namespace AND g.membership_id = $1 AND g.access = 'write'
+		   LEFT JOIN statefs_effective_grant g
+		     ON g.namespace = p.namespace AND g.membership_id = m.id AND g.access = 'write'
 		  WHERE p.namespace = $2`, membershipID, namespace).Scan(&rulesJSON, &grantJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, fmt.Errorf("kinds for %q: %w", namespace, ErrNamespaceNotPinned)

@@ -1,0 +1,385 @@
+// teams_pg_test.go — the effective-grant view against a real Postgres.
+// The harness and the skip rule live in namespacemove_pg_test.go.
+package postgres
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/lib/pq"
+
+	"github.com/quantumwake/statefs/cluster/pkg/cluster"
+)
+
+func (f *fixture) makeTeam(tenantID, name string) string {
+	f.t.Helper()
+	var id string
+	err := f.store.db.QueryRowContext(f.ctx,
+		`INSERT INTO statefs_team (tenant_id, name) VALUES ($1, $2) RETURNING id::text`,
+		tenantID, name).Scan(&id)
+	if err != nil {
+		f.t.Fatalf("team %s: %v", name, err)
+	}
+
+	return id
+}
+
+func (f *fixture) addToTeam(teamID, tenantID, membershipID string) {
+	f.t.Helper()
+	_, err := f.store.db.ExecContext(f.ctx,
+		`INSERT INTO statefs_team_member (team_id, membership_id, tenant_id) VALUES ($1, $2, $3)`,
+		teamID, membershipID, tenantID)
+	if err != nil {
+		f.t.Fatalf("seat %s in team %s: %v", membershipID, teamID, err)
+	}
+}
+
+func (f *fixture) teamGrant(teamID, namespace, access string, kinds []string) {
+	f.t.Helper()
+	if kinds == nil {
+		kinds = []string{}
+	}
+
+	raw, err := json.Marshal(kinds)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+
+	res, err := f.store.db.ExecContext(f.ctx,
+		`INSERT INTO statefs_team_grant (team_id, namespace, access, kinds, incarnation)
+		 SELECT $1, $2, $3, $4::jsonb, p.incarnation
+		   FROM statefs_cluster_namespace_pin p
+		  WHERE p.namespace = $2`,
+		teamID, namespace, access, string(raw))
+	if err != nil {
+		f.t.Fatalf("team grant %s on %s: %v", teamID, namespace, err)
+	}
+
+	n, _ := res.RowsAffected()
+	if n != 1 {
+		f.t.Fatalf("team grant %s on %s wrote %d rows", teamID, namespace, n)
+	}
+}
+
+func grantSame(got, want cluster.EffectiveGrant) bool {
+	return got.Access == want.Access && slices.Equal(got.Kinds, want.Kinds) && slices.Equal(got.Source, want.Source)
+}
+
+// TestEffectiveGrantViewMatchesResolver inserts the §6.3 rows and reads
+// the view. The view must answer what ResolveGrant answers. A stale
+// incarnation is not an input to either side.
+func TestEffectiveGrantViewMatchesResolver(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	owner := f.seat("own", tn.ID)
+	f.pin(pinSpec{
+		namespace: "orders", tenantID: tn.ID, owner: &owner.ID,
+		displayName: "orders", scope: map[string]any{"team": "x"},
+	})
+
+	reviewers := f.makeTeam(tn.ID, "reviewers")
+	readers := f.makeTeam(tn.ID, "readers")
+	writers := f.makeTeam(tn.ID, "writers")
+	alpha := f.makeTeam(tn.ID, "alpha")
+	zeta := f.makeTeam(tn.ID, "zeta")
+	stale := f.makeTeam(tn.ID, "stale")
+	f.teamGrant(reviewers, "orders", cluster.GrantWrite, []string{"post.decision"})
+	f.teamGrant(readers, "orders", cluster.GrantRead, []string{"post.decision"})
+	f.teamGrant(writers, "orders", cluster.GrantWrite, nil)
+	f.teamGrant(alpha, "orders", cluster.GrantWrite, []string{"a", "c"})
+	f.teamGrant(zeta, "orders", cluster.GrantWrite, []string{"b", "a"})
+	f.teamGrant(stale, "orders", cluster.GrantWrite, []string{"post.decision"})
+	if _, err := f.store.db.ExecContext(f.ctx,
+		`UPDATE statefs_team_grant SET incarnation = gen_random_uuid()
+		  WHERE team_id = $1 AND namespace = 'orders'`, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	reviewer := cluster.TeamGrant{Name: "reviewers", Access: cluster.GrantWrite, Kinds: []string{"post.decision"}}
+	reader := cluster.TeamGrant{Name: "readers", Access: cluster.GrantRead, Kinds: []string{"post.decision"}}
+	writer := cluster.TeamGrant{Name: "writers", Access: cluster.GrantWrite}
+	alphaG := cluster.TeamGrant{Name: "alpha", Access: cluster.GrantWrite, Kinds: []string{"a", "c"}}
+	zetaG := cluster.TeamGrant{Name: "zeta", Access: cluster.GrantWrite, Kinds: []string{"b", "a"}}
+
+	cases := []struct {
+		name   string
+		seat   string
+		teams  []string
+		direct cluster.DirectGrant
+		input  []cluster.TeamGrant
+	}{
+		{name: "example 1", seat: "ana", teams: []string{readers, reviewers}, input: []cluster.TeamGrant{reader, reviewer}},
+		{name: "example 2", seat: "ben", teams: []string{writers}, input: []cluster.TeamGrant{writer}},
+		{
+			name: "example 3", seat: "cy", teams: []string{reviewers},
+			direct: cluster.DirectGrant{Exists: true, Access: cluster.GrantRead},
+			input:  []cluster.TeamGrant{reviewer},
+		},
+		{
+			name: "example 4", seat: "dee", teams: []string{reviewers},
+			direct: cluster.DirectGrant{Exists: true, Access: cluster.GrantWrite, Kinds: []string{}},
+			input:  []cluster.TeamGrant{reviewer},
+		},
+		{
+			name: "example 5", seat: "eve",
+			direct: cluster.DirectGrant{Exists: true, Access: cluster.GrantWrite, Kinds: []string{"post.decision"}},
+		},
+		{name: "example 6", seat: "fay"},
+		{name: "example 8", seat: "bot", teams: []string{writers}, input: []cluster.TeamGrant{writer}},
+		{
+			name: "direct none", seat: "nil", teams: []string{reviewers},
+			direct: cluster.DirectGrant{Exists: true, Access: cluster.GrantNone, Kinds: []string{"post.decision"}},
+			input:  []cluster.TeamGrant{reviewer},
+		},
+		{name: "kind order", seat: "ora", teams: []string{zeta, alpha}, input: []cluster.TeamGrant{zetaG, alphaG}},
+		{name: "stale incarnation gives nothing", seat: "old", teams: []string{stale}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			seat := f.seat(tc.seat, tn.ID)
+			for _, teamID := range tc.teams {
+				f.addToTeam(teamID, tn.ID, seat.ID)
+			}
+
+			if tc.direct.Exists {
+				if tc.direct.Access == cluster.GrantWrite && tc.direct.Kinds != nil {
+					if err := f.store.UpsertGrantKinds(f.ctx, seat.ID, "orders", tc.direct.Access, tc.direct.Kinds, nil); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := f.store.UpsertGrant(f.ctx, seat.ID, "orders", tc.direct.Access, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			want := cluster.ResolveGrant(tc.direct, tc.input)
+			got, err := f.store.EffectiveGrant(f.ctx, seat.ID, "orders")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !grantSame(got, want) {
+				t.Fatalf("view access %q kinds %v source %v, resolver access %q kinds %v source %v",
+					got.Access, got.Kinds, got.Source, want.Access, want.Kinds, want.Source)
+			}
+		})
+	}
+
+	// A team grant cannot store none. A direct grant can.
+	var rejected error
+	_, rejected = f.store.db.ExecContext(f.ctx,
+		`INSERT INTO statefs_team_grant (team_id, namespace, access, incarnation)
+		 SELECT $1, 'orders', 'none', p.incarnation
+		   FROM statefs_cluster_namespace_pin p WHERE p.namespace = 'orders'`, reviewers)
+	var pqe *pq.Error
+	if !errors.As(rejected, &pqe) || pqe.Code != "23514" {
+		t.Fatalf("team grant none: %v, want check_violation", rejected)
+	}
+}
+
+// TestListingMatchesTicket checks readers R1 to R7 on one fixture.
+// A seat in two teams sees the pin once. A direct none is no access.
+// A sponsor of the owner sees the listing and has no grant. The
+// namespace record for a read sponsor is not this test: that check is
+// still sponsorOwns on this branch.
+func TestListingMatchesTicket(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	own := f.seat("own", tn.ID)
+	pat := f.seat("pat", tn.ID)
+	f.pin(pinSpec{
+		namespace: "orders", tenantID: tn.ID, owner: &own.ID,
+		displayName: "orders", scope: map[string]any{"team": "x"},
+	})
+	f.pin(pinSpec{
+		namespace: "secret", tenantID: tn.ID, owner: &own.ID,
+		displayName: "secret", scope: map[string]any{"team": "y"},
+	})
+	if _, err := f.store.db.ExecContext(f.ctx,
+		`UPDATE statefs_membership SET sponsor_id = $1 WHERE id = $2`, pat.ID, own.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	reviewers := f.makeTeam(tn.ID, "reviewers")
+	readers := f.makeTeam(tn.ID, "readers")
+	f.teamGrant(reviewers, "orders", cluster.GrantWrite, []string{"post.decision"})
+	f.teamGrant(readers, "orders", cluster.GrantRead, nil)
+
+	ana := f.seat("ana", tn.ID)
+	f.addToTeam(reviewers, tn.ID, ana.ID)
+	f.addToTeam(readers, tn.ID, ana.ID)
+	cy := f.seat("cy", tn.ID)
+	f.addToTeam(reviewers, tn.ID, cy.ID)
+	if err := f.store.UpsertGrant(f.ctx, cy.ID, "orders", cluster.GrantNone, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	lee := f.seat("lee", tn.ID)
+	f.grant(lee.ID, "orders", cluster.GrantRead)
+	fay := f.seat("fay", tn.ID)
+
+	names := func(viewer string) []string {
+		t.Helper()
+		rows, err := f.store.FindByName(f.ctx, tn.ID, "", "", viewer, 20, 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var out []string
+		for _, row := range rows {
+			out = append(out, row.Namespace)
+		}
+
+		scoped, err := f.store.FindByScope(f.ctx, map[string]any{"team": "x"}, 20, "", viewer, tn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if viewer == ana.ID && (len(scoped) != 1 || scoped[0].Namespace != "orders") {
+			t.Fatalf("scope list for ana: %+v", scoped)
+		}
+
+		return out
+	}
+	count := func(viewer string) int {
+		t.Helper()
+		got, err := f.store.NamespaceClassCounts(f.ctx, TenantNamespaceFilter{TenantID: tn.ID, Viewer: viewer})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return got.All
+	}
+
+	anaNames := names(ana.ID)
+	if len(anaNames) != 1 || anaNames[0] != "orders" {
+		t.Fatalf("ana sees %v", anaNames)
+	}
+
+	if count(ana.ID) != 1 {
+		t.Fatalf("ana's class count = %d, want 1", count(ana.ID))
+	}
+
+	access, err := f.store.GrantFor(f.ctx, ana.ID, "orders")
+	if err != nil || access != cluster.GrantWrite {
+		t.Fatalf("ana GrantFor = %q, %v", access, err)
+	}
+
+	_, kinds, err := f.store.KindsFor(f.ctx, ana.ID, "orders")
+	if err != nil || !slices.Equal(kinds, []string{"post.decision"}) {
+		t.Fatalf("ana kinds %v, %v", kinds, err)
+	}
+
+	counts, err := f.store.TenantGrantCounts(f.ctx, tn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if counts[ana.ID][cluster.GrantWrite] != 1 || counts[ana.ID][cluster.GrantRead] != 0 {
+		t.Fatalf("ana counts %v", counts[ana.ID])
+	}
+
+	if access, err = f.store.GrantFor(f.ctx, cy.ID, "orders"); err != nil || access != "" {
+		t.Fatalf("cy GrantFor = %q, %v", access, err)
+	}
+
+	cyNames := names(cy.ID)
+	if len(cyNames) != 0 {
+		t.Fatalf("cy sees %v, want nothing", cyNames)
+	}
+
+	if count(cy.ID) != 0 {
+		t.Fatalf("cy count = %d, want 0", count(cy.ID))
+	}
+
+	if counts[cy.ID][cluster.GrantRead] != 0 || counts[cy.ID][cluster.GrantWrite] != 0 {
+		t.Fatalf("cy counts %v", counts[cy.ID])
+	}
+
+	if access, err = f.store.GrantFor(f.ctx, lee.ID, "orders"); err != nil || access != cluster.GrantRead {
+		t.Fatalf("lee GrantFor = %q, %v", access, err)
+	}
+
+	leeNames := names(lee.ID)
+	if len(leeNames) != 1 || leeNames[0] != "orders" {
+		t.Fatalf("lee sees %v", leeNames)
+	}
+
+	if counts[lee.ID][cluster.GrantRead] != 1 {
+		t.Fatalf("lee counts %v", counts[lee.ID])
+	}
+
+	if len(names(fay.ID)) != 0 || count(fay.ID) != 0 {
+		t.Fatalf("fay sees %v count %d", names(fay.ID), count(fay.ID))
+	}
+
+	// Sponsorship opens the listing. It is not a grant. The record route
+	// for a read sponsor is unchanged on this branch.
+	patNames := names(pat.ID)
+	if len(patNames) != 2 {
+		t.Fatalf("sponsor sees %v, want orders and secret", patNames)
+	}
+
+	if access, err = f.store.GrantFor(f.ctx, pat.ID, "orders"); err != nil || access != "" {
+		t.Fatalf("sponsor GrantFor = %q, %v", access, err)
+	}
+
+	listed, err := f.store.ListGrants(f.ctx, tn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var anaSources []string
+	var cyDirect, cyTeam bool
+	for _, g := range listed {
+		if g.MembershipID == ana.ID && g.Namespace == "orders" {
+			anaSources = append(anaSources, g.Source)
+			if g.ReplacesTeam {
+				t.Fatal("a team row is not a direct row")
+			}
+		}
+
+		if g.MembershipID == cy.ID && g.Namespace == "orders" && g.Source == cluster.GrantSourceDirect {
+			cyDirect = true
+			if g.Access != cluster.GrantNone || !g.ReplacesTeam {
+				t.Fatalf("cy direct row: %+v", g)
+			}
+		}
+
+		if g.MembershipID == cy.ID && g.Source == "reviewers" {
+			cyTeam = true
+		}
+
+		if g.MembershipID == lee.ID && (g.Source != cluster.GrantSourceDirect || g.ReplacesTeam) {
+			t.Fatalf("lee row: %+v", g)
+		}
+	}
+
+	slices.Sort(anaSources)
+	if !slices.Equal(anaSources, []string{"readers", "reviewers"}) {
+		t.Fatalf("ana sources %v", anaSources)
+	}
+
+	if !cyDirect || !cyTeam {
+		t.Fatalf("cy list direct=%v team=%v in %+v", cyDirect, cyTeam, listed)
+	}
+}
+
+// TestTeamMemberRejectsOtherTenant is the composite foreign key. A seat
+// of another organization cannot be inserted into the team.
+func TestTeamMemberRejectsOtherTenant(t *testing.T) {
+	f := newFixture(t)
+	home := f.tenant("acme", "")
+	other := f.tenant("other", "")
+	team := f.makeTeam(home.ID, "reviewers")
+	outsider := f.seat("bee", other.ID)
+	_, err := f.store.db.ExecContext(f.ctx,
+		`INSERT INTO statefs_team_member (team_id, membership_id, tenant_id) VALUES ($1, $2, $3)`,
+		team, outsider.ID, home.ID)
+	var pqe *pq.Error
+	if !errors.As(err, &pqe) || pqe.Code != "23503" {
+		t.Fatalf("other tenant's seat in the team: %v, want foreign_key_violation", err)
+	}
+}

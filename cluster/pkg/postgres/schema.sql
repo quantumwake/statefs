@@ -237,7 +237,7 @@ CREATE INDEX IF NOT EXISTS idx_membership_tenant ON statefs_membership(tenant_id
 CREATE TABLE IF NOT EXISTS statefs_grant (
     membership_id UUID NOT NULL REFERENCES statefs_membership(id) ON DELETE CASCADE,
     namespace     TEXT NOT NULL,
-    access        TEXT NOT NULL DEFAULT 'read',  -- read | write
+    access        TEXT NOT NULL DEFAULT 'read',  -- read | write | none
     created_by    UUID REFERENCES statefs_identity(id) ON DELETE SET NULL,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (membership_id, namespace)
@@ -1061,3 +1061,168 @@ CREATE TABLE IF NOT EXISTS statefs_cluster_namespace_leftover (
 );
 -- The pin's incarnation when the copy was recorded; NULL = not known (never the same life).
 ALTER TABLE statefs_cluster_namespace_leftover ADD COLUMN IF NOT EXISTS incarnation UUID;
+
+-- TEAMS (RFC-0039). A team is a set of seats in one tenant. A team grant
+-- is access on one namespace for every seat of that team. A direct grant
+-- on the same seat and namespace wins whole. Access none is a direct
+-- grant only, and it is no access. The composite foreign keys keep a
+-- seat of another tenant out of the team. A team grant has no foreign
+-- key to the pin: the resolver reads it only when its incarnation is the
+-- pin's incarnation, and the pin is in the team's tenant.
+--
+-- UNIQUE (id, tenant_id) on statefs_membership is what the team-member
+-- foreign key targets. id is already unique. PostgreSQL still requires
+-- the pair to be a declared key.
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conname = 'statefs_membership_id_tenant_id_key'
+           AND conrelid = 'statefs_membership'::regclass
+    ) THEN
+        ALTER TABLE statefs_membership
+            ADD CONSTRAINT statefs_membership_id_tenant_id_key UNIQUE (id, tenant_id);
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS statefs_team (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id  UUID NOT NULL REFERENCES statefs_tenant(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    created_by UUID REFERENCES statefs_identity(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, name),
+    UNIQUE (id, tenant_id)
+);
+
+CREATE TABLE IF NOT EXISTS statefs_team_member (
+    team_id       UUID NOT NULL,
+    membership_id UUID NOT NULL,
+    tenant_id     UUID NOT NULL,
+    added_by      UUID REFERENCES statefs_identity(id) ON DELETE SET NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (team_id, membership_id),
+    FOREIGN KEY (team_id, tenant_id) REFERENCES statefs_team(id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (membership_id, tenant_id) REFERENCES statefs_membership(id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS statefs_team_grant (
+    team_id     UUID NOT NULL REFERENCES statefs_team(id) ON DELETE CASCADE,
+    namespace   TEXT NOT NULL,
+    access      TEXT NOT NULL DEFAULT 'read' CHECK (access IN ('read', 'write')),
+    kinds       JSONB NOT NULL DEFAULT '[]'::jsonb,
+    incarnation UUID NOT NULL,
+    created_by  UUID REFERENCES statefs_identity(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (team_id, namespace)
+);
+
+CREATE INDEX IF NOT EXISTS statefs_team_member_seat ON statefs_team_member (membership_id);
+CREATE INDEX IF NOT EXISTS statefs_team_grant_ns ON statefs_team_grant (namespace);
+
+-- A direct grant may be none. A team grant may not: its own CHECK stays
+-- read | write. Existing rows are read or write, so the check can be
+-- validated.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conname = 'statefs_grant_access_values'
+           AND conrelid = 'statefs_grant'::regclass
+    ) THEN
+        ALTER TABLE statefs_grant
+            ADD CONSTRAINT statefs_grant_access_values
+            CHECK (access IN ('read', 'write', 'none'));
+    END IF;
+END $$;
+
+COMMENT ON COLUMN statefs_grant.access IS 'read, write, or none. none is a direct grant and it gives no access.';
+
+-- One row per (membership_id, namespace). A direct row wins, including
+-- none, which is stored with empty access so a listing can ignore it.
+-- With no direct row, the teams combine: write if any team grants write,
+-- else read. Kinds are the write teams' kinds, team name order, first
+-- occurrence, no repeats. Source is ["direct"] or the team names in
+-- name order. A team grant whose incarnation is not the pin's gives
+-- nothing. This is ResolveGrant (cluster/teams.go) in SQL.
+CREATE OR REPLACE VIEW statefs_effective_grant AS
+SELECT g.membership_id,
+       g.namespace,
+       CASE WHEN g.access = 'write' THEN 'write'
+            WHEN g.access = 'read' THEN 'read'
+            ELSE '' END AS access,
+       CASE WHEN g.access = 'write' THEN g.kinds ELSE '[]'::jsonb END AS kinds,
+       '["direct"]'::jsonb AS source
+  FROM statefs_grant g
+UNION ALL
+SELECT tm.membership_id,
+       tg.namespace,
+       CASE WHEN bool_or(tg.access = 'write') THEN 'write' ELSE 'read' END AS access,
+       (
+         SELECT COALESCE(jsonb_agg(s.kind ORDER BY s.first_ord), '[]'::jsonb)
+           FROM (
+             SELECT seq.kind, min(seq.ord) AS first_ord
+               FROM (
+                 SELECT ek.kind,
+                        row_number() OVER (ORDER BY t2.name, ek.n) AS ord
+                   FROM statefs_team_member tm2
+                   JOIN statefs_team t2
+                     ON t2.id = tm2.team_id
+                    AND t2.tenant_id = tm2.tenant_id
+                    AND t2.name <> ''
+                   JOIN statefs_team_grant tg2
+                     ON tg2.team_id = t2.id
+                    AND tg2.namespace = tg.namespace
+                    AND tg2.access = 'write'
+                   JOIN statefs_cluster_namespace_pin p2
+                     ON p2.namespace = tg2.namespace
+                    AND p2.tenant_id = t2.tenant_id
+                    AND p2.incarnation = tg2.incarnation
+                   CROSS JOIN LATERAL jsonb_array_elements_text(tg2.kinds)
+                     WITH ORDINALITY AS ek(kind, n)
+                  WHERE tm2.membership_id = tm.membership_id
+                    AND ek.kind <> ''
+               ) seq
+              GROUP BY seq.kind
+           ) s
+       ) AS kinds,
+       (
+         SELECT COALESCE(jsonb_agg(n.name ORDER BY n.name), '[]'::jsonb)
+           FROM (
+             SELECT DISTINCT t2.name
+               FROM statefs_team_member tm2
+               JOIN statefs_team t2
+                 ON t2.id = tm2.team_id
+                AND t2.tenant_id = tm2.tenant_id
+                AND t2.name <> ''
+               JOIN statefs_team_grant tg2
+                 ON tg2.team_id = t2.id
+                AND tg2.namespace = tg.namespace
+                AND tg2.access IN ('read', 'write')
+               JOIN statefs_cluster_namespace_pin p2
+                 ON p2.namespace = tg2.namespace
+                AND p2.tenant_id = t2.tenant_id
+                AND p2.incarnation = tg2.incarnation
+              WHERE tm2.membership_id = tm.membership_id
+           ) n
+       ) AS source
+  FROM statefs_team_member tm
+  JOIN statefs_team t
+    ON t.id = tm.team_id
+   AND t.tenant_id = tm.tenant_id
+   AND t.name <> ''
+  JOIN statefs_team_grant tg
+    ON tg.team_id = t.id
+   AND tg.access IN ('read', 'write')
+  JOIN statefs_cluster_namespace_pin p
+    ON p.namespace = tg.namespace
+   AND p.tenant_id = t.tenant_id
+   AND p.incarnation = tg.incarnation
+ WHERE NOT EXISTS (
+       SELECT 1
+         FROM statefs_grant dg
+        WHERE dg.membership_id = tm.membership_id
+          AND dg.namespace = tg.namespace
+ )
+ GROUP BY tm.membership_id, tg.namespace;
