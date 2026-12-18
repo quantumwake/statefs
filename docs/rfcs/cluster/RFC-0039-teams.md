@@ -526,7 +526,7 @@ Proposed, if adopted.
 - **Q9.** The glossary has no entry for seat, grant, ticket or allowed kinds. The word "member" has two meanings (§1). Add them with this RFC?
 - **Q10.** Prior art on direct grants against group grants is not examined (§3). Is it necessary before the ruling?
 - **Q11.** Rule 8: a seat is in a team with a grant on the namespace. Can an owner, the sponsor of the owner or an application make, change or delete the direct grant of that seat? Recommended: no, only an administrator with `manage` or the operator. Each such change can give or remove what an administrator set on the team.
-- **Q12.** Can the owner of a namespace set the allowed kinds of that namespace, and the kinds of grants on it? Today: no (RFC-0035), because an agent that owns a namespace could give itself each kind. Options: (a) no change; (b) each owner can; (c) an owner of kind `person` can, an owner of kind `agent` or `service` cannot. This changes rule 8, the owner row of the team-grant route, and security item 2 of §8.
+- **Q12.** Can the owner of a namespace set the allowed kinds of that namespace, and the kinds of grants on it? Today: no (RFC-0035), because an agent that owns a namespace could give itself each kind. Options: (a) no change; (b) each owner can; (c) an owner of kind `person` can, an owner of kind `agent` or `service` cannot; (d) an organization policy decides, with a per-seat override that an administrator sets. Option (d) is the subject of RFC-0040 (organization policy for owner powers, draft). This RFC follows its answer. It changes rule 8, the owner row of the team-grant route, and security item 2 of §8.
 
 ## 13. Future work
 
