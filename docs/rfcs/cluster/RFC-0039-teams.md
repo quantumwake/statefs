@@ -180,7 +180,7 @@ The union between teams (Q1) is the one choice that §1 does not make. Reasons f
 
 **Assumptions that change the answer.**
 
-- If organizations need a team role other than administrator (Q4: later), add it to `MayManageTeam` (§6.3 rule 9) and reopen the escalation rules of §8.
+- If organizations need a team role other than administrator (Q4: later), add it to `TeamManagePolicy` (§6.3 rule 9) and reopen the escalation rules of §8.
 - If a direct grant must remove all access from a seat, the grant needs the value `none` (Q8).
 - If a removal must stop a ticket that exists, a revocation list is necessary. The member then cannot check the ticket offline (Q7).
 
@@ -342,7 +342,7 @@ CREATE INDEX IF NOT EXISTS statefs_team_grant_ns ON statefs_team_grant (namespac
 6. **Rules filter the kinds.** The caller applies `ForWriter` to `kinds` and the namespace rules, as today. A kind in `kinds` that is not in `by_grant` has no effect, as today.
 7. **The caller checks verbs.** The resolver does not check verbs and does not refuse. The caller adds the sponsor access (the higher wins, as today). Then it checks each verb. `write` needs `write`. `read` needs any access. Else 403 with the existing refusal text. The listings and the meta check send no verbs and use only `access`.
 8. **A direct grant over a team grant.** A seat is in a team with a grant on the namespace. A direct grant for that pair can now give more or less. Its delete can give back what the team gives. Its save can remove it. Thus, for such a pair, only an administrator with `manage` or the operator can make, change or delete the direct grant. The directory refuses an owner, the sponsor of the owner with `sponsor_access: own`, and an application with 403. (A sponsor with `read` is refused today.) The refusal text names the team. For each pair with no team grant, today's rules stay. This rule MUST land in the same step as the team routes (§10 step 2).
-9. **One management resolver.** Each team route asks one function, `MayManageTeam(caller, team, action)`, if the caller can do the action. The actions are: `create`, `rename`, `delete`, `add_seat`, `remove_seat`, `set_grant`, `set_grant_kinds`, `read`. In the first version the function allows the operator and an administrator with `manage` for each action, and it allows each seat `read` on its own teams (Q4). It refuses all others, applications included. A later role (for example a team maintainer) is a new rule in this one function and a new table. It does not change the routes, the access resolver or the ticket. The function MUST refuse a seat that acts on its own team membership (Q3) and MUST keep the limits of S7 for each later role.
+9. **One management port.** Each team route asks one port, `TeamManagePolicy.May(caller, team, action)`, if the caller can do the action. The actions are: `create`, `rename`, `delete`, `add_seat`, `remove_seat`, `set_grant`, `set_grant_kinds`, `read`. The first build has one adapter, `adminOnly`: it allows the operator and an administrator with `manage` for each action, and it allows each seat `read` on its own teams (Q4). It refuses all others, applications included. The port has a fake and a conformance test, as each port in this repository. No route checks `is_admin` or `manage` for a team action by itself. A later role (for example a team maintainer) is a new adapter behind the same port, with its own table. It does not change the routes, the access resolver or the ticket. Each adapter MUST refuse a seat that acts on its own team membership (Q3) and MUST keep the limits of S7.
 
 **Worked examples.** Namespace `orders` has the rules `everyone: [post.comment]` and `by_grant: [post.decision]`. Team `reviewers` has `write` with kinds `[post.decision]`. Team `writers` has `write` with no kinds. Team `readers` has `read`.
 
@@ -369,7 +369,7 @@ Example 12, a seat removed from a team while it holds a ticket, is scenario S4 (
 | `GET /api/v1/tenant/teams` | each seat with `read`. An administrator sees all teams. Other seats see their own teams | list teams, with counts of seats and grants |
 | `POST /api/v1/tenant/teams` `{name}` | administrator with `manage` | make a team |
 | `PATCH` / `DELETE /api/v1/tenant/teams/{name}` | administrator with `manage` | rename; delete (the cascade deletes its seats and team grants) |
-| `PUT` / `DELETE /api/v1/tenant/teams/{name}/members/{username}` | administrator with `manage` only (Q3, Q4; through `MayManageTeam`, rule 9). The seat itself is refused, also when `{username}` is the caller | add or remove a seat |
+| `PUT` / `DELETE /api/v1/tenant/teams/{name}/members/{username}` | administrator with `manage` only (Q3, Q4; through `TeamManagePolicy`, rule 9). The seat itself is refused, also when `{username}` is the caller | add or remove a seat |
 | `PUT /api/v1/tenant/teams/{name}/grants` `{namespace, access, kinds?}`; `DELETE …?namespace=` | administrator with `manage`. The owner of the namespace, for `access` up to the caps of the owner and with no `kinds` | set or remove a team grant |
 | `GET /api/v1/tenant/access?username=&namespace=&verb=&kind=` | administrator with `manage`; a seat for itself | read only: "can this seat do this?" It gives the effective grant, its source, and the ticket `kinds` that the directory would mint. It changes nothing. It answers "who, which namespace, which kind or verb" |
 
@@ -416,7 +416,7 @@ Each path that reads or writes grants. Each reader MUST use the resolver (C3). E
 | # | Code | Used by | Rule |
 |---|---|---|---|
 | N1 | `ResolveGrant` (Go) and the view `statefs_effective_grant` (SQL) | R1 to R7 | rules 1 to 7 |
-| N2 | `MayManageTeam(caller, team, action)` | each `/api/v1/tenant/teams` route, and `PUT`/`DELETE` of team grants | rule 9. Later roles extend only this function |
+| N2 | `TeamManagePolicy.May(caller, team, action)` | each `/api/v1/tenant/teams` route, and `PUT`/`DELETE` of team grants | rule 9. The first build ships the port, the `adminOnly` adapter, a fake and a conformance test. Later roles are new adapters |
 
 **Clients.**
 
@@ -457,7 +457,7 @@ Each path that reads or writes grants. Each reader MUST use the resolver (C3). E
 - **S4 — A seat removed from a team while it holds a ticket.** At 10:00:00 an administrator removes ana from `reviewers`. Her ticket from 09:58:30 (end 10:03:30) works until 10:03:30. The member accepts it until 10:04:00 (`DefaultSkew`, `verifier.go:26`). A ticket from 10:00:01 has only the `readers` access. This is the same delay as for a revoked direct grant today (`PERMISSIONS.md` §5.7, "A change can take some minutes"). Thus it is not a new risk. A live read stream (SSE) stops at the end of its ticket. Q7 asks if this is sufficient.
 - **S5 — A team grant on a namespace that is deleted and made again.** The new pin has a new incarnation. Thus the old team grant gives nothing, also if the delete did not remove it. I-1 holds.
 - **S6 — The directory cannot read the team rows.** The mint fails with 500 and makes no ticket. A ticket with no list has no limit. Thus the failure must never fall back to "no rules" (the same rule as `ticketKinds`, `allowedkinds.go:191`).
-- **S7 — A team manager adds itself.** In the first version, only administrators with `manage` manage teams (Q4). They have access to all namespaces already. A later role goes through `MayManageTeam` (rule 9). That role MUST NOT add a seat, itself included, to a team with more access than the role holder has. It MUST NOT set kinds.
+- **S7 — A team manager adds itself.** In the first version, only administrators with `manage` manage teams (Q4). They have access to all namespaces already. A later role goes through `TeamManagePolicy` (rule 9). That role MUST NOT add a seat, itself included, to a team with more access than the role holder has. It MUST NOT set kinds.
 - **S8 — A rollback to a directory with no teams.** The seats keep only their direct grants: less access, not more. The three tables stay in the database. The old directory can delete and make again, or repin to another group, a namespace. That namespace then gets a new incarnation. Thus after a roll-forward, its old team grants give nothing.
 - **S9 — An owner deletes the direct grant of a seat in a team.** Rule 8 refuses it. In example 3, a delete of the `read` of `cy` would give `cy` the `write` and `post.decision` of `reviewers`.
 
@@ -491,7 +491,8 @@ Each path that reads or writes grants. Each reader MUST use the resolver (C3). E
   - `TestMoveDropsTeamGrants`, `TestReverseMoveRestoresTeamGrants` — a move and then its reversal leave the team grants as before, and remove a team grant made in the target tenant (W4).
   - `TestDirectGrantOverTeamNeedsManage` — the directory refuses an owner, the sponsor of an owner with `sponsor_access: own`, and an application on `POST` and `DELETE` of a direct grant for a seat in a team. It allows an administrator (rule 8, S9, W1, W2).
   - `TestTeamGrantUpsertClearsKinds` — `read` clears kinds. A write by an owner keeps them and cannot set them.
-  - `TestMayManageTeam` — each action for operator, administrator with and without `manage`, a seat on its own team, a seat on its own membership (refused), an application (refused) (rule 9).
+  - `TestTeamManagePolicyConformance` — the port contract, run on the fake and on `adminOnly`; a later adapter runs it too.
+  - `TestTeamManagePolicy` — each action for operator, administrator with and without `manage`, a seat on its own team, a seat on its own membership (refused), an application (refused) (rule 9).
   - `TestTeamRoutesPermissions` — a matrix in the style of `cluster/pkg/api/permissions_matrix_test.go`: operator, administrator with and without `manage`, owner, grantee, application, agent.
   - No member test: the member code does not change.
 - **Drills:** a kind-rig run (isolated kubeconfig, explicit `--context`) with two teams and a removal. It confirms S4 with the real 5-minute ticket. No production drill.
@@ -507,7 +508,7 @@ Proposed, if Option C is ruled. Each step says if it is usable alone.
 3. **The Teams page and the changed grant dialog in the home console** (U1 to U3), and the operator console limits dialog (U4). Usable by a person with no API client. It shows the effective grant and its source, and what a direct grant removes. Verified in the built console by screenshot.
 4. **Teardown, repin and move** (W3 to W5). Not usable alone: it keeps team grants correct. It should land with step 2. Without it, access does not widen: the incarnation check and the tenant join of step 1 make a stale or moved team grant inert (§6.2, S5). But a repin then drops team access, and a move followed by its reversal loses the team grants. Step 4 adds the repin update of the incarnation, the move record `team_grants_before` and its restore, and the delete of team grants with the pin. Oracles: `TestTeardownDeletesTeamGrants`, `TestTeamGrantIgnoredOnNewIncarnation`, `TestRepinCarriesTeamGrants`, `TestMoveDropsTeamGrants`, `TestReverseMoveRestoresTeamGrants`.
 5. **Owners give a team access to their namespace.** Usable alone after step 2. Optional (Q4).
-6. **Other team roles, later.** Not in the first release (Q4). A new role is a rule in `MayManageTeam` and a table; the routes do not change.
+6. **Other team roles, later.** Not in the first release (Q4). A new role is a new adapter behind `TeamManagePolicy`, with a table. The routes do not change.
 
 Registration (ROADMAP, glossary) is not in this draft.
 
@@ -536,7 +537,7 @@ Proposed, if adopted.
   - *Out of scope:* a namespace that a seat can join by itself (for example, a public channel with a "joinable" tag). That is access to one namespace, not membership of a team. RFC-0040 (organization policy, draft) takes it.
 - **Q4. Partly ruled 2026-12-17.**
   - *Problem:* who can manage a team, and are team maintainers necessary?
-  - *Decision:* no maintainer role now. Administrators with `manage` (and the operator) manage teams, team seats and team grants. The design MUST allow other roles later without a new framework: the access resolver (rules 1 to 7) and the management resolver `MayManageTeam` (rule 9) are the only places that decide, and a later role extends rule 9.
+  - *Decision:* no maintainer role now. Administrators with `manage` (and the operator) manage teams, team seats and team grants. The design MUST allow other roles later without a new framework: the access resolver (rules 1 to 7) and the management resolver `TeamManagePolicy` (rule 9) are the only places that decide, and a later role extends rule 9.
   - *Still open:* can the owner of a namespace give a team access to that namespace (with no `kinds`; step 5)? Recommended: yes. Applications: no.
 - **Q5.** Nested teams: no (recommended for now), or yes?
 - **Q6.** Name and scope of "action". Recommended: keep "allowed kinds" for row kinds and "verb" for `read` and `write`. Call the pair a request. Today capabilities and ownership decide cordon, delete, move and share, at the directory routes, not in tickets. Must a grant carry these actions in a later RFC, or is the current split correct?
@@ -551,7 +552,7 @@ Proposed, if adopted.
 
 ## 13. Future work
 
-- Other team roles (Q4) — a rule in `MayManageTeam` and a table. Examine again when an organization needs a team that its administrators do not manage.
+- Other team roles (Q4) — a rule in `TeamManagePolicy` and a table. Examine again when an organization needs a team that its administrators do not manage.
 - Nested teams (Q5) — examine again when an organization has more than one level of structure.
 - Actions in grants (Q6) — a separate RFC. Examine again when an organization needs a grant that limits cordon, delete, move or share.
 - Faster removal (Q7) — examine again if an organization needs removal in less than one ticket life.
