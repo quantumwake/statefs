@@ -380,6 +380,88 @@ func TestInvitationSponsorReadOnly(t *testing.T) {
 	}
 }
 
+// TestReadSponsorSeesNamespaceMeta pins the record route to the ticket.
+// A sponsor with sponsor_access read can already mint a read ticket.
+// metaVisibleTo used sponsorOwns, so the same seat got 404 on the record.
+// A seat that sponsors nobody still gets 404.
+func TestReadSponsorSeesNamespaceMeta(t *testing.T) {
+	ts, _, _ := identityHarness(t)
+	if resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"acme","display_name":"Acme","admin":{"username":"alice","password":"a"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("acme: %d", resp.StatusCode)
+	}
+
+	alice, _ := exchange(t, ts, `{"username":"alice","password":"a"}`, http.StatusOK)
+	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/members", alice, `{"username":"dana","password":"k"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("seat dana: %d", resp.StatusCode)
+	}
+
+	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/members", alice, `{"username":"pat","password":"p"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("seat pat: %d", resp.StatusCode)
+	}
+
+	dana, _ := exchange(t, ts, `{"username":"dana","password":"k"}`, http.StatusOK)
+	pat, _ := exchange(t, ts, `{"username":"pat","password":"p"}`, http.StatusOK)
+	token, _ := mintInvitation(t, ts, alice,
+		`{"kind":"agent","caps":["read","write","own"],"name_prefix":"ro","uses":0,"sponsor":"dana","sponsor_access":"read"}`)
+
+	k := newInvitedKey(t)
+	resp := call(t, ts, http.MethodPost, "/auth/enroll", "", redeemBody(token, k, "s", k.proof(token), ""))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("redeem: %d", resp.StatusCode)
+	}
+
+	var made struct {
+		Identity struct {
+			Username string `json:"username"`
+		} `json:"identity"`
+	}
+	decode(t, resp, &made)
+	agentTok, _ := exchange(t, ts, `{"assertion":"`+assertion.Sign(k.priv, made.Identity.Username, time.Now())+`"}`, http.StatusOK)
+	if resp = call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", agentTok, `{"namespace":"ro-ns","scope":{"purpose":"test"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("agent namespace: %d", resp.StatusCode)
+	}
+
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns", agentTok, ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner record: %d, want 200", resp.StatusCode)
+	}
+
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns", dana, ""); resp.StatusCode != http.StatusOK {
+		t.Errorf("read sponsor record: %d, want 200", resp.StatusCode)
+	}
+
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns", pat, ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("non-sponsor record: %d, want 404", resp.StatusCode)
+	}
+
+	// The index detail route uses the same check. It does not need a
+	// live member: the answer is the declaration, and this namespace
+	// has none.
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns/indexes", dana, ""); resp.StatusCode != http.StatusOK {
+		t.Errorf("read sponsor index detail: %d, want 200", resp.StatusCode)
+	}
+
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns/indexes", pat, ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("non-sponsor index detail: %d, want 404", resp.StatusCode)
+	}
+
+	// The columns route uses the same check, then asks a live member.
+	// This harness registers a group and no member, so it cannot answer
+	// 200. The non-sponsor still stops at the check.
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns/columns", pat, ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("non-sponsor columns: %d, want 404", resp.StatusCode)
+	}
+
+	// In the trash a read sponsor does not see the record. trashVisibleTo
+	// asks sponsorOwns, which is own only. That matches the ticket.
+	if resp = call(t, ts, http.MethodDelete, "/api/v1/cluster/namespaces/ro-ns", agentTok, ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner delete: %d, want 200", resp.StatusCode)
+	}
+
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns", dana, ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("read sponsor record in the trash: %d, want 404", resp.StatusCode)
+	}
+}
+
 // TestTokenPassphrase is the security bar for the §1a second secret, on
 // BOTH token kinds: an unprotected token behaves exactly as before, a
 // protected one refuses without the phrase and is not spent, a wrong
