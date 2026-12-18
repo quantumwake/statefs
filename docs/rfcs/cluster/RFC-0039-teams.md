@@ -1,6 +1,6 @@
 # RFC-0039 — Teams: one grant for a set of seats
 
-- **Decision:** Draft 2026-12-17. Q1 to Q8 and Q12 ruled 2026-12-17 (§12). The other sections are recommendations.
+- **Decision:** All questions ruled 2026-12-17 (§12). Option C adopted. Accepted when this document merges.
 - **Build:** ⬜ not started
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, seats, grants, tickets)
@@ -117,7 +117,7 @@ Make each team a tenant, and share namespaces between tenants.
 
 The tenant wall is the hard boundary. The directory refuses a ticket for a namespace in another tenant (`identity.go`, `namespace not in your tenant`). Credentials stay bound to the tenant where they were minted (D-A7). A share across the wall needs a grant that crosses the wall. The wall exists to prevent this. Rejected.
 
-### Option C — Team tables and one resolver (recommended)
+### Option C — Team tables and one resolver (adopted)
 
 Three new tables (§6.2). The ticket route asks one resolver for the effective grant of the seat on the namespace. The resolver gives the direct grant if one exists. Else it gives the union of the team grants.
 
@@ -160,11 +160,11 @@ A deny that wins over all grants makes the result depend on all rows, not on the
 
 ### Prior art
 
-Not researched in this draft. One page of the GitHub documentation does not say how a team permission and a direct permission combine. Thus this RFC makes no claim. Before the decision, examine how other systems rank a direct grant against a group grant (Q10).
+Not researched (Q10: not necessary). One page of the GitHub documentation does not say how a team permission and a direct permission combine. Thus this RFC makes no claim. Before the decision, examine how other systems rank a direct grant against a group grant (Q10).
 
 ## 4. Decision
 
-Option C is recommended. A team lives in one organization. It has grants on namespaces. Each seat of the team gets the same grant. The directory resolves one effective grant per seat and namespace. If a direct grant exists, it replaces the team grants whole. Else the effective grant is the union of the team grants. The precedence and the union are ruled (Q1, Q2). The remaining parts are recommendations. The ROADMAP has no entry yet.
+Option C is adopted. A team lives in one organization. It has grants on namespaces. Each seat of the team gets the same grant. The directory resolves one effective grant per seat and namespace. If a direct grant exists, it replaces the team grants whole. Else the effective grant is the union of the team grants. All open questions are ruled (§12).
 
 ## 5. Rationale
 
@@ -470,7 +470,7 @@ Each path that reads or writes grants. Each reader MUST use the resolver (C3). E
   1. A team manager adds itself: only administrators with `manage` manage teams (rule 9). A later role has the limits of S7.
   2. An owner gives a team a grant on a namespace that it owns: allowed, up to the caps of the owner. The owner cannot set `kinds`, because an agent owns what it makes (`PERMISSIONS.md:592`).
   3. A seat of another organization in a team: the composite keys refuse it (§6.2). The route takes the tenant from the token.
-  4. An application: refused on all team routes until a ruling (Q4), as for `kinds` (`PERMISSIONS.md:408`).
+  4. An application: refused on all team routes (Q4), as for `kinds` (`PERMISSIONS.md:408`).
   5. An agent seat gets access through the team of a person: it does not (Q3).
   6. A team as a way to reach a hidden namespace: the listings and the meta check use the same resolver (I-6). Thus a namespace shows only to seats that a ticket would serve.
   7. `act_as`: the resolver does not read the teams of the application. It resolves the seat of the subject. The name of the application is for the record only (D-A12).
@@ -500,7 +500,7 @@ Each path that reads or writes grants. Each reader MUST use the resolver (C3). E
 
 ## 10. Delivery
 
-Proposed, if Option C is ruled. Each step says if it is usable alone.
+Each step says if it is usable alone.
 
 0. **Defect fix, before teams: the meta check for a `read` sponsor** (R3, I-6). `metaVisibleTo` uses `sponsorAccess`, not only `sponsorOwns` (`namespaces.go:866`). Usable alone: the meta route then agrees with the ticket and the listings. A separate pull request. It changes an answer today, so it is not part of the no-change claim of step 1.
 1. **The tables and the resolver, with no routes.** Not usable alone: no route makes a team. It lands the migration, `ResolveGrant`, the view, readers R1 to R7 (§6.5). With no teams, each answer is the same as today (I-7). Oracles: `TestResolveGrant`, `TestEffectiveGrantViewMatchesResolver`, `TestListingMatchesTicket`.
@@ -514,7 +514,7 @@ Registration (ROADMAP, glossary) is not in this draft.
 
 ## 11. Consequences
 
-Proposed, if adopted.
+
 
 - An administrator changes the access of many seats with one edit. The graph can show the team.
 - The readers of §6.5 share one resolver. A new reader of `statefs_grant` that does not use it is a defect (I-6). The oracle `TestListingMatchesTicket` guards this.
@@ -551,9 +551,15 @@ Proposed, if adopted.
 - **Q8. Ruled 2026-12-17.**
   - *Problem:* can a direct grant remove all access that the teams of a seat give?
   - *Decision:* yes. A direct grant can have `access = none`, for direct grants only (a team grant cannot be `none`). By rule 3 it is the effective grant: the seat gets no grant from its teams on that namespace. It is not a deny rule: it applies to its own seat only, and it does not reduce the owner, administrator, sponsor or operator-pin paths (rule 1). Changes: the `access` values of `statefs_grant` (`read | write | none`); `GrantFor`, `KindsFor` and readers R1 to R7 treat `none` as no access; `UpsertGrant` clears kinds on `none` as on `read`; the grant routes, the CLI and the consoles accept and show it; rule 8 applies.
-- **Q9.** The glossary has no entry for seat, grant, ticket or allowed kinds. The word "member" has two meanings (§1). Add them with this RFC?
-- **Q10.** Prior art on direct grants against group grants is not examined (§3). Is it necessary before the ruling?
-- **Q11.** Rule 8: a seat is in a team with a grant on the namespace. Can an owner, the sponsor of the owner with `sponsor_access: own`, or an application make, change or delete the direct grant of that seat? Recommended: no, only an administrator with `manage` or the operator. Each such change can give or remove what an administrator set on the team.
+- **Q9. Ruled 2026-12-17.**
+  - *Problem:* the glossary has no entry for seat, grant, ticket or allowed kinds, and "member" has two meanings.
+  - *Decision:* add seat, grant, ticket, allowed kinds, team, team grant, direct grant and effective grant to the glossary in the same change, and note the two meanings of "member" (a seat; a replication node).
+- **Q10. Ruled 2026-12-17.**
+  - *Problem:* is prior art on direct grants against group grants necessary before the ruling?
+  - *Decision:* no. The rules are decided (Q1, Q2).
+- **Q11. Ruled 2026-12-17.**
+  - *Problem:* a seat is in a team with a grant on the namespace. Who can make, change or delete the direct grant of that seat?
+  - *Decision:* only an administrator with `manage` or the operator (rule 8). The owner, the sponsor of the owner with `sponsor_access: own`, and an application get 403, with a text that names the team.
 - **Q12. Ruled 2026-12-17.**
   - *Problem:* can the owner of a namespace set the allowed kinds of that namespace, and the kinds of grants on it?
   - *Decision:* no change. The RFC-0035 rule stays: only an administrator with `manage` and the operator set them. An organization policy with a per-seat override is a possible later change (RFC-0040, draft). Rule 8, the owner row of the team-grant route (no `kinds`) and security item 2 of §8 stay as written.
