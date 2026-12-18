@@ -1,6 +1,6 @@
 # RFC-0039 — Teams: give a group of seats the same access to namespaces
 
-- **Decision:** Draft 2026-12-17. Nothing is ruled. Every section is a recommendation until the questions in §12 have a verdict.
+- **Decision:** Draft 2026-12-17. Q1 and Q2 ruled 2026-12-17 (§12). The other sections are recommendations until the remaining questions have a verdict.
 - **Build:** ⬜ not started
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, seats, grants, tickets)
@@ -154,7 +154,7 @@ Not researched in this draft. One page of GitHub's documentation was read and do
 
 ## 4. Recommendation
 
-Option C. A team lives in one organization, holds grants on namespaces, and gives each seat the same grant. The directory resolves one effective grant per seat and namespace: the direct grant if one exists, replacing the team grants as a whole; otherwise the union of the team grants. This is a recommendation. It is not ruled. Nothing is registered in the ROADMAP yet.
+Option C. A team lives in one organization, holds grants on namespaces, and gives each seat the same grant. The directory resolves one effective grant per seat and namespace: the direct grant if one exists, replacing the team grants as a whole; otherwise the union of the team grants. The precedence and the union are ruled (Q1, Q2). The rest is a recommendation. Nothing is registered in the ROADMAP yet.
 
 ## 5. Rationale
 
@@ -440,8 +440,12 @@ Proposed, if adopted.
 
 ## 12. Open questions
 
-- **Q1.** (a) Two teams on one namespace: union (recommended), or another rule, such as the higher access only, or the grant of the team that was created first?
-- **Q2.** (b) Does a direct grant replace the team grant whole (recommended), or per field, with `access` from the direct grant and `kinds` from the team when the direct grant sets none? Per field needs `statefs_grant.kinds` to allow null (§5).
+- **Q1. Ruled 2026-12-17.**
+  - *Problem:* a seat is in two teams, and both teams have a grant on the same namespace.
+  - *Decision:* the effective grant for that seat and namespace is the union of the team grants: the higher access, and the kinds of every team that gives `write` (§6.3 rule 5).
+- **Q2. Ruled 2026-12-17.**
+  - *Problem:* a seat has a direct grant on a namespace and is also in a team with a grant on it.
+  - *Decision:* when a direct grant row exists for the seat and the namespace, it always wins, whole: its `access` and its `kinds`. The team grants are not read. When no direct row exists, the team grants apply (§6.3 rules 3 and 4).
 - **Q3.** (c) Do agent seats join teams directly (recommended: yes, they are seats of the organization, and the sponsorship rule is "not symmetric"), or inherit the teams of their sponsor? Inheritance would let an agent that a person runs reach all that the person's teams reach.
 - **Q4.** (d) Who may manage a team? Recommended for the first release: administrators with `manage` for teams and members and for team grants; owners for team grants on a namespace they own, with no `kinds`; applications nothing. Later: a team maintainer. Are maintainers wanted at all?
 - **Q5.** (e) Nested teams: no (recommended for now), or yes?
