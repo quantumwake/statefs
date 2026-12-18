@@ -1,6 +1,6 @@
 # RFC-0039 — Teams: one grant for a set of seats
 
-- **Decision:** Draft 2026-12-17. Q1 to Q5 and Q12 ruled 2026-12-17 (§12). The other sections are recommendations.
+- **Decision:** Draft 2026-12-17. Q1 to Q6 and Q12 ruled 2026-12-17 (§12). The other sections are recommendations.
 - **Build:** ⬜ not started
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, seats, grants, tickets)
@@ -542,7 +542,9 @@ Proposed, if adopted.
 - **Q5. Ruled 2026-12-17.**
   - *Problem:* can a team contain another team?
   - *Decision:* no. A team contains seats only. Nesting needs a tree walk and a cycle check, and the first version does not need it. A later change can add it without a format change (§3 Option E).
-- **Q6.** Name and scope of "action". Recommended: keep "allowed kinds" for row kinds and "verb" for `read` and `write`. Call the pair a request. Today capabilities and ownership decide cordon, delete, move and share, at the directory routes, not in tickets. Must a grant carry these actions in a later RFC, or is the current split correct?
+- **Q6. Ruled 2026-12-17.**
+  - *Problem:* should a grant (seat or team) carry actions such as cordon, delete, move or share, besides `read`, `write` and kinds?
+  - *Decision:* yes, but in a later RFC, not in this one. RFC-0039 keeps grants as `read`/`write` plus kinds. The resolver output `{access, kinds, source}` MUST be a struct that a later RFC can extend with actions, without a change to the six readers' callers. Until then, capabilities, ownership and the organization policy (RFC-0040) decide actions.
 - **Q7.** How fast must a removal apply? Recommended: the ticket life (5 minutes plus 30 seconds), as for a revoked grant today. A faster rule needs a revocation list. The member then calls the directory or keeps a list. The offline check prevents this. Another option: a shorter ticket life for a namespace.
 - **Q8.** Can a direct grant remove all access (an access value `none`)? Rule 3 says "more or less". A direct `read` is "less", but not "none". `none` is not a deny rule that wins over other grants. It is a direct grant, and it wins only for its own seat. Recommended: yes, as a value of the direct grant only. It needs a change to the `access` values and to each reader of §6.5.
 - **Q9.** The glossary has no entry for seat, grant, ticket or allowed kinds. The word "member" has two meanings (§1). Add them with this RFC?
@@ -556,7 +558,7 @@ Proposed, if adopted.
 
 - Other team roles (Q4) — a new adapter behind `TeamManagePolicy`, with a table. Examine again when an organization needs a team that its administrators do not manage.
 - Nested teams (Q5) — examine again when an organization has more than one level of structure.
-- Actions in grants (Q6) — a separate RFC. Examine again when an organization needs a grant that limits cordon, delete, move or share.
+- Actions in grants (Q6, ruled: a later RFC) — grants and team grants carry actions such as cordon, delete, move and share. The resolver output is the extension point.
 - Faster removal (Q7) — examine again if an organization needs removal in less than one ticket life.
 - The team that gave the access, in the ticket, for the audit log (`via_team`). Today the member stamps `_by` and `_act` (`node/cmd/statefs-member/stamp.go`). A new ticket field changes the format. Thus it needs its own decision.
 - Teams in the operator console, as a read-only list — examine again with the operator-plane work.
