@@ -563,6 +563,6 @@ Proposed, if adopted.
 - Other team roles (Q4) — a new adapter behind `TeamManagePolicy`, with a table. Examine again when an organization needs a team that its administrators do not manage.
 - Nested teams (Q5) — examine again when an organization has more than one level of structure.
 - Actions in grants (Q6, ruled: a later RFC) — grants and team grants carry actions such as cordon, delete, move and share. The resolver output is the extension point.
-- Faster removal (Q7) — examine again if an organization needs removal in less than one ticket life.
+- Faster removal (Q7, ruled: next ticket) — examine again only if an organization needs removal in less than one ticket life.
 - The team that gave the access, in the ticket, for the audit log (`via_team`). Today the member stamps `_by` and `_act` (`node/cmd/statefs-member/stamp.go`). A new ticket field changes the format. Thus it needs its own decision.
 - Teams in the operator console, as a read-only list — examine again with the operator-plane work.
