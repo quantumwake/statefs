@@ -1,6 +1,6 @@
 # RFC-0039 — Teams: one grant for a set of seats
 
-- **Decision:** Draft 2026-12-17. Q1, Q2 and Q12 ruled 2026-12-17 (§12). The other sections are recommendations.
+- **Decision:** Draft 2026-12-17. Q1, Q2, Q3 and Q12 ruled 2026-12-17 (§12). The other sections are recommendations.
 - **Build:** ⬜ not started
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, seats, grants, tickets)
@@ -368,7 +368,7 @@ Example 12, a seat removed from a team while it holds a ticket, is scenario S4 (
 | `GET /api/v1/tenant/teams` | each seat with `read`. An administrator sees all teams. Other seats see their own teams | list teams, with counts of seats and grants |
 | `POST /api/v1/tenant/teams` `{name}` | administrator with `manage` | make a team |
 | `PATCH` / `DELETE /api/v1/tenant/teams/{name}` | administrator with `manage` | rename; delete (the cascade deletes its seats and team grants) |
-| `PUT` / `DELETE /api/v1/tenant/teams/{name}/members/{username}` | administrator with `manage` (Q4) | add or remove a seat |
+| `PUT` / `DELETE /api/v1/tenant/teams/{name}/members/{username}` | administrator with `manage` only (Q3; maintainers later, Q4). The seat itself is refused, also when `{username}` is the caller | add or remove a seat |
 | `PUT /api/v1/tenant/teams/{name}/grants` `{namespace, access, kinds?}`; `DELETE …?namespace=` | administrator with `manage`. The owner of the namespace, for `access` up to the caps of the owner and with no `kinds` | set or remove a team grant |
 | `GET /api/v1/tenant/access?username=&namespace=&verb=&kind=` | administrator with `manage`; a seat for itself | read only: "can this seat do this?" It gives the effective grant, its source, and the ticket `kinds` that the directory would mint. It changes nothing. It answers "who, which namespace, which kind or verb" |
 
@@ -445,7 +445,7 @@ Each path that reads or writes grants. Each reader MUST use the resolver (C3). E
 
 - **S1 — Two teams, different grants, one namespace.** Example 1. The seat gets the union. I-3 and I-4 hold.
 - **S2 — A direct grant that gives less.** Example 3. `cy` is in `reviewers`. An administrator then saves a direct `read`. The next ticket has `read` only. The directory refuses a `write` ticket with 403. I-2 holds.
-- **S3 — An agent seat whose person is in a team.** Example 7. The agent has its own seat, with no team. Thus it has no access. The teams of the person do not pass to the agent. The sponsorship gives the agent nothing on the namespaces of the person (`PERMISSIONS.md:359`). The person still reads, or owns, what the agent owns, by sponsorship, as today. To give the agent access, add the agent seat to the team, or give it a direct grant. I-1 and I-5 hold.
+- **S3 — An agent seat whose person is in a team.** Example 7. The agent has its own seat, with no team. Thus it has no access. The teams of the person do not pass to the agent. The sponsorship gives the agent nothing on the namespaces of the person (`PERMISSIONS.md:359`). The person still reads, or owns, what the agent owns, by sponsorship, as today. To give the agent access, an administrator adds the agent seat to the team, or gives it a direct grant (Q3). The agent cannot add itself. I-1 and I-5 hold.
 - **S4 — A seat removed from a team while it holds a ticket.** At 10:00:00 an administrator removes ana from `reviewers`. Her ticket from 09:58:30 (end 10:03:30) works until 10:03:30. The member accepts it until 10:04:00 (`DefaultSkew`, `verifier.go:26`). A ticket from 10:00:01 has only the `readers` access. This is the same delay as for a revoked direct grant today (`PERMISSIONS.md` §5.7, "A change can take some minutes"). Thus it is not a new risk. A live read stream (SSE) stops at the end of its ticket. Q7 asks if this is sufficient.
 - **S5 — A team grant on a namespace that is deleted and made again.** The new pin has a new incarnation. Thus the old team grant gives nothing, also if the delete did not remove it. I-1 holds.
 - **S6 — The directory cannot read the team rows.** The mint fails with 500 and makes no ticket. A ticket with no list has no limit. Thus the failure must never fall back to "no rules" (the same rule as `ticketKinds`, `allowedkinds.go:191`).
@@ -521,7 +521,10 @@ Proposed, if adopted.
 - **Q2. Ruled 2026-12-17.**
   - *Problem:* a seat has a direct grant on a namespace. It is also in a team with a grant on that namespace.
   - *Decision:* when a direct grant row exists for the seat and the namespace, it always wins, whole: its `access` and its `kinds`. The resolver does not read the team grants. When no direct row exists, the team grants apply (§6.3 rules 3 and 4).
-- **Q3.** Does an agent seat join teams itself, or get the teams of its sponsor? Recommended: it joins itself. It is a seat of the organization, and the sponsorship rule is "not symmetric". With inheritance, an agent that a person runs gets all that the teams of the person get.
+- **Q3. Ruled 2026-12-17.**
+  - *Problem:* how does a seat, a person or an agent, become a member of a team?
+  - *Decision:* only an administrator with `manage` adds a seat to a team, or removes it. Later, a team maintainer can do this too (Q4). A seat never adds itself, by route or otherwise. An agent seat does not get the teams of its sponsor: the administrator adds the agent seat by name, as for each other seat.
+  - *Out of scope:* a namespace that a seat can join by itself (for example, a public channel with a "joinable" tag). That is access to one namespace, not membership of a team. RFC-0040 (organization policy, draft) takes it.
 - **Q4.** Who can manage a team? Recommended for the first release: administrators with `manage`, for teams, team seats and team grants. Owners, for team grants on a namespace that they own, with no `kinds`. Applications: nothing. Later: a team maintainer. Are maintainers necessary at all?
 - **Q5.** Nested teams: no (recommended for now), or yes?
 - **Q6.** Name and scope of "action". Recommended: keep "allowed kinds" for row kinds and "verb" for `read` and `write`. Call the pair a request. Today capabilities and ownership decide cordon, delete, move and share, at the directory routes, not in tickets. Must a grant carry these actions in a later RFC, or is the current split correct?
