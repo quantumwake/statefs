@@ -1,6 +1,6 @@
 # RFC-0039 — Teams: one grant for a set of seats
 
-- **Decision:** Draft 2026-12-17. Q1 to Q6 and Q12 ruled 2026-12-17 (§12). The other sections are recommendations.
+- **Decision:** Draft 2026-12-17. Q1 to Q8 and Q12 ruled 2026-12-17 (§12). The other sections are recommendations.
 - **Build:** ⬜ not started
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, seats, grants, tickets)
@@ -545,8 +545,12 @@ Proposed, if adopted.
 - **Q6. Ruled 2026-12-17.**
   - *Problem:* should a grant (seat or team) carry actions such as cordon, delete, move or share, besides `read`, `write` and kinds?
   - *Decision:* yes, but in a later RFC, not in this one. RFC-0039 keeps grants as `read`/`write` plus kinds. The resolver output `{access, kinds, source}` MUST be a struct that a later RFC can extend with actions, without a change to the six readers' callers. Until then, capabilities, ownership and the organization policy (RFC-0040) decide actions.
-- **Q7.** How fast must a removal apply? Recommended: the ticket life (5 minutes plus 30 seconds), as for a revoked grant today. A faster rule needs a revocation list. The member then calls the directory or keeps a list. The offline check prevents this. Another option: a shorter ticket life for a namespace.
-- **Q8.** Can a direct grant remove all access (an access value `none`)? Rule 3 says "more or less". A direct `read` is "less", but not "none". `none` is not a deny rule that wins over other grants. It is a direct grant, and it wins only for its own seat. Recommended: yes, as a value of the direct grant only. It needs a change to the `access` values and to each reader of §6.5.
+- **Q7. Ruled 2026-12-17.**
+  - *Problem:* how fast must a removal from a team apply?
+  - *Decision:* at the next ticket: up to the ticket life plus the skew (5 minutes 30 seconds), as for a revoked direct grant today. No revocation list. The member keeps its offline ticket check (S4).
+- **Q8. Ruled 2026-12-17.**
+  - *Problem:* can a direct grant remove all access that the teams of a seat give?
+  - *Decision:* yes. A direct grant can have `access = none`, for direct grants only (a team grant cannot be `none`). By rule 3 it is the effective grant: the seat gets no grant from its teams on that namespace. It is not a deny rule: it applies to its own seat only, and it does not reduce the owner, administrator, sponsor or operator-pin paths (rule 1). Changes: the `access` values of `statefs_grant` (`read | write | none`); `GrantFor`, `KindsFor` and readers R1 to R7 treat `none` as no access; `UpsertGrant` clears kinds on `none` as on `read`; the grant routes, the CLI and the consoles accept and show it; rule 8 applies.
 - **Q9.** The glossary has no entry for seat, grant, ticket or allowed kinds. The word "member" has two meanings (§1). Add them with this RFC?
 - **Q10.** Prior art on direct grants against group grants is not examined (§3). Is it necessary before the ruling?
 - **Q11.** Rule 8: a seat is in a team with a grant on the namespace. Can an owner, the sponsor of the owner with `sponsor_access: own`, or an application make, change or delete the direct grant of that seat? Recommended: no, only an administrator with `manage` or the operator. Each such change can give or remove what an administrator set on the team.
