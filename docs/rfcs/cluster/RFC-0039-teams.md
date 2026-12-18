@@ -54,7 +54,8 @@
 
 - `handleGrants` (`identity.go:2686`). An owner (cap `own`) can grant on a namespace that it owns, up to its own caps. A tenant administrator with `manage` can grant on all namespaces.
 - `DELETE`: an owner, the sponsor of the owner and an application (`tenantAdminPower`, `identity.go:2702`) can delete any grant of any seat on the namespace. The code says "removing a grant only narrows a seat" (`identity.go:2730`). With teams, this is false (§6.3 rule 8).
-- Only the operator and administrators with `manage` can send `kinds` (`mayGrantKinds`, `allowedkinds.go:155`). An owner cannot set allowed kinds (`PERMISSIONS.md:43`). The reason: an agent owns the namespaces that it makes (`PERMISSIONS.md:592`).
+- "Administrator with `manage`" in this RFC means a tenant administrator: an admin seat of the organization (`is_admin`) whose token has the cap `manage`. In the home console, this administrator sets the allowed kinds (`kindRulesAdmin`, `allowedkinds.go:114-119`) and the kinds of a grant (`mayGrantKinds`, `allowedkinds.go:155-160`) on each namespace of the organization, not only on the namespaces that it made. The operator can do the same on each namespace.
+- Today the owner of a namespace, and its sponsor, cannot set the allowed kinds or the kinds of a grant (`PERMISSIONS.md:43`, table at `PERMISSIONS.md:584-591`; RFC-0035 §180). The recorded reason: an agent owns the namespaces that it makes, so it could give itself each kind (`PERMISSIONS.md:592`). Q12 asks if owners can set them.
 
 *The console*
 
@@ -525,6 +526,7 @@ Proposed, if adopted.
 - **Q9.** The glossary has no entry for seat, grant, ticket or allowed kinds. The word "member" has two meanings (§1). Add them with this RFC?
 - **Q10.** Prior art on direct grants against group grants is not examined (§3). Is it necessary before the ruling?
 - **Q11.** Rule 8: a seat is in a team with a grant on the namespace. Can an owner, the sponsor of the owner or an application make, change or delete the direct grant of that seat? Recommended: no, only an administrator with `manage` or the operator. Each such change can give or remove what an administrator set on the team.
+- **Q12.** Can the owner of a namespace set the allowed kinds of that namespace, and the kinds of grants on it? Today: no (RFC-0035), because an agent that owns a namespace could give itself each kind. Options: (a) no change; (b) each owner can; (c) an owner of kind `person` can, an owner of kind `agent` or `service` cannot. This changes rule 8, the owner row of the team-grant route, and security item 2 of §8.
 
 ## 13. Future work
 
