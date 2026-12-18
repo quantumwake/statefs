@@ -28,6 +28,9 @@
 
 ### Fixed
 
+- `GET /api/v1/cluster/namespaces/{ns}` answers 200 to a sponsor with
+  `read`. It answered 404 before.
+
 - The read-only cluster token (`CLUSTER_READ_TOKEN`) no longer opens the
   routes that change a namespace. This concerns only a deployment that sets
   a read token that is not the same as the register token. The chart uses

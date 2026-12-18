@@ -432,6 +432,34 @@ func TestReadSponsorSeesNamespaceMeta(t *testing.T) {
 	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns", pat, ""); resp.StatusCode != http.StatusNotFound {
 		t.Errorf("non-sponsor record: %d, want 404", resp.StatusCode)
 	}
+
+	// The index detail route uses the same check. It does not need a
+	// live member: the answer is the declaration, and this namespace
+	// has none.
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns/indexes", dana, ""); resp.StatusCode != http.StatusOK {
+		t.Errorf("read sponsor index detail: %d, want 200", resp.StatusCode)
+	}
+
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns/indexes", pat, ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("non-sponsor index detail: %d, want 404", resp.StatusCode)
+	}
+
+	// The columns route uses the same check, then asks a live member.
+	// This harness registers a group and no member, so it cannot answer
+	// 200. The non-sponsor still stops at the check.
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns/columns", pat, ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("non-sponsor columns: %d, want 404", resp.StatusCode)
+	}
+
+	// In the trash a read sponsor does not see the record. trashVisibleTo
+	// asks sponsorOwns, which is own only. That matches the ticket.
+	if resp = call(t, ts, http.MethodDelete, "/api/v1/cluster/namespaces/ro-ns", agentTok, ""); resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner delete: %d, want 200", resp.StatusCode)
+	}
+
+	if resp = call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/ro-ns", dana, ""); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("read sponsor record in the trash: %d, want 404", resp.StatusCode)
+	}
 }
 
 // TestTokenPassphrase is the security bar for the §1a second secret, on
