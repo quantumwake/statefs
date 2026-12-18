@@ -180,7 +180,7 @@ The union between teams (Q1) is the one choice that §1 does not make. Reasons f
 
 **Assumptions that change the answer.**
 
-- If organizations need a team role other than administrator (Q4: later), add it to `TeamManagePolicy` (§6.3 rule 9) and reopen the escalation rules of §8.
+- If organizations need a team role other than administrator (Q4: later), add it as an adapter behind `TeamManagePolicy` (§6.3 rule 9) and reopen the escalation rules of §8.
 - If a direct grant must remove all access from a seat, the grant needs the value `none` (Q8).
 - If a removal must stop a ticket that exists, a revocation list is necessary. The member then cannot check the ticket offline (Q7).
 
@@ -552,7 +552,7 @@ Proposed, if adopted.
 
 ## 13. Future work
 
-- Other team roles (Q4) — a rule in `TeamManagePolicy` and a table. Examine again when an organization needs a team that its administrators do not manage.
+- Other team roles (Q4) — a new adapter behind `TeamManagePolicy`, with a table. Examine again when an organization needs a team that its administrators do not manage.
 - Nested teams (Q5) — examine again when an organization has more than one level of structure.
 - Actions in grants (Q6) — a separate RFC. Examine again when an organization needs a grant that limits cordon, delete, move or share.
 - Faster removal (Q7) — examine again if an organization needs removal in less than one ticket life.
