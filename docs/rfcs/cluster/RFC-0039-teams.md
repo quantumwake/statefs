@@ -74,8 +74,13 @@
 - The read and write paths on the member do not change.
 - An application cannot set kinds (`PERMISSIONS.md:408`, RFC-0035). This RFC keeps this rule.
 
-**Vocabulary.** Each term also goes into the glossary in the same change. At this commit, the glossary has no entry for seat, grant, ticket or allowed kinds (§12 Q9).
+**Vocabulary.** These terms go into the glossary (Q9). This repository has no glossary file at this commit; the entries live here, and the statefs-enterprise glossary copies them when it registers this RFC.
 
+- **seat** — one identity (person, agent or service) in one organization: a row of `statefs_membership`. The tenant routes call it a member.
+- **member** — two meanings: a seat (in the tenant routes), and a node of a replication group (`statefs-member`). Say "seat" for the first.
+- **grant** — the access of a seat (or, with this RFC, a team) on one namespace: `access` (`read`, `write`, or for a direct grant `none`) and `kinds`.
+- **ticket** — a short-lived signed token that the directory mints for one seat, one namespace and some verbs. The member checks it offline.
+- **allowed kinds** — the rules of a namespace for the `kind` of its rows: `everyone` and `by_grant` (RFC-0035).
 - **team** — a named set of seats of one organization. It has grants. It has no credentials and no identity.
 - **team grant** — a grant of a team on a namespace: `access` and `kinds`, as for a seat grant.
 - **direct grant** — the existing grant of one seat on one namespace.
