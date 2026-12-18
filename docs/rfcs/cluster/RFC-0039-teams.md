@@ -1,6 +1,6 @@
 # RFC-0039 — Teams: one grant for a set of seats
 
-- **Decision:** Draft 2026-12-17. Q1, Q2, Q3, Q5 and Q12 ruled, Q4 partly ruled, 2026-12-17 (§12). The other sections are recommendations.
+- **Decision:** Draft 2026-12-17. Q1 to Q5 and Q12 ruled 2026-12-17 (§12). The other sections are recommendations.
 - **Build:** ⬜ not started
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, seats, grants, tickets)
@@ -535,10 +535,10 @@ Proposed, if adopted.
   - *Problem:* how does a seat, a person or an agent, become a member of a team?
   - *Decision:* only an administrator with `manage` adds a seat to a team, or removes it. Later, a team maintainer can do this too (Q4). A seat never adds itself, by route or otherwise. An agent seat does not get the teams of its sponsor: the administrator adds the agent seat by name, as for each other seat.
   - *Out of scope:* a namespace that a seat can join by itself (for example, a public channel with a "joinable" tag). That is access to one namespace, not membership of a team. RFC-0040 (organization policy, draft) takes it.
-- **Q4. Partly ruled 2026-12-17.**
+- **Q4. Ruled 2026-12-17.**
   - *Problem:* who can manage a team, and are team maintainers necessary?
   - *Decision:* no maintainer role now. Administrators with `manage` (and the operator) manage teams, team seats and team grants. The design MUST allow other roles later without a new framework: the access resolver (rules 1 to 7) and the management resolver `TeamManagePolicy` (rule 9) are the only places that decide, and a later role extends rule 9.
-  - *Still open:* can the owner of a namespace give a team access to that namespace (with no `kinds`; step 5)? Recommended: yes. Applications: no.
+  - *Decision (owners):* the owner of a namespace can give a team access to that namespace, `read` or `write`, with no `kinds` (step 5), through `TeamManagePolicy` (rule 9). Applications: no.
 - **Q5. Ruled 2026-12-17.**
   - *Problem:* can a team contain another team?
   - *Decision:* no. A team contains seats only. Nesting needs a tree walk and a cycle check, and the first version does not need it. A later change can add it without a format change (§3 Option E).
