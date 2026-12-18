@@ -1,6 +1,6 @@
 # RFC-0039 — Teams: one grant for a set of seats
 
-- **Decision:** Draft 2026-12-17. Q1, Q2, Q3 and Q12 ruled, Q4 partly ruled, 2026-12-17 (§12). The other sections are recommendations.
+- **Decision:** Draft 2026-12-17. Q1, Q2, Q3, Q5 and Q12 ruled, Q4 partly ruled, 2026-12-17 (§12). The other sections are recommendations.
 - **Build:** ⬜ not started
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, seats, grants, tickets)
@@ -138,7 +138,7 @@ When a seat joins a team, copy the team grants into `statefs_grant` rows for tha
   - The team and its copies can drift apart.
 - **Cost:** a new key on a table that three writers write with `ON CONFLICT (membership_id, namespace)` (`identity.go:1022`, `postgres/allowedkinds.go:105`, `namespacemove.go:802`). This is more risk than the resolver.
 
-### Option E — Nested teams (a team in a team) — rejected for this RFC
+### Option E — Nested teams (a team in a team) — rejected (Q5)
 
 The resolver must walk a tree. It needs a cycle check. The answer to "why does this seat have this grant" needs a path. The first version does not need nesting. A later change can flatten nested teams without a format change. Not ruled out: Q5.
 
@@ -539,7 +539,9 @@ Proposed, if adopted.
   - *Problem:* who can manage a team, and are team maintainers necessary?
   - *Decision:* no maintainer role now. Administrators with `manage` (and the operator) manage teams, team seats and team grants. The design MUST allow other roles later without a new framework: the access resolver (rules 1 to 7) and the management resolver `TeamManagePolicy` (rule 9) are the only places that decide, and a later role extends rule 9.
   - *Still open:* can the owner of a namespace give a team access to that namespace (with no `kinds`; step 5)? Recommended: yes. Applications: no.
-- **Q5.** Nested teams: no (recommended for now), or yes?
+- **Q5. Ruled 2026-12-17.**
+  - *Problem:* can a team contain another team?
+  - *Decision:* no. A team contains seats only. Nesting needs a tree walk and a cycle check, and the first version does not need it. A later change can add it without a format change (§3 Option E).
 - **Q6.** Name and scope of "action". Recommended: keep "allowed kinds" for row kinds and "verb" for `read` and `write`. Call the pair a request. Today capabilities and ownership decide cordon, delete, move and share, at the directory routes, not in tickets. Must a grant carry these actions in a later RFC, or is the current split correct?
 - **Q7.** How fast must a removal apply? Recommended: the ticket life (5 minutes plus 30 seconds), as for a revoked grant today. A faster rule needs a revocation list. The member then calls the directory or keeps a list. The offline check prevents this. Another option: a shorter ticket life for a namespace.
 - **Q8.** Can a direct grant remove all access (an access value `none`)? Rule 3 says "more or less". A direct `read` is "less", but not "none". `none` is not a deny rule that wins over other grants. It is a direct grant, and it wins only for its own seat. Recommended: yes, as a value of the direct grant only. It needs a change to the `access` values and to each reader of §6.5.
