@@ -74,6 +74,18 @@ describe('from a team to its namespaces', () => {
     expect(await screen.findByText(/in this organization/)).toBeTruthy()
   })
 
+  it('Delete of a namespace in the page of a team: focus goes to Show all namespaces, not to the page', async () => {
+    directory(); await api.login('alice', 'x', 'acme')
+    render(wrap(<Host />))
+    fireEvent.click(await screen.findByText('reviewers'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show namespaces' }))
+    fireEvent.click((await screen.findAllByText('trades'))[0])
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => i?.method === 'DELETE' && String(u).endsWith('/n-trades'))).toBe(true))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show all namespaces' })))
+  })
+
   it('ends when the person goes to another section and comes back', async () => {
     directory(); await api.login('alice', 'x', 'acme')
     render(wrap(<Host />))

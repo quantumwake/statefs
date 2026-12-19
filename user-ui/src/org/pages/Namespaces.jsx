@@ -17,16 +17,7 @@ import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf } from '../../lib/allowedKinds'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { session } from '../../api'
-import { navigate, orgPath } from '../../lib/router'
-
-// afterDelete: the row of a deleted namespace is gone, so keyboard focus would fall to the page.
-// A deleted namespace that a link named leaves its link too (a new namespace opens by the same
-// route, and the old link would show a row that is not there). Focus goes to New namespace.
-function afterDelete(id, routeId) {
-  if (routeId === id) navigate(orgPath(session.tenant(), 'namespaces'), { replace: true })
-  const target = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'New namespace')
-  target?.focus()
-}
+import { afterDelete } from './afterDelete'
 
 // NamespaceTree: the details of a namespace, with what the page gives them.
 const detailsOf = (ctx) => (n) => (

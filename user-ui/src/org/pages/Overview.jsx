@@ -21,6 +21,7 @@ import { kindOf, KIND_CHANNEL } from '../../lib/kinds'
 import { visibleSections } from '../sections'
 import Guide from './Guide'
 import { NamespaceDetailsOf } from '../inspect/inspect'
+import { afterDelete } from './afterDelete'
 import { useOpenRows } from '../../lib/openRows'
 
 // Namespaces: the five newest. A click opens one under its row.
@@ -35,7 +36,7 @@ function Namespaces({ recent, go, ctx }) {
           <ListRows label="Newest namespaces">
             {list.map((n) => (
               <NamespaceRow key={n.namespace} n={n} expanded={rows.open.has(n.namespace)} onClick={() => rows.toggle(n.namespace)}
-                details={<NamespaceDetailsOf id={n.namespace} graph={ctx.gi} grantsTick={ctx.grantsTick} onQuery={() => ctx.queryNamespace(n.namespace)} onSelect={ctx.select} onRefresh={ctx.refresh} onShare={ctx.share} onChangeGrant={ctx.changeGrant} log={ctx.log} />} />
+                details={<NamespaceDetailsOf id={n.namespace} graph={ctx.gi} grantsTick={ctx.grantsTick} onQuery={() => ctx.queryNamespace(n.namespace)} onSelect={ctx.select} onRefresh={ctx.refresh} onDeleted={(id) => afterDelete(id, '')} onShare={ctx.share} onChangeGrant={ctx.changeGrant} log={ctx.log} />} />
             ))}
           </ListRows>
         )}

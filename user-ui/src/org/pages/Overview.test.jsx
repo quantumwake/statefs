@@ -4,7 +4,7 @@
 // every job done) and that "Show the guide" brings it back, for an
 // administrator (alice) and for a member (bob).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
@@ -18,6 +18,8 @@ function directory(who) {
   const admin = who === 'alice'
   const routes = {
     'POST /auth/token': () => [200, { token: 't', tenant: 'acme', claims: { sub: who, tenant: 'acme', membership: 'm-' + who, is_admin: admin, caps: ['read', 'write', 'own', 'manage'] } }],
+    'GET /api/v1/cluster/namespaces/n1': () => [200, { ...NS(1), owner: 'm-alice' }],
+    'DELETE /api/v1/cluster/namespaces/n1': () => [200, {}],
     'GET /api/v1/cluster/namespaces': (url) => [200, { namespaces: url.includes('class=') ? shared : [1, 2, 3, 4, 5].map((i) => NS(i)) }],
   }
   global.fetch = vi.fn(async (url, init = {}) => {
@@ -27,7 +29,8 @@ function directory(who) {
   })
 }
 const kept = new Map()
-const ctx = () => ({ g: { tenant: { display_name: 'Acme Research' }, members: [] }, go: vi.fn(), select: vi.fn(), openDialog: vi.fn(), loaded: true, log: vi.fn() })
+const GRAPH = { tenant: { display_name: 'Acme Research' }, members: [], grants: [], authenticators: [], people: [] }
+const ctx = () => ({ g: GRAPH, gi: GRAPH, grantsTick: 0, refresh: vi.fn(), share: vi.fn(), changeGrant: vi.fn(), queryNamespace: vi.fn(), go: vi.fn(), select: vi.fn(), openDialog: vi.fn(), loaded: true, log: vi.fn() })
 const show = async (who) => {
   directory(who)
   await api.login(who, 'x', 'acme')
@@ -45,6 +48,15 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('the overview', () => {
+  it('Delete of a newest namespace moves focus to a control that stays, not to the page', async () => {
+    await show('alice')
+    fireEvent.click(screen.getByText('space-1'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => i?.method === 'DELETE' && String(u).endsWith('/n1'))).toBe(true))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New namespace' })))
+  })
+
   it.each(['alice', 'bob'])('%s sees the title, one action, the next step and five namespaces; no counts', async (who) => {
     const c = await show(who)
     expect(screen.getByRole('heading', { name: 'Acme Research' })).toBeTruthy()
