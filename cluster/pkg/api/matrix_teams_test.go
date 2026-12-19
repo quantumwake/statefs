@@ -63,7 +63,7 @@ func (w *mxWorld) oTeamManage(a *mxActor) bool {
 }
 
 // oTeamDoor answers the refusal before any team rule, or 0.
-// rule from code: cluster/pkg/api/teams.go:69-79 teamDoor (read, or an
+// rule from code: cluster/pkg/api/identity.go:392-398 teamDoorCap (read, or an
 // administrator with manage; an application is not in clusterSeatRoutes).
 func (w *mxWorld) oTeamDoor(a *mxActor) int {
 	if a.app {
@@ -120,7 +120,7 @@ func (w *mxWorld) oTeamGrantOp(a *mxActor, n *mxNS, op string) mxWant {
 	}
 
 	if n.trashed && op != "teamgrant.delete" {
-		// rule from code: cluster/pkg/api/teams.go:384-399 writeTeamStore (a trashed pin takes no team
+		// rule from code: cluster/pkg/api/teams.go:404 writeTeamStore (a trashed pin takes no team
 		// grant: ErrNamespaceNotPinned, 404).
 		return want(http.StatusNotFound, "a trashed pin takes no team grant")
 	}
