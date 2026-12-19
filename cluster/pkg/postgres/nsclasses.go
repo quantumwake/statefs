@@ -113,32 +113,36 @@ const unclassifiedPredicate = `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(` 
 // count. An empty viewer matches no row. The outer query already drops
 // a trashed pin.
 //
-// The team check reads this namespace in statefs_team_grant_ns, then the
-// member by its primary key. The direct check reads statefs_grant by its
-// primary key. A join of statefs_effective_grant on membership_id made
-// the planner read every team grant first. The list asks only whether
-// the access is read or write, so write and read are the same answer.
+// The direct set and the team set are named by the seat, so each runs
+// once for the statement. seat_teams is materialized so the planner
+// starts at statefs_team_member_seat and does not read every team
+// grant first. A join of statefs_effective_grant on membership_id did
+// that. The list asks only whether the access is read or write, so
+// write and read are the same answer.
 func seatGrantVisible(viewer string) string {
-	return `EXISTS (
-		         SELECT 1 FROM statefs_grant g
+	return `p.namespace IN (
+		         SELECT g.namespace FROM statefs_grant g
 		          WHERE g.membership_id = NULLIF(` + viewer + `, '')::uuid
-		            AND g.namespace = p.namespace
 		            AND g.access IN ('read', 'write'))
-		       OR EXISTS (
-		         SELECT 1
-		           FROM statefs_team_grant tg
+		       OR p.namespace IN (
+		         WITH seat_teams AS MATERIALIZED (
+		           SELECT tm.team_id, tm.tenant_id
+		             FROM statefs_team_member tm
+		            WHERE tm.membership_id = NULLIF(` + viewer + `, '')::uuid
+		         )
+		         SELECT tg.namespace
+		           FROM seat_teams st
 		           JOIN statefs_team t
-		             ON t.id = tg.team_id AND t.tenant_id = p.tenant_id AND t.name <> ''
-		           JOIN statefs_team_member tm
-		             ON tm.team_id = tg.team_id AND tm.tenant_id = t.tenant_id
-		            AND tm.membership_id = NULLIF(` + viewer + `, '')::uuid
-		          WHERE tg.namespace = p.namespace
-		            AND tg.incarnation = p.incarnation
-		            AND tg.access IN ('read', 'write')
-		            AND NOT EXISTS (
+		             ON t.id = st.team_id AND t.tenant_id = st.tenant_id AND t.name <> ''
+		           JOIN statefs_team_grant tg
+		             ON tg.team_id = st.team_id AND tg.access IN ('read', 'write')
+		           JOIN statefs_cluster_namespace_pin tp
+		             ON tp.namespace = tg.namespace AND tp.tenant_id = t.tenant_id
+		            AND tp.incarnation = tg.incarnation AND tp.deleted_at IS NULL
+		          WHERE NOT EXISTS (
 		                  SELECT 1 FROM statefs_grant dg
-		                   WHERE dg.membership_id = tm.membership_id
-		                     AND dg.namespace = p.namespace))`
+		                   WHERE dg.membership_id = NULLIF(` + viewer + `, '')::uuid
+		                     AND dg.namespace = tg.namespace))`
 }
 
 // tenantNamespaceBase answers the FROM (with its joins) and the WHERE of
