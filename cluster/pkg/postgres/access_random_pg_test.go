@@ -10,6 +10,8 @@
 package postgres
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"math/rand"
 	"slices"
@@ -230,6 +232,7 @@ func randomAccessWorld(t *testing.T, seed int64) {
 				t.Errorf("seed %d: seat page lists %s on %s but rule gives none", seed, u, fa.Namespace)
 			}
 			got[key{u, fa.Namespace}] = a
+			checkFactRows(t, f, seed, fa)
 			eg, err := f.store.EffectiveGrant(f.ctx, fa.MembershipID, fa.Namespace)
 			if err != nil {
 				t.Fatal(err)
@@ -309,6 +312,7 @@ func randomAccessWorld(t *testing.T, seed int64) {
 				t.Errorf("seed %d: namespace page lists %s on %s but the rule gives none", seed, fa.Username, ns)
 			}
 
+			checkFactRows(t, f, seed, fa)
 			gotC[key{fa.Username, ns}] = a
 		}
 		var paged []string
@@ -341,4 +345,85 @@ func randomAccessWorld(t *testing.T, seed int64) {
 		}
 	}
 	t.Logf("seed %d: %d reachable pairs of %d", seed, len(want), len(names)*len(nss))
+}
+
+// checkFactRows holds a fact's Direct and Teams against the stored rows,
+// read here on their own: the live direct row of the pin's incarnation,
+// and every live team grant of the seat on the namespace (a team of the
+// pin's tenant, the pin's incarnation, read or write), also those a direct
+// row replaces. The views mark a team route replaced exactly when Direct
+// is set, so this pins the replaced flag too.
+func checkFactRows(t *testing.T, f *fixture, seed int64, fa AccessFact) {
+	t.Helper()
+	var access, kinds sql.NullString
+	err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT g.access, g.kinds::text
+		   FROM statefs_grant g
+		   JOIN statefs_cluster_namespace_pin p ON p.namespace = g.namespace AND p.incarnation = g.incarnation
+		  WHERE g.membership_id = $1 AND g.namespace = $2`, fa.MembershipID, fa.Namespace).Scan(&access, &kinds)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if fa.Direct != nil {
+			t.Errorf("seed %d: %s on %s: Direct %+v, but no live direct row", seed, fa.Username, fa.Namespace, *fa.Direct)
+		}
+	case err != nil:
+		t.Fatal(err)
+	default:
+		if fa.Direct == nil {
+			t.Errorf("seed %d: %s on %s: a live direct row %q, but Direct is nil (its team routes would not be replaced)", seed, fa.Username, fa.Namespace, access.String)
+			break
+		}
+		want, err := decodeKinds(kinds.String)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fa.Direct.Access != access.String || !slices.Equal(sorted(fa.Direct.Kinds), sorted(want)) {
+			t.Errorf("seed %d: %s on %s: Direct %+v, row %s %v", seed, fa.Username, fa.Namespace, *fa.Direct, access.String, want)
+		}
+	}
+
+	rows, err := f.store.db.QueryContext(f.ctx,
+		`SELECT t.name, tg.access, tg.kinds::text
+		   FROM statefs_team_member tm
+		   JOIN statefs_team t ON t.id = tm.team_id AND t.tenant_id = tm.tenant_id
+		   JOIN statefs_team_grant tg ON tg.team_id = t.id AND tg.namespace = $2 AND tg.access IN ('read', 'write')
+		   JOIN statefs_cluster_namespace_pin p ON p.namespace = tg.namespace AND p.tenant_id = t.tenant_id
+		    AND p.incarnation = tg.incarnation AND p.deleted_at IS NULL
+		  WHERE tm.membership_id = $1
+		  ORDER BY t.name COLLATE "C"`, fa.MembershipID, fa.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var want []AccessTeam
+	for rows.Next() {
+		var tm AccessTeam
+		var k string
+		if err := rows.Scan(&tm.Team, &tm.Access, &k); err != nil {
+			t.Fatal(err)
+		}
+		if tm.Kinds, err = decodeKinds(k); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, tm)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(want) != len(fa.Teams) {
+		t.Errorf("seed %d: %s on %s: teams %+v, rows %+v", seed, fa.Username, fa.Namespace, fa.Teams, want)
+		return
+	}
+	for i := range want {
+		g := fa.Teams[i]
+		if g.Team != want[i].Team || g.Access != want[i].Access || !slices.Equal(sorted(g.Kinds), sorted(want[i].Kinds)) {
+			t.Errorf("seed %d: %s on %s: team %d is %+v, row %+v", seed, fa.Username, fa.Namespace, i, g, want[i])
+		}
+	}
+}
+
+func sorted(v []string) []string {
+	out := append([]string{}, v...)
+	slices.Sort(out)
+	return out
 }

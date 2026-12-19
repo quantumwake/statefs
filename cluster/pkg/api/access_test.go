@@ -359,6 +359,8 @@ func TestAccessViewsReaders(t *testing.T) {
 		{"a malformed escape in the username filter", "own", nsv + "orders&username=%zz", http.StatusBadRequest},
 		{"a malformed escape in the username", "alice", seat + "?username=%zz", http.StatusBadRequest},
 		{"a malformed escape in the cursor", "ana", seat + "?cursor=%zz", http.StatusBadRequest},
+		{"a bad cursor from a caller with no right to the namespace is 400, as a bad username is", "ana", nsv + "orders&cursor=%00", http.StatusBadRequest},
+		{"a caller with no right to the namespace, good cursor: 404", "ana", nsv + "orders&cursor=x", http.StatusNotFound},
 		{"a seat of another tenant", "alice", seat + "?username=mallory", http.StatusNotFound},
 		{"another tenant reads a seat of acme", "mallory", seat + "?username=ana", http.StatusNotFound},
 		{"no credential", "none", seat, http.StatusUnauthorized},
