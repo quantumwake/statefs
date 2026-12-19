@@ -1,7 +1,7 @@
 # RFC-0039 — Teams: one grant for a set of seats
 
 - **Decision:** All questions ruled 2026-12-17 (§12). Option C adopted. Accepted when this document merges.
-- **Build:** ⬜ not started
+- **Build:** 🔶 in build, not merged. Step 0 is PR #31. Step 1 and the move part of step 4 are PR #32. Steps 2, 3 and the rest of step 4, and the access views (§6.3), are in build. The steps merge together, when a person can use teams end to end (§10).
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, seats, grants, tickets)
 - **Depends on:** [RFC-0035](RFC-0035-allowed-kinds.md) (allowed kinds; its rules do not change), [RFC-0036](RFC-0036-move-and-clone-a-namespace.md) (the group in the ticket; the pin incarnation)
