@@ -38,8 +38,11 @@ Environment only (`PROXY_*`, mirroring the member's `MEMBER_EVENTS_*`):
 | `PROXY_IN_CLUSTER` | (unset) | `1` dials members by their in-cluster URL |
 | `PROXY_RATE_PER_IP` | `0` (off) | requests/s per forwarded client IP, checked before the ticket; it warns at start when off |
 | `PROXY_TRUSTED_PROXIES` | (empty) | CIDRs whose `X-Forwarded-For` is believed |
-| `PROXY_CORS_ORIGINS` | (empty: no CORS headers) | exact browser origins, comma-separated; `*` is dropped |
+| `PROXY_CORS_ORIGINS` | (empty) | exact browser origins that may present a ticket of **any** tenant (the operator's own), comma-separated; `*` is dropped |
+| `PROXY_CORS_ORIGINS_BY_TENANT` | (empty) | origins that may present a ticket of **one** tenant only (an application's), as `tenant=origin\|origin;tenant=origin`; a malformed value stops the start |
 | `PROXY_ROUTE_CACHE_MAX` | `4096` | namespaces whose member is remembered |
+
+With both CORS variables empty, no CORS header is sent. Otherwise the proxy checks the browser origin twice, as a member does. The preflight passes any listed origin. After the ticket verifies, the origin must be a shared origin or one listed for the ticket's own tenant, or the answer is 403. So a page of one application cannot stream another tenant's namespace. The member learns these lists from the directory with the cluster token; the proxy has no credential of its own, so the operator sets them.
 
 Routes: `GET /api/v1/state/{ns}/events` (when `PROXY_UPSTREAM_MAX` and `PROXY_DOWNSTREAM_MAX` are both > 0; else 404, and a client goes to a member), `GET /status` (open streams and refusal counters), `GET /health` (204). Logs are JSON on stdout.
 

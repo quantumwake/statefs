@@ -55,10 +55,16 @@ admission:
   perIP: ""
   trustedProxies: ""
 
-# Exact browser origins allowed to call the proxy cross-origin, comma
-# separated; "" = no CORS headers; "*" is dropped by the binary. List the
-# application's exact origin (e.g. https://app.example.com), nothing wider.
+# Exact browser origins allowed to call the proxy cross-origin.
+# corsOrigins may present a ticket of ANY tenant (the operator's own
+# origins), comma separated; "*" is dropped by the binary.
+# corsOriginsByTenant may present a ticket of ONE tenant only (an
+# application's origins), as "tenant=origin|origin;tenant=origin". After a
+# ticket verifies, the origin must be shared or listed for the ticket's own
+# tenant, else 403, as at a member. Both "" = no CORS headers. List exact
+# origins (e.g. https://app.example.com), nothing wider.
 corsOrigins: ""
+corsOriginsByTenant: ""
 
 resources: {}
 

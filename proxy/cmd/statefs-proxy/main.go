@@ -23,7 +23,10 @@
 //	PROXY_RATE_PER_IP                     the admission gate in front of the ticket check, requests/s per
 //	                                      forwarded client IP (0 = off); PROXY_TRUSTED_PROXIES the CIDRs
 //	                                      whose X-Forwarded-For is believed
-//	PROXY_CORS_ORIGINS                    exact browser origins, comma-separated; "" = no CORS headers; "*" is dropped
+//	PROXY_CORS_ORIGINS                    exact browser origins allowed with a ticket of ANY tenant, comma-separated;
+//	                                      "" = none; "*" is dropped
+//	PROXY_CORS_ORIGINS_BY_TENANT          origins allowed with a ticket of one tenant only:
+//	                                      "tenant=origin|origin;tenant=origin" (both empty = no CORS headers)
 //	PROXY_ROUTE_CACHE_MAX                 namespaces whose member is remembered (default 4096)
 package main
 
@@ -98,6 +101,15 @@ func run(logger *slog.Logger) error {
 		MaxLife:         envDuration(logger, "PROXY_EVENTS_MAX_LIFE", 0),
 		SendBuffer:      envInt(logger, "PROXY_EVENTS_SNDBUF", 0),
 	}
+	origins, err := listener.ParseOrigins(os.Getenv("PROXY_CORS_ORIGINS"), os.Getenv("PROXY_CORS_ORIGINS_BY_TENANT"))
+	if err != nil {
+		return err
+	}
+	if origins.Shared() > 1 {
+		logger.Warn("PROXY_CORS_ORIGINS lists more than one origin, and each may present a ticket of ANY tenant; list an application's origins under its tenant in PROXY_CORS_ORIGINS_BY_TENANT", "shared_origins", origins.Shared())
+	}
+	lcfg.Origins = origins
+	cors := origins.Allowlist()
 	src := &member.Source{Replica: replica}
 	mgr := upstream.New(ucfg, src)
 	res := &resolver{directory: directory, replica: replica, inCluster: os.Getenv("PROXY_IN_CLUSTER") == "1",
@@ -118,7 +130,6 @@ func run(logger *slog.Logger) error {
 		// a replica running without the gate is never a surprise.
 		logger.Warn("PROXY_RATE_PER_IP is 0: the admission gate in front of the ticket check is OFF; anyone can make this replica verify signatures at line rate")
 	}
-	cors := listener.ParseCORSOrigins(os.Getenv("PROXY_CORS_ORIGINS"))
 
 	mux := http.NewServeMux()
 	served := h.Register(mux)
@@ -129,7 +140,7 @@ func run(logger *slog.Logger) error {
 			"replica": replica, "route_served": served,
 			"upstream_streams_open": mgr.Open(), "upstream_reconnects_total": mgr.Reopened(), "upstream_subjects": mgr.Subjects(),
 			"downstream_streams_open": st.Open, "downstream_refused_total": st.RefusedTotal, "admission_refused_total": gate.Refused(),
-			"downstream_refused_ticket": st.RefusedTicket, "downstream_refused_cap": st.RefusedCap, "downstream_refused_position": st.RefusedPosition, "downstream_refused_upstream": st.RefusedUpstream,
+			"downstream_refused_ticket": st.RefusedTicket, "downstream_refused_origin": st.RefusedOrigin, "downstream_refused_cap": st.RefusedCap, "downstream_refused_position": st.RefusedPosition, "downstream_refused_upstream": st.RefusedUpstream,
 			"downstream_slow_closes_total": st.SlowTotal, "downstream_deadline_closes_total": st.DeadlineTotal, "downstream_gap_closes_total": st.GapTotal, "downstream_expired_total": st.ExpiredTotal,
 		})
 	})

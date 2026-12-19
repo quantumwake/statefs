@@ -12,6 +12,8 @@
 //     member makes (namespace, verb, exp, MAC, replay) — there is no open
 //     mode here: a listener without a verifier does not construct (§6.3.1
 //     condition 3, I-1);
+//   - refuses 403 a browser origin that is not allowed for the ticket's
+//     own tenant, as a member does (cors.go, I-1);
 //   - takes a downstream slot, or refuses 503 events_proxy_at_capacity
 //     (§6.3.5, I-3);
 //   - resolves the member for the namespace and attaches to the shared
@@ -67,6 +69,10 @@ type Config struct {
 	// kernel memory, not 4 MiB. The server must install TailConnContext for
 	// it to take effect.
 	SendBuffer int
+	// Origins narrows a browser origin to the ticket's own tenant once the
+	// ticket has verified (I-1; see cors.go). The zero value refuses no
+	// origin.
+	Origins Origins
 }
 
 // DefaultMaxPerIdentity is the member's own default for the per-identity
@@ -117,6 +123,7 @@ type Stats struct {
 	Open            int    // downstream streams open now
 	RefusedTotal    uint64 // refused before the first byte, for any reason
 	RefusedTicket   uint64 // the ticket did not verify (401)
+	RefusedOrigin   uint64 // the browser origin is not allowed for the ticket's tenant (403)
 	RefusedCap      uint64 // no downstream slot (503 events_proxy_at_capacity)
 	RefusedPosition uint64 // a bad from / Last-Event-ID (400)
 	RefusedUpstream uint64 // the upstream could not be opened (503 events_upstream_unavailable)
@@ -136,6 +143,7 @@ type Handler struct {
 
 	refused, slow, deadline, gaps, expired                atomic.Uint64
 	refusedTicket, refusedCap, refusedPosition, refusedUp atomic.Uint64
+	refusedOrigin                                         atomic.Uint64
 }
 
 // New builds the listener. verifier must be non-nil; mgr and resolve are
@@ -183,6 +191,7 @@ func (h *Handler) Stats() Stats {
 		Open:            h.slots.open(),
 		RefusedTotal:    h.refused.Load(),
 		RefusedTicket:   h.refusedTicket.Load(),
+		RefusedOrigin:   h.refusedOrigin.Load(),
 		RefusedCap:      h.refusedCap.Load(),
 		RefusedPosition: h.refusedPosition.Load(),
 		RefusedUpstream: h.refusedUp.Load(),
@@ -203,6 +212,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refused.Add(1)
 		h.refusedTicket.Add(1)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "valid grant ticket required"})
+		return
+	}
+
+	// The member's second question (ticketgate.go): the tenant claim is
+	// trustworthy only now, after the signature check, so the origin is
+	// narrowed to that tenant here and not in the CORS middleware.
+	if !h.cfg.Origins.AllowedForTenant(tk.Tenant, r.Header.Get("Origin")) {
+		h.refused.Add(1)
+		h.refusedOrigin.Add(1)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not permitted for this tenant"})
 		return
 	}
 

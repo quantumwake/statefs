@@ -72,7 +72,8 @@ spec:
                 "PROXY_EVENTS_SNDBUF" .Values.events.sndbuf
                 "PROXY_RATE_PER_IP" .Values.admission.perIP
                 "PROXY_TRUSTED_PROXIES" .Values.admission.trustedProxies
-                "PROXY_CORS_ORIGINS" .Values.corsOrigins }}
+                "PROXY_CORS_ORIGINS" .Values.corsOrigins
+                "PROXY_CORS_ORIGINS_BY_TENANT" .Values.corsOriginsByTenant }}
             {{- range $k, $v := $knobs }}
             {{- if ne (toString $v) "" }}
             - name: {{ $k }}
