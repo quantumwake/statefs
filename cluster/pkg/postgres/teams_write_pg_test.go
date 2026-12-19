@@ -83,6 +83,11 @@ func TestTeamStoreRoundTrip(t *testing.T) {
 		t.Fatalf("write grant %+v", listed[1].Grants[0])
 	}
 
+	names, err := f.store.TeamGrantNames(f.ctx, ana.ID, "orders")
+	if err != nil || !slices.Equal(names, []string{"reviewers"}) {
+		t.Fatalf("team names %v %v", names, err)
+	}
+
 	own, err := f.store.ListTeams(f.ctx, tn.ID, ana.ID)
 	if err != nil || len(own) != 1 || own[0].Name != "reviewers" {
 		t.Fatalf("ana teams %+v %v", own, err)

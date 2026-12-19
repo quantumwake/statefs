@@ -224,6 +224,19 @@ type IdentityStore interface {
 	// member-delete route runs before it removes a seat, so a pin is
 	// never left owning nothing that can reach it.
 	NamespacesOwnedByCount(ctx context.Context, membershipID string) (int, error)
+
+	// Teams (RFC-0039). A team, its seats and its grants stay in one
+	// organization. TeamGrantNames is the live team grants on one seat
+	// and namespace, in byte order of the team name. Rule 8 reads it.
+	CreateTeam(ctx context.Context, tenantID, name string, createdBy *string) (postgres.TeamRecord, error)
+	RenameTeam(ctx context.Context, tenantID, name, newName string) error
+	DeleteTeam(ctx context.Context, tenantID, name string) (bool, error)
+	AddTeamSeat(ctx context.Context, tenantID, name, membershipID string, addedBy *string) error
+	RemoveTeamSeat(ctx context.Context, tenantID, name, membershipID string) (bool, error)
+	UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, access string, kinds []string, createdBy *string) error
+	DeleteTeamGrant(ctx context.Context, tenantID, name, namespace string) (bool, error)
+	ListTeams(ctx context.Context, tenantID, membershipID string) ([]postgres.TeamRecord, error)
+	TeamGrantNames(ctx context.Context, membershipID, namespace string) ([]string, error)
 }
 
 // Acting-token lifetime (RFC-0011 §12.2, SR-22): every exchange, including
@@ -2751,10 +2764,16 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Removing a grant only narrows a seat, retired or not, so this
-		// stays the "any" lookup.
+		// A retired seat can still lose a grant. Rule 8: when a team
+		// grants this namespace, only an administrator with manage,
+		// or the operator, may delete the direct row. The text names
+		// the team.
 		m, ok := s.memberOf(w, r, a, r.URL.Query().Get("username"), anySeat)
 		if !ok {
+			return
+		}
+
+		if s.refuseDirectOverTeam(w, r, a, m.ID, ns) {
 			return
 		}
 
@@ -2827,6 +2846,10 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 		// A deleted namespace takes no new grants: its grantees see
 		// nothing while it is in the trash (trash.go).
 		if s.refuseIfTrashed(w, r, req.Namespace) {
+			return
+		}
+
+		if s.refuseDirectOverTeam(w, r, a, m.ID, req.Namespace) {
 			return
 		}
 

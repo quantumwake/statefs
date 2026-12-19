@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/lib/pq"
 
@@ -32,7 +33,7 @@ var ErrSeatNotInTenant = errors.New("seat is not in this organization")
 // the lengths of Seats and Grants.
 type TeamRecord struct {
 	Name      string
-	CreatedAt sql.NullTime
+	CreatedAt time.Time
 	Seats     []string
 	Grants    []TeamGrantRecord
 }
@@ -259,6 +260,41 @@ func (s *Store) DeleteTeamGrant(ctx context.Context, tenantID, name, namespace s
 
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// TeamGrantNames answers the live team grants on one seat and namespace.
+// The names are in byte order. A trashed pin is not a row: deleting the
+// direct grant would not give that team access back.
+func (s *Store) TeamGrantNames(ctx context.Context, membershipID, namespace string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT t.name
+		   FROM statefs_team_member tm
+		   JOIN statefs_team t
+		     ON t.id = tm.team_id AND t.tenant_id = tm.tenant_id AND t.name <> ''
+		   JOIN statefs_team_grant tg
+		     ON tg.team_id = t.id AND tg.namespace = $2 AND tg.access IN ('read', 'write')
+		   JOIN statefs_cluster_namespace_pin p
+		     ON p.namespace = tg.namespace AND p.tenant_id = t.tenant_id
+		    AND p.incarnation = tg.incarnation AND p.deleted_at IS NULL
+		  WHERE tm.membership_id = $1::uuid
+		  ORDER BY t.name COLLATE "C"`,
+		membershipID, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("team grant names: %w", err)
+	}
+
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("team grant names: %w", err)
+		}
+
+		names = append(names, name)
+	}
+
+	return names, rows.Err()
 }
 
 // ListTeams answers the teams of one organization. membershipID limits
