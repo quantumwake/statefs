@@ -160,7 +160,7 @@ type IdentityStore interface {
 	// SeatAccess and NamespaceAccess are the facts of the access views
 	// (access.go): one page of (seat, namespace) pairs the seat reaches.
 	SeatAccess(ctx context.Context, tenantID, membershipID, after string, limit int) (postgres.AccessPage, error)
-	NamespaceAccess(ctx context.Context, tenantID, namespace, after string, limit int) (postgres.AccessPage, error)
+	NamespaceAccess(ctx context.Context, tenantID, namespace, username, after string, limit int) (postgres.AccessPage, error)
 	SetNamespaceDisplayName(ctx context.Context, namespace, displayName string) error
 	// order is delta 14 / RFC-0018 §11: "" (pinned_at desc, the historic
 	// order) or "last_append" — validated by findOrderFromQuery before

@@ -29,7 +29,7 @@ func TestAccessViewsFaults(t *testing.T) {
 	)
 	reads := map[string]func() (AccessPage, error){
 		"seat":      func() (AccessPage, error) { return f.store.SeatAccess(f.ctx, tenantID, ada.ID, "", 0) },
-		"namespace": func() (AccessPage, error) { return f.store.NamespaceAccess(f.ctx, tenantID, "pins", "", 0) },
+		"namespace": func() (AccessPage, error) { return f.store.NamespaceAccess(f.ctx, tenantID, "pins", "", "", 0) },
 	}
 	cases := []struct {
 		name, view string

@@ -27,7 +27,7 @@ func TestAccessStoreErrorPaths(t *testing.T) {
 		t.Fatal("SeatAccess: cancelled context returned no error")
 	}
 
-	if _, err := f.store.NamespaceAccess(dead, tn.ID, "orders", "", 0); err == nil {
+	if _, err := f.store.NamespaceAccess(dead, tn.ID, "orders", "", "", 0); err == nil {
 		t.Fatal("NamespaceAccess: cancelled context returned no error")
 	}
 
@@ -64,7 +64,7 @@ func TestAccessStoreErrorPaths(t *testing.T) {
 			t.Fatalf("SeatAccess: corrupt %s returned no error", c.name)
 		}
 
-		if _, err := f.store.NamespaceAccess(f.ctx, tn.ID, "orders", "", 0); err == nil {
+		if _, err := f.store.NamespaceAccess(f.ctx, tn.ID, "orders", "", "", 0); err == nil {
 			t.Fatalf("NamespaceAccess: corrupt %s returned no error", c.name)
 		}
 

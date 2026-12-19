@@ -38,7 +38,7 @@ func (f *fakeIdentity) SeatAccess(ctx context.Context, tenantID, membershipID, a
 	return postgres.AccessPage{Facts: facts, Next: next}, nil
 }
 
-func (f *fakeIdentity) NamespaceAccess(ctx context.Context, tenantID, namespace, after string, limit int) (postgres.AccessPage, error) {
+func (f *fakeIdentity) NamespaceAccess(ctx context.Context, tenantID, namespace, username, after string, limit int) (postgres.AccessPage, error) {
 	if f.accessErr != nil {
 		return postgres.AccessPage{}, f.accessErr
 	}
@@ -51,7 +51,7 @@ func (f *fakeIdentity) NamespaceAccess(ctx context.Context, tenantID, namespace,
 	byName := map[string]string{}
 	var names []string
 	for id, m := range f.memberships {
-		if m.TenantID == tenantID && m.RetiredAt == nil && m.Username > after && f.reaches(ctx, id, namespace) {
+		if m.TenantID == tenantID && m.RetiredAt == nil && m.Username > after && (username == "" || m.Username == username) && f.reaches(ctx, id, namespace) {
 			byName[m.Username] = id
 			names = append(names, m.Username)
 		}

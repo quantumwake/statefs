@@ -243,11 +243,12 @@ func seatPage(ctx context.Context, q accessQuerier, tenantID, membershipID, afte
 }
 
 // NamespaceAccess answers one page of the live seats of tenantID that
-// reach a namespace, in username order after the cursor. A namespace of
+// reach a namespace, in username order after the cursor. A username keeps
+// that one seat only (the grant window asks for the seats it changes). A namespace of
 // another tenant, or in the trash, answers an empty page.
-func (s *Store) NamespaceAccess(ctx context.Context, tenantID, namespace, after string, limit int) (AccessPage, error) {
+func (s *Store) NamespaceAccess(ctx context.Context, tenantID, namespace, username, after string, limit int) (AccessPage, error) {
 	page, err := s.readPage(ctx, func(q accessQuerier) (AccessPage, error) {
-		return namespacePage(ctx, q, tenantID, namespace, after, accessLimit(limit))
+		return namespacePage(ctx, q, tenantID, namespace, username, after, accessLimit(limit))
 	})
 	if err != nil {
 		return AccessPage{}, fmt.Errorf("namespace access: %w", err)
@@ -256,18 +257,18 @@ func (s *Store) NamespaceAccess(ctx context.Context, tenantID, namespace, after 
 	return page, nil
 }
 
-func namespacePage(ctx context.Context, q accessQuerier, tenantID, namespace, after string, limit int) (AccessPage, error) {
+func namespacePage(ctx context.Context, q accessQuerier, tenantID, namespace, username, after string, limit int) (AccessPage, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT m.id::text, i.username
 		   FROM statefs_cluster_namespace_pin p
 		   JOIN statefs_membership m ON m.tenant_id = p.tenant_id AND m.retired_at IS NULL
 		   JOIN statefs_identity i ON i.id = m.identity_id
 		  WHERE p.tenant_id = $1 AND p.namespace = $2 AND p.deleted_at IS NULL
-		    AND i.username > $3
+		    AND i.username > $3 AND ($5 = '' OR i.username = $5)
 		    AND `+namespaceReach+`
 		  ORDER BY i.username
 		  LIMIT $4`,
-		tenantID, namespace, after, limit+1)
+		tenantID, namespace, after, limit+1, username)
 	if err != nil {
 		return AccessPage{}, err
 	}

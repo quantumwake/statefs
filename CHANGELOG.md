@@ -17,7 +17,8 @@
   organization, a direct grant, a team grant), with `replaced: true` on a
   team grant that a direct grant replaces. An administrator with `manage`
   reads both; a seat reads its own; an owner reads the namespace view of
-  what it owns. Paged, at most 500 a page.
+  what it owns. Paged, at most 500 a page. `username=` keeps one seat of
+  the namespace view.
 - `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
   `direct` or the team name. A direct row has `replaces_team` when that
   direct row hides a live team grant.

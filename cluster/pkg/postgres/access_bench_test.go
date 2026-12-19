@@ -82,7 +82,7 @@ func BenchmarkAccessViews(b *testing.B) {
 	b.Run("namespace view, 100 seats", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			page, err := s.NamespaceAccess(ctx, tenant, world.namespace, "", 100)
+			page, err := s.NamespaceAccess(ctx, tenant, world.namespace, "", "", 100)
 			if err != nil || len(page.Facts) != 100 {
 				b.Fatalf("%d facts, %v", len(page.Facts), err)
 			}

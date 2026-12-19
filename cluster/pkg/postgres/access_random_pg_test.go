@@ -292,7 +292,7 @@ func randomAccessWorld(t *testing.T, seed int64) {
 
 	gotC := map[key]string{}
 	for _, ns := range nss {
-		page, err := f.store.NamespaceAccess(f.ctx, acme.ID, ns, "", 0)
+		page, err := f.store.NamespaceAccess(f.ctx, acme.ID, ns, "", "", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -309,7 +309,7 @@ func randomAccessWorld(t *testing.T, seed int64) {
 		var paged []string
 		after := ""
 		for i := 0; i < 200; i++ {
-			p, err := f.store.NamespaceAccess(f.ctx, acme.ID, ns, after, 2)
+			p, err := f.store.NamespaceAccess(f.ctx, acme.ID, ns, "", after, 2)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -195,7 +195,7 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 			}
 		}
 
-		page, err := f.store.NamespaceAccess(f.ctx, acme.ID, ns, "", 0)
+		page, err := f.store.NamespaceAccess(f.ctx, acme.ID, ns, "", "", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +213,7 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 
 	// The routes that a direct row replaces are still facts, and a stale
 	// team grant is not.
-	page, err := f.store.NamespaceAccess(f.ctx, acme.ID, "orders", "", 0)
+	page, err := f.store.NamespaceAccess(f.ctx, acme.ID, "orders", "", "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,8 +264,8 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 	// The tenant wall: a seat or a namespace of another tenant is empty.
 	for name, read := range map[string]func() (AccessPage, error){
 		"a seat of another tenant":      func() (AccessPage, error) { return f.store.SeatAccess(f.ctx, acme.ID, mal.ID, "", 0) },
-		"a namespace of another tenant": func() (AccessPage, error) { return f.store.NamespaceAccess(f.ctx, acme.ID, "theirs", "", 0) },
-		"the trash":                     func() (AccessPage, error) { return f.store.NamespaceAccess(f.ctx, acme.ID, "gone", "", 0) },
+		"a namespace of another tenant": func() (AccessPage, error) { return f.store.NamespaceAccess(f.ctx, acme.ID, "theirs", "", "", 0) },
+		"the trash":                     func() (AccessPage, error) { return f.store.NamespaceAccess(f.ctx, acme.ID, "gone", "", "", 0) },
 	} {
 		page, err := read()
 		if err != nil || len(page.Facts) != 0 {
@@ -308,7 +308,7 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 	}
 
 	gotUsers := walk(func(after string) (AccessPage, error) {
-		return f.store.NamespaceAccess(f.ctx, acme.ID, "orders", after, 2)
+		return f.store.NamespaceAccess(f.ctx, acme.ID, "orders", "", after, 2)
 	},
 		func(fact AccessFact) string { return fact.Username })
 	if want := []string{"adm", "ana", "ben", "cy", "dee", "fay", "gil", "own"}; !slices.Equal(gotUsers, want) {
@@ -413,4 +413,31 @@ func writeOnly(g cluster.EffectiveGrant) []string {
 	}
 
 	return g.Kinds
+}
+
+// The username filter keeps one seat of the namespace view, and only one
+// that reaches it; the readers are the route's, so the store has no rule.
+func TestNamespaceAccessUsernameFilter(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	own := f.seat("own", tn.ID)
+	ana := f.seat("ana", tn.ID)
+	f.seat("fay", tn.ID)
+	f.pin(pinSpec{namespace: "orders", tenantID: tn.ID, owner: &own.ID, displayName: "orders"})
+	f.grant(ana.ID, "orders", cluster.GrantRead)
+	for user, want := range map[string][]string{"ana": {"ana"}, "own": {"own"}, "fay": nil, "nobody": nil, "": {"ana", "own"}} {
+		page, err := f.store.NamespaceAccess(f.ctx, tn.ID, "orders", user, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var got []string
+		for _, fact := range page.Facts {
+			got = append(got, fact.Username)
+		}
+
+		if !slices.Equal(got, want) {
+			t.Errorf("username %q: %v, want %v", user, got, want)
+		}
+	}
 }

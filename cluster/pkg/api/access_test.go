@@ -149,8 +149,9 @@ func newAccessRig(t *testing.T) accessRig {
 	ids.grantTeam(readers, "orders", cluster.GrantRead, []string{"post.decision"}, 0)
 	ids.sponsorSeat(idOf("ana-bot"), idOf("ana"), "own")
 	ids.sponsorSeat(idOf("cy-bot"), idOf("cy"), "read")
-	ids.grants[idOf("nix")+"|orders"] = cluster.GrantNone // a direct none over the reviewers' grant
-	ids.createdBy["appns"] = idOf("adm")                  // an application's pin: no owner, still gated
+	ids.grants[idOf("nix")+"|orders"] = cluster.GrantNone  // a direct none over the reviewers' grant
+	ids.createdBy["appns"] = idOf("adm")                   // an application's pin: no owner, still gated
+	ids.grants[idOf("adm")+"|ops-log"] = cluster.GrantNone // an administrator's direct none over its team
 
 	must(opCall(t, ts, http.MethodDelete, "/api/v1/cluster/namespaces/gone", ""), "trash gone")
 
@@ -250,6 +251,15 @@ func TestAccessViewsWorkedExamples(t *testing.T) {
 		}},
 		// The sponsor of the owner, with own: write, no rules, no kinds list.
 		{"ana", "botns", "write", nil, []viewRoute{{Type: "sponsor", Via: "ana-bot", Access: "write"}}},
+		// An administrator with a direct none over its team: it still
+		// reaches the pin as an administrator, and the team route that the
+		// none replaces is listed, replaced; the none gives no kinds.
+		{"adm", "ops-log", "write", everyone, []viewRoute{
+			{Type: "admin", Access: "write"},
+			{Type: "operator_pin", Access: "write"},
+			{Type: "direct", Access: "none"},
+			{Type: "team", Team: "reviewers", Access: "write", Kinds: []string{"post.decision"}, Replaced: true},
+		}},
 		// The sponsor of the owner, with read.
 		{"cy", "cybotns", "read", nil, []viewRoute{{Type: "sponsor", Via: "cy-bot", Access: "read"}}},
 		// An application's pin: the administrator reaches it as an
@@ -562,5 +572,23 @@ func TestAccessViewsOneNotFoundText(t *testing.T) {
 		if body := bodyOf(t, resp); resp.StatusCode != http.StatusNotFound || !strings.Contains(body, `"no such seat"`) {
 			t.Fatalf("%s: %d %s", u, resp.StatusCode, body)
 		}
+	}
+}
+
+// The namespace view's username filter keeps one seat; the readers stay
+// the route's.
+func TestAccessNamespaceViewUsernameFilter(t *testing.T) {
+	r := newAccessRig(t)
+	status, page := r.get(t, "alice", "/api/v1/tenant/access/namespace?namespace=orders&username=dee")
+	if status != http.StatusOK || len(page.Items) != 1 || page.Items[0].Username != "dee" {
+		t.Fatalf("filter dee: %d %+v", status, page.Items)
+	}
+
+	if status, page := r.get(t, "alice", "/api/v1/tenant/access/namespace?namespace=orders&username=fay"); status != http.StatusOK || len(page.Items) != 0 {
+		t.Fatalf("filter fay (no route): %d %+v", status, page.Items)
+	}
+
+	if status, _ := r.get(t, "ana", "/api/v1/tenant/access/namespace?namespace=orders&username=ana"); status != http.StatusNotFound {
+		t.Fatalf("a non-owner filtering on itself: %d, want 404", status)
 	}
 }

@@ -3,8 +3,8 @@
 //
 //	GET /api/v1/tenant/access/seat?username=&cursor=&limit=
 //	    every namespace the seat reaches (view A of the home console)
-//	GET /api/v1/tenant/access/namespace?namespace=&cursor=&limit=
-//	    every seat that reaches the namespace (view C)
+//	GET /api/v1/tenant/access/namespace?namespace=&username=&cursor=&limit=
+//	    every seat that reaches the namespace (view C); username keeps one
 //
 // Each item names the effective access, the ticket's kinds, and every
 // route: owner, administrator, sponsor, a pin open to the organization, a
@@ -295,7 +295,7 @@ func (s *Server) handleNamespaceAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	page, err := s.identity.NamespaceAccess(r.Context(), a.tenant.ID, ns, cursor, limit)
+	page, err := s.identity.NamespaceAccess(r.Context(), a.tenant.ID, ns, r.URL.Query().Get("username"), cursor, limit)
 	if err != nil {
 		s.writeInternal(w, r, err)
 		return
