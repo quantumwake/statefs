@@ -208,6 +208,10 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onGr
   const canShare = self || session.isAdmin()
   const shared = useSharedCounts(canShare, `${grantsTick}:${graph.grants.length}`)
   const act = async (fn, msg) => { try { await fn(); log(msg); onRefresh() } catch (e) { log(msg + ' failed: ' + (e.message || e)) } }
+  // The teams of this seat (RFC-0039): from the list that the shell reads. No
+  // list (a directory with no teams) shows no row.
+  const teamList = useResource('teams', api.teams).data?.teams
+  const teams = teamList && teamList.filter((t) => t.seats.includes(member.username))
   return (
     <>
       <TerminalTabViewSection look="studio" title={personName(member)} items={{
@@ -215,6 +219,7 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onGr
         summary: { content: <div className="px-4 py-2 text-[13px] text-studio-text">{ownershipWords(owns, granted)}{member.is_admin ? ' · admin' : ''}</div> },
         kind: { content: <Prop k="Kind" v={member.kind} /> },
         seated: { content: <Prop k="Seated" v={fmtDate(member.created_at)} /> },
+        teams: { content: teams ? <Prop k="Teams" v={teams.length ? teams.map((t, i) => <span key={t.name}><Link onClick={() => onSelect({ type: 'team', id: t.name })}>{t.name}</Link>{i < teams.length - 1 && ', '}</span>) : '—'} /> : null },
         live: { content: <Prop k="Live sessions" v={live ? <button className="text-studio-link" onClick={() => onSelect({ type: 'sessions', id: member.id })}>{live}</button> : 0} /> },
         admin: { content: member.kind === 'person' && session.isAdmin() ? <div className="flex items-center justify-between px-4 py-2"><span className="text-[13px] text-studio-faint">organization admin</span><TerminalToggle size="small" checked={member.is_admin} disabled={self} onChange={(v) => act(() => api.setAdmin(member.username, v), `${personName(member)} admin=${v}`)} /></div> : null },
         rm: { content: !self && session.isAdmin() && <Actions><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Remove from organization</TerminalButton></Actions> },

@@ -19,13 +19,15 @@ import { api, session } from '../../api'
 import { muted, nsLabel } from '../../ui/bits'
 import { nameFor } from '../../lib/people'
 import { LEVEL, afterWords, nowWords, openToAll, sponsorsOwner, standing } from '../../lib/access'
+import { directLoss, fromTeams, sourceWords } from '../../lib/teamGrants'
 import * as Kinds from '../../lib/allowedKinds'
 import { Buttons, Problem, Result, TypeName } from '../../kinds/RulesEditor'
 import { AccountPicture, exampleRows } from '../../kinds/pictures'
 import { LimitsButton, LimitsDialog } from '../inspect/allowedKinds'
+import { RefusalNotice } from './RefusalNotice'
 import { AccessChoice, ChangeList, NamespaceStep, PeopleStep, Steps } from './grantSteps'
 
-const UNREAD = { state: 'none', rules: null, grants: [], place: 'channel' }
+const UNREAD = { state: 'none', rules: null, rows: [], grants: [], place: 'channel' }
 const WIDTH = '50rem'
 
 // usePlace reads the record of the namespace (its limits, its owner) and the
@@ -40,8 +42,8 @@ function usePlace(namespace, tick) {
     let alive = true
     Promise.all([api.namespaceMeta(namespace), api.grants(namespace)]).then(([meta, out]) => {
       if (!alive) return
-      const grants = (out.grants || []).filter((g) => g.namespace === namespace)
-      setFound({ asked, state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), grants })
+      const rows = (out.grants || []).filter((g) => g.namespace === namespace)
+      setFound({ asked, state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), rows, grants: Kinds.effectiveGrants(rows) })
     }, () => alive && setFound({ ...UNREAD, asked, state: 'failed' }))
     return () => { alive = false }
   }, [namespace, asked])
@@ -117,9 +119,12 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const { rules, place, meta } = at
   const all = members || []
   const memberOf = (u) => all.find((m) => m.username === u)
+  // grantOf: what the account has in the end (its own grant, or its teams').
+  // The form changes the account's OWN grant, so it starts from that one.
   const grantOf = (u) => at.grants.find((g) => g.username === u)
+  const ownOf = (u) => at.rows.find((g) => g.username === u && Kinds.isDirect(g))
   const one = who.length === 1 ? who[0] : ''
-  const stored = (one && grantOf(one)?.kinds) || []
+  const stored = (one && ownOf(one)?.kinds) || []
 
   // The choices start from what the accounts have now. For other accounts or
   // another place the types start again, and the access too, if the person
@@ -151,6 +156,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const always = !!standing(member, meta)
   const kindsChanged = !!one && (kinds.length !== stored.length || kinds.some((k) => !stored.includes(k)))
   const tooMany = kinds.length > Kinds.MAX_KINDS ? `An account can have ${Kinds.MAX_KINDS} more types. Remove some of them.` : ''
+  const refusal = err ? { message: err } : null
   const warn = admin && writes && Kinds.approvesOwn(member?.kind, Kinds.activeKinds(rules, stored), Kinds.activeKinds(rules, kinds))
 
   const choosePlace = (n) => { setPick({ namespace: n.namespace, display_name: n.display_name }); setErr(''); setStep(who.length ? 'access' : 'people') }
@@ -195,7 +201,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
       <TerminalDialog isOpen onClose={onClose} title="Check this" width="34rem">
         <div className="grid gap-3">
           <Notice lead={`${shown} is an agent.`}>This agent could then approve its own requests. Continue?</Notice>
-          <Problem>{err}</Problem>
+          <RefusalNotice error={refusal} />
           <Buttons>
             <TerminalButton size="small" variant="ghost" onClick={() => setWarned(false)}>Back</TerminalButton>
             <TerminalButton size="small" disabled={!!busy} onClick={save}>Continue</TerminalButton>
@@ -252,17 +258,23 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const changes = who.map((u) => {
     const m = memberOf(u)
     const had = grantOf(u)
-    const now = nowWords(m, meta, had, all)
+    const now = nowWords(m, meta, had, all) + (had && !Kinds.isDirect(had) ? ` (${sourceWords(had).toLowerCase()})` : '')
     const stays = !!standing(m, meta)
     const loses = !writes && had?.access === 'write' && !stays
     const still = sponsorsOwner(m, meta, all) ? ', unless the sponsorship gives it' : ''
     return { username: u, who: nameOf(u), now, after: afterWords(m, meta, access, all), warn: [loses && `Can no longer write${still}.`, !writes && had?.kinds?.length > 0 && 'Loses its extra types of posts.'].filter(Boolean).join(' ') }
   })
+  // What a direct grant takes from an account that its teams give access to,
+  // for an administrator, before the save (RFC-0039 §6.3: the dialog MUST say it).
+  const teamNotes = !admin || !read || !access ? [] : who.map((u) => directLoss({
+    who: nameOf(u), team: fromTeams(at.rows, u), access, kinds: u === one ? kinds : ownOf(u)?.kinds || [], rules,
+  })).filter(Boolean)
   return (
     <Frame title={title} onClose={onClose} header={stepBar()} footer={(
       <>
         {read && one && <Result pinned>{Kinds.accountResult({ who: shown, access, rules, kinds, always, place })}</Result>}
-        <Problem>{err || tooMany}</Problem>
+        <Problem>{tooMany}</Problem>
+        <RefusalNotice error={refusal} />
         <Buttons>{cancel}<TerminalButton size="small" disabled={!!busy || !!tooMany || !ready || !access} onClick={save}>{busy || 'Save'}</TerminalButton></Buttons>
       </>
     )}>
@@ -274,6 +286,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
         {read && openToAll(meta) && <Notice lead="This namespace has no owner.">All members can already read and write it. A read grant does not change that.</Notice>}
         {read && one && <p className={`m-0 ${muted}`}>Now: <b className="font-medium text-studio-text">{changes[0].now}</b>. After: <b className="font-medium text-studio-text">{changes[0].after}</b>. {changes[0].warn && <span className="text-studio-notice">{changes[0].warn}</span>}</p>}
         {read && !one && <ChangeList rows={changes} />}
+        {teamNotes.map((n) => <Notice key={n.lead} lead={n.lead}>{n.text}</Notice>)}
         {read && admin && (
           <section aria-label={`Limits of this ${place}`} className="grid gap-2 border border-studio-rule bg-studio-ground p-3">
             <h3 className="m-0 text-sm font-semibold text-studio-text">Limits of this {place}</h3>

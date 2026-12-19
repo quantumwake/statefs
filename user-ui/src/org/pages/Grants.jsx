@@ -2,6 +2,9 @@
 // admin sees every grant; an owner sees the grants on what they own.
 // Grant access (a dialog: member, namespace, access, and for an
 // administrator the more types of posts of RFC-0035), change or revoke one.
+// Each row is the grant that the seat has in the end, and where it comes
+// from: its own grant, or its teams (RFC-0039). A team grant is changed on the
+// Teams page; a change here makes a grant of the seat's own, which replaces it.
 import { useState } from 'react'
 import { TerminalTable, TerminalButton, TerminalDialogConfirmation } from '@quantumwake/terminal-ux-components'
 import { Share2 } from 'lucide-react'
@@ -9,15 +12,26 @@ import { api } from '../../api'
 import { useResource, invalidate } from '../../lib/cache'
 import { useNamespaceMetas } from '../inspect/inspect'
 import { GrantKinds } from '../inspect/allowedKinds'
-import { rulesOf } from '../../lib/allowedKinds'
+import { rulesOf, effectiveGrants, isDirect } from '../../lib/allowedKinds'
+import { sourceWords } from '../../lib/teamGrants'
 import { Page, Tag, Empty, Link, nsLabel, errText } from '../../ui/bits'
 import { nameFor, personName } from '../../lib/people'
 
+// Source: where the grant comes from. A team is a link to the team.
+function Source({ x, onTeam }) {
+  if (isDirect(x) || !x.teams?.length) return <span className="text-studio-muted">{sourceWords(x)}</span>
+  return (
+    <span className="flex flex-wrap gap-x-1.5">
+      {x.teams.map((name, i) => <span key={name}><Link onClick={() => onTeam(name)}>{name}</Link>{i < x.teams.length - 1 && ','}</span>)}
+    </span>
+  )
+}
+
 export default function Grants({ ctx }) {
-  const { g, people, select, grant, changeGrant, log, grantsTick } = ctx
+  const { g, people, select, go, grant, changeGrant, log, grantsTick } = ctx
   const who = (username) => nameFor(people || g.members, username)
   const res = useResource('grants:' + grantsTick, () => api.grants())
-  const list = res.data?.grants || []
+  const list = effectiveGrants(res.data?.grants)
   const metas = useNamespaceMetas([...new Set(list.map((x) => x.namespace))])
   const [revoke, setRevoke] = useState(null)
 
@@ -40,18 +54,19 @@ export default function Grants({ ctx }) {
             { key: 'username', label: 'Member', render: (x) => <Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link> },
             { key: 'namespace', label: 'Namespace', render: (x) => <Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(metas[x.namespace] || { namespace: x.namespace })}</Link> },
             { key: 'access', label: 'Access', render: (x) => <Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{x.access === 'write' ? 'Write' : 'Read'}</Tag> },
+            { key: 'source', label: 'From', render: (x) => <Source x={x} onTeam={(name) => { go('teams'); select({ type: 'team', id: name }) }} /> },
             { key: 'kinds', label: 'More types of posts', render: (x) => (x.kinds?.length ? <GrantKinds kinds={x.kinds} rules={metas[x.namespace] && rulesOf(metas[x.namespace])} /> : '—') },
             { key: 'owner', label: 'Owner', render: (x) => { const o = g.members.find((m) => m.id === metas[x.namespace]?.owner_membership_id); return o ? personName(o) : '—' } },
             { key: 'act', label: '', align: 'right', render: (x) => (
               <span className="inline-flex gap-1">
                 <TerminalButton size="small" variant="ghost" onClick={() => changeGrant(x.username, x.namespace, nsLabel(metas[x.namespace] || { namespace: x.namespace }))}>Change</TerminalButton>
-                <TerminalButton size="small" variant="ghost" onClick={() => setRevoke(x)}>Revoke</TerminalButton>
+                {isDirect(x) && <TerminalButton size="small" variant="ghost" onClick={() => setRevoke(x)}>Revoke</TerminalButton>}
               </span>
             ) },
           ]} />
       )}
       <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke grant"
-        content={`Revoke ${revoke ? who(revoke.username) : ''}'s ${revoke?.access} access? Tokens already issued keep it until they expire (15 minutes at most).`}
+        content={`Revoke ${revoke ? who(revoke.username) : ''}'s ${revoke?.access} access? Tokens already issued keep it until they expire (15 minutes at most).${revoke?.replaces?.length ? ` The seat then has what ${revoke.replaces.length === 1 ? 'the team' : 'the teams'} ${revoke.replaces.join(', ')} gives.` : ''}`}
         onCancel={() => setRevoke(null)} onAccept={() => doRevoke(revoke)} />
     </Page>
   )
