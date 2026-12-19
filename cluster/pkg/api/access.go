@@ -241,12 +241,14 @@ func (s *Server) handleSeatAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cursor, limit, ok := accessPaging(w, r)
+	username, ok := nameParam(w, r, "username")
 	if !ok {
 		return
 	}
 
-	username, ok := nameParam(w, r, "username")
+	// The cursor is checked after the names and before the right to read,
+	// in the same place as on the namespace view.
+	cursor, limit, ok := accessPaging(w, r)
 	if !ok {
 		return
 	}

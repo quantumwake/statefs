@@ -200,6 +200,26 @@ func randomAccessWorld(t *testing.T, seed int64) {
 			}
 		}
 	}
+	// A forced pair in every world: s0 holds a live direct read over two live
+	// team grants on one namespace, so a fact with a direct row and two or
+	// more team rows is always checked (a random world rarely has one).
+	forcedNS := ""
+	for _, ns := range nss {
+		if ns != "gone1" && ns != "gone2" {
+			forcedNS = ns
+			break
+		}
+	}
+	for _, name := range []string{"forced-a", "forced-b"} {
+		tm := f.makeTeam(acme.ID, name)
+		f.addToTeam(tm, acme.ID, seat["s0"].ID)
+		f.teamGrant(tm, forcedNS, cluster.GrantWrite, []string{"post.decision"})
+	}
+	exec(`INSERT INTO statefs_grant (membership_id, namespace, access, kinds, incarnation)
+	      SELECT $1, $2, 'read', '[]', p.incarnation FROM statefs_cluster_namespace_pin p WHERE p.namespace = $2
+	      ON CONFLICT (membership_id, namespace) DO UPDATE SET access = 'read', kinds = '[]', incarnation = EXCLUDED.incarnation`,
+		seat["s0"].ID, forcedNS)
+
 	exec(`UPDATE statefs_cluster_namespace_pin SET deleted_at = now() WHERE namespace IN ('gone1','gone2')`)
 
 	trashed := map[string]bool{"gone1": true, "gone2": true}
@@ -217,6 +237,7 @@ func randomAccessWorld(t *testing.T, seed int64) {
 	}
 
 	viewAccess := func(fa AccessFact) string { return fa.Access() }
+	forcedSeen := 0
 
 	got := map[key]string{}
 	for _, u := range names {
@@ -233,6 +254,12 @@ func randomAccessWorld(t *testing.T, seed int64) {
 			}
 			got[key{u, fa.Namespace}] = a
 			checkFactRows(t, f, seed, fa)
+			if u == "s0" && fa.Namespace == forcedNS {
+				forcedSeen++
+				if fa.Direct == nil || len(fa.Teams) < 2 {
+					t.Errorf("seed %d: the forced pair s0 on %s has Direct %v and %d team rows, want a direct row and 2 or more", seed, forcedNS, fa.Direct, len(fa.Teams))
+				}
+			}
 			eg, err := f.store.EffectiveGrant(f.ctx, fa.MembershipID, fa.Namespace)
 			if err != nil {
 				t.Fatal(err)
@@ -344,6 +371,9 @@ func randomAccessWorld(t *testing.T, seed int64) {
 			t.Errorf("seed %d NS VIEW extra: %s on %s: ticket %q view %q", seed, k.u, k.ns, want[k], a)
 		}
 	}
+	if forcedSeen != 1 {
+		t.Errorf("seed %d: the forced pair s0 on %s was seen %d times in the seat view, want 1", seed, forcedNS, forcedSeen)
+	}
 	t.Logf("seed %d: %d reachable pairs of %d", seed, len(want), len(names)*len(nss))
 }
 
@@ -351,8 +381,9 @@ func randomAccessWorld(t *testing.T, seed int64) {
 // read here on their own: the live direct row of the pin's incarnation,
 // and every live team grant of the seat on the namespace (a team of the
 // pin's tenant, the pin's incarnation, read or write), also those a direct
-// row replaces. The views mark a team route replaced exactly when Direct
-// is set, so this pins the replaced flag too.
+// row replaces. The replaced flag itself is computed in the API
+// (api.factRoutes: every team route under a direct row), and is tested
+// there; this pins its inputs, Direct and every team row.
 func checkFactRows(t *testing.T, f *fixture, seed int64, fa AccessFact) {
 	t.Helper()
 	var access, kinds sql.NullString

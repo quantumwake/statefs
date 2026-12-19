@@ -58,7 +58,8 @@
   team grant that a direct grant replaces. An administrator with `manage`
   reads both; a seat reads its own; an owner reads the namespace view of
   what it owns. Paged, at most 500 a page. `username=` keeps one seat of
-  the namespace view.
+  the namespace view. A `username`, `namespace` or `cursor` that is not a
+  name gets 400 for every caller, before the right to read is checked.
 - `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
   `direct` or the team name. A direct row has `replaces_team` when that
   direct row hides a live team grant.
@@ -123,10 +124,6 @@
 - A direct grant stores the pin's incarnation. A grant from an earlier
   life of that name gives nothing. A failed sweep after purge does not
   hand the old grantees the new pin.
-- The namespace access view (`GET /api/v1/tenant/access/namespace`)
-  checks a bad `cursor` before the right to read, as it checks a bad
-  `username`. A caller with no right now gets 400 for it, as for a bad
-  name, not 404.
 
 ### Upgrade and rollback
 
