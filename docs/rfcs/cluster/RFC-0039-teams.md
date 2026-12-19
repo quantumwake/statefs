@@ -378,6 +378,11 @@ Example 12, a seat removed from a team while it holds a ticket, is scenario S4 (
 | `PUT /api/v1/tenant/teams/{name}/grants` `{namespace, access, kinds?}`; `DELETE …?namespace=` | administrator with `manage`. The owner of the namespace, for `access` up to the caps of the owner and with no `kinds` | set or remove a team grant |
 | `GET /api/v1/tenant/access?username=&namespace=&verb=&kind=` | administrator with `manage`; a seat for itself | read only: "can this seat do this?" It gives the effective grant, its source, and the ticket `kinds` that the directory would mint. It changes nothing. It answers "who, which namespace, which kind or verb" |
 
+- **Access views (step 2, for the identity view of the home console).** Two read-only routes list all routes at once, from the same view and in the same order as `handleTicket`; there is no second rule set:
+  - `GET /api/v1/tenant/access/seat?username=` — each namespace the seat reaches, with its route (owner, administrator, sponsor, operator pin, direct, team, join), the effective access and the ticket kinds. Paged.
+  - `GET /api/v1/tenant/access/namespace?namespace=` — each seat that reaches the namespace, and how. Paged.
+  - Proposed readers, as for the grants list (`grantsOnMine`): an administrator with `manage` reads both for all; a seat reads the seat view for itself; an owner reads the namespace view for the namespaces it owns; others get 404. {unverified: owner to confirm who may read these.}
+  - Oracle `TestAccessViewsMatchTicket`: for each (seat, namespace) cell of the permission matrix, both views agree with the ticket.
 - `GET /api/v1/tenant/grants` (existing) also gives team grants, each with `source` (`direct` or the team name). Each direct grant shows `replaces_team: true` when a team grant exists for the pair. The CLI `grants` verb shows both. `POST` and `DELETE` follow rule 8.
 - Only the operator and administrators with `manage` can set `kinds` on a team grant, the same rule as `mayGrantKinds` (`allowedkinds.go:155`). The directory refuses an application on all team routes (Q4).
 - The directory MUST log each change of a team, a team seat or a team grant, with the caller, as for `namespace-allowed-kinds` (`allowedkinds.go:89`).
