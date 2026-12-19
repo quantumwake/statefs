@@ -413,3 +413,74 @@ func TestTrashMigrationMarksNothing(t *testing.T) {
 		t.Fatalf("%d rows trashed by the migration", trashed)
 	}
 }
+
+// seat adds a member to the fixture's tenant and answers its membership.
+func (f *trashFixture) seat(name string) Membership {
+	f.t.Helper()
+	ident, err := f.s.CreateIdentity(f.ctx, "trash-"+name+"-"+f.run, "person", nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+
+	m, err := f.s.AddMembership(f.ctx, ident.ID, f.tenant.ID, false, nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+
+	return m
+}
+
+// sponsorOwner makes sponsor the sponsor of the fixture's owner, with the
+// access of an invitation ("" = no invitation, which SponsorOf reads as
+// `own`).
+func (f *trashFixture) sponsorOwner(sponsor Membership, access string) {
+	f.t.Helper()
+	var invitedBy *string
+	if access != "" {
+		inv, err := f.s.CreateInvitation(f.ctx, "trash-inv-"+access+"-"+f.run, Invitation{
+			TenantID: f.tenant.ID, Kind: "agent", Caps: []string{"read"}, NamePrefix: "trash", UsesLeft: 1,
+			SponsorID: &sponsor.ID, SponsorAccess: access, ExpiresAt: time.Now().Add(time.Hour),
+		})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+
+		invitedBy = &inv.ID
+	}
+
+	if _, err := f.s.db.ExecContext(f.ctx, `UPDATE statefs_membership SET sponsor_id = $2 WHERE id = $1`, f.owner, sponsor.ID); err != nil {
+		f.t.Fatal(err)
+	}
+
+	if _, err := f.s.db.ExecContext(f.ctx,
+		`UPDATE statefs_identity SET invited_by = $2 WHERE id = (SELECT identity_id FROM statefs_membership WHERE id = $1)`, f.owner, invitedBy); err != nil {
+		f.t.Fatal(err)
+	}
+
+	if got, gotAccess, err := f.s.SponsorOf(f.ctx, f.owner); err != nil || got != sponsor.ID || (access != "" && gotAccess != access) {
+		f.t.Fatalf("SponsorOf = %q %q %v, want %q %q", got, gotAccess, err, sponsor.ID, access)
+	}
+}
+
+// TestTrashListOwnSponsorOnly: the trash list follows the trashed record
+// (api trashVisibleTo): the owner's `own` sponsor sees the namespace, its
+// `read` sponsor does not.
+func TestTrashListOwnSponsorOnly(t *testing.T) {
+	f := newTrashFixture(t)
+	ns := f.ns("sponsored")
+	if _, err := f.s.TrashNamespace(f.ctx, ns, &f.owner); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		access string
+		want   int
+	}{{"", 1}, {"own", 1}, {"read", 0}} {
+		sponsor := f.seat("sp-" + tc.access + "x")
+		f.sponsorOwner(sponsor, tc.access)
+		got, err := f.s.ListTrash(f.ctx, f.tenant.ID, sponsor.ID)
+		if err != nil || len(got) != tc.want {
+			t.Fatalf("ListTrash (sponsor with access %q) = %+v %v, want %d rows", tc.access, got, err, tc.want)
+		}
+	}
+}

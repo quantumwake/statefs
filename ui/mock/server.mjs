@@ -215,10 +215,17 @@ for (const [id, name, rules] of [
     application_created: false, indexes: null, head: 412, last_append_at: new Date().toISOString(),
     ...(rules ? { allowed_kinds: rules } : {}),
   })
+  // Teams (RFC-0039): each row has `source`, "direct" or the team. carol is in
+  // reviewers, which gives the decisions: her own grant (write, no types)
+  // replaces it, so the team row does not count. frank gets his types from
+  // two teams, which add up.
   GRANTS.set(id, [
-    { username: 'alice', access: 'write', kinds: rules ? ['post.ask_merge', 'post.deploy'] : [] },
-    { username: 'carol', access: 'write', kinds: [] },
-    { username: 'erin', access: 'write', kinds: rules ? ['post.ask_delete'] : [] },
+    { username: 'alice', access: 'write', kinds: rules ? ['post.ask_merge', 'post.deploy'] : [], source: 'direct', replaces_team: false },
+    { username: 'carol', access: 'write', kinds: [], source: 'direct', replaces_team: true },
+    { username: 'carol', access: 'write', kinds: rules ? ['post.decision'] : [], source: 'reviewers' },
+    { username: 'erin', access: 'write', kinds: rules ? ['post.ask_delete'] : [], source: 'direct', replaces_team: false },
+    { username: 'frank', access: 'write', kinds: rules ? ['post.decision'] : [], source: 'reviewers' },
+    { username: 'frank', access: 'write', kinds: rules ? ['post.instruct'] : [], source: 'ops' },
   ])
 }
 
@@ -784,7 +791,14 @@ const on = (method, re, fn) => routes.push({ method, re, fn })
 on('GET', /^\/api\/v1\/cluster\/stats$/, (req, res) => json(res, 200, { active_nodes: ALL_GROUPS.length, total_states: NAMESPACES.length, states_per_node: Object.fromEntries(ALL_GROUPS.map((g) => [g.id, NAMESPACES.filter((n) => n.node_id === g.id).length])) }))
 on('GET', /^\/api\/v1\/cluster\/info$/, (req, res) => json(res, 200, { config: { mode: 'mock' }, store: { backend: 'mock', tables: [] } }))
 on('GET', /^\/api\/v1\/cluster\/nodes$/, (req, res) => json(res, 200, ALL_GROUPS.map((g) => ({ node_id: g.id, status: g.status, base_url: `http://${g.id}.mock`, last_heartbeat: new Date().toISOString() }))))
-on('GET', /^\/api\/v1\/cluster\/metrics$/, (req, res) => json(res, 200, { requests_total: 0, by_status: {}, uptime_seconds: 3600, request_latency_ms: {}, per_node: {} }))
+// A little traffic, so the Health page has figures to show.
+let metricsCalls = 0
+on('GET', /^\/api\/v1\/cluster\/metrics$/, (req, res) => {
+  metricsCalls += 1
+  const per_node = Object.fromEntries(ALL_GROUPS.map((g, i) => [g.id, { requests_total: metricsCalls * (40 + 12 * i), errors: i === 1 ? metricsCalls : 0, latency_ms: { p95: 6 + 3 * i }, reported: { appends: 48210 + metricsCalls * 30 * (i + 1) } }]))
+  const total = Object.values(per_node).reduce((a, n) => a + n.requests_total, 0)
+  json(res, 200, { requests_total: total, by_status: { '2xx': total, '4xx': 0, '5xx': 0 }, uptime_seconds: 3600, request_latency_ms: { p50: 3, p95: 9, p99: 21 }, per_node })
+})
 on('GET', /^\/api\/v1\/cluster\/events$/, (req, res) => json(res, 200, []))
 // handleNodeDetail's mock (cluster/pkg/api/server.go:588): just enough to
 // unblock NodeDetailDrawer's `n = detail?.node` — the group panel and its
@@ -796,8 +810,11 @@ on('GET', /^\/api\/v1\/cluster\/nodes\/([^/]+)$/, (req, res, m) => {
   json(res, 200, {
     node: { node_id: groupId, base_url: `http://${groupId}.mock`, status: 'ACTIVE', last_heartbeat: new Date().toISOString(), registered_at: new Date(Date.now() - 30 * 86400000).toISOString() },
     pinned_states: NAMESPACES.filter((n) => n.node_id === groupId).length,
-    reported: null,
-    recent_events: [],
+    reported: { appends: 48210 },
+    recent_events: [
+      { time: new Date(Date.now() - 4 * 60000).toISOString(), kind: 'promotion', message: `${groupId}-1 promoted at term 3 (switchover)` },
+      { time: new Date(Date.now() - 41 * 60000).toISOString(), kind: 'heartbeat_gap', message: `${groupId}-2 missed 2 heartbeats, then caught up` },
+    ],
   })
 })
 
@@ -859,9 +876,24 @@ on('POST', /^\/api\/v1\/cluster\/groups\/([^/]+)\/promote$/, async (req, res, m)
 })
 
 on('GET', /^\/api\/v1\/cluster\/tenants$/, (req, res) => json(res, 200, { tenants: TENANTS }))
+// The applications seated in the reserved cluster tenant (RFC-0019), and the
+// credentials of a seat: fixtures for the pictures of the Applications page
+// and of an open member.
+const APPLICATIONS = [
+  { id: 'a-portal', username: 'acme-portal', kind: 'application', is_admin: false, created_at: '2026-03-02T09:00:00Z', act_as: false },
+  { id: 'a-legacy', username: 'statefs-legacy', kind: 'application', is_admin: false, created_at: '2025-10-11T09:00:00Z', act_as: true },
+  { id: 'a-old', username: 'retired-importer', kind: 'application', is_admin: false, created_at: '2025-04-01T09:00:00Z', retired_at: '2026-06-01T09:00:00Z' },
+]
+const CREDENTIALS = [
+  { id: 'c-1', kind: 'password', created_at: '2026-01-05T10:00:00Z', last_used_at: '2026-12-18T08:30:00Z' },
+  { id: 'c-2', kind: 'api_key', label: 'notebooks', key_prefix: 'sk_4f9a', caps: ['read', 'write'], created_at: '2026-02-01T10:00:00Z', last_used_at: '2026-12-17T15:00:00Z' },
+  { id: 'c-3', kind: 'public_key', label: 'laptop', alg: 'ed25519', fingerprint: 'SHA256:9fQ2…c1', caps: ['read', 'write', 'own'], created_at: '2026-03-12T10:00:00Z', last_used_at: null },
+]
+on('GET', /^\/api\/v1\/tenant\/authenticators$/, (req, res, m, url) => json(res, 200, { authenticators: url.searchParams.get('tenant') === '_cluster' ? CREDENTIALS.filter((c) => c.kind === 'public_key') : CREDENTIALS }))
 on('GET', /^\/api\/v1\/tenant\/members$/, (req, res, m, url) => {
+  if (url.searchParams.get('tenant') === '_cluster') return json(res, 200, { members: APPLICATIONS })
   const tenant = TENANTS.find((t) => t.slug === url.searchParams.get('tenant'))
-  json(res, 200, { members: tenant ? MEMBERS[tenant.id] : [] })
+  json(res, 200, { members: tenant ? MEMBERS[tenant.id].map((m, i) => ({ created_at: `2026-0${1 + (i % 9)}-1${i % 9}T09:00:00Z`, ...m })) : [] })
 })
 
 on('GET', /^\/api\/v1\/cluster\/namespaces$/, (req, res, m, url) => {

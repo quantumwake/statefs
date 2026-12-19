@@ -74,3 +74,27 @@ describe('the Plugins section', () => {
     expect(sectionOf('plugins', true, config).id).toBe('plugins')
   })
 })
+
+describe('the Teams section (RFC-0039)', () => {
+  const ids = (admin, config) => visibleSections(admin, config).map((s) => s.id)
+
+  it('is hidden until the directory answers the team routes, for an administrator and for a member', () => {
+    expect(ids(true, {})).not.toContain('teams')
+    expect(ids(true, { teams: [] })).not.toContain('teams')
+    expect(ids(true, { teams: ['teams'] })).toContain('teams')
+    expect(ids(false, { teams: ['teams'] })).toContain('teams')
+  })
+
+  it('sits after Grants and answers its own page, else the overview', () => {
+    const all = ids(true, { teams: ['teams'] })
+    expect(all.indexOf('teams')).toBe(all.indexOf('grants') + 1)
+    expect(sectionOf('teams', true, { teams: ['teams'] }).id).toBe('teams')
+    expect(sectionOf('teams', true, {}).id).toBe('overview')
+  })
+
+  it('counts the teams in the side menu', () => {
+    expect(describeSection('teams', { teams: [{}, {}] })).toBe('2 teams')
+    expect(describeSection('teams', { teams: [{}] })).toBe('1 team')
+    expect(describeSection('teams', {})).toBe('0 teams')
+  })
+})

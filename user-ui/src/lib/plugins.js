@@ -16,6 +16,7 @@
 //
 // Everything here is pure or takes its calls as arguments (`deps`), so the
 // tests drive each sequence with fakes and never touch the network.
+import * as Kinds from './allowedKinds'
 import { KIND_CHANNEL, kindOf } from './kinds'
 import { DEFAULT_REDIRECT_ORIGINS } from './config'
 import { fragmentToken } from './invite'
@@ -745,10 +746,24 @@ export async function channelIdOf(desc, item, deps) {
   return hits.length === 1 ? hits[0].namespace : ''
 }
 
-// The member's grant on a channel, read from the directory (or null).
-async function grantOn(deps, username, namespace) {
+// grantsOf reads the member's grant rows on a channel from the directory:
+// the member's own, and the ones its teams give (RFC-0039).
+async function grantsOf(deps, username, namespace) {
   const all = list((await deps.api.grants(namespace, username))?.grants)
-  return all.find((g) => g.username === username && g.namespace === namespace) || null
+  return all.filter((g) => g.username === username && g.namespace === namespace)
+}
+
+// The grant that the member has on a channel in the end (its own, else its
+// teams' added up), or null. The "covers" check reads this one: a team grant
+// that covers the access needs no grant of home, and a direct grant of home
+// would replace the team grant, whole.
+async function grantOn(deps, username, namespace) {
+  return Kinds.effectiveGrants(await grantsOf(deps, username, namespace))[0] || null
+}
+
+// The member's own grant only: the one home may revoke.
+async function ownGrantOn(deps, username, namespace) {
+  return (await grantsOf(deps, username, namespace)).find(Kinds.isDirect) || null
 }
 const covers = (have, need) => have === need || (have === 'write' && need === 'read')
 
@@ -796,7 +811,7 @@ const sameLink = (desc, x, y) => pickerFields(desc).every((f) => own(x, f.name) 
 // revokeOurs takes back the member's grant on a channel, but only the one
 // home makes (the access the add action grants), read first.
 async function revokeOurs(deps, memberName, namespace, access) {
-  const g = await grantOn(deps, memberName, namespace)
+  const g = await ownGrantOn(deps, memberName, namespace)
   if (g && g.access === access) await deps.api.revokeGrant(memberName, namespace)
 }
 

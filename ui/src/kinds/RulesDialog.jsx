@@ -41,7 +41,8 @@ function Losers({ rows, writers, names }) {
   )
 }
 
-const WIDE = 'min(76rem, calc(100vw - 2rem))'
+// WIDTH: room for the one table of choices: a name and three columns.
+const WIDTH = 'min(46rem, calc(100vw - 2rem))'
 
 export function RulesDialog({ open, title, place, channel, you, load, save, extra, onClose, onSaved, embedded = false, compact = false, cancelLabel = 'Cancel' }) {
   const [data, setData] = useState(null) // what load answered
@@ -89,7 +90,7 @@ export function RulesDialog({ open, title, place, channel, you, load, save, extr
         </div>
       )
     }
-    return <TerminalDialog isOpen onClose={onClose} title={title} width={WIDE}><DialogBody footer={footer}>{body}</DialogBody></TerminalDialog>
+    return <TerminalDialog isOpen onClose={onClose} title={title} width={WIDTH}><DialogBody footer={footer}>{body}</DialogBody></TerminalDialog>
   }
 
   // Without the stored limits there is nothing safe to edit.

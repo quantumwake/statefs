@@ -124,6 +124,12 @@ describe('a change', () => {
     expect(writers).toEqual([{ username: 'ann', kinds: ['post.decision'] }, { username: 'own', kinds: [] }, { username: 'coder', kinds: ['post.ask_merge'] }])
   })
 
+  it('a team gives a writer too, and a direct grant of the account replaces its teams', () => {
+    const team = (username, source, access, kinds = []) => ({ username, namespace: 'n', source, access, kinds })
+    const rows = [team('ben', 'writers', 'write'), team('cy', 'reviewers', 'write', ['post.decision']), team('dee', 'reviewers', 'write', ['post.decision']), team('dee', 'direct', 'write'), team('eve', 'readers', 'read')]
+    expect(K.writersOf({}, rows, [])).toEqual([{ username: 'ben', kinds: [] }, { username: 'cy', kinds: ['post.decision'] }, { username: 'dee', kinds: [] }])
+  })
+
   it('names the accounts that lose a type, and only these', () => {
     expect(K.losersOf(RULES, { everyone: RULES.everyone, by_grant: ['post.decision'] }, writers)).toEqual([{ usernames: ['coder'], loses: ['ask to merge'] }])
     // everyone → chosen accounts: an account that has the type already keeps it

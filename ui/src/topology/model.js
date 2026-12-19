@@ -22,7 +22,15 @@
 // (TopologyGraph.jsx). Sizes are, so that a layout can run before the
 // browser has measured anything.
 
+import { alignEdges } from '../graphkit/layouts'
+
 export const DIRECTORY_ID = '__cluster__'
+
+// The topology reads top to bottom: directory, groups, members. In the
+// layouts with a direction an edge leaves its source at the bottom and
+// enters its target at the top (graphkit alignEdges).
+export const DIRECTION = 'TB'
+export const topologyEnds = (edges, choice) => alignEdges(edges, choice, DIRECTION)
 
 export const SIZE = {
   directory: { width: 232, height: 68 },

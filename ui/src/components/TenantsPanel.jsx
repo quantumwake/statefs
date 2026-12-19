@@ -5,17 +5,24 @@ import {
 } from '@quantumwake/terminal-ux-components'
 import { Building2, User, Cog, Bot, AppWindow, KeyRound, Fingerprint, Lock, Plus, Trash2, Search, SquarePen } from 'lucide-react'
 import { api } from '../api'
+import { useOpenRows, useReveal, rowId } from '../lib/openRows'
 
 // TenantsPanel — the OPERATOR console's identity surface (RFC-0011 §6a):
 // provision tenants with their first admin, and reach directly into any
 // tenant's members and credentials. Day-to-day self-service lives in the
 // tenant console (home.*); this is the operator's override.
 //
-// Layout: a three-pane workbench, the same shape as the tenant console —
+// Layout: a two-pane workbench —
 //
 //   RAIL      tenants — pick one (+ create)
-//   CENTRE    the tenant: header band, then its members
-//   INSPECTOR the selected member: properties, credentials, actions
+//   CENTRE    the tenant: header band, then its members; a member opens
+//             under its row: properties, credentials, actions
+//
+// The rail is a picker (groups, a filter, a count), so it stays a rail. The
+// members are a table, so it keeps its columns and each row opens in place
+// (a click, Enter or Space; several can be open). A link names a row:
+// #/tenants/<slug> picks the tenant, #/tenants/<slug>/<username> opens the
+// member.
 //
 // Visual system: the page is `base`; panels sit on `surface` with a
 // border and a header band; cards inside panels step up to `elevated`.
@@ -76,6 +83,13 @@ export function Panel({ title, count, action, children, className = '' }) {
     </section>
   )
 }
+
+// A card inside an open row. The open row is one step down from where it
+// sat: a member row (in a table on a panel) opens on `ground`, so its cards
+// are `panel`; an application row (a list row on a card) opens on `panel`, so
+// its cards are `card`. Each carries a `line`.
+export const RAISED_ON_GROUND = 'border border-studio-line bg-studio-panel'
+export const RAISED_ON_PANEL = 'border border-studio-line bg-studio-card'
 
 // Card: a block inside a panel, one step up the ladder.
 export const Card = ({ children, className = '' }) => (
@@ -307,6 +321,8 @@ export function MemberInspector({
   // flight (RFC-0019 review F6) — a pending state so a second click
   // cannot fire a duplicate revoke/remove before the first lands.
   dangerDisabled = false,
+  // raised: the class of a card in the open row (see RAISED_ON_GROUND).
+  raised = RAISED_ON_PANEL,
 }) {
   const [creds, setCreds] = useState([])
   const [dialog, setDialog] = useState(null)
@@ -328,23 +344,17 @@ export function MemberInspector({
   const k = KIND[member.kind] || KIND.person
 
   return (
-    <>
-      <div className="flex items-center justify-between border-b border-midnight-border bg-midnight-elevated/40 px-3 py-2.5">
-        <div className="flex items-center gap-2">
-          <span className="flex h-7 w-7 items-center justify-center border" style={{ color: k.tint, borderColor: `${k.tint}66`, background: `${k.tint}14` }}>{k.icon}</span>
-          <div>
-            <div className="font-mono text-sm text-midnight-text-primary">{member.username}</div>
-            <div className="text-[10px] text-midnight-text-subdued">{member.kind} · {k.what}{member.is_admin ? ' · tenant admin' : ''}</div>
-          </div>
-        </div>
-      </div>
+    <div className="grid gap-3 text-left">
+      <p className={muted}>
+        <span className="font-mono text-studio-text">{member.username}</span> · {member.kind} · {k.what}{member.is_admin ? ' · tenant admin' : ''}
+      </p>
 
-      <TerminalTabViewSection title="Seat" items={{
+      <div className={raised}><TerminalTabViewSection title="Seat" items={{
         seated: { content: <Row k="seated" v={fmtDate(member.created_at)} /> },
         admin: { content: member.kind === 'person' ? <div className="flex items-center justify-between px-3 py-1"><span className="font-mono text-[11px] text-midnight-text-subdued">tenant admin</span><TerminalToggle size="small" checked={member.is_admin} onChange={(v) => act(() => api.setAdmin(tenant, member.username, v), `${member.username} admin=${v}`)} /></div> : <Row k="admin" v="— (keys-only kind)" /> },
-      }} />
+      }} /></div>
 
-      <TerminalTabViewSection title="Credentials" depth={1} items={{
+      <div className={raised}><TerminalTabViewSection title="Credentials" depth={1} items={{
         add: { content: (
           <div className="flex flex-wrap gap-1.5 px-3 py-2">
             {allowApiKey && <TerminalButton size="small" icon={<KeyRound className="h-3 w-3" />} onClick={() => setDialog('key')}>api key</TerminalButton>}
@@ -390,15 +400,15 @@ export function MemberInspector({
             ))}
           </div>
         ) },
-      }} />
+      }} /></div>
 
-      <TerminalTabViewSection title="Danger" depth={1} items={{
+      <div className={raised}><TerminalTabViewSection title="Danger" depth={1} items={{
         rm: { content: <div className="px-3 py-2"><TerminalButton size="small" variant="ghost" icon={<Trash2 className="h-3 w-3" />} onClick={onRemove} disabled={dangerDisabled}>{dangerLabel}</TerminalButton><p className={`mt-1 ${muted}`}>{dangerNote}</p></div> },
-      }} />
+      }} /></div>
 
       <CredentialDialog tenant={tenant} member={member} which={dialog} onClose={() => setDialog(null)} onDone={() => { refresh(); onChanged() }} onToast={onToast}
         capHelp={capHelp} defaultCaps={defaultCaps} pubKeyFieldTitle={pubKeyFieldTitle} pubKeyHint={pubKeyHint} />
-    </>
+    </div>
   )
 }
 
@@ -519,7 +529,8 @@ function TenantGroup({ groupName, tenants, totalCount, filterText, open, onSetOp
 
 // ── the centre: one tenant ──────────────────────────────────────────────
 
-function TenantView({ tenant, members, selectedMember, onSelectMember, onSeat, onRemoveMember, onDeleteTenant, onRename }) {
+function TenantView({ tenant, members, rows, linkedMember, details, onSeat, onRemoveMember, onDeleteTenant, onRename }) {
+  useReveal('member', linkedMember && `${tenant.slug}/${linkedMember}`, members.some((m) => m.username === linkedMember))
   const counts = useMemo(() => members.reduce((c, m) => ({ ...c, [m.kind]: (c[m.kind] || 0) + 1 }), {}), [members])
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
@@ -546,14 +557,15 @@ function TenantView({ tenant, members, selectedMember, onSelectMember, onSeat, o
         {members.length === 0 ? <Empty>no members — seat the first one</Empty> : (
           <TerminalTable
             columns={[
-              { key: 'username', render: (m) => <span className={selectedMember?.id === m.id ? 'text-midnight-accent-bright' : 'text-midnight-text-primary'}>{m.username}</span> },
+              { key: 'username', render: (m) => <span className="text-midnight-text-primary">{m.username}</span> },
               { key: 'kind', render: (m) => <KindChip kind={m.kind} /> },
               { key: 'is_admin', label: 'admin', render: (m) => m.kind === 'person' && m.is_admin ? <Chip color="#a78bfa">admin</Chip> : <span className="text-midnight-text-subdued">—</span> },
               { key: 'created_at', label: 'seated', render: (m) => <span className="text-midnight-text-body">{fmtDate(m.created_at)}</span> },
               { key: 'act', label: '', align: 'right', render: (m) => <button onClick={(e) => { e.stopPropagation(); onRemoveMember(m.username) }} className="text-midnight-text-subdued hover:text-midnight-danger-bright" title="remove"><Trash2 size={12} /></button> },
             ]}
-            rows={members} rowKey={(m) => m.id} onRowClick={onSelectMember}
-          />
+            rows={members} rowKey={(m) => `${tenant.slug}/${m.username}`} look="studio" framed={false}
+            rowId={(m) => rowId('member', `${tenant.slug}/${m.username}`)} expandedKeys={rows.open} onRowClick={(m) => rows.toggle(`${tenant.slug}/${m.username}`)}
+            renderDetails={details} />
         )}
       </Panel>
     </div>
@@ -562,12 +574,13 @@ function TenantView({ tenant, members, selectedMember, onSelectMember, onSeat, o
 
 // ── the workbench ───────────────────────────────────────────────────────
 
-export default function TenantsPanel({ onToast }) {
+// `link` is the address' item (#/tenants/<slug>/<username>): the tenant to pick
+// and the member to open.
+export default function TenantsPanel({ onToast, link = { id: '', sub: '' } }) {
   const [tenants, setTenants] = useState([])
   const [slug, setSlug] = useState('')
   const [members, setMembers] = useState([])
   const [counts, setCounts] = useState({})
-  const [memberID, setMemberID] = useState(null)
   const [q, setQ] = useState('')
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -603,7 +616,7 @@ export default function TenantsPanel({ onToast }) {
 
   const act = async (fn, msg) => { try { await fn(); onToast(msg); refreshMembers() } catch (e) { onToast(msg + ' failed: ' + (e.message || e)) } }
   const removeTenant = async (s) => {
-    try { await api.deleteTenant(s); onToast(`tenant "${s}" deleted`); if (slug === s) { setSlug(''); setMemberID(null) } refreshTenants() } catch (e) { onToast('delete failed: ' + (e.message || e)) }
+    try { await api.deleteTenant(s); onToast(`tenant "${s}" deleted`); if (slug === s) setSlug(''); refreshTenants() } catch (e) { onToast('delete failed: ' + (e.message || e)) }
   }
 
   const groups = useMemo(() => groupTenants(tenants), [tenants])
@@ -661,11 +674,19 @@ export default function TenantsPanel({ onToast }) {
       .filter((group) => group.matchingTenants.length > 0)
   }, [groups, needle])
   const tenant = tenants.find((t) => t.slug === slug)
-  const member = members.find((m) => m.id === memberID) || null
-  const pick = (s) => { setSlug(s); setMemberID(null) }
+  const pick = setSlug
+  // A link picks its tenant once the list has it, and opens its member. Rows
+  // are keyed `<slug>/<username>`, so one open member never carries over to
+  // another tenant.
+  const linkedSlug = tenants.some((t) => t.slug === link.id) ? link.id : ''
+  useEffect(() => { if (linkedSlug) setSlug(linkedSlug) }, [linkedSlug])
+  const rows = useOpenRows(linkedSlug && link.sub ? `${linkedSlug}/${link.sub}` : '')
+  const details = (m) => (
+    <MemberInspector tenant={tenant.slug} member={m} onToast={onToast} onChanged={refreshMembers} onRemove={() => setConfirm({ member: m.username })} raised={RAISED_ON_GROUND} />
+  )
 
   return (
-    <div className="grid h-full min-h-0 gap-3 max-lg:h-auto max-lg:grid-cols-1 lg:grid-cols-[17rem_minmax(0,1fr)_24rem]">
+    <div className="grid h-full min-h-0 gap-3 max-lg:h-auto max-lg:grid-cols-1 lg:grid-cols-[17rem_minmax(0,1fr)]">
       <Panel title="Tenants" count={tenants.length} action={<TerminalButton size="small" icon={<Plus className="h-3 w-3" />} onClick={() => setCreating(true)} title="create a tenant" />}>
         <div className="flex items-center gap-2 border-b border-midnight-border px-2 py-1.5">
           <Search size={12} className="text-midnight-text-subdued" />
@@ -682,19 +703,13 @@ export default function TenantsPanel({ onToast }) {
 
       <div className="min-h-0">
         {tenant ? (
-          <TenantView tenant={tenant} members={members} selectedMember={member} onSelectMember={(m) => setMemberID(m ? m.id : null)}
+          <TenantView tenant={tenant} members={members} rows={rows} linkedMember={linkedSlug === tenant.slug ? link.sub : ''} details={details}
             onSeat={() => setSeating(true)} onRemoveMember={(username) => setConfirm({ member: username })} onDeleteTenant={() => setConfirm({ tenant: tenant.slug })}
             onRename={() => setRenaming(true)} />
         ) : (
           <Panel title="Tenant"><Empty>select a tenant on the left, or create one</Empty></Panel>
         )}
       </div>
-
-      <Panel title="Inspector" count={member ? member.username : undefined}>
-        {member && tenant ? (
-          <MemberInspector tenant={tenant.slug} member={member} onToast={onToast} onChanged={refreshMembers} onRemove={() => setConfirm({ member: member.username })} />
-        ) : <Empty>{tenant ? 'pick a member to see its seat and credentials' : 'nothing selected'}</Empty>}
-      </Panel>
 
       <CreateTenantDialog open={creating} onClose={() => setCreating(false)} onDone={(s) => { refreshTenants(); pick(s) }} onToast={onToast} />
       {tenant && <RenameTenantDialog tenant={tenant} open={renaming} onClose={() => setRenaming(false)} onDone={refreshTenants} onToast={onToast} />}
@@ -704,7 +719,7 @@ export default function TenantsPanel({ onToast }) {
         onCancel={() => setConfirm(null)} onAccept={() => { removeTenant(confirm.tenant); setConfirm(null) }} />
       <TerminalDialogConfirmation isOpen={!!confirm?.member} onClose={() => setConfirm(null)} title="remove member"
         content={`Remove ${confirm?.member} from ${slug}? Their grants here are revoked; the identity itself survives (it may belong to other tenants).`}
-        onCancel={() => setConfirm(null)} onAccept={() => { const u = confirm.member; setConfirm(null); if (member?.username === u) setMemberID(null); act(() => api.removeMember(slug, u), `${u} removed`) }} />
+        onCancel={() => setConfirm(null)} onAccept={() => { const u = confirm.member; setConfirm(null); act(() => api.removeMember(slug, u), `${u} removed`) }} />
     </div>
   )
 }

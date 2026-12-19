@@ -19,6 +19,8 @@ import (
 // fakeScopes is an in-memory ScopeStore — just enough for the auth-plane
 // oracles (create/cordon/durability/indexes paths).
 type fakeScopes struct {
+	// metaErr makes NamespaceMetaOf fail.
+	metaErr error
 	// ids, when set by the harness, lets FindByScope mirror the store's
 	// D-A10 viewer narrowing, which needs ownership and grants — facts
 	// this fake does not hold (RFC-0019 §16: an application-created
@@ -90,6 +92,10 @@ func (f *fakeScopes) SetScope(_ context.Context, ns string, scope map[string]any
 }
 
 func (f *fakeScopes) NamespaceMetaOf(_ context.Context, ns string) (postgres.NamespaceMeta, bool, error) {
+	if f.metaErr != nil {
+		return postgres.NamespaceMeta{}, false, f.metaErr
+	}
+
 	scope, ok := f.scopes[ns]
 	meta := postgres.NamespaceMeta{Namespace: ns, NodeID: f.nodeOf[ns], Scope: scope, Indexes: f.indexes[ns], Cordoned: f.cordoned[ns], AllowedKinds: f.rulesOf(ns)}
 	if f.trash != nil {

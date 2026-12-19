@@ -40,7 +40,7 @@ export function LinkPosts({ d, url, item, label, log, onSaved }) {
     setBusy(false)
   }
   return (
-    <div className="grid gap-4 border-t border-studio-rule bg-studio-ground px-4 py-3">
+    <div className="grid gap-4 border border-studio-rule bg-studio-card px-4 py-3">
       <p className={`m-0 ${muted}`}>Select the posts that {d.title} shows. A type that is not selected stays in statefs only. Everyone who can open the channel in {d.title} can read what you select.</p>
       <fieldset disabled={busy} className="m-0 grid min-w-0 gap-4 border-0 p-0 sm:grid-cols-2">
         {Posts.groupsOf(d, item).map((g) => (

@@ -355,8 +355,15 @@ func (s *Store) createPin(ctx context.Context, namespace, nodeID string) error {
 }
 
 func (s *Store) Unpin(ctx context.Context, namespace string) error {
+	// The team grants go with the pin. statefs_team_grant has no foreign
+	// key, so the delete is in this statement. A missed row stays inert:
+	// its incarnation is not the next pin's.
 	if _, err := s.db.ExecContext(ctx,
-		`DELETE FROM statefs_cluster_namespace_pin WHERE namespace = $1`, namespace); err != nil {
+		`WITH pin AS (
+		   DELETE FROM statefs_cluster_namespace_pin WHERE namespace = $1
+		   RETURNING namespace
+		 )
+		 DELETE FROM statefs_team_grant WHERE namespace IN (SELECT namespace FROM pin)`, namespace); err != nil {
 		return fmt.Errorf("unpin: %w", err)
 	}
 
@@ -497,9 +504,15 @@ func (s *Store) Repin(ctx context.Context, namespace, nodeID string) error {
 		return cluster.ErrTargetHasLeftover
 	}
 
-	var pinned bool
-	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM statefs_cluster_namespace_pin WHERE namespace = $1)`, namespace).Scan(&pinned); err != nil {
+	var oldNode, oldInc string
+	err = tx.QueryRowContext(ctx,
+		`SELECT node_id, incarnation::text FROM statefs_cluster_namespace_pin WHERE namespace = $1`, namespace).Scan(&oldNode, &oldInc)
+	pinned := err == nil
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+
+	if err != nil {
 		return fmt.Errorf("repin: %w", err)
 	}
 
@@ -537,6 +550,31 @@ func (s *Store) Repin(ctx context.Context, namespace, nodeID string) error {
 		                      THEN statefs_cluster_namespace_pin.incarnation ELSE gen_random_uuid() END`,
 		namespace, nodeID); err != nil {
 		return fmt.Errorf("repin: %w", err)
+	}
+
+	// A move to another group starts a new history, so the pin has a new
+	// incarnation. The direct grants and the team grants of this life
+	// take that incarnation in this one statement. A direct read or none
+	// left on the old incarnation would go stale, and the team grant
+	// would apply. A grant from an earlier life keeps its old incarnation
+	// and stays inert. A repin onto the same group changes neither.
+	// Postgres runs the team update even though the direct update does
+	// not read it: a data-modifying CTE always runs.
+	if pinned && oldNode != nodeID {
+		if _, err := tx.ExecContext(ctx,
+			`WITH pin AS (
+			   SELECT incarnation FROM statefs_cluster_namespace_pin WHERE namespace = $1
+			 ), moved_team AS (
+			   UPDATE statefs_team_grant
+			      SET incarnation = (SELECT incarnation FROM pin)
+			    WHERE namespace = $1 AND incarnation = $2::uuid
+			 )
+			 UPDATE statefs_grant
+			    SET incarnation = (SELECT incarnation FROM pin)
+			  WHERE namespace = $1 AND incarnation = $2::uuid`,
+			namespace, oldInc); err != nil {
+			return fmt.Errorf("repin team grants: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

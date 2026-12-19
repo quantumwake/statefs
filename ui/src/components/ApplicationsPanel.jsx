@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   TerminalButton, TerminalInput, TerminalToggle,
-  TerminalDialog, TerminalDialogConfirmation, TerminalSecretReveal, TerminalTabViewSection,
+  TerminalDialog, TerminalDialogConfirmation, TerminalSecretReveal, TerminalTabViewSection, ListRow, ListRows,
 } from '@quantumwake/terminal-ux-components'
 import { AppWindow, Building2, Plus, Search, Ban, Trash2 } from 'lucide-react'
 import { api } from '../api'
 import {
   Panel, Card, Field, DialogActions, Empty, CapsPicker, MemberInspector,
-  fmtDate, muted,
+  fmtDate, muted, RAISED_ON_PANEL,
 } from './TenantsPanel'
+import { useOpenRows, useReveal, rowId } from '../lib/openRows'
 
 // ApplicationsPanel — RFC-0019 §10 step 4: the operator console's view of
 // applications, callers proven by application keys rather than a person's
@@ -18,10 +19,11 @@ import {
 // the application vocabulary in place of the tenant one: see
 // docs/rfcs/cluster/RFC-0019-applications-and-application-keys.md.
 //
-// Layout: a two-pane workbench —
-//
-//   RAIL       applications — pick one (+ register)
-//   INSPECTOR  the selected application: keys, tenants it created, revoke
+// Layout: one list. Each application is a row (its name, how many tenants
+// it created, or "revoked"); a click, Enter or Space opens it under its row:
+// keys, delegation, the tenants it created, revoke. Several can be open. A
+// link (#/applications/<name>) opens one. Adding a key, an enrollment URL
+// and every change still open a dialog.
 //
 // Visual system: unchanged from the tenants panel — background ladder for
 // boundaries, mutations in dialogs, the same mono type and chips.
@@ -44,8 +46,9 @@ const SCOPE_HELP = {
 }
 const ALL_SCOPES = Object.keys(SCOPE_HELP)
 
-// The same shape the directory enforces on a username (identity.go:142).
-const slugValid = (name) => /^[a-z0-9][a-z0-9_.@-]{0,62}$/.test(name)
+// The same shape the directory enforces on a username (usernameRe in
+// cluster/pkg/api/identity.go): at most 192 characters.
+const slugValid = (name) => /^[a-z0-9][a-z0-9_.@-]{0,191}$/.test(name)
 
 const publicKeyHint = "Paste the application's public key (the half statefs keygen prints). The private key stays with the platform and is never entered here."
 
@@ -57,7 +60,7 @@ const publicKeyHint = "Paste the application's public key (the half statefs keyg
 // pattern the tenants panel uses for every other secret.
 //
 // The two calls are not one transaction: when the seat lands and the mint
-// does not, the application EXISTS, so this closes and refreshes the rail
+// does not, the application EXISTS, so this closes and refreshes the list
 // rather than stranding the operator on a form whose retry would collide.
 function RegisterApplicationDialog({ open, onClose, onDone, onToast }) {
   const [name, setName] = useState('')
@@ -141,12 +144,14 @@ function CreatedTenants({ tenants }) {
   )
 }
 
-// CreatedTenantsSection is a section inside the inspector, not a Panel of
-// its own: a Panel nested in the inspector Panel would be surface on
-// surface, and the ladder would flatten.
+// CreatedTenantsSection is a section inside the open row, not a Panel of
+// its own: a Panel nested in the open row would be surface on surface, and
+// the ladder would flatten. It is a card, one step up from the open row.
 const CreatedTenantsSection = ({ tenants }) => (
-  <TerminalTabViewSection title={`Tenants it created · ${tenants.length}`} depth={1}
-    items={{ created: { content: <CreatedTenants tenants={tenants} /> } }} />
+  <div className={RAISED_ON_PANEL}>
+    <TerminalTabViewSection title={`Tenants it created · ${tenants.length}`} depth={1}
+      items={{ created: { content: <CreatedTenants tenants={tenants} /> } }} />
+  </div>
 )
 
 // ── the inspector: one application ──────────────────────────────────────
@@ -161,31 +166,23 @@ function ApplicationInspector({ application, tenants, onToast, onChanged, onRevo
   // keep their link until that purge, and stay visible either way.
   if (application.retired_at) {
     return (
-      <>
-        <div className="flex items-center justify-between border-b border-midnight-border bg-midnight-elevated/40 px-3 py-2.5">
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center border border-midnight-border-subtle bg-midnight-elevated text-midnight-text-subdued"><Ban size={14} /></span>
-            <div>
-              <div className="font-mono text-sm text-midnight-text-subdued line-through">{application.username}</div>
-              <div className="text-[10px] text-midnight-text-subdued">revoked {fmtDate(application.retired_at)} · its keys are gone</div>
-            </div>
-          </div>
-        </div>
-        <TerminalTabViewSection title="Danger" depth={1} items={{
+      <div className="grid gap-3 text-left">
+        <p className={muted}>Revoked {fmtDate(application.retired_at)} · its keys are gone.</p>
+        <div className={RAISED_ON_PANEL}><TerminalTabViewSection title="Danger" depth={1} items={{
           purge: { content: (
             <div className="px-3 py-2">
               <TerminalButton size="small" variant="ghost" icon={<Trash2 className="h-3 w-3" />} onClick={onPurge} disabled={busy}>purge application</TerminalButton>
               <p className={`mt-1 ${muted}`}>Removes this seat for good. The tenants it created lose their "created by" link and become ordinary operator-managed tenants.</p>
             </div>
           ) },
-        }} />
+        }} /></div>
         <CreatedTenantsSection tenants={created} />
-      </>
+      </div>
     )
   }
 
   return (
-    <>
+    <div className="grid gap-3 text-left">
       <MemberInspector
         tenant={CLUSTER_TENANT} member={application} onToast={onToast} onChanged={onChanged} onRemove={onRevoke}
         capHelp={SCOPE_HELP} defaultCaps={ALL_SCOPES} allowApiKey={false}
@@ -196,7 +193,7 @@ function ApplicationInspector({ application, tenants, onToast, onChanged, onRevo
       />
       <DelegationSection application={application} onToast={onToast} onChanged={onChanged} disabled={busy} />
       <CreatedTenantsSection tenants={created} />
-    </>
+    </div>
   )
 }
 
@@ -228,7 +225,7 @@ function DelegationSection({ application, onToast, onChanged, disabled }) {
 
   return (
     <>
-      <TerminalTabViewSection title="Delegation" depth={1} items={{
+      <div className={RAISED_ON_PANEL}><TerminalTabViewSection title="Delegation" depth={1} items={{
         'act.as': { content: (
           <div className="px-3 py-2">
             <TerminalToggle
@@ -244,7 +241,7 @@ function DelegationSection({ application, onToast, onChanged, disabled }) {
             </p>
           </div>
         ) },
-      }} />
+      }} /></div>
       <TerminalDialogConfirmation isOpen={asking} onClose={() => setAsking(false)} title="allow act.as"
         content={`Let ${application.username} act as identities it created? It will be able to read and write exactly what those identities are granted, in the tenants it created, and every token and ticket will name both the identity and this application. It can never act as an identity it did not create, and it gains nothing in its own name.`}
         onCancel={() => setAsking(false)} onAccept={() => { setAsking(false); write(true) }} />
@@ -252,34 +249,28 @@ function DelegationSection({ application, onToast, onChanged, disabled }) {
   )
 }
 
-// ── the rail ────────────────────────────────────────────────────────────
+// ── the list ────────────────────────────────────────────────────────────
 
-function ApplicationRow({ application, selected, tenantCount, onSelect }) {
+// ApplicationRow is one application: closed it names it and says how many
+// tenants it created; open it shows the inspector under it.
+function ApplicationRow({ application, tenantCount, open, onToggle, details }) {
   const revoked = !!application.retired_at
-  const nameColor = revoked ? 'text-midnight-text-subdued line-through' : selected ? 'text-midnight-accent-bright' : 'text-midnight-text-primary'
   return (
-    <button onClick={onSelect}
-      className={`flex w-full items-center gap-2.5 border-b border-midnight-border/50 border-l-2 px-3 py-2 text-left ${selected ? 'border-l-midnight-accent-bright bg-midnight-elevated' : 'border-l-transparent hover:bg-midnight-elevated/50'} ${revoked ? 'opacity-50' : ''}`}>
-      {revoked
-        ? <Ban size={13} className="text-midnight-text-subdued" />
-        : <AppWindow size={13} className={selected ? 'text-midnight-accent-bright' : 'text-midnight-text-subdued'} />}
-      <span className="min-w-0 flex-1">
-        <span className={`block truncate font-mono text-xs ${nameColor}`}>{application.username}</span>
-        <span className="block truncate text-[10px] text-midnight-text-subdued">
-          {revoked ? 'revoked' : `${tenantCount} tenant${tenantCount === 1 ? '' : 's'}`}
-        </span>
-      </span>
-    </button>
+    <ListRow id={rowId('application', application.username)} titleMono
+      leading={revoked ? <Ban size={16} /> : <AppWindow size={16} />}
+      title={revoked ? <span className="line-through opacity-70">{application.username}</span> : application.username}
+      subtitle={revoked ? `revoked ${fmtDate(application.retired_at)}` : `${tenantCount} tenant${tenantCount === 1 ? '' : 's'}`}
+      expanded={open} onClick={onToggle} details={details} />
   )
 }
 
 // ── the workbench ───────────────────────────────────────────────────────
 
-export default function ApplicationsPanel({ onToast }) {
+// `link` is the address' item (#/applications/<name>): the row to open.
+export default function ApplicationsPanel({ onToast, link = { id: '' } }) {
   const [applications, setApplications] = useState([])
   const [tenants, setTenants] = useState([])
   const [loaded, setLoaded] = useState(false)
-  const [username, setUsername] = useState(null)
   const [filter, setFilter] = useState('')
   const [registering, setRegistering] = useState(false)
   const [confirm, setConfirm] = useState(null) // the application username awaiting a revoke
@@ -299,8 +290,9 @@ export default function ApplicationsPanel({ onToast }) {
 
   const needle = filter.trim().toLowerCase()
   const shown = needle ? applications.filter((a) => a.username.includes(needle)) : applications
-  const application = applications.find((a) => a.username === username) || null
-  // One pass over the tenants for the whole rail. `application` is null on
+  const rows = useOpenRows(link.id)
+  useReveal('application', link.id, applications.some((a) => a.username === link.id))
+  // One pass over the tenants for the whole list. `application` is null on
   // a tenant no application created, which must not count anywhere.
   const tenantCounts = useMemo(() => {
     const counts = new Map()
@@ -323,7 +315,7 @@ export default function ApplicationsPanel({ onToast }) {
     } catch (e) { onToast('revoke failed: ' + (e.message || e)) }
     finally { setBusyName(null) }
     // Refresh either way: a failed revoke may still have moved the seat,
-    // and the rail must never disagree with the directory.
+    // and the list must never disagree with the directory.
     refreshApplications(); refreshTenants()
   }
 
@@ -337,31 +329,35 @@ export default function ApplicationsPanel({ onToast }) {
     refreshApplications(); refreshTenants()
   }
 
+  const details = (a) => (
+    <ApplicationInspector application={a} tenants={tenants} onToast={onToast}
+      onChanged={refreshApplications} onRevoke={() => setConfirm(a.username)}
+      onPurge={() => setPurgeConfirm(a.username)} busy={busyName === a.username} />
+  )
+
   return (
-    <div className="grid h-full min-h-0 gap-3 max-lg:h-auto max-lg:grid-cols-1 lg:grid-cols-[17rem_minmax(0,1fr)]">
-      <Panel title="Applications" count={loaded ? applications.length : undefined} action={<TerminalButton size="small" icon={<Plus className="h-3 w-3" />} onClick={() => setRegistering(true)} title="register an application" />}>
+    <div className="h-full min-h-0">
+      <Panel title="Applications" count={loaded ? applications.length : undefined} className="h-full" action={<TerminalButton size="small" icon={<Plus className="h-3 w-3" />} onClick={() => setRegistering(true)} title="register an application" />}>
         <div className="flex items-center gap-2 border-b border-midnight-border px-2 py-1.5">
           <Search size={12} className="text-midnight-text-subdued" />
-          <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="filter" className="w-full bg-transparent font-mono text-[11px] text-midnight-text-body placeholder:text-midnight-text-hint focus:outline-none" />
+          <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="filter" aria-label="filter applications" className="w-full bg-transparent font-mono text-[11px] text-midnight-text-body placeholder:text-midnight-text-hint focus:outline-none" />
         </div>
         {!loaded ? <Empty>loading…</Empty> : shown.length === 0 ? (
           <Empty>{applications.length ? 'nothing matches' : 'no applications yet — register the first'}</Empty>
-        ) : shown.map((a) => (
-          <ApplicationRow key={a.id || a.username} application={a} selected={username === a.username}
-            tenantCount={tenantCounts.get(a.username) || 0} onSelect={() => setUsername(a.username)} />
-        ))}
-        <p className={`px-3 py-3 ${muted}`}>An application is a caller proven by its own keys, never a password. Pick one to manage its keys and see what it created.</p>
+        ) : (
+          <div className="p-3">
+            <ListRows label="Applications">
+              {shown.map((a) => (
+                <ApplicationRow key={a.id || a.username} application={a} tenantCount={tenantCounts.get(a.username) || 0}
+                  open={rows.isOpen(a.username)} onToggle={() => rows.toggle(a.username)} details={details(a)} />
+              ))}
+            </ListRows>
+          </div>
+        )}
+        <p className={`px-3 py-3 ${muted}`}>An application is a caller proven by its own keys, never a password. Open one to manage its keys and see what it created.</p>
       </Panel>
 
-      <Panel title="Inspector" count={application ? application.username : undefined}>
-        {application ? (
-          <ApplicationInspector application={application} tenants={tenants} onToast={onToast}
-            onChanged={refreshApplications} onRevoke={() => setConfirm(application.username)}
-            onPurge={() => setPurgeConfirm(application.username)} busy={busyName === application.username} />
-        ) : <Empty>select an application on the left, or register one</Empty>}
-      </Panel>
-
-      <RegisterApplicationDialog open={registering} onClose={() => setRegistering(false)} onDone={(name) => { refreshApplications(); setUsername(name) }} onToast={onToast} />
+      <RegisterApplicationDialog open={registering} onClose={() => setRegistering(false)} onDone={(name) => { refreshApplications(); rows.add(name) }} onToast={onToast} />
       <TerminalDialogConfirmation isOpen={!!confirm} onClose={() => setConfirm(null)} title="revoke application"
         content={`Revoke ${confirm}? Its keys are deleted immediately and it can no longer prove itself. The tenants it created keep the link and stay operator-managed until an operator links another application.`}
         onCancel={() => setConfirm(null)} onAccept={() => { const name = confirm; setConfirm(null); revokeApplication(name) }} />

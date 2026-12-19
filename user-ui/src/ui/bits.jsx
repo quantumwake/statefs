@@ -150,16 +150,21 @@ export function ClassTags({ scope }) {
 
 // NamespaceRow: one namespace in any list — the library's ListRow: its
 // kind's icon, its name (or its id, in mono), its tags under it, its
-// classes and kind as badges, and the day it was made.
-export function NamespaceRow({ n, onClick, active = false }) {
+// classes and kind as badges, and the day it was made. A list that says
+// something else about the namespace (a team's grant: the access, the kinds)
+// gives `subtitle` and `meta` in place of those, and `trailing` for its
+// buttons; `tone="panel"` is for a row on a card. `expanded` and `details` make
+// it a row that opens in place (the page owns the state).
+export function NamespaceRow({ n, onClick, active = false, subtitle, meta, trailing, tone, expanded, details, id }) {
   const named = !!n.display_name
   const kind = kindOf(n.scope)
   const Icon = KIND_LOOK[kind].icon
+  const own = <span className="flex items-center gap-3"><ClassTags scope={n.scope} /><KindTag kind={kind} /><span className="max-sm:hidden">{fmtDay(n.pinned_at)}</span></span>
   return (
     <ListRow leading={<Icon className="h-4 w-4" />} title={named ? n.display_name : short(n.namespace)} titleMono={!named}
-      subtitle={(n.scope?.tags || []).join(' · ') || (named ? <span className="font-mono">{short(n.namespace)}</span> : '')}
-      meta={<span className="flex items-center gap-3"><ClassTags scope={n.scope} /><KindTag kind={kind} /><span className="max-sm:hidden">{fmtDay(n.pinned_at)}</span></span>}
-      onClick={onClick} active={active} tooltip={n.namespace} />
+      subtitle={subtitle ?? ((n.scope?.tags || []).join(' · ') || (named ? <span className="font-mono">{short(n.namespace)}</span> : ''))}
+      meta={meta ?? own} trailing={trailing} tone={tone}
+      onClick={onClick} active={active} tooltip={n.namespace} id={id} expanded={expanded} details={details} />
   )
 }
 

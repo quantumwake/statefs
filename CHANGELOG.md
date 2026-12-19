@@ -1,6 +1,261 @@
 # Changelog
 
-## Unreleased
+## v0.7.4 (2026-12-19)
+
+### Added
+
+- home: a **Teams** page. An administrator makes a team, adds seats and
+  sets team grants; each team shows its seats and namespaces, with Show
+  namespaces and Show in graph. The grant window shows each grant's source
+  (direct or a team) and what a direct grant replaces.
+- home: access paths for a seat and for a namespace (who can reach what,
+  and through which grant).
+- Every list in both consoles opens its item in place: a click on a row
+  shows its details right under it, a second click closes it, and
+  several rows can be open. Changes still open a dialog; long detail or a
+  workflow stays one click deeper (a member's access paths, a
+  namespace's indexes, a plugin's full screen). The side inspector is
+  gone for list items. A link to an item (home `/o/<org>/<section>/<id>`,
+  ops `#/<section>/<item>`) opens and shows its row. A team rename keeps
+  the team's page and its open row.
+  - home: Teams, Members, Credentials (with the sessions each minted),
+    Sessions, Invitations, Enrollment, Grants, Namespaces, Plugins, and
+    the overview. The overview's next step is one large focal block; the
+    other steps are rows under it.
+  - ops: the Groups, Tenants members and Namespaces tables keep their
+    columns, and a row opens under itself; a group's row has what the
+    group window had, and the topology opens it. Applications are rows.
+    The cluster view stays a window.
+- Both consoles use terminal-ux-components 0.21. The operator console
+  uses terminal-ux-dashboard-components 0.1.37.
+- home: the Identity graph switches views like the operator topology
+  (Layered, Tree, Radial, Concentric, Force, Circle, Grid), with Trace,
+  Fit, Find my seat and folding team frames.
+- Team routes on the tenant plane. `GET /api/v1/tenant/teams` lists
+  the teams a seat may see. An administrator with `manage`, or the
+  operator, makes a team, renames it, deletes it, and adds or removes
+  a seat. The same callers set a team grant. The owner of the namespace
+  may set that grant when the credential holds `own`, with no kinds,
+  up to the owner's other caps. An administrator with `manage` does
+  not need `own`. A team
+  name is trimmed, stored in NFC, and cannot be empty or `direct`
+  in any case. A control character or a format character is refused.
+- When a team grants a namespace, only an administrator with `manage`,
+  or the operator, may change the direct grant. The refusal names the
+  team.
+- `statefs teams` lists teams. `statefs teams create`, `rename`,
+  `delete`, `members` and `grants` change them. `statefs grants` shows
+  `source` and whether a direct row replaces a team grant.
+- Unpin, the pending-delete unpin, and the grant sweep delete the team
+  grants with the namespace. A repin to another group keeps the direct
+  grants and the team grants of that life on the pin's new incarnation.
+- The access views (RFC-0039 §6.3): `GET /api/v1/tenant/access/seat?username=`
+  lists each namespace a seat reaches, and
+  `GET /api/v1/tenant/access/namespace?namespace=` lists each seat that
+  reaches a namespace. Each item has the effective access, the ticket's
+  kinds and every route (owner, administrator, sponsor, a pin open to the
+  organization, a direct grant, a team grant), with `replaced: true` on a
+  team grant that a direct grant replaces. An administrator with `manage`
+  reads both; a seat reads its own; an owner reads the namespace view of
+  what it owns. Paged, at most 500 a page. `username=` keeps one seat of
+  the namespace view. A `username`, `namespace` or `cursor` that is not a
+  name gets 400 for every caller, before the right to read is checked.
+- `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
+  `direct` or the team name. A direct row has `replaces_team` when that
+  direct row hides a live team grant.
+- A move to another organization drops the team grants on that
+  namespace. The reversal of that move restores a grant whose team
+  still exists. The move result names `team_grants`,
+  `team_grants_removed`, and `dropped_teams`.
+- The directory refuses a grant whose access is not `read`, `write`,
+  or `none`. The check is `statefs_grant_access_values`. It is added
+  `NOT VALID`, so a stored row with another value does not stop the
+  directory from starting.
+- A direct grant may hold access `none`. It takes the seat out of a
+  namespace that a team grants it; the direct grant wins whole.
+- `GET /api/v1/tenant/graph` omits a direct `none` and a team grant
+  that `none` hides, including when the namespace is in the trash.
+  The grant list still returns those rows.
+- A repin to another group moves the direct grants of that life with
+  the team grants. A direct `read` or `none` on the old incarnation
+  does not let the team grant apply.
+- When a team grants a namespace, a trashed pin of the same life still
+  blocks a change to the direct grant. A grant from another life does not.
+- A team-grant write that omits kinds keeps the stored kinds. An
+  explicit kinds list replaces them. A change to `read` clears them.
+- A seat's own team list omits a team grant that the seat's direct
+  grant of that life hides, including access `none`.
+- The owner of a namespace sets or removes a team grant through
+  `TeamManagePolicy`. A seat the policy refuses gets that refusal.
+  A missing seat or a missing namespace does not change it.
+- `PATCH` of a team answers the stored name, trimmed and in NFC.
+- ops: the namespace limits window shows each account once, with its
+  effective grant and its source (direct or the teams). A team grant
+  that a direct grant replaces is named and struck.
+
+### Fixed
+
+- Stream proxy: when every viewer of a namespace uses one identity (one
+  user in many tabs, or an application), the upstream now moves to a newer
+  ticket of that identity before the old one expires. Before, it ended,
+  and every viewer reconnected about every 4.5 minutes. A ticket the
+  member refuses still ends the viewers.
+- Stream proxy: a browser origin must be allowed for the ticket's own
+  tenant, as at a member. Before, any listed origin could present a ticket
+  of any tenant. Set shared origins in `PROXY_CORS_ORIGINS` and each
+  application's origins in the new `PROXY_CORS_ORIGINS_BY_TENANT`
+  (`tenant=origin|origin;tenant=origin`). A wrong origin gets 403.
+- Stream proxy: on SIGTERM each open stream gets an `expired` event, so
+  its client reconnects from its last id. The proxy stops accepting,
+  waits up to `PROXY_SHUTDOWN_GRACE` (default 10s; 0 means the default),
+  and exits 0. Before, it waited 10s, cut the streams with no event, and
+  exited 1.
+- Stream proxy: a member that ends each tail at once no longer makes the
+  proxy reopen it in a tight loop. A tail that ends within a second of
+  opening makes the next reopen wait, from 0.1s doubling up to 5s.
+- Stream proxy: a member that takes the connection and never answers is
+  let go after `PROXY_UPSTREAM_HEADER_TIMEOUT` (default 30s). Before,
+  the viewer waited until it gave up itself.
+- Stream proxy: `PROXY_UPSTREAM_MAX=0` now turns the route off (404), as
+  the chart says, so a client goes to a member. Before, the route was
+  served and every viewer got 503.
+- `GET /api/v1/cluster/namespaces/{ns}` answers 200 to a sponsor with
+  `read`. It answered 404 before.
+- A direct grant stores the pin's incarnation. A grant from an earlier
+  life of that name gives nothing. A failed sweep after purge does not
+  hand the old grantees the new pin.
+
+### Upgrade and rollback
+
+- Upgrade: the schema run backfills `statefs_grant.incarnation` from each
+  grant's pin and then sets it `NOT NULL`. During the rolling update a
+  v0.7.3 pod cannot write a grant (it does not set `incarnation`); reads
+  are not affected. The window ends when the last old pod stops.
+- Rollback to v0.7.3 needs two steps in the directory database before
+  the v0.7.3 pods start, because v0.7.3 cannot write a grant on this
+  schema and reads a direct `none` as `read`:
+
+  ```sql
+  DELETE FROM statefs_grant WHERE access = 'none';
+  ALTER TABLE statefs_grant ALTER COLUMN incarnation DROP NOT NULL;
+  ```
+
+  Deleting a `none` row leaves the seat with no direct grant. v0.7.3 has
+  no teams, so the seat then has no access there, as before. A later
+  upgrade fills the empty `incarnation` values again.
+- The access check `statefs_grant_access_values` is added `NOT VALID`.
+  Validate it after the read-only count
+  `SELECT access, count(*) FROM statefs_grant GROUP BY access`.
+
+## v0.7.3 (2026-12-19)
+
+### Changed
+
+- Directory: the change log names who made each change. "grant set",
+  "grant kinds set", "member added" and "namespace created" carry the
+  caller (seat, or operator), the credential kind and id, the token id and
+  the tenant. A grant removal and a password set are logged too. No
+  password, hash or token is ever written.
+- home: the overview shows the guide's next step and the newest
+  namespaces only; the counts stay in the side menu. The allowed kinds of
+  a channel are one table again, top to bottom, with one header row.
+
+### Fixed
+
+- Directory: an enrolled key keeps the capabilities it was enrolled with.
+  Before, each release that changed the schema gave `own` to every
+  enrolled key without it. Now only rows made before 2026-09-08 (when
+  `own` was added) get it.
+- Directory: a narrowed credential cannot set a password. A password signs
+  in with the seat's full power, so a key with caps `read,own` could set
+  its seat's password and then sign in with every capability. Setting a
+  password now needs read, write and own, and manage too on an admin seat.
+- A create of a namespace name that already exists now gives the
+  namespace's record only to a caller that may read that record. Before,
+  any member of the same tenant got the scope, display name and placement
+  back, also with no grant on the namespace. Now that member gets 403,
+  the same answer as a caller from another tenant. The owner, an admin, a
+  grantee, the owner's `own` sponsor and the operator still get 200. A key
+  with `write` but not `read` gets 200 with only the name and
+  `existing: true`, not the record.
+- A member with no access to a deleted namespace no longer learns from a
+  create that the name is in the trash, or its purge date. It gets 403.
+- The namespace record, its columns and its index detail now need the
+  `read` capability, as a read ticket does. A key made with only
+  `manage` or only `write` gets 403 there. Before, such a key could read
+  the record of a namespace whose data it could not read. The operator
+  is not changed.
+- The trash list no longer shows a deleted namespace to the owner's
+  `read` sponsor. The deleted namespace's record was already hidden from
+  that sponsor; now the list and the record agree.
+- Python client: a client that holds a cluster token no longer signs in
+  with the default identity file, `~/.statefs/identity`. An operator script
+  on a person's computer signed a sign-in with that person's key before.
+  The environment variables still apply.
+
+
+## v0.7.2 (2026-12-18)
+
+### Move a namespace to another node group (RFC-0036)
+
+- An operator can move a namespace from one node group to another, in the
+  operator console: Namespaces, the row action "move to another group".
+  The check shows the size, the space that the move needs and the free
+  space in the target group. Then the move runs: check, copy, compare,
+  switch. It can be cancelled, and each move is kept in the history.
+- Writes to the namespace stop during the move. Reads work until the
+  switch. The old copy stays in the old group and uses its disk; removing
+  it is a later step.
+- A ticket names the node group that owns the namespace, and a member
+  refuses a ticket for another group. So a late write to the old group is
+  refused, not lost.
+- The member has three new routes for a transfer: prepare, import and
+  release. The directory's transfer worker calls them.
+- After a move, the Go and Python clients follow the namespace to its new
+  group. The stream proxy tells a viewer that its ticket names the old
+  group.
+
+### Plugins in home
+
+- home, the user console, has a **Plugins** section. A plugin is a
+  separate service that connects another tool to an organization. The
+  operator lists it in home's configuration, and the plugin describes its
+  own screen. home loads no code from a plugin.
+- A plugin that cannot be read shows as **Unavailable**, with the reason
+  and **Retry**.
+- A person in a chat tool can connect their chat user to their statefs
+  account. On each linked channel, an admin chooses who may talk to
+  agents, approve, and instruct, in one grid: people in rows,
+  permissions in columns.
+- For each linked channel, an admin chooses which types of posts go out
+  to the chat tool.
+
+### Consoles
+
+- Giving access has three clear steps: a namespace, one or more accounts,
+  then the access. Namespaces can be found by name, tag or id. The grant
+  window shows the channel limits, and the asks beside the one decision.
+- Operator console: a node group opens its namespaces as a paged,
+  filtered list, not the whole list.
+- Operator console: an index that a member is building shows as in
+  progress, with the member's last build error, not as a fault.
+- home: the blocks of the overview line up, one height for each row.
+
+### Permissions
+
+- A sponsor that also holds a write grant on a namespace can write to it.
+  Before, the directory ignored that grant.
+
+### Longer usernames
+
+- A username can have up to 192 characters. Before, the limit was 63.
+  The directory refused long names, for example the member of the Slack
+  gateway in an organization with a long slug
+  (`<slug>.slack-gateway-<slug>`, up to 141 characters).
+- 192 holds an organization slug (63), a dot and the 128 characters that
+  home lets a plugin choose for its member.
+- A tenant slug stays at 63 characters. The names that the directory makes
+  for a new seat or an account keep their 63-character form.
 
 ### Allowed kinds (RFC-0035)
 
@@ -27,6 +282,13 @@
   check them.
 
 ### Fixed
+
+- Engine: a forced seal right after a rotation dropped the empty active
+  segment but kept its WAL file, so the next append failed with "file
+  exists".
+- Query: JSON strings in the tail of a namespace are read as strings, not
+  guessed as UUID, DATE or TIMESTAMP. A query of such a namespace failed
+  before.
 
 - The read-only cluster token (`CLUSTER_READ_TOKEN`) no longer opens the
   routes that change a namespace. This concerns only a deployment that sets

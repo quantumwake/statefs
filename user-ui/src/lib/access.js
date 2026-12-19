@@ -37,7 +37,9 @@ export function nowWords(member, meta, had, members) {
   const always = STANDING[standing(member, meta)]
   if (always) return always
   if (sponsorsOwner(member, meta, members) && had?.access !== 'write') return SPONSOR
-  return had ? LEVEL[had.access] || had.access : 'No access given'
+  // a grant row with access `none` gives nothing, as no row
+  if (!had || had.access === 'none') return 'No access given'
+  return LEVEL[had.access] || had.access
 }
 
 // afterWords: what it has after a save of `access`.
