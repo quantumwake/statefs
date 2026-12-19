@@ -835,9 +835,12 @@ func TestGrantAccessMatrix(t *testing.T) {
 		t.Fatal("granted_counts has a none key")
 	}
 
-	// Rule 8 is step 2. Today the owner may save a direct grant over a team.
-	runAccessCase(t, ts, tok, accessCase{"owner saves a direct grant over a team", "own", http.MethodPost, "/api/v1/tenant/grants", `{"username":"overlay","namespace":"orders","access":"read"}`, http.StatusOK, "overlay", nil, nil, false, nil, nil, nil})
-	runAccessCase(t, ts, tok, accessCase{"owner deletes that direct grant", "own", http.MethodDelete, "/api/v1/tenant/grants?username=overlay&namespace=orders", "", http.StatusOK, "overlay", nil, nil, false, nil, nil, nil})
+	// Rule 8. The owner may not save or delete a direct grant when a team
+	// grants that namespace. An administrator with manage may.
+	runAccessCase(t, ts, tok, accessCase{"owner cannot save a direct grant over a team", "own", http.MethodPost, "/api/v1/tenant/grants", `{"username":"overlay","namespace":"orders","access":"read"}`, http.StatusForbidden, "The team reviewers grants this namespace.", nil, nil, false, nil, nil, nil})
+	runAccessCase(t, ts, tok, accessCase{"owner cannot delete a direct grant over a team", "own", http.MethodDelete, "/api/v1/tenant/grants?username=overlay&namespace=orders", "", http.StatusForbidden, "The team reviewers grants this namespace.", nil, nil, false, nil, nil, nil})
+	runAccessCase(t, ts, tok, accessCase{"admin saves a direct grant over a team", "alice", http.MethodPost, "/api/v1/tenant/grants", `{"username":"overlay","namespace":"orders","access":"read"}`, http.StatusOK, "overlay", nil, nil, false, nil, nil, nil})
+	runAccessCase(t, ts, tok, accessCase{"admin deletes that direct grant", "alice", http.MethodDelete, "/api/v1/tenant/grants?username=overlay&namespace=orders", "", http.StatusOK, "overlay", nil, nil, false, nil, nil, nil})
 	runAccessCase(t, ts, tok, accessCase{"owner cannot set kinds", "own", http.MethodPost, "/api/v1/tenant/grants", `{"username":"fay","namespace":"orders","access":"write","kinds":["post.decision"]}`, http.StatusForbidden, "only a tenant administrator", nil, nil, false, nil, nil, nil})
 	runAccessCase(t, ts, tok, accessCase{"admin with read only cannot open grants", "adminRO", http.MethodPost, "/api/v1/tenant/grants", `{"username":"fay","namespace":"orders","access":"write","kinds":["post.decision"]}`, http.StatusForbidden, "lacks the own capability", nil, nil, false, nil, nil, nil})
 	runAccessCase(t, ts, tok, accessCase{"a new grant on a retired seat", "alice", http.MethodPost, "/api/v1/tenant/grants", `{"username":"old","namespace":"orders","access":"write"}`, http.StatusNotFound, "not a live member", nil, nil, false, nil, nil, nil})

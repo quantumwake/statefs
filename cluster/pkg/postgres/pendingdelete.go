@@ -195,6 +195,13 @@ func (s *Store) UnpinWithPendingDeletes(ctx context.Context, namespace, nodeID s
 		return nil, fmt.Errorf("unpin with pending deletes unpin: %w", err)
 	}
 
+	// Team grants have no foreign key to the pin. They go in this
+	// transaction, so a rolled-back unpin keeps them.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM statefs_team_grant WHERE namespace = $1`, namespace); err != nil {
+		return nil, fmt.Errorf("unpin with pending deletes team grants: %w", err)
+	}
+
 	owing, err := pendingInstancesOf(ctx, tx, namespace)
 	if err != nil {
 		return nil, err

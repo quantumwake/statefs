@@ -74,7 +74,7 @@ flowchart LR
 | caps | `statefs_authenticator.caps` → copied into the acting token | subset of `read, write, own, manage`; default `read,write,own` | the person who mints the key or enrollment token; a password login carries all four |
 | scope | `namespace.scope` (JSON), always containing `tenant` | the tenant wall, plus tags and any keys the creator set | stamped at create (`tenant`), enriched by owner/admin |
 | ownership | `namespace.owner` (a membership id) | the creator, or none (operator-created) | stamped at create |
-| grant | `statefs_grant(membership, namespace, access, incarnation)`, or a team grant (§5.8) | read · write, or `none` on a direct grant | the namespace's owner (cap `own`, ≤ own caps) or a tenant admin (cap `manage`). No route makes a team yet |
+| grant | `statefs_grant(membership, namespace, access, incarnation)`, or a team grant (§5.8) | read · write, or `none` on a direct grant | the namespace's owner (cap `own`, ≤ own caps) or a tenant admin (cap `manage`). Team routes are §5.8 |
 
 ### 1a. A credential alone reads nothing
 
@@ -609,15 +609,21 @@ A direct grant on that seat and namespace wins whole. The team grants are not ad
 
 With no direct grant, the team grants combine. Access is `write` if one team grants `write`. Otherwise it is `read`. Kinds come from the `write` team grants only. The order is the team name, then the kinds inside that team. A kind is kept once. A `read` team grant gives no kinds.
 
-The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Its edges omit a direct `none` and a team grant that `none` hides. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
+The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Its edges omit a direct `none` and a team grant that `none` hides. That is also true when the pin is in the trash. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
 
-The tables and the read path are in place. No route makes a team yet. The rule for who may write a direct grant over a team grant comes with those routes. A team name cannot be empty, and it cannot be `direct`. A grant on a trashed pin is no row, so a count matches the listing. A direct grant stores the pin's incarnation. A grant from an earlier life of that name gives nothing. A stale direct grant does not hide a team grant on the new pin.
+The team routes are on the tenant plane. The bearer is of the organization. Each route asks `TeamManagePolicy`. The first adapter allows the operator and an administrator with `manage`. A seat may read the teams it is in. An application is refused on every team route. A seat cannot add or remove its own membership.
+
+`GET /api/v1/tenant/teams` lists teams, with `seat_count`, `grant_count`, `seats` and `grants`. No teams is 200 and `"teams": []`. `POST` makes a team. `PATCH` renames it. `DELETE` removes it, and its seats and grants. `PUT` and `DELETE` on `/members/{username}` add and remove a seat. `PUT /grants` sets `{namespace, access, kinds?}`. `DELETE /grants?namespace=` removes one grant. A team grant is `read` or `write`. Kinds, when the body has the field, need an administrator with `manage` or the operator. With no kinds field, the owner of the namespace may set access up to the owner's caps. A sponsor is not that owner. A team name cannot be empty, and it cannot be `direct`.
+
+When a team grants the namespace, only an administrator with `manage`, or the operator, may change the direct grant. The owner, a sponsor with `own`, and an application get 403. The text names the team. With no team grant, today's rules stay.
+
+A trashed pin is absent from the effective grant, the count, and the listing. A count matches the listing. The grant list still returns a direct `none` on that pin, and the team row beside it. A direct `read` or `write` on a trashed pin is not a grant-list row. A direct grant stores the pin's incarnation. A grant from an earlier life of that name gives nothing. A stale direct grant does not hide a team grant on the new pin. Unpin, the pending-delete unpin, and the grant sweep delete the team grants with the namespace. A repin to another group gives the live team grants the pin's new incarnation. A grant from an earlier life stays on that life.
 
 A move to another organization removes every team grant on that namespace. The audit row keeps those rows as `team_grants_before`. A reversal of that same move restores a row whose team still exists, and it removes a team grant made in the target organization after the move. A later move back does not restore the old rows.
 
 A sponsor with `read` sees the live namespace record. A sponsor with `own` sees it too. In the trash, a sponsor with `read` does not see the record. The listings show the sponsored namespace.
 
-Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/postgres/teams_pg_test.go`, and `cluster/pkg/postgres/teams_gap_pg_test.go` (`TestStaleDirectGrantGivesNothing`).
+Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/cluster/teampolicy_test.go`, `cluster/pkg/api/teams_test.go`, `cluster/pkg/postgres/teams_pg_test.go` (`TestTrashedDirectNoneStaysVisibleToTheGraph`), `cluster/pkg/postgres/teams_life_pg_test.go`, `cluster/pkg/postgres/teams_gap_pg_test.go` (`TestStaleDirectGrantGivesNothing`), and `cluster/pkg/api/graph_trash_pg_test.go`.
 
 ## 6. Where it lives (as built)
 
@@ -629,7 +635,9 @@ Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/postgres/teams_pg_test.
 - Grants: `identity.go` `handleGrants`, `ownsNamespace`, `grantsOnMine`;
   store `GrantFor` (the effective grant, §5.8). Minting bound: `withinCaps`.
   Teams: `cluster/pkg/cluster/teams.go` `ResolveGrant`; view
-  `statefs_effective_grant`; store `postgres/teams.go`.
+  `statefs_effective_grant`; store `postgres/teams.go` and
+  `postgres/teams_write.go`; routes `api/teams.go`; policy
+  `cluster/pkg/cluster/teampolicy.go`.
 - Allowed kinds: routes, the grant check and the join for the ticket
   `allowedkinds.go`; validation and the join rule
   `cluster/pkg/cluster/allowedkinds.go`; store
