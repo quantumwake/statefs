@@ -17,6 +17,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/quantumwake/statefs/cluster/pkg/auth"
 )
 
 // logBuffer is a slog JSON sink the server's goroutines can write to.
@@ -303,4 +306,80 @@ func TestChangeLogTextLines(t *testing.T) {
 	if lines != 1 {
 		t.Fatalf("%d member added lines", lines)
 	}
+}
+
+// junkCall sends a wrong cluster token beside a bearer.
+func junkCall(t *testing.T, ts *httptest.Server, method, path, bearer, body string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+	req.Header.Set("X-Cluster-Token", "not-the-token")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+// The re-review's cases: a signed bearer that names no seat, a wrong
+// cluster token beside a bearer, no authorized_by on an ordinary line, and
+// the operator's ?tenant= that names no tenant.
+func TestChangeLogBearersAndTenants(t *testing.T) {
+	logs := &logBuffer{}
+	ts, _, _, _ := identityHarnessLogging(t, "", slog.New(slog.NewJSONHandler(logs, nil)))
+	if resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"acme","admin":{"username":"alice","password":"a-Secret-1"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatal(resp.StatusCode)
+	}
+
+	alice, _ := exchange(t, ts, `{"username":"alice","password":"a-Secret-1"}`, http.StatusOK)
+	last := func() map[string]any {
+		t.Helper()
+		created := logs.lines(t, "namespace created")
+		if len(created) == 0 {
+			t.Fatal("no namespace created line")
+		}
+
+		return created[len(created)-1]
+	}
+
+	// An ordinary seat line has no authorized_by.
+	if resp := call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", alice, `{"namespace":"n1","display_name":"n1"}`); resp.StatusCode != http.StatusOK {
+		t.Fatal(resp.StatusCode)
+	}
+
+	if _, ok := last()["authorized_by"]; ok {
+		t.Fatal("an ordinary seat line says authorized_by")
+	}
+
+	// A wrong cluster token beside a bearer authorises nothing.
+	if resp := junkCall(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", alice, `{"namespace":"n2","display_name":"n2"}`); resp.StatusCode != http.StatusOK {
+		t.Fatal(resp.StatusCode)
+	}
+
+	if line := last(); line["namespace"] != "n2" || line["authorized_by"] != nil {
+		t.Fatalf("a wrong cluster token: %v", line)
+	}
+
+	// A signed bearer that names no seat is named by its sub.
+	minter := auth.NewJWT([]byte("test-secret"), nil)
+	bare, err := minter.Mint(auth.Claims{"sub": "breakglass", "tenant": "acme"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if resp := call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", bare, `{"namespace":"legacy1","display_name":"legacy1"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("a bare bearer: %d %s", resp.StatusCode, bodyOf(t, resp))
+	}
+
+	wantFields(t, last(), map[string]string{"namespace": "legacy1", "caller_kind": "bearer", "by": "breakglass", "credential_kind": "unknown", "tenant": "acme"})
+
+	// The operator's ?tenant= that names no tenant: no tenant in the line.
+	if resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/namespaces?tenant=nope", `{"namespace":"n3","display_name":"n3"}`); resp.StatusCode != http.StatusOK {
+		t.Fatal(resp.StatusCode)
+	}
+
+	wantFields(t, last(), map[string]string{"namespace": "n3", "caller_kind": "operator", "tenant": ""})
 }
