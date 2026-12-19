@@ -96,6 +96,9 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await fresh(page); await section(page, 'Credentials')
     await page.getByRole('list', { name: 'Credentials' }).getByRole('button').first().click()
     await page.waitForTimeout(400)
+    // A session that the credential minted opens in the card, under its own row.
+    await page.getByRole('button', { name: /until/ }).first().click().catch(() => {})
+    await page.waitForTimeout(400)
     await shot('03-credentials-open')
 
     await fresh(page); await section(page, 'Sessions')
