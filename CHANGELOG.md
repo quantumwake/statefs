@@ -4,6 +4,14 @@
 
 ### Fixed
 
+- Directory: an enrolled key keeps the capabilities it was enrolled with.
+  Before, each release that changed the schema gave `own` to every
+  enrolled key without it. Now only rows made before 2026-09-08 (when
+  `own` was added) get it.
+- Directory: a narrowed credential cannot set a password. A password signs
+  in with the seat's full power, so a key with caps `read,own` could set
+  its seat's password and then sign in with every capability. Setting a
+  password now needs read, write and own, and manage too on an admin seat.
 - A create of a namespace name that already exists now gives the
   namespace's record only to a caller that may read that record. Before,
   any member of the same tenant got the scope, display name and placement
