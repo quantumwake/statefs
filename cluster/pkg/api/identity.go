@@ -381,6 +381,27 @@ func (s *Server) tenantActor(w http.ResponseWriter, r *http.Request, adminOnly b
 // mine, manage for the tenant plane. adminOnly additionally requires the
 // admin seat — the plane is seat ∧ cap, never one alone.
 func (s *Server) tenantActorCap(w http.ResponseWriter, r *http.Request, cap string, adminOnly bool) (actor, bool) {
+	return s.actorForCap(w, r, func(auth.Identity) string { return cap }, adminOnly)
+}
+
+// teamDoorCap is the capability a team route and the member list ask
+// for. An administrator who holds manage is admitted on manage. Every
+// other bearer needs read. manage does not imply read (auth.Identity.Can).
+// One function, so the two callers cannot drift. actorForCap validates
+// the bearer once.
+func teamDoorCap(id auth.Identity) string {
+	if id.IsAdmin && id.Can(auth.CapManage) {
+		return auth.CapManage
+	}
+
+	return auth.CapRead
+}
+
+// actorForCap resolves the tenant actor. capOf names the capability this
+// bearer needs. The bearer is validated once. The operator is the cluster
+// credential and does not use capOf. A cluster seat is gated by the
+// route's scope.
+func (s *Server) actorForCap(w http.ResponseWriter, r *http.Request, capOf func(auth.Identity) string, adminOnly bool) (actor, bool) {
 	if s.cluster.Enabled() && clustercred.Presented(r) {
 		return s.operatorActor(w, r)
 	}
@@ -400,6 +421,7 @@ func (s *Server) tenantActorCap(w http.ResponseWriter, r *http.Request, cap stri
 		return s.clusterSeatActor(w, r, id)
 	}
 
+	cap := capOf(id)
 	if !id.Can(cap) {
 		writeError(w, http.StatusForbidden, "this credential lacks the "+cap+" capability")
 		return actor{}, false
@@ -1415,14 +1437,8 @@ type memberEntry struct {
 // Nobody ever lists another tenant's members: a seat's tenant is its
 // token's.
 func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
-	// The admin door was manage (adminMg, a manage-only admin key, passes
-	// today); every other seat needs read.
-	need := auth.CapRead
-	if id, ok := auth.IdentityFromClaims(s.bearerClaims(r)); ok && id.IsAdmin && id.Can(auth.CapManage) {
-		need = auth.CapManage
-	}
-
-	a, ok := s.tenantActorCap(w, r, need, false)
+	// Same door as the team routes: teamDoorCap. The bearer is validated once.
+	a, ok := s.actorForCap(w, r, teamDoorCap, false)
 	if !ok {
 		return
 	}

@@ -558,19 +558,22 @@ func TestTeamGrantOwnerNeedsOwn(t *testing.T) {
 	teamGrantCheck(t, ts, admin, "admin manage put", http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", `{"namespace":"orders","access":"write"}`, teamGrantWant{code: http.StatusOK})
 	teamGrantCheck(t, ts, admin, "admin manage delete", http.MethodDelete, "/api/v1/tenant/teams/reviewers/grants?namespace=orders", "", teamGrantWant{code: http.StatusOK})
 	noRead := teamGrantToken(t, aliceSeat, true, []string{auth.CapManage})
-	teamGrantCheck(t, ts, noRead, "admin manage without read", http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", `{"namespace":"orders","access":"read"}`, teamGrantWant{code: http.StatusForbidden, text: "lacks the read capability"})
+	wantJSON(t, call(t, ts, http.MethodPost, "/api/v1/tenant/teams", noRead, `{"name":"desk"}`), http.StatusOK)
+	teamGrantCheck(t, ts, noRead, "admin manage without read", http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", `{"namespace":"orders","access":"read"}`, teamGrantWant{code: http.StatusOK})
 }
 
 // teamGrantAnswers is the owner path for one capability set. read is
 // the door. own is Can(own), so manage counts. write is the access cap.
+// Each text is the whole error value. A substring of the door sentence
+// also matches the owner refusal "it would grant".
 func teamGrantAnswers(read, write, own bool) (putRead, putWrite, del teamGrantWant) {
 	if !read {
-		door := teamGrantWant{code: http.StatusForbidden, text: "lacks the read capability"}
+		door := teamGrantWant{code: http.StatusForbidden, text: "this credential lacks the read capability"}
 		return door, door, door
 	}
 
 	if !own {
-		no := teamGrantWant{code: http.StatusForbidden, text: "lacks the own capability"}
+		no := teamGrantWant{code: http.StatusForbidden, text: "this credential lacks the own capability"}
 		return no, no, no
 	}
 
@@ -579,7 +582,7 @@ func teamGrantAnswers(read, write, own bool) (putRead, putWrite, del teamGrantWa
 	if write {
 		putWrite = teamGrantWant{code: http.StatusOK}
 	} else {
-		putWrite = teamGrantWant{code: http.StatusForbidden, text: "lacks the write capability"}
+		putWrite = teamGrantWant{code: http.StatusForbidden, text: "this credential lacks the write capability it would grant"}
 	}
 
 	return putRead, putWrite, del
@@ -592,9 +595,16 @@ type teamGrantWant struct {
 
 func teamGrantCheck(t *testing.T, ts *httptest.Server, tok, label, method, path, body string, want teamGrantWant) {
 	t.Helper()
-	text := teamCode(t, call(t, ts, method, path, tok, body), want.code)
-	if want.text != "" && !strings.Contains(text, want.text) {
-		t.Fatalf("%s: %s", label, text)
+	raw := teamCode(t, call(t, ts, method, path, tok, body), want.code)
+	if want.text == "" {
+		return
+	}
+
+	var parsed struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(raw), &parsed) != nil || parsed.Error != want.text {
+		t.Fatalf("%s: error %q, want %q (%s)", label, parsed.Error, want.text, raw)
 	}
 }
 

@@ -9,6 +9,8 @@
   --access none` sets it. An owner needs `own` and does not need `read`
   or `write`. Under a team grant, only an administrator with `manage`,
   or the operator, may set it.
+- An administrator key with `manage` and no `read` may now use the team
+  routes (403 → 200).
 
 ## v0.7.4 (2026-12-19)
 

@@ -274,9 +274,11 @@ var mxActorNames = []string{
 	"op", "adm", "admNoMg", "owner", "spOwn", "spRead", "peer", "dRead", "dWrite", "dWriteK", "dNone",
 	"tRead", "tWriteK", "t2", "dLessRead", "dLessNone", "dMore", "agent", "service", "app", "actAdm", "actMem",
 	"foreign", "retired",
-	// Two narrowed keys (beyond the audit's 24): a seat's key that holds
-	// only write, and an admin seat's key that holds only manage.
-	"wOnly", "mgOnly",
+	// Three narrowed keys (beyond the audit's 24). wOnly holds only write.
+	// mgOnly is an admin seat that holds only manage. mgMember is a member
+	// seat that holds only manage, so the matrix pins the team door's
+	// is_admin term.
+	"wOnly", "mgOnly", "mgMember",
 }
 
 // buildMatrixWorld builds the fixture on one backend. Tenant acme is
@@ -385,6 +387,7 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 
 	seat("wOnly", "mx-dwrite", "acme", false, []string{auth.CapWrite}, "person")
 	seat("mgOnly", "mx-admb", "acme", true, []string{auth.CapManage}, "person")
+	seat("mgMember", "mx-dwrite", "acme", false, []string{auth.CapManage}, "person")
 	agent := seat("agent", "mx-agent", "acme", false, rw, "agent")
 	seat("service", "mx-service", "acme", false, rw, "service")
 
