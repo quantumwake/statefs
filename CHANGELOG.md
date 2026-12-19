@@ -9,7 +9,9 @@
   any member of the same tenant got the scope, display name and placement
   back, also with no grant on the namespace. Now that member gets 403,
   the same answer as a caller from another tenant. The owner, an admin, a
-  grantee, the owner's `own` sponsor and the operator still get 200.
+  grantee, the owner's `own` sponsor and the operator still get 200. A key
+  with `write` but not `read` gets 200 with only the name and
+  `existing: true`, not the record.
 - A member with no access to a deleted namespace no longer learns from a
   create that the name is in the trash, or its purge date. It gets 403.
 - The namespace record, its columns and its index detail now need the

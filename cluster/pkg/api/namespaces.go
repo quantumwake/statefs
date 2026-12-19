@@ -612,6 +612,8 @@ func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 //   - then, for whoever passed: a name in the trash → 409 with the purge
 //     date (refuseDeletedName), and a namespace an application created →
 //     403 to every bearer (see below).
+//   - last, a key with write but not read → 200 with only
+//     {namespace, existing}: no record, as the record route needs read.
 //
 // handled=true means the response is already written. Requires the
 // identity store: without it (a deployment with no identity subsystem)
@@ -682,8 +684,28 @@ func (s *Server) reuseExistingNamespace(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	// A key with write but not read keeps its idempotent create, but gets
+	// no record: the record route refuses it (bearerMayRead), so the
+	// create says only that the name exists and is reachable.
+	if s.bearerLacksRead(r, claims) {
+		writeJSON(w, http.StatusOK, map[string]any{"namespace": namespace, "existing": true})
+		return true
+	}
+
 	s.writeExistingNamespace(w, r, namespace)
 	return true
+}
+
+// bearerLacksRead answers whether this bearer's credential is narrowed
+// to exclude the read capability. The operator (nil claims) and
+// pre-capability tokens hold read, as bearerCan reads them.
+func (s *Server) bearerLacksRead(r *http.Request, claims map[string]any) bool {
+	if claims == nil {
+		return false
+	}
+
+	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
+	return ok && id.Caps != nil && !id.Can(auth.CapRead)
 }
 
 // mayReuseNamespace answers whether this caller may be handed an existing

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -352,5 +353,34 @@ func TestRecordRoutesNeedTheReadCapability(t *testing.T) {
 		if got := opCall(t, w.ts, http.MethodGet, path, "").StatusCode; got == http.StatusForbidden {
 			t.Errorf("operator: GET %s = 403", path)
 		}
+	}
+}
+
+// TestCreateExistingWriteOnlyKeyGetsNoRecord: a key with write but not
+// read keeps its idempotent create (200), but the answer carries only the
+// name and existing:true — no scope, display name, durability, indexes
+// or placement, since the record route refuses that key. A key with read
+// and write still gets the full record.
+func TestCreateExistingWriteOnlyKeyGetsNoRecord(t *testing.T) {
+	w := newCreateWorld(t)
+	writeOnly := w.mintKey(t, w.owner, "bob", "write")
+	got, body := w.createAs(t, writeOnly, "bobs")
+	if got != http.StatusOK {
+		t.Fatalf("owner key [write]: create of existing bobs = %d %s, want 200", got, body)
+	}
+
+	var answer map[string]any
+	if err := json.Unmarshal([]byte(body), &answer); err != nil {
+		t.Fatalf("answer %s: %v", body, err)
+	}
+
+	if len(answer) != 2 || answer["namespace"] != "bobs" || answer["existing"] != true {
+		t.Fatalf("owner key [write]: create answer = %s, want only {namespace, existing}", body)
+	}
+
+	readWrite := w.mintKey(t, w.owner, "bob", "read", "write")
+	got, body = w.createAs(t, readWrite, "bobs")
+	if got != http.StatusOK || !strings.Contains(body, createSecretScope) || !strings.Contains(body, `"node_id"`) {
+		t.Fatalf("owner key [read,write]: create of existing bobs = %d %s, want 200 with the record", got, body)
 	}
 }
