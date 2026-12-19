@@ -33,6 +33,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -153,9 +154,17 @@ func accessPaging(w http.ResponseWriter, r *http.Request) (string, int, bool) {
 // nameParam reads a query value that names something (a username, a
 // namespace, a cursor). One that is not valid UTF-8, or that holds a NUL,
 // is refused with 400: no name can hold it, and the database would answer
-// it with an error.
+// it with an error. A query with a malformed escape (%zz) is refused too:
+// URL.Query drops such a pair, so the value would read as empty and the
+// view would answer as if no filter were given.
 func nameParam(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
-	v := r.URL.Query().Get(key)
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "the query is not valid: "+err.Error())
+		return "", false
+	}
+
+	v := values.Get(key)
 	if !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
 		writeError(w, http.StatusBadRequest, key+" is not a name")
 		return "", false

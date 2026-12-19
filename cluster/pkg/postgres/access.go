@@ -136,8 +136,12 @@ func accessLimit(limit int) int {
 // checks that each page holds exactly the pairs this reach gives, against
 // the one-pair reads, the view included.
 //
-// Both clauses name the seat or the namespace by parameter, so each
-// subquery runs once a statement, not once a row.
+// Both clauses name the seat or the namespace by parameter, and join the
+// pin inside a subquery rather than read the outer one, so each subquery
+// runs once a statement, not once a row. A subquery that reads the outer
+// pin runs once a seat, and statefs_grant has no index on namespace: a
+// page then scans the whole table once a seat.
+// TestAccessViewPagesReadABoundedAmount guards it.
 
 // seatReach is the reach of seat $2 on pin p.
 const seatReach = `(
@@ -181,8 +185,10 @@ const namespaceReach = `(
           WHERE om.id = p.owner_membership_id
             AND coalesce(ov.sponsor_access, 'own') IN ('read', 'own'))
     OR m.id IN (
-         SELECT g.membership_id FROM statefs_grant g
-          WHERE g.namespace = $2 AND g.incarnation = p.incarnation AND g.access IN ('read', 'write'))
+         SELECT g.membership_id
+           FROM statefs_grant g
+           JOIN statefs_cluster_namespace_pin pg ON pg.namespace = g.namespace AND pg.incarnation = g.incarnation
+          WHERE g.namespace = $2 AND g.access IN ('read', 'write'))
     OR m.id IN (
          SELECT tm.membership_id
            FROM statefs_team_grant tg
