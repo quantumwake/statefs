@@ -67,7 +67,6 @@ describe('the Teams page', () => {
     expect(row.parentElement.textContent).toContain('write ×1')
     fireEvent.click(screen.getByText('reviewers'))
     expect(ctx.select).toHaveBeenCalledWith({ type: 'team', id: 'reviewers' })
-    expect(screen.getByRole('button', { name: 'New team' }).id).toBe('new-team') // where focus goes after a delete
     fireEvent.click(screen.getByRole('button', { name: 'New team' }))
     expect(ctx.openDialog).toHaveBeenCalledWith('team', { team: '' })
   })
@@ -307,7 +306,7 @@ describe('a team in the inspector', () => {
   it('after Delete team, focus goes to the New team button of the page', async () => {
     await login('alice')
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
-    render(wrap(<><button type="button" id="new-team">New team</button><TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} /></>))
+    render(wrap(<><button type="button">New team</button><TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} /></>))
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(f.onClear).toHaveBeenCalled())

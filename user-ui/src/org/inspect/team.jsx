@@ -20,7 +20,7 @@ import { useNamespaceMetas } from './inspect'
 // After the team is deleted, its inspector is gone. Focus goes to the New team button of the
 // page, or else to the first heading.
 function focusAfterDelete() {
-  const target = document.getElementById('new-team') || document.querySelector('h1, h2')
+  const target = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'New team') || document.querySelector('h1, h2')
   if (!target) return
   if (!target.hasAttribute('tabindex') && !/^(BUTTON|A|INPUT)$/.test(target.tagName)) target.setAttribute('tabindex', '-1')
   target.focus()

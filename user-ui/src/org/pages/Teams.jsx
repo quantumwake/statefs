@@ -60,7 +60,7 @@ export default function Teams({ ctx }) {
       description={manage
         ? 'A team is a set of seats that share grants. Give a team access to a namespace once; each seat in it has that access.'
         : 'The teams that you are in. Each gives you the access that it has to a namespace.'}
-      actions={manage && <TerminalButton id="new-team" icon={<Plus className="h-4 w-4" />} onClick={make}>New team</TerminalButton>}>
+      actions={manage && <TerminalButton icon={<Plus className="h-4 w-4" />} onClick={make}>New team</TerminalButton>}>
       <Content teams={teams} error={teamsError} manage={manage} sel={sel} select={select} make={make} people={people} />
     </Page>
   )
