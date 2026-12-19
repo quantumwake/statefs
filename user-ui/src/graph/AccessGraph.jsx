@@ -48,15 +48,28 @@ const NamespaceNode = ({ data, width, height }) => <Card icon={Database} color={
 
 const nodeTypes = { seat: SeatNode, route: RouteNode, namespace: NamespaceNode }
 const edgeTypes = { default: AnimatedEdge }
-const defaultEdgeOptions = { anchor: 'floating', path: 'bezier' }
 
-// paint: the colour, width and dash of each edge, from its route.
-function paint(edges) {
+// DIRECTION: the layout runs left to right, so every edge leaves its
+// source on the side the flow goes to and enters its target on the side
+// the flow comes from: right → left. ENDS names those sides in kgraph's
+// handle ids (`*-2` left, `*-3` right, `*-4` bottom, `*-1` top); with the
+// `fixed` anchor and no handle drawn, an end sits at that side's midpoint.
+// A floating anchor took the nearest side instead, so an edge to a card
+// above left from the top and curved into the next card's side.
+const DIRECTION = 'LR'
+const ENDS = { LR: { sourceHandle: 'source-3', targetHandle: 'target-2' }, TB: { sourceHandle: 'source-4', targetHandle: 'target-1' } }
+const defaultEdgeOptions = { anchor: 'fixed', path: 'bezier' }
+
+// paint: the ends of each edge from the layout direction, and its
+// colour, width and dash from its route.
+export function paint(edges, direction = DIRECTION) {
+  const ends = ENDS[direction]
   return edges.map((e) => {
     const d = e.data || {}
-    if (d.replaced) return { ...e, data: { ...d, color: replacedColor, width: 1, dash: '5 5' } }
-    if (!d.label) return { ...e, data: { ...d, color: c['border-glow'], width: 1 } }
-    return { ...e, data: { ...d, color: tone(d.route), width: 1.75 } }
+    const placed = { ...e, ...ends }
+    if (d.replaced) return { ...placed, data: { ...d, color: replacedColor, width: 1, dash: '5 5' } }
+    if (!d.label) return { ...placed, data: { ...d, color: c['border-glow'], width: 1 } }
+    return { ...placed, data: { ...d, color: tone(d.route), width: 1.75 } }
   })
 }
 
@@ -75,7 +88,7 @@ function Organizer({ layoutKey, area }) {
   useEffect(() => {
     let raf = requestAnimationFrame(() => {
       raf = requestAnimationFrame(() => {
-        latest.current.organize({ direction: 'LR', nodeGap: 18, layerGap: 110, animate: 0, fitView: false })
+        latest.current.organize({ direction: DIRECTION, nodeGap: 18, layerGap: 190, animate: 0, fitView: false })
         raf = requestAnimationFrame(() => latest.current.fitView(FIT))
       })
     })
