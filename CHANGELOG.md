@@ -4,6 +4,76 @@
 
 ### Fixed
 
+- Stream proxy: when every viewer of a namespace uses one identity (one
+  user in many tabs, or an application), the upstream now moves to a newer
+  ticket of that identity before the old one expires. Before, it ended,
+  and every viewer reconnected about every 4.5 minutes. A ticket the
+  member refuses still ends the viewers.
+- Stream proxy: a browser origin must be allowed for the ticket's own
+  tenant, as at a member. Before, any listed origin could present a ticket
+  of any tenant. Set shared origins in `PROXY_CORS_ORIGINS` and each
+  application's origins in the new `PROXY_CORS_ORIGINS_BY_TENANT`
+  (`tenant=origin|origin;tenant=origin`). A wrong origin gets 403.
+- Stream proxy: on SIGTERM each open stream gets an `expired` event, so
+  its client reconnects from its last id. The proxy stops accepting,
+  waits up to `PROXY_SHUTDOWN_GRACE` (default 10s; 0 means the default),
+  and exits 0. Before, it waited 10s, cut the streams with no event, and
+  exited 1.
+- Stream proxy: a member that ends each tail at once no longer makes the
+  proxy reopen it in a tight loop. A tail that ends within a second of
+  opening makes the next reopen wait, from 0.1s doubling up to 5s.
+- Stream proxy: a member that takes the connection and never answers is
+  let go after `PROXY_UPSTREAM_HEADER_TIMEOUT` (default 30s). Before,
+  the viewer waited until it gave up itself.
+- Stream proxy: `PROXY_UPSTREAM_MAX=0` now turns the route off (404), as
+  the chart says, so a client goes to a member. Before, the route was
+  served and every viewer got 503.
+
+## v0.7.3 (2026-12-19)
+
+### Changed
+
+- Directory: the change log names who made each change. "grant set",
+  "grant kinds set", "member added" and "namespace created" carry the
+  caller (seat, or operator), the credential kind and id, the token id and
+  the tenant. A grant removal and a password set are logged too. No
+  password, hash or token is ever written.
+- home: the overview shows the guide's next step and the newest
+  namespaces only; the counts stay in the side menu. The allowed kinds of
+  a channel are one table again, top to bottom, with one header row.
+
+### Fixed
+
+- Directory: an enrolled key keeps the capabilities it was enrolled with.
+  Before, each release that changed the schema gave `own` to every
+  enrolled key without it. Now only rows made before 2026-09-08 (when
+  `own` was added) get it.
+- Directory: a narrowed credential cannot set a password. A password signs
+  in with the seat's full power, so a key with caps `read,own` could set
+  its seat's password and then sign in with every capability. Setting a
+  password now needs read, write and own, and manage too on an admin seat.
+- A create of a namespace name that already exists now gives the
+  namespace's record only to a caller that may read that record. Before,
+  any member of the same tenant got the scope, display name and placement
+  back, also with no grant on the namespace. Now that member gets 403,
+  the same answer as a caller from another tenant. The owner, an admin, a
+  grantee, the owner's `own` sponsor and the operator still get 200. A key
+  with `write` but not `read` gets 200 with only the name and
+  `existing: true`, not the record.
+- A member with no access to a deleted namespace no longer learns from a
+  create that the name is in the trash, or its purge date. It gets 403.
+- The namespace record, its columns and its index detail now need the
+  `read` capability, as a read ticket does. A key made with only
+  `manage` or only `write` gets 403 there. Before, such a key could read
+  the record of a namespace whose data it could not read. The operator
+  is not changed.
+- The trash list no longer shows a deleted namespace to the owner's
+  `read` sponsor. The deleted namespace's record was already hidden from
+  that sponsor; now the list and the record agree.
+- Python client: a client that holds a cluster token no longer signs in
+  with the default identity file, `~/.statefs/identity`. An operator script
+  on a person's computer signed a sign-in with that person's key before.
+  The environment variables still apply.
 - `GET /api/v1/cluster/namespaces/{ns}` answers 200 to a sponsor with
   `read`. It answered 404 before.
 - A direct grant stores the pin's incarnation. A grant from an earlier
@@ -51,6 +121,16 @@
 - Unpin, the pending-delete unpin, and the grant sweep delete the team
   grants with the namespace. A repin to another group keeps the direct
   grants and the team grants of that life on the pin's new incarnation.
+- The access views (RFC-0039 §6.3): `GET /api/v1/tenant/access/seat?username=`
+  lists each namespace a seat reaches, and
+  `GET /api/v1/tenant/access/namespace?namespace=` lists each seat that
+  reaches a namespace. Each item has the effective access, the ticket's
+  kinds and every route (owner, administrator, sponsor, a pin open to the
+  organization, a direct grant, a team grant), with `replaced: true` on a
+  team grant that a direct grant replaces. An administrator with `manage`
+  reads both; a seat reads its own; an owner reads the namespace view of
+  what it owns. Paged, at most 500 a page. `username=` keeps one seat of
+  the namespace view.
 - `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
   `direct` or the team name. A direct row has `replaces_team` when that
   direct row hides a live team grant.

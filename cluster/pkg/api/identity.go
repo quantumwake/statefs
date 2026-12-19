@@ -159,6 +159,10 @@ type IdentityStore interface {
 	NamespaceOwner(ctx context.Context, namespace string) (tenantID string, ownerMembershipID *string, ok bool, err error)
 	// NamespacePin is NamespaceOwner with the node group, from one row.
 	NamespacePin(ctx context.Context, namespace string) (pin postgres.NamespacePin, ok bool, err error)
+	// SeatAccess and NamespaceAccess are the facts of the access views
+	// (access.go): one page of (seat, namespace) pairs the seat reaches.
+	SeatAccess(ctx context.Context, tenantID, membershipID, after string, limit int) (postgres.AccessPage, error)
+	NamespaceAccess(ctx context.Context, tenantID, namespace, username, after string, limit int) (postgres.AccessPage, error)
 	SetNamespaceDisplayName(ctx context.Context, namespace, displayName string) error
 	// order is delta 14 / RFC-0018 §11: "" (pinned_at desc, the historic
 	// order) or "last_append" — validated by findOrderFromQuery before
@@ -4072,7 +4076,7 @@ func (s *Server) verifyAssertion(ctx context.Context, raw string) (postgres.Iden
 // lookup costs one extra read, and only on the ownerless path.
 func (s *Server) namespaceNeedsGrant(ctx context.Context, ns string, owner *string, membershipID string) (bool, error) {
 	if owner != nil {
-		return *owner != membershipID, nil
+		return cluster.NeedsGrant(owner, false, membershipID), nil
 	}
 
 	_, createdBy, _, err := s.identity.NamespaceCreator(ctx, ns)
@@ -4080,7 +4084,7 @@ func (s *Server) namespaceNeedsGrant(ctx context.Context, ns string, owner *stri
 		return false, err
 	}
 
-	return createdBy != nil, nil
+	return cluster.NeedsGrant(nil, createdBy != nil, membershipID), nil
 }
 
 func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
@@ -4245,20 +4249,15 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		// grant per namespace — read always, write when the invitation
 		// gave the sponsor `own`. It has nothing to say about an
 		// application-created namespace, which has no owner to sponsor;
-		// sponsorAccess simply answers nothing there.
-		access := sponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner))
-		if access != ticket.VerbWrite {
-			// The grant can give more than a sponsorship that only reads,
-			// never less.
-			granted, err := s.identity.GrantFor(r.Context(), id.MembershipID, ns)
-			if err != nil {
-				s.writeInternal(w, r, err)
-				return
-			}
-
-			if access == "" || granted == ticket.VerbWrite {
-				access = granted
-			}
+		// sponsorAccess simply answers nothing there. The grant can give
+		// more than a sponsorship that only reads, never less. seatAccess
+		// is the one rule; the access views (access.go) apply it too.
+		access, err := cluster.SeatAccess(gated, id.IsAdmin,
+			func() string { return cluster.SponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner)) },
+			func() (string, error) { return s.identity.GrantFor(r.Context(), id.MembershipID, ns) })
+		if err != nil {
+			s.writeInternal(w, r, err)
+			return
 		}
 
 		refusal := "namespace is owned by another member"

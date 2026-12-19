@@ -85,6 +85,8 @@ type fakeIdentity struct {
 	// of the rules mints no ticket (RFC-0035).
 	kindsErr error
 
+	// tokenCredErr makes TokenCredential fail (audit.go).
+	tokenCredErr error
 	// grantErr makes GrantFor fail, so a test can prove that a failed
 	// grant read mints no ticket.
 	grantErr error
@@ -96,6 +98,12 @@ type fakeIdentity struct {
 	upsertGrantErr error
 	ownerErr       error
 	creatorErr     error
+	accessErr      error // SeatAccess and NamespaceAccess (access_fake_test.go)
+	// identityErr and membershipErr fail the lookup of one named seat
+	// (by username, by identity id), so a handler's store error answer
+	// can be reached without failing the rest of the request.
+	identityErr   map[string]error
+	membershipErr map[string]error
 
 	// grantCountsErr makes TenantGrantCounts fail. The graph answers 500.
 	grantCountsErr error
@@ -113,9 +121,6 @@ type fakeIdentity struct {
 	// answer as it was.
 	teams          map[string]*fakeTeam
 	pinIncarnation map[string]int64
-
-	// tokenCredErr makes TokenCredential fail (audit.go).
-	tokenCredErr error
 
 	// scopes, when wired by the harness, lets MoveNamespaces rewrite the
 	// scope blob's "tenant" key and read cordoned/scope the way the real
@@ -466,6 +471,10 @@ func (f *fakeIdentity) CreateIdentity(_ context.Context, username, kind string, 
 }
 
 func (f *fakeIdentity) IdentityByUsername(_ context.Context, username string) (postgres.Identity, bool, error) {
+	if err := f.identityErr[username]; err != nil {
+		return postgres.Identity{}, false, err
+	}
+
 	id, ok := f.identities[username]
 	return id, ok, nil
 }
@@ -529,6 +538,10 @@ func (f *fakeIdentity) MembershipByID(_ context.Context, id string) (postgres.Me
 }
 
 func (f *fakeIdentity) MembershipOf(_ context.Context, identityID, tenantID string) (postgres.Membership, bool, error) {
+	if err := f.membershipErr[identityID]; err != nil {
+		return postgres.Membership{}, false, err
+	}
+
 	for _, m := range f.memberships {
 		if m.IdentityID == identityID && m.TenantID == tenantID {
 			return m, true, nil
@@ -1028,11 +1041,6 @@ func (f *fakeIdentity) UpsertGrant(_ context.Context, membershipID, namespace, a
 		return f.upsertGrantErr
 	}
 
-	// The store's grantPin takes no grant on a trashed pin.
-	if f.trash.isDeleted(namespace) {
-		return postgres.ErrNamespaceNotPinned
-	}
-
 	f.grants[membershipID+"|"+namespace] = access
 	if access != "write" {
 		delete(f.grantKinds, membershipID+"|"+namespace)
@@ -1042,10 +1050,6 @@ func (f *fakeIdentity) UpsertGrant(_ context.Context, membershipID, namespace, a
 }
 
 func (f *fakeIdentity) UpsertGrantKinds(ctx context.Context, membershipID, namespace, access string, kinds []string, createdBy *string) error {
-	if f.trash.isDeleted(namespace) {
-		return postgres.ErrNamespaceNotPinned
-	}
-
 	f.grantKinds[membershipID+"|"+namespace] = kinds
 	return f.UpsertGrant(ctx, membershipID, namespace, access, createdBy)
 }
@@ -1158,9 +1162,7 @@ func (f *fakeIdentity) TenantGrantCounts(_ context.Context, tenantID string) (ma
 	seen := map[string]map[string]struct{}{}
 	add := func(member, ns string) {
 		m, ok := f.memberships[member]
-		// The view joins live pins only: a grant on a trashed pin is no
-		// row, so the count matches the listing (PERMISSIONS.md §5.8).
-		if !ok || m.TenantID != tenantID || f.trash.isDeleted(ns) {
+		if !ok || m.TenantID != tenantID {
 			return
 		}
 

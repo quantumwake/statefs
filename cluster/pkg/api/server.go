@@ -295,6 +295,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tenant/graph", s.handleGraph)
 	mux.HandleFunc("GET /api/v1/tenant/sessions", s.handleSessions)
 	mux.HandleFunc("GET /api/v1/tenant/grants", s.handleGrants)
+	mux.HandleFunc("GET /api/v1/tenant/access/seat", s.handleSeatAccess)
+	mux.HandleFunc("GET /api/v1/tenant/access/namespace", s.handleNamespaceAccess)
 	mux.HandleFunc("POST /api/v1/tenant/grants", s.handleGrants)
 	mux.HandleFunc("DELETE /api/v1/tenant/grants", s.handleGrants)
 	mux.HandleFunc("GET /api/v1/tenant/teams", s.handleTeams)

@@ -29,12 +29,12 @@ type fakeTrash struct {
 	deleted   map[string]postgres.TrashRecord
 	claimed   map[string]time.Time
 	retention map[string]int // tenant id -> days
-	// trashErr makes TrashedNamespace fail.
-	trashErr error
 	// ignoreViewer makes ListTrash answer the tenant's whole trash for any
 	// viewer: a store that does not narrow. A test sets it to prove that
 	// the API's own filter (trashVisibleOnly) holds the wall alone.
 	ignoreViewer bool
+	// trashErr makes TrashedNamespace fail.
+	trashErr error
 }
 
 func newFakeTrash(scopes *fakeScopes, ids *fakeIdentity, dir cluster.Directory) *fakeTrash {
