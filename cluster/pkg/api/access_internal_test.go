@@ -27,3 +27,38 @@ func TestFactItemSkipsWhatTheSeatDoesNotReach(t *testing.T) {
 		t.Fatalf("an empty page is %#v, want []", empty)
 	}
 }
+
+// Every team route under a direct row is replaced, however many teams there
+// are; with no direct row none is. The flag is computed here, not in the store.
+func TestFactRoutesMarkEveryTeamUnderADirectRowReplaced(t *testing.T) {
+	teams := []postgres.AccessTeam{
+		{Team: "readers", Access: "read"},
+		{Team: "writers", Access: "write", Kinds: []string{"post.decision"}},
+	}
+	for _, c := range []struct {
+		name   string
+		direct *postgres.AccessDirect
+		want   bool
+	}{
+		{"a direct read over two teams", &postgres.AccessDirect{Access: "read"}, true},
+		{"a direct none over two teams", &postgres.AccessDirect{Access: "none"}, true},
+		{"two teams and no direct row", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := postgres.AccessFact{MembershipID: "m", Namespace: "orders", Owner: ptr("o"), Direct: c.direct, Teams: teams}
+			var seen int
+			for _, r := range factRoutes(f) {
+				if r.Type != "team" {
+					continue
+				}
+				seen++
+				if r.Replaced != c.want {
+					t.Errorf("team %s: replaced %v, want %v", r.Team, r.Replaced, c.want)
+				}
+			}
+			if seen != 2 {
+				t.Fatalf("%d team routes, want 2", seen)
+			}
+		})
+	}
+}

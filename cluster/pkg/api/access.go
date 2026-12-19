@@ -241,12 +241,14 @@ func (s *Server) handleSeatAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cursor, limit, ok := accessPaging(w, r)
+	username, ok := nameParam(w, r, "username")
 	if !ok {
 		return
 	}
 
-	username, ok := nameParam(w, r, "username")
+	// The cursor is checked after the names and before the right to read,
+	// in the same place as on the namespace view.
+	cursor, limit, ok := accessPaging(w, r)
 	if !ok {
 		return
 	}
@@ -302,6 +304,13 @@ func (s *Server) handleNamespaceAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The cursor is checked with the other names, before the right to read,
+	// so a bad one answers 400 to every caller, as a bad username does.
+	cursor, limit, ok := accessPaging(w, r)
+	if !ok {
+		return
+	}
+
 	pin, found, err := s.identity.NamespacePin(r.Context(), ns)
 	if err != nil {
 		s.writeInternal(w, r, err)
@@ -322,11 +331,6 @@ func (s *Server) handleNamespaceAccess(w http.ResponseWriter, r *http.Request) {
 
 	if trashed {
 		writeError(w, http.StatusNotFound, "namespace not pinned")
-		return
-	}
-
-	cursor, limit, ok := accessPaging(w, r)
-	if !ok {
 		return
 	}
 
