@@ -347,12 +347,20 @@ func (u *upstream) run(ctx context.Context, src Source, from int64) {
 
 	at := from
 	var err error
+	// tried holds the tickets (by raw value) used since the last tail that
+	// opened, and capped the subjects the member refused with events_cap
+	// since then. A clean end rules out only the ticket it ran under, so a
+	// fresher ticket of the SAME subject is still a candidate: when every
+	// viewer is one user or one application, that is the only ticket to
+	// rotate onto. An events_cap refusal is about the subject's slots at the
+	// member, so it rules out every ticket of that subject (§6.3.5 edge 1).
 	tried := map[string]bool{}
+	capped := map[string]bool{}
 	for {
 		u.mu.Lock()
 		cred := u.cred
 		u.mu.Unlock()
-		tried[cred.Subject] = true
+		tried[cred.Raw] = true
 		var openedThis atomic.Bool
 		openedHere := func() { openedThis.Store(true); opened() }
 		deliverHere := func(offset int64, records []types.Record) error {
@@ -368,8 +376,9 @@ func (u *upstream) run(ctx context.Context, src Source, from int64) {
 		timer.Stop()
 		stop()
 		u.m.charge(cred.Subject, -1)
-		if openedThis.Load() {
-			tried = map[string]bool{cred.Subject: true} // a tail that opened resets the candidates
+		if openedThis.Load() { // a tail that opened resets the candidates
+			tried = map[string]bool{cred.Raw: true}
+			capped = map[string]bool{}
 		}
 
 		// What next. A clean end (the member's expiry, its max life, or our
@@ -384,13 +393,14 @@ func (u *upstream) run(ctx context.Context, src Source, from int64) {
 			err = nil // forgotten: the last viewer left
 		case err == nil:
 		case errors.As(err, &refused) && refused.Code == "events_cap":
+			capped[cred.Subject] = true
 		default:
 			goto ended
 		}
 		if ctx.Err() != nil {
 			break
 		}
-		next, ok := u.freshest(tried)
+		next, ok := u.freshest(tried, capped)
 		if !ok {
 			break // err is nil, or the member's refusal: the viewers reconnect under their own tickets
 		}
@@ -477,9 +487,10 @@ func (u *upstream) armRotation(cred Credential) *time.Timer {
 
 // freshest picks the attached viewer's credential to continue under: the
 // subject fronting the fewest upstreams on this replica, then the latest
-// expiry; never one already tried in this rotation, never one inside the
-// rotation window of its own expiry.
-func (u *upstream) freshest(tried map[string]bool) (Credential, bool) {
+// expiry; never a ticket already tried in this rotation, never a subject
+// the member refused with events_cap, never a ticket inside the rotation
+// window of its own expiry (so no upstream runs under a ticket past it).
+func (u *upstream) freshest(tried, capped map[string]bool) (Credential, bool) {
 	counts := u.m.Subjects()
 	cutoff := time.Now().Add(u.m.cfg.Rotation)
 	u.mu.Lock()
@@ -488,7 +499,7 @@ func (u *upstream) freshest(tried map[string]bool) (Credential, bool) {
 	found := false
 	for v := range u.viewers {
 		c := v.cred
-		if tried[c.Subject] || !c.Exp.After(cutoff) {
+		if tried[c.Raw] || capped[c.Subject] || !c.Exp.After(cutoff) {
 			continue
 		}
 		if !found || counts[c.Subject] < counts[best.Subject] || (counts[c.Subject] == counts[best.Subject] && c.Exp.After(best.Exp)) {
@@ -601,8 +612,9 @@ func (u *upstream) detach(v *Viewer, end End) {
 	last := len(u.viewers) == 0 && u.ended == nil
 	// The tail runs under this viewer's ticket and the viewer is gone: it
 	// may go on for at most the rotation window (§6.3.1 condition 2), then
-	// it rotates onto a viewer still attached, or ends.
-	if !last && u.ended == nil && v.cred.Raw == u.cred.Raw && u.orphanedAt.IsZero() {
+	// it rotates onto a viewer still attached, or ends. A ticket that
+	// another attached viewer also presented still has a viewer behind it.
+	if !last && u.ended == nil && v.cred.Raw == u.cred.Raw && u.orphanedAt.IsZero() && !u.heldLocked(v.cred.Raw) {
 		u.orphanedAt = time.Now()
 		rotate := u.rotate
 		time.AfterFunc(u.m.cfg.Rotation, func() { u.fireRotation(rotate) })
@@ -612,6 +624,17 @@ func (u *upstream) detach(v *Viewer, end End) {
 	if last {
 		u.m.forget(u)
 	}
+}
+
+// heldLocked answers whether an attached viewer presented the ticket raw.
+// The caller holds u.mu.
+func (u *upstream) heldLocked(raw string) bool {
+	for v := range u.viewers {
+		if v.cred.Raw == raw {
+			return true
+		}
+	}
+	return false
 }
 
 // deliver hands a live batch to the viewer without ever blocking: while it
