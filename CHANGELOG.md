@@ -1,9 +1,84 @@
 # Changelog
 
-## Unreleased
+## v0.7.4 (2026-12-19)
+
+### Added
+
+- home: a **Teams** page. An administrator makes a team, adds seats and
+  sets team grants; a team opens under its row with its seats and
+  namespaces, Show namespaces and Show in graph. The grant window shows
+  each grant's source (direct or a team) and what a direct grant replaces.
+- home: access paths for a seat and for a namespace (who can reach what,
+  and through which grant).
+- home: the Identity graph switches views like the operator topology
+  (Layered, Tree, Radial, Concentric, Force, Circle, Grid), with Trace,
+  Fit, Find my seat and folding team frames.
+- Team routes on the tenant plane. `GET /api/v1/tenant/teams` lists
+  the teams a seat may see. An administrator with `manage`, or the
+  operator, makes a team, renames it, deletes it, and adds or removes
+  a seat. The same callers set a team grant. The owner of the namespace
+  may set that grant when the credential holds `own`, with no kinds,
+  up to the owner's other caps. An administrator with `manage` does
+  not need `own`. A team
+  name is trimmed, stored in NFC, and cannot be empty or `direct`
+  in any case. A control character or a format character is refused.
+- When a team grants a namespace, only an administrator with `manage`,
+  or the operator, may change the direct grant. The refusal names the
+  team.
+- `statefs teams` lists teams. `statefs teams create`, `rename`,
+  `delete`, `members` and `grants` change them. `statefs grants` shows
+  `source` and whether a direct row replaces a team grant.
+- Unpin, the pending-delete unpin, and the grant sweep delete the team
+  grants with the namespace. A repin to another group keeps the direct
+  grants and the team grants of that life on the pin's new incarnation.
+- The access views (RFC-0039 §6.3): `GET /api/v1/tenant/access/seat?username=`
+  lists each namespace a seat reaches, and
+  `GET /api/v1/tenant/access/namespace?namespace=` lists each seat that
+  reaches a namespace. Each item has the effective access, the ticket's
+  kinds and every route (owner, administrator, sponsor, a pin open to the
+  organization, a direct grant, a team grant), with `replaced: true` on a
+  team grant that a direct grant replaces. An administrator with `manage`
+  reads both; a seat reads its own; an owner reads the namespace view of
+  what it owns. Paged, at most 500 a page. `username=` keeps one seat of
+  the namespace view.
+- `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
+  `direct` or the team name. A direct row has `replaces_team` when that
+  direct row hides a live team grant.
+- A move to another organization drops the team grants on that
+  namespace. The reversal of that move restores a grant whose team
+  still exists. The move result names `team_grants`,
+  `team_grants_removed`, and `dropped_teams`.
+- The directory refuses a grant whose access is not `read`, `write`,
+  or `none`. The check is `statefs_grant_access_values`.
 
 ### Fixed
 
+- `GET /api/v1/cluster/namespaces/{ns}` answers 200 to a sponsor with
+  `read`. It answered 404 before.
+- A direct grant stores the pin's incarnation. A grant from an earlier
+  life of that name gives nothing. A failed sweep after purge does not
+  hand the old grantees the new pin.
+- `GET /api/v1/tenant/graph` omits a direct `none` and a team grant
+  that `none` hides, including when the namespace is in the trash.
+  The grant list still returns those rows.
+- A repin to another group moves the direct grants of that life with
+  the team grants. A direct `read` or `none` on the old incarnation
+  does not let the team grant apply.
+- When a team grants a namespace, a trashed pin of the same life still
+  blocks a change to the direct grant. A grant from another life does not.
+- A team-grant write that omits kinds keeps the stored kinds. An
+  explicit kinds list replaces them. A change to `read` clears them.
+- A seat's own team list omits a team grant that the seat's direct
+  grant of that life hides, including access `none`.
+- The owner of a namespace sets or removes a team grant through
+  `TeamManagePolicy`. A seat the policy refuses gets that refusal.
+  A missing seat or a missing namespace does not change it.
+- A team name is trimmed and stored in NFC. `direct` is refused in
+  any case. A control character or a format character is refused.
+- `PATCH` of a team answers the stored name, trimmed and in NFC.
+- The owner path of a team grant needs the `own` capability, as a
+  direct grant does. A key with `read` and `write` and no `own` is
+  refused. An administrator with `manage` does not need `own`.
 - Stream proxy: when every viewer of a namespace uses one identity (one
   user in many tabs, or an application), the upstream now moves to a newer
   ticket of that identity before the old one expires. Before, it ended,
@@ -74,72 +149,7 @@
   with the default identity file, `~/.statefs/identity`. An operator script
   on a person's computer signed a sign-in with that person's key before.
   The environment variables still apply.
-- `GET /api/v1/cluster/namespaces/{ns}` answers 200 to a sponsor with
-  `read`. It answered 404 before.
-- A direct grant stores the pin's incarnation. A grant from an earlier
-  life of that name gives nothing. A failed sweep after purge does not
-  hand the old grantees the new pin.
-- `GET /api/v1/tenant/graph` omits a direct `none` and a team grant
-  that `none` hides, including when the namespace is in the trash.
-  The grant list still returns those rows.
-- A repin to another group moves the direct grants of that life with
-  the team grants. A direct `read` or `none` on the old incarnation
-  does not let the team grant apply.
-- When a team grants a namespace, a trashed pin of the same life still
-  blocks a change to the direct grant. A grant from another life does not.
-- A team-grant write that omits kinds keeps the stored kinds. An
-  explicit kinds list replaces them. A change to `read` clears them.
-- A seat's own team list omits a team grant that the seat's direct
-  grant of that life hides, including access `none`.
-- The owner of a namespace sets or removes a team grant through
-  `TeamManagePolicy`. A seat the policy refuses gets that refusal.
-  A missing seat or a missing namespace does not change it.
-- A team name is trimmed and stored in NFC. `direct` is refused in
-  any case. A control character or a format character is refused.
-- `PATCH` of a team answers the stored name, trimmed and in NFC.
-- The owner path of a team grant needs the `own` capability, as a
-  direct grant does. A key with `read` and `write` and no `own` is
-  refused. An administrator with `manage` does not need `own`.
 
-### Added
-
-- Team routes on the tenant plane. `GET /api/v1/tenant/teams` lists
-  the teams a seat may see. An administrator with `manage`, or the
-  operator, makes a team, renames it, deletes it, and adds or removes
-  a seat. The same callers set a team grant. The owner of the namespace
-  may set that grant when the credential holds `own`, with no kinds,
-  up to the owner's other caps. An administrator with `manage` does
-  not need `own`. A team
-  name is trimmed, stored in NFC, and cannot be empty or `direct`
-  in any case. A control character or a format character is refused.
-- When a team grants a namespace, only an administrator with `manage`,
-  or the operator, may change the direct grant. The refusal names the
-  team.
-- `statefs teams` lists teams. `statefs teams create`, `rename`,
-  `delete`, `members` and `grants` change them. `statefs grants` shows
-  `source` and whether a direct row replaces a team grant.
-- Unpin, the pending-delete unpin, and the grant sweep delete the team
-  grants with the namespace. A repin to another group keeps the direct
-  grants and the team grants of that life on the pin's new incarnation.
-- The access views (RFC-0039 §6.3): `GET /api/v1/tenant/access/seat?username=`
-  lists each namespace a seat reaches, and
-  `GET /api/v1/tenant/access/namespace?namespace=` lists each seat that
-  reaches a namespace. Each item has the effective access, the ticket's
-  kinds and every route (owner, administrator, sponsor, a pin open to the
-  organization, a direct grant, a team grant), with `replaced: true` on a
-  team grant that a direct grant replaces. An administrator with `manage`
-  reads both; a seat reads its own; an owner reads the namespace view of
-  what it owns. Paged, at most 500 a page. `username=` keeps one seat of
-  the namespace view.
-- `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
-  `direct` or the team name. A direct row has `replaces_team` when that
-  direct row hides a live team grant.
-- A move to another organization drops the team grants on that
-  namespace. The reversal of that move restores a grant whose team
-  still exists. The move result names `team_grants`,
-  `team_grants_removed`, and `dropped_teams`.
-- The directory refuses a grant whose access is not `read`, `write`,
-  or `none`. The check is `statefs_grant_access_values`.
 
 ## v0.7.2 (2026-12-18)
 
