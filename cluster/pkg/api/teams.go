@@ -165,8 +165,10 @@ func (s *Server) renameTeam(w http.ResponseWriter, r *http.Request, a actor, nam
 		return
 	}
 
-	s.noteTeam(a, "team "+name+" renamed to "+req.Name)
-	writeJSON(w, http.StatusOK, map[string]any{"name": req.Name})
+	// The store kept the trimmed NFC form. The answer is that name.
+	stored, _ := cluster.CanonicalTeamName(req.Name)
+	s.noteTeam(a, "team "+name+" renamed to "+stored)
+	writeJSON(w, http.StatusOK, map[string]any{"name": stored})
 }
 
 func (s *Server) deleteTeam(w http.ResponseWriter, r *http.Request, a actor, name string) {

@@ -99,6 +99,21 @@ func TestTeamRouteCoverage(t *testing.T) {
 	hideStore(t, teamCode(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/members/dave", alice, ""), http.StatusInternalServerError), "add seat store")
 	ids.teamErr = nil
 	wantJSON(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/members/dave", alice, ""), http.StatusOK)
+
+	renamed := wantJSON(t, call(t, ts, http.MethodPatch, "/api/v1/tenant/teams/reviewers", alice, `{"name":" editors "}`), http.StatusOK)
+	if renamed["name"] != "editors" {
+		t.Fatalf("rename answer: %v", renamed["name"])
+	}
+
+	nfc := wantJSON(t, call(t, ts, http.MethodPatch, "/api/v1/tenant/teams/editors", alice, "{\"name\":\" e\\u0301quipe \"}"), http.StatusOK)
+	if nfc["name"] != "équipe" {
+		t.Fatalf("rename NFC: %v", nfc["name"])
+	}
+
+	listed = wantJSON(t, call(t, ts, http.MethodGet, "/api/v1/tenant/teams", alice, ""), http.StatusOK)
+	if names := teamNamesOf(t, listed); len(names) != 1 || names[0] != "équipe" {
+		t.Fatalf("stored rename: %v", names)
+	}
 }
 
 // TestTeamMemberSecondCheckRefusesTheCallerSeat is the second ask in

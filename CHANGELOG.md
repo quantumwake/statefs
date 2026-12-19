@@ -26,6 +26,7 @@
   A missing seat or a missing namespace does not change it.
 - A team name is trimmed and stored in NFC. `direct` is refused in
   any case. A control character or a format character is refused.
+- `PATCH` of a team answers the stored name, trimmed and in NFC.
 
 ### Added
 
