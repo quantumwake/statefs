@@ -339,10 +339,10 @@ func TestListGrantsScanError(t *testing.T) {
 	}
 }
 
-func TestDeleteGrantsForNamespaceExecError(t *testing.T) {
+func TestDeleteGrantsForNamespaceQueryError(t *testing.T) {
 	hook := &faultHook{}
 	f, _, m := faultWorld(t, hook)
-	hook.execContains = "DELETE FROM statefs_grant WHERE namespace"
+	hook.queryContains = "DELETE FROM statefs_grant WHERE namespace"
 	removed, err := f.store.DeleteGrantsForNamespace(f.ctx, "pins")
 	if removed != 0 || !errors.Is(err, errFault) || !strings.Contains(err.Error(), "delete grants for namespace") {
 		t.Fatalf("removed=%d err=%v", removed, err)
@@ -354,12 +354,14 @@ func TestDeleteGrantsForNamespaceExecError(t *testing.T) {
 	}
 }
 
-func TestDeleteGrantsForNamespaceRowsAffectedError(t *testing.T) {
+func TestDeleteGrantsForNamespaceScanError(t *testing.T) {
 	hook := &faultHook{}
 	f, _, m := faultWorld(t, hook)
-	hook.rowsAffectedContains = "DELETE FROM statefs_grant WHERE namespace"
+	hook.scanContains = "DELETE FROM statefs_grant WHERE namespace"
+	hook.scanCol = 0
+	hook.scanVal = "not-a-count"
 	removed, err := f.store.DeleteGrantsForNamespace(f.ctx, "pins")
-	if removed != 0 || !errors.Is(err, errFault) || !strings.Contains(err.Error(), "delete grants for namespace") {
+	if removed != 0 || err == nil || !strings.Contains(err.Error(), "delete grants for namespace") {
 		t.Fatalf("removed=%d err=%v", removed, err)
 	}
 
@@ -368,6 +370,53 @@ func TestDeleteGrantsForNamespaceRowsAffectedError(t *testing.T) {
 	access, err := f.store.GrantFor(f.ctx, m.ID, "pins")
 	if err != nil || access != "" {
 		t.Fatalf("grant after a count fault: %q %v", access, err)
+	}
+}
+
+func TestUnpinTeamGrantDeleteError(t *testing.T) {
+	hook := &faultHook{}
+	f, _, _ := faultWorld(t, hook)
+	hook.execContains = "DELETE FROM statefs_team_grant WHERE namespace IN"
+	err := f.store.Unpin(f.ctx, "pins")
+	if !errors.Is(err, errFault) || !strings.Contains(err.Error(), "unpin:") {
+		t.Fatal(err)
+	}
+
+	if _, _, ok, err := f.store.NamespaceOwner(f.ctx, "pins"); err != nil || !ok {
+		t.Fatalf("pin after a failed unpin: ok %v err %v", ok, err)
+	}
+}
+
+func TestUnpinWithPendingDeletesTeamGrantError(t *testing.T) {
+	hook := &faultHook{}
+	f, _, _ := faultWorld(t, hook)
+	hook.execContains = "DELETE FROM statefs_team_grant WHERE namespace = $1"
+	_, err := f.store.UnpinWithPendingDeletes(f.ctx, "pins", f.node, nil)
+	if !errors.Is(err, errFault) || !strings.Contains(err.Error(), "team grants") {
+		t.Fatal(err)
+	}
+
+	if _, _, ok, err := f.store.NamespaceOwner(f.ctx, "pins"); err != nil || !ok {
+		t.Fatalf("pin after a rolled-back unpin: ok %v err %v", ok, err)
+	}
+}
+
+func TestRepinTeamGrantUpdateError(t *testing.T) {
+	hook := &faultHook{}
+	f, _, _ := faultWorld(t, hook)
+	if err := f.store.Register(f.ctx, cluster.Node{ID: "group-b", BaseURL: "http://member-b"}); err != nil {
+		t.Fatal(err)
+	}
+
+	before := pinIncarnationOf(t, f, "pins")
+	hook.execContains = "UPDATE statefs_team_grant"
+	err := f.store.Repin(f.ctx, "pins", "group-b")
+	if !errors.Is(err, errFault) || !strings.Contains(err.Error(), "repin team grants") {
+		t.Fatal(err)
+	}
+
+	if pinIncarnationOf(t, f, "pins") != before {
+		t.Fatal("a failed repin changed the incarnation")
 	}
 }
 
