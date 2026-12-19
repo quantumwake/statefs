@@ -16,6 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
+      - name: test the check (stand-ins for gh and git)
+        run: scripts/check-commit-emails_test.sh
       - name: commit authors are organization members
         env:
           GH_TOKEN: ${{ github.token }}

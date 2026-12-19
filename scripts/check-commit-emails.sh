@@ -26,8 +26,12 @@ member() {
 
 bad=0
 for sha in $(git rev-list "$range"); do
-  info=$(gh api "repos/$REPO/commits/$sha" --jq '[.author.login // "", .author.type // "", .committer.login // "", .committer.type // "", .commit.author.email, .commit.committer.email] | @tsv')
-  IFS=$'\t' read -r alogin atype clogin ctype aemail cemail <<<"$info"
+  # One field per value, split on the unit separator (0x1f). Not tabs: a tab
+  # is IFS white space, so bash merges two tabs and an empty login (an
+  # address linked to no account) would shift the committer's login into
+  # the author's place, and an unlinked author would pass as the committer.
+  info=$(gh api "repos/$REPO/commits/$sha" --jq '[.author.login // "", .author.type // "", .committer.login // "", .committer.type // "", .commit.author.email // "", .commit.committer.email // ""] | join("\u001f")')
+  IFS=$'\x1f' read -r alogin atype clogin ctype aemail cemail <<<"$info"
   for pair in "author|$alogin|$atype|$aemail" "committer|$clogin|$ctype|$cemail"; do
     IFS='|' read -r role login type email <<<"$pair"
     if [ "$type" = "Bot" ] || [ "$login" = "web-flow" ]; then
