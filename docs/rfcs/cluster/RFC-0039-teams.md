@@ -463,7 +463,7 @@ Each path that reads or writes grants. Each reader MUST use the resolver (C3). E
 - **S5 — A team grant on a namespace that is deleted and made again.** The new pin has a new incarnation. Thus the old team grant gives nothing, also if the delete did not remove it. I-1 holds.
 - **S6 — The directory cannot read the team rows.** The mint fails with 500 and makes no ticket. A ticket with no list has no limit. Thus the failure must never fall back to "no rules" (the same rule as `ticketKinds`, `allowedkinds.go:191`).
 - **S7 — A team manager adds itself.** In the first version, only administrators with `manage` manage teams (Q4). They have access to all namespaces already. A later role goes through `TeamManagePolicy` (rule 9). That role MUST NOT add a seat, itself included, to a team with more access than the role holder has. It MUST NOT set kinds.
-- **S8 — A rollback to a directory with no teams.** The seats keep only their direct grants: less access, not more. The three tables stay in the database. The old directory can delete and make again, or repin to another group, a namespace. That namespace then gets a new incarnation. Thus after a roll-forward, its old team grants give nothing.
+- **S8 — A rollback to a directory with no teams.** The seats keep only their direct grants: less access, not more. The three tables stay in the database. The old directory can delete and make again, or repin to another group, a namespace. That namespace then gets a new incarnation. Thus after a roll-forward, its old team grants give nothing. Known limit, accepted: an older directory reads a stored direct `none` (Q8) as a non-empty access and so as `read` access. statefs rolls forward only; a rollback past this RFC is not supported once a `none` row exists.
 - **S9 — An owner deletes the direct grant of a seat in a team.** Rule 8 refuses it. In example 3, a delete of the `read` of `cy` would give `cy` the `write` and `post.decision` of `reviewers`.
 
 ## 8. Cross-cutting considerations
@@ -525,6 +525,7 @@ Registration (ROADMAP, glossary) is not in this draft.
 - The readers of §6.5 share one resolver. A new reader of `statefs_grant` that does not use it is a defect (I-6). The oracle `TestListingMatchesTicket` guards this.
 - A direct grant gets a second meaning: it replaces the teams. A saved direct grant can remove access that a seat has from a team. The console shows this before it saves.
 - A removal from a team is as slow as a revoked grant: up to the ticket life, plus the skew.
+- A rollback past this RFC is not supported once a direct `none` exists (S8). statefs rolls forward only.
 - The word "team" has three meanings: the display label of an enrollment policy, the Slack workspace field of the Slack plugin, and this entity. The label and the Slack field stay display only.
 - No deny rules, no nesting, and no actions other than `read` and `write`, for now.
 
