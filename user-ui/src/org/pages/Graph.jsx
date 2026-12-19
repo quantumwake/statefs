@@ -68,7 +68,11 @@ export default function Graph({ ctx, sel, open, setOpen }) {
     const n = new Set(o); n.has(id) ? n.delete(id) : n.add(id); return n
   }), [setOpen])
 
+  // The pin: what "Find my seat", "Trace what depends on it" and a click on the canvas select.
+  // It stays in the graph (it pins the trace); "open" goes to the item's row through `select`.
+  const [pin, setPin] = useState(null)
+
   if (!loaded) return <Empty>Loading…</Empty>
   if (focus?.graph) return <TeamGraph team={(teams || []).find((t) => t.name === focus.graph)} people={people || g.members} select={select} onAll={clearFocus} />
-  return <IdentityGraph graph={g} teams={teams} selection={sel} open={open || new Set()} onSelect={select} onToggle={toggle} onSeat={() => openDialog('seat')} onCredential={credential} onGrant={grant} onSay={log} />
+  return <IdentityGraph graph={g} teams={teams} selection={pin || sel} open={open || new Set()} onSelect={select} onPin={setPin} onToggle={toggle} onSeat={() => openDialog('seat')} onCredential={credential} onGrant={grant} onSay={log} />
 }
