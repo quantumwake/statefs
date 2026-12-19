@@ -10,7 +10,8 @@
 // on one 1440 px screen at zoom 0.7.
 //
 //   radial      the organization in the centre; its teams and seats round
-//               it; each seat's credentials and sessions in a tight stack
+//               it, in rings of RING, RING + GROW, … items (a large
+//               organization gets several rings); each seat's credentials and sessions in a tight stack
 //               next to it, on the side away from the centre; the
 //               namespaces on the same ring, between the seats that reach
 //               them, so those edges are short
@@ -164,44 +165,85 @@ const aspectOf = (options) => Math.min(2.2, Math.max(1, options.aspect || 1.6))
 // inside lays out a team frame: left to right, a seat and its stack.
 const inside = (items, edges) => layoutGraph(items, edges, { direction: 'LR', nodeGap: 12, layerGap: 40 })
 
+// RING: how many items the first ring holds; each ring out holds GROW
+// more. A large organization gets several rings, so the organization's
+// nearest neighbours stay close to it and Fit can frame them readably.
+export const RING = 10
+export const GROW = 6
+
+// ringsOf splits the ring items into rings. The first ring holds the
+// namespaces and the items that reach them, round them (aroundNs); the
+// rest follow in order. Returns one list of slots per ring (null is the
+// namespaces' slot).
+export function ringsOf(ring, reach, hasNs) {
+  const near = ring.filter((n) => reach.has(n.id))
+  const far = ring.filter((n) => !reach.has(n.id))
+  const order = [...near, ...far]
+  const out = []
+  let size = RING - (hasNs ? 1 : 0)
+  let at = 0
+  while (at < order.length || (hasNs && !out.length)) {
+    const part = order.slice(at, at + size)
+    out.push(out.length === 0 && hasNs ? aroundNs(part, reach) : part)
+    at += size
+    size = RING + GROW * out.length
+  }
+  return out
+}
+
+// placeRings places ring after ring round the organization, each clear of
+// everything inside it. `boxOf(slot, angle)` is the box of a slot. Returns
+// the placed boxes, ring by ring, flat, with the slot each is for.
+function placeRings(rings, aspect, org, boxOf) {
+  const fixed = [centre(org)]
+  const out = []
+  let from = 0
+  rings.forEach((slots, k) => {
+    const turn = angles(slots.length, k % 2 ? Math.PI / Math.max(1, slots.length) : 0)
+    const boxes = slots.map((slot, i) => ({ ...boxOf(slot, turn[i]), slot }))
+    const placed = onEllipse(boxes, aspect, fixed, from)
+    placed.forEach((b) => { fixed.push(b); out.push(b) })
+    from = Math.max(from, ...placed.map((b) => Math.hypot(b.x / aspect, b.y)))
+  })
+  return out
+}
+
 export function radialIdentity(items, edges, options = {}) {
   if (!items.some((n) => n.id === ORG_ID)) return inside(items, edges)
   const { org, ns, ring, stacks, reach } = shape(items, edges)
-  const slots = ns ? aroundNs(ring, reach) : ring
-  const turn = angles(slots.length, 0)
-  const blocks = slots.map((n, i) => (n ? block(n, stacks.get(n.id), turn[i]) : { w: ns.width, h: ns.height, angle: turn[i], ns: true }))
-  const placed = onEllipse(blocks, aspectOf(options), [centre(org)])
+  const rings = ringsOf(ring, reach, !!ns)
+  const boxOf = (n, angle) => (n ? block(n, stacks.get(n.id), angle) : { w: ns.width, h: ns.height, angle, ns: true })
   const out = [[org, 0, 0]]
-  placed.forEach((b, i) => {
-    if (blocks[i].ns) return out.push([ns, b.x, b.y])
-    out.push(...blocks[i].place(b.x, b.y))
-  })
+  for (const b of placeRings(rings, aspectOf(options), org, boxOf)) {
+    if (b.ns) out.push([ns, b.x, b.y])
+    else out.push(...b.place(b.x, b.y))
+  }
   return finish(out)
 }
 
 export function concentricIdentity(items, edges, options = {}) {
   if (!items.some((n) => n.id === ORG_ID)) return inside(items, edges)
   const { org, ns, ring, stacks, reach } = shape(items, edges)
-  const slots = ns ? aroundNs(ring, reach) : ring
-  const turn = angles(slots.length, 0)
   const aspect = aspectOf(options)
-  const inner = slots.map((n, i) => (n ? { w: n.width, h: n.height, angle: turn[i], n } : null)).filter(Boolean)
-  const innerAt = onEllipse(inner, aspect, [centre(org)])
-  // The inner ring's angles after re-spacing: each stack goes out from
-  // its seat.
-  inner.forEach((b, i) => { turn[slots.indexOf(b.n)] = innerAt[i].angle })
+  // The inner rings: the teams and seats (the namespaces' slot is kept, so
+  // the seats that reach them sit together, and the namespaces go on the
+  // outer ring at that angle).
+  const rings = ringsOf(ring, reach, !!ns)
+  const innerAt = placeRings(rings, aspect, org, (n, angle) => (n ? { w: n.width, h: n.height, angle, n } : { w: 0, h: 0, angle, hole: true }))
+  // The outer ring: each seat's stack at its seat's angle, and the
+  // namespaces.
   const outer = []
-  slots.forEach((n, i) => {
-    if (!n) return outer.push({ w: ns.width, h: ns.height, angle: turn[i], n: ns })
-    const stack = stacks.get(n.id)
-    if (!stack.length) return
-    const b = block({ id: '', width: 0, height: -STACK }, stack, turn[i])
-    outer.push({ w: b.w, h: b.h, angle: turn[i], place: b.place })
-  })
-  const reachOut = Math.max(...innerAt.map((b) => Math.hypot(b.x / aspect, b.y)), 0)
-  // The outer ring keeps each stack at its seat's angle (no re-spacing).
-  const outerAt = onEllipse(outer, aspect, [centre(org), ...innerAt], reachOut, true)
-  const out = [[org, 0, 0], ...innerAt.map((b) => [b.n, b.x, b.y])]
+  for (const b of innerAt) {
+    if (b.hole) { outer.push({ w: ns.width, h: ns.height, angle: b.angle, n: ns }); continue }
+    const stack = stacks.get(b.n.id)
+    if (!stack.length) continue
+    const k = block({ id: '', width: 0, height: -STACK }, stack, b.angle)
+    outer.push({ w: k.w, h: k.h, angle: b.angle, place: k.place })
+  }
+  const solid = innerAt.filter((b) => !b.hole)
+  const reachOut = Math.max(0, ...solid.map((b) => Math.hypot(b.x / aspect, b.y)))
+  const outerAt = onEllipse(outer, aspect, [centre(org), ...solid], reachOut, true)
+  const out = [[org, 0, 0], ...solid.map((b) => [b.n, b.x, b.y])]
   outerAt.forEach((b, i) => {
     if (!outer[i].place) return out.push([outer[i].n, b.x, b.y])
     out.push(...outer[i].place(b.x, b.y).filter(([n]) => n.id))

@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { KGraphCanvas, Handle, LabeledEdge, nodeRects, useKGraph } from '@quantumwake/kgraph'
+import { KGraphCanvas, Handle, LabeledEdge, useKGraph } from '@quantumwake/kgraph'
 import { AnimatedEdge, useCompoundView, focusGraph } from '@quantumwake/kgraph-extended'
 import { StatusDot, TerminalButton, useAppShell } from '@quantumwake/terminal-ux-components'
 import { Building2, Users, User, Cog, Bot, KeyRound, Fingerprint, Lock, Radio, Plus, ChevronRight, ChevronDown, Layers } from 'lucide-react'
 import { personName, personParts } from '../lib/people'
 import { copyText, only, tidy, useEdgeOverrides, viewOnly } from '../graphkit/canvasMenu'
 import { FitButton, LayoutPicker, Organizer, TracePicker } from '../graphkit/canvas'
-import { alignEdges, loadPrefs, pickLayout, pickTrace, savePrefs } from '../graphkit/layouts'
+import { loadPrefs, pickLayout, pickTrace, savePrefs } from '../graphkit/layouts'
 import { useCanvasLook } from '../graphkit/theme'
-import { RING_LAYOUTS } from './identityLayout'
-import { NS_ID, ORG_ID, SIZE, buildIdentity, isDense, memberId, nodeOf, selectionOf, structureKey } from './identityModel'
+import { NS_ID, SIZE, buildIdentity, isDense, memberId, nodeOf, selectionOf, structureKey } from './identityModel'
+import { FRAME_HEADER, FRAME_PADDING, drawEdges, fitFor, foldedHome, freshFolds, labelled, organizeExtra, tints } from './identityView'
 
 // IdentityGraph — the organization on the canvas (RFC-0012): its seats in
 // frames (the organization, and each team), their credentials and live
@@ -18,8 +18,9 @@ import { NS_ID, ORG_ID, SIZE, buildIdentity, isDense, memberId, nodeOf, selectio
 // cluster (ui/src/topology/TopologyGraph.jsx), with the same controls:
 //
 //   identity graph → buildIdentity (identityModel.js) → positions (this
-//     file) → useCompoundView (fold frames, fit frames) → alignEdges (edge
-//     ends follow the layout) → focusGraph (hover trace) → KGraphCanvas
+//     file) → useCompoundView (fold frames, fit frames) → drawEdges
+//     (identityView.js: ends, colours, routes) → focusGraph (hover trace)
+//     → KGraphCanvas
 //
 // Layout: the canvas lays the graph out (kgraph `organize`) with the
 // layout picked in the toolbar, and again when the shape changes (a seat
@@ -34,9 +35,13 @@ import { NS_ID, ORG_ID, SIZE, buildIdentity, isDense, memberId, nodeOf, selectio
 // is the root node, as the Directory is in the topology, so the radial
 // layouts put it in the centre with the teams and seats round it.
 //
-// Fit: never smaller than MIN_ZOOM, so the cards stay readable; past it
-// the view holds the organization and the person pans. On a phone Fit
-// shows the whole graph, smaller.
+// Fit: never smaller than identityView MIN_ZOOM, so the cards stay
+// readable; past it the view frames the organization and the nodes
+// nearest it, and the person pans. On a phone Fit shows the whole graph,
+// smaller. "Find my seat" unfolds the team that holds your seat first.
+//
+// Edges: their ends follow the layout, and an edge that would run under a
+// card is routed round it (identityView drawEdges, graphkit routing).
 //
 // Tracing: hover a node to light what it depends on and what depends on
 // it; a frame stands for its seats. A click opens the inspector and pins
@@ -50,35 +55,6 @@ import { NS_ID, ORG_ID, SIZE, buildIdentity, isDense, memberId, nodeOf, selectio
 //   drag a member's right handle onto the namespaces → onGrant(memberId)
 // Nothing on the canvas mutates; the `+` and the drag open dialogs.
 
-// The frame's title strip and inside margin: useCompoundView and the
-// layout leave this much room.
-const FRAME_HEADER = 54
-const FRAME_PADDING = 14
-const LR = 'LR'
-// The columns of the LR layouts are this far apart, so the access labels
-// ("owns 2 · granted 1 (1 read)") fit between the cards.
-const LAYER_GAP = 170
-// FIT: never larger than life, and never so small that a card cannot be
-// read: past MIN_ZOOM the view holds the organization and the person pans.
-const MIN_ZOOM = 0.7
-const DIRECTED = new Set(['layered', 'tree'])
-// The radial, concentric and circle choices use the identity graph's own
-// ring layouts (identityLayout.js): the library's place the wide cards on
-// rings too large for one screen.
-// The organization is the place to start where the layout puts it first
-// (left) or in the middle (radial, concentric); circle, force and grid
-// keep the middle of the picture.
-const CENTRED = new Set(['radial', 'concentric'])
-const fitFor = (choice, narrow) => {
-  // A phone has no room for a readable whole: Fit shows all of it smaller,
-  // and the person zooms in.
-  if (narrow) return { maxZoom: 1 }
-  if (DIRECTED.has(choice)) return { maxZoom: 1, minZoom: MIN_ZOOM, anchor: ORG_ID, anchorAt: 'left' }
-  if (CENTRED.has(choice)) return { maxZoom: 1, minZoom: MIN_ZOOM, anchor: ORG_ID, anchorAt: 'center' }
-  return { maxZoom: 1, minZoom: MIN_ZOOM }
-}
-const LABELS_AT = 3
-
 // The handles a grant is dragged with: out of a member on its right, into
 // the namespaces on its left. They are the sides the LR layouts join.
 const OUT = 'source-3'
@@ -87,10 +63,6 @@ const IN = 'target-2'
 const ring = (data) => (data.focusColor ? { boxShadow: `0 0 0 2px ${data.focusColor}` } : undefined)
 const stop = (fn) => (e) => { e.stopPropagation(); fn() }
 const noDrag = (e) => e.stopPropagation()
-
-// tints: the colour of each kind of node, from the theme's series colours
-// (state colours carry state only). The trace uses series 0 and 4.
-export const tints = (s) => ({ person: s.series[2], service: s.series[3], agent: s.series[6], credential: s.series[1], sessions: s.textQuiet, team: s.link, namespaces: s.accent })
 
 // ── nodes ───────────────────────────────────────────────────────────────
 
@@ -223,56 +195,17 @@ function FrameNode({ data, width, height }) {
 const nodeTypes = { org: OrgNode, frame: FrameNode, member: MemberNode, credential: CredentialNode, sessions: SessionsNode, namespaces: NamespacesNode }
 const edgeTypes = { default: AnimatedEdge, routed: LabeledEdge }
 
-// ROUTED: in the layouts with a direction, the access edges (seat or team
-// → namespaces) cross the credential column. They are drawn by kgraph's
-// LabeledEdge, which routes round the cards in the way (`route: 'auto'`,
-// with every card but the two ends and the open team frames as an
-// obstacle), in place of the layout's own bends.
-const ROUTED = new Set(['grant', 'teamGrant'])
-// An open team frame is a container, not an obstacle, but its title strip
-// is: an edge drawn over it hides the team's name.
-function route(edges, nodes) {
-  const solid = nodes.filter((n) => n.type !== 'frame' || n.data.collapsed)
-  const strips = nodes.filter((n) => n.type === 'frame' && !n.data.collapsed && n.width)
-    .map((n) => ({ id: n.id, rect: { x: n.position.x, y: n.position.y, width: n.width, height: FRAME_HEADER } }))
-  let lane = 0
-  return edges.map((e) => {
-    if (!ROUTED.has(e.data?.kind)) return e
-    const obstacles = [...nodeRects(solid, [e.source, e.target]), ...strips.filter((f) => f.id !== e.source).map((f) => f.rect)]
-    return { ...e, type: 'routed', waypoints: undefined, data: { ...e.data, route: 'auto', obstacles, lane: lane++, labelMode: 'always' } }
-  })
-}
-
-// routedLook: LabeledEdge takes its colour as `stroke` and fades with
-// `dim`, so the trace's colour and fade are given to it that way.
-const routedLook = (e, focusId) => {
-  if (e.type !== 'routed') return e
-  const d = e.data
-  return { ...e, data: { ...d, stroke: d.focusColor || d.color, dim: !!focusId && !d.focus } }
-}
-
-// paint: each edge's colour, width and dash, from its kind. Access edges
-// carry the labels; a seat's other teams are dashed; live sessions flow.
-function paint(edges, look) {
-  const s = look.s
-  return edges.map((e) => {
-    const d = e.data || {}
-    if (d.kind === 'grant' || d.kind === 'teamGrant') return { ...e, data: { ...d, color: s.textQuiet, width: d.kind === 'teamGrant' ? 1.75 : 1.25, animation: 'none' } }
-    if (d.kind === 'session') return { ...e, data: { ...d, color: s.link, width: 1.25, animation: { kind: 'particles', speed: 50, count: 2 } } }
-    if (d.kind === 'holds') return { ...e, data: { ...d, color: s.dashed, width: 1, dash: '3 4', animation: 'none' } }
-    if (d.kind === 'alsoIn') return { ...e, data: { ...d, color: s.dashed, width: 1, dash: '4 4', animation: 'none' } }
-    return { ...e, data: { ...d, color: s.dashed, width: 1, animation: 'none' } }
-  })
-}
-
-// SeatButton frames your own seat and opens it.
-function SeatButton({ id, onSelect }) {
+// SeatButton opens your own seat and frames it. A seat in a folded team
+// is not drawn: `onFind` unfolds the team first and the view is framed
+// once the layout has run (it returns false then).
+function SeatButton({ id, onSelect, onFind }) {
   const { fitView } = useKGraph()
-  return (
-    <TerminalButton size="small" variant="ghost" onClick={() => { onSelect({ type: 'member', id }); fitView({ nodes: [memberId(id)], maxZoom: 1, padding: 0.3, duration: 300 }) }}>
-      Find my seat
-    </TerminalButton>
-  )
+  const find = () => {
+    onSelect({ type: 'member', id })
+    if (!onFind()) return
+    fitView({ nodes: [memberId(id)], maxZoom: 1, padding: 0.3, duration: 300 })
+  }
+  return <TerminalButton size="small" variant="ghost" onClick={find}>Find my seat</TerminalButton>
 }
 
 // Legend: what the colours mean.
@@ -403,21 +336,21 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
     })
   }, [])
 
-  // ── folding: a dense organization starts with its teams folded ──────
-  const initiallyCollapsed = useMemo(() => (isDense(graph) ? model.nodes.filter((n) => n.type === 'frame').map((n) => n.id) : []), []) // eslint-disable-line react-hooks/exhaustive-deps
-  const compound = useCompoundView(placed, model.edges, { initiallyCollapsed, padding: FRAME_PADDING, header: FRAME_HEADER, minWidth: 248 })
+  // ── folding: a dense organization starts with its teams folded, and a
+  // team that arrives later (the teams answer after the graph) does too;
+  // a team seen before keeps what the person did to it (freshFolds).
+  const first = useMemo(() => freshFolds(model, new Set(), isDense(graph)), []) // eslint-disable-line react-hooks/exhaustive-deps
+  const seenFrames = useRef(first.seen)
+  const compound = useCompoundView(placed, model.edges, { initiallyCollapsed: first.fold, padding: FRAME_PADDING, header: FRAME_HEADER, minWidth: 248 })
+  useEffect(() => {
+    const next = freshFolds(model, seenFrames.current, isDense(graph))
+    seenFrames.current = next.seen
+    if (next.fold.length) compound.setCollapsed([...compound.collapsed, ...next.fold])
+  }, [model, graph, compound])
 
   // ── edges: ends that follow the layout, colours, the viewer's choices
   const edgeView = useEdgeOverrides()
-  const painted = useMemo(() => {
-    const drawn = edgeView.apply(paint(alignEdges(compound.edges, choice, LR), look))
-    if (DIRECTED.has(choice)) return route(drawn, compound.nodes)
-    // In the grid every seat's edge from the organization says the same
-    // thing, so it is not drawn (it still takes part in the trace), as the
-    // topology's grid leaves out the routes that need no attention.
-    if (choice === 'grid') return drawn.map((e) => (e.data.kind === 'seat' || e.data.kind === 'holds' ? { ...e, hidden: true } : e))
-    return drawn
-  }, [compound.edges, compound.nodes, choice, look, edgeView])
+  const painted = useMemo(() => drawEdges(compound.edges, compound.nodes, choice, look.s, edgeView.apply), [compound.edges, compound.nodes, choice, look, edgeView])
 
   // ── tracing: the selection pins it, else the hovered node ───────────
   const [hovered, setHovered] = useState(null)
@@ -430,35 +363,39 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
   // Labels: when more than LABELS_AT edges carry one, they cover each
   // other where the edges meet the namespaces; then only the traced
   // edges keep theirs (hover a seat to read what it holds).
-  const edges = useMemo(() => {
-    const all = traced.edges.map((e) => routedLook(e, focusId))
-    if (all.filter((e) => e.data?.label).length <= LABELS_AT) return all
-    return all.map((e) => (e.data?.label && !e.data.focus ? { ...e, data: { ...e.data, label: undefined } } : e))
-  }, [traced.edges, focusId])
+  const edges = useMemo(() => labelled(traced.edges, focusId), [traced.edges, focusId])
   const traceFrom = useCallback((sel) => { setTrace('downstream'); onSelect(sel) }, [onSelect])
 
   // ── layout runs ──────────────────────────────────────────────────────
   const [tick, setTick] = useState(0)
   const folded = [...compound.collapsed].sort().join('|')
   const layoutKey = `${structureKey(model)}#${folded}#${choice}#${tick}`
-  const markReady = useCallback(() => setReady(true), [])
+  // seek: a node to frame once the next layout has run (your seat, after
+  // its team unfolds); otherwise the layout's Fit.
+  const [seek, setSeek] = useState(null)
+  const markReady = useCallback(() => { setReady(true); setSeek(null) }, [])
   const narrow = !!useAppShell()?.narrow
-  const fit = useMemo(() => fitFor(choice, narrow), [choice, narrow])
+  const fit = useMemo(() => (seek ? { nodes: [seek], maxZoom: 1, padding: 0.3 } : fitFor(choice, narrow)), [seek, choice, narrow])
   const box = useRef(null)
   const extra = useCallback((c) => {
     const r = box.current?.getBoundingClientRect()
-    const base = { direction: LR, layerGap: LAYER_GAP, groupPadding: FRAME_PADDING, groupHeader: FRAME_HEADER, root: ORG_ID, aspect: r && r.height > 0 ? r.width / r.height : 1.6 }
-    if (c === 'grid') return { ...base, cellGap: 56 }
-    // The force layout keeps the wide cards clear of each other.
-    if (c === 'force') return { ...base, padding: 28, collideStrength: 1, linkDistance: 90 }
-    if (RING_LAYOUTS[c]) return { ...base, layout: RING_LAYOUTS[c] }
-    return base
+    return organizeExtra(c, r && r.height > 0 ? r.width / r.height : 1.6)
   }, [])
   // tidyUp: forget the viewer's drags and edge choices, and lay out again.
   const tidyUp = useCallback(() => { setPos({}); edgeView.reset(); setTick((n) => n + 1) }, [edgeView])
   useEffect(() => { setPos({}) }, [choice])
 
   const self = (graph?.members || []).find((m) => m.username === viewer.username)
+  // findSeat: unfold the team that hides your seat, and frame the seat
+  // after the layout. Returns whether the seat is drawn now.
+  const findSeat = useCallback(() => {
+    const id = self && memberId(self.id)
+    const home = id && foldedHome(model, id, compound.collapsed)
+    if (!home) return true
+    setSeek(id)
+    compound.toggle(home)
+    return false
+  }, [self, model, compound])
   const menu = useCallback((target, defaults) => menuFor(target, defaults, {
     compound, handlers, onGrant, say: onSay, tidyUp, selfId: self?.id, viewer, traceFrom,
   }), [compound, handlers, onGrant, onSay, tidyUp, self?.id, viewer, traceFrom])
@@ -495,7 +432,7 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
         >
           <Organizer layoutKey={layoutKey} choice={choice} extra={extra} onDone={markReady} area={box} fit={fit} />
           <div className="pointer-events-none absolute left-3 top-3 z-10">
-            <div className="pointer-events-auto flex gap-1"><FitButton fit={fit} area={box} />{self && <SeatButton id={self.id} onSelect={onSelect} />}</div>
+            <div className="pointer-events-auto flex gap-1"><FitButton fit={fit} area={box} />{self && <SeatButton id={self.id} onSelect={onSelect} onFind={findSeat} />}</div>
           </div>
         </KGraphCanvas>
       </div>

@@ -4,8 +4,8 @@ import { AnimatedEdge, useCompoundView, focusGraph } from '@quantumwake/kgraph-e
 import { TerminalButton, TerminalToggle, StatusDot } from '@quantumwake/terminal-ux-components'
 import { copyText, tidy, viewOnly } from '../graphkit/canvasMenu'
 import { FitButton, LayoutPicker, Organizer, TracePicker } from '../graphkit/canvas'
-import { alignEdges, loadPrefs, pickLayout, savePrefs } from '../graphkit/layouts'
-import { DIRECTORY_ID, FOLD_AT, attentionRank, buildTopology, defaultLayout, structureKey } from './model'
+import { loadPrefs, pickLayout, savePrefs } from '../graphkit/layouts'
+import { DIRECTORY_ID, FOLD_AT, attentionRank, buildTopology, defaultLayout, structureKey, topologyEnds } from './model'
 import { nodeTypes, GROUP_HEADER, GROUP_PADDING } from './nodes'
 import { toneColor, useCanvasLook } from '../graphkit/theme'
 
@@ -107,7 +107,7 @@ export default function TopologyGraph({ nodes, groups, counts, rates, namespaces
 
   // ── colours: the edges' tone in the current theme ────────────────────
   // Each edge joins the sides the layout faces (graphkit alignEdges).
-  const coloured = useMemo(() => alignEdges(compound.edges, choice, 'TB').map((e) => {
+  const coloured = useMemo(() => topologyEnds(compound.edges, choice).map((e) => {
     const d = e.data || {}
     if (d.kind === 'replication') return { ...e, data: { ...d, color: toneColor(look.s, d.tone), width: 1.75 } }
     if (d.kind === 'serves') return { ...e, data: { ...d, color: look.s.dashed, width: 1 } }

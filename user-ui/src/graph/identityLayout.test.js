@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { layoutCompound } from '@quantumwake/kgraph'
 import { buildIdentity, NS_ID, ORG_ID } from './identityModel'
-import { aroundNs, circleIdentity, concentricIdentity, onEllipse, radialIdentity } from './identityLayout'
+import { aroundNs, circleIdentity, concentricIdentity, onEllipse, radialIdentity, ringsOf } from './identityLayout'
 
 // The mock organization: 8 seats, 2 teams, your own seat open (2
 // credentials and its sessions).
@@ -79,5 +79,38 @@ describe('the identity ring layouts', () => {
     expect(carol.parentId).toBe('team:reviewers')
     expect(Math.abs(carol.x - coder.x)).toBeLessThan(1)
     expect(NS_ID).toBe('n:all')
+  })
+})
+
+describe('a large organization', () => {
+  // 200 seats, 20 teams of 9, 20 seats in no team, every seat with access.
+  const many = Array.from({ length: 200 }, (_, i) => seat(String(100 + i), 'user' + i))
+  const big = { ...g, members: [...g.members, ...many], owned_counts: Object.fromEntries(many.map((m) => [m.id, 1])) }
+  const squads = Array.from({ length: 20 }, (_, t) => ({ name: 'squad' + t, seats: many.filter((_, i) => i % 10 !== 9 && i % 20 === t).map((m) => m.username), grants: [] }))
+  const graphBig = buildIdentity({ g: big, teams: squads, open: new Set() })
+  // As a dense organization opens: its teams folded to chips, their seats
+  // hidden (organize lays out the drawn nodes only).
+  const nodesBig = graphBig.nodes.filter((n) => !n.parentId).map((n) => ({ id: n.id, width: n.width || 248, height: n.height || 60 }))
+
+  for (const [name, layout] of [['radial', radialIdentity], ['concentric', concentricIdentity]]) {
+    it(`${name}: the organization's nearest ring fits one screen round it at zoom 0.7`, () => {
+      const r = layoutCompound(nodesBig, graphBig.edges, { layout, groupPadding: 14, groupHeader: 54, aspect: 1.9 })
+      const box = (id) => ({ ...r.positions[id], ...(r.sizes?.[id] || nodesBig.find((n) => n.id === id)) })
+      const mid = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 })
+      const org = mid(box(ORG_ID))
+      const top = nodesBig.filter((n) => !n.parentId && n.id !== ORG_ID).map((n) => mid(box(n.id)))
+      const nearest = top.map((p) => Math.hypot((p.x - org.x) / 1.9, p.y - org.y)).sort((a, b) => a - b).slice(0, 8)
+      // 8 nodes within half a 1540 × 800 window of the organization
+      expect(nearest[7]).toBeLessThan(400)
+    })
+  }
+
+  it('splits the seats into rings that grow outward', () => {
+    const r = Array.from({ length: 40 }, (_, i) => ({ id: 'r' + i }))
+    const rings = ringsOf(r, new Set(['r0']), true)
+    expect(rings[0]).toHaveLength(10)
+    expect(rings[0][0]).toBeNull()
+    expect(rings[1]).toHaveLength(16)
+    expect(rings.flat().filter(Boolean)).toHaveLength(40)
   })
 })

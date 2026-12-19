@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { treeLayout, radialLayout, gridLayout } from '@quantumwake/kgraph-extended'
+import { treeLayout, radialLayout, concentricLayout, forceLayout, circleLayout, gridLayout } from '@quantumwake/kgraph-extended'
 import { LAYOUTS, LAYOUT_OPTIONS, TRACE_OPTIONS, alignEdges, edgeEnds, loadPrefs, organizeWith, pickLayout, pickTrace, savePrefs } from './layouts'
 
 // memory: a storage that works; closed: one that refuses, as a private
@@ -15,6 +15,16 @@ describe('the layout table', () => {
     expect(LAYOUT_OPTIONS.map((o) => o.value)).toEqual(['layered', 'tree', 'radial', 'concentric', 'force', 'circle', 'grid'])
     expect(LAYOUT_OPTIONS.every((o) => o.label === LAYOUTS[o.value].label)).toBe(true)
     expect(TRACE_OPTIONS.map((o) => o.value)).toEqual(['lineage', 'downstream', 'upstream'])
+  })
+
+  it('names each layout\'s own function', () => {
+    expect(LAYOUTS.layered.options.layout).toBeUndefined()
+    expect(LAYOUTS.tree.options.layout).toBe(treeLayout)
+    expect(LAYOUTS.radial.options.layout).toBe(radialLayout)
+    expect(LAYOUTS.concentric.options.layout).toBe(concentricLayout)
+    expect(LAYOUTS.force.options.layout).toBe(forceLayout)
+    expect(LAYOUTS.circle.options.layout).toBe(circleLayout)
+    expect(LAYOUTS.grid.options.layout).toBe(gridLayout)
   })
 
   it('gives organize the layout function and the gaps', () => {

@@ -98,6 +98,9 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
       await page.getByText('reviewers', { exact: true }).first().click()
       await button(page, 'Show in graph').click()
       await page.getByText(/Centred on the team/).waitFor()
+      // On a phone the team's inspector is a window over the page; close
+      // it, as a person does, to see the graph under it.
+      if (size === 'phone') await page.getByRole('button', { name: /^close/i }).last().click().catch(() => {})
       await page.waitForTimeout(1400)
       await shot(`teamgraph-${layout}`)
     }
