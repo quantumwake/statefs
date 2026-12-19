@@ -60,10 +60,15 @@ function paint(edges) {
   })
 }
 
+// FIT: the frame of a fit. A small graph is not blown up past 1.25.
+const FIT = { padding: 0.08, duration: 0, maxZoom: 1.25 }
+
 // Organizer: lays the graph out once its cards are measured, then fits
-// it. It goes through the latest kgraph handle, as the topology does: a
-// handle kept from the first render fits nothing.
-function Organizer({ layoutKey }) {
+// it, and fits it again each time its area changes size (a page or a
+// window that settles after the first paint). It goes through the latest
+// kgraph handle, as the topology does: a handle kept from the first render
+// fits nothing.
+function Organizer({ layoutKey, area }) {
   const kg = useKGraph()
   const latest = useRef(kg)
   latest.current = kg
@@ -71,17 +76,29 @@ function Organizer({ layoutKey }) {
     let raf = requestAnimationFrame(() => {
       raf = requestAnimationFrame(() => {
         latest.current.organize({ direction: 'LR', nodeGap: 18, layerGap: 110, animate: 0, fitView: false })
-        raf = requestAnimationFrame(() => latest.current.fitView({ padding: 0.08, duration: 0 }))
+        raf = requestAnimationFrame(() => latest.current.fitView(FIT))
       })
     })
     return () => cancelAnimationFrame(raf)
   }, [layoutKey])
+  useEffect(() => {
+    const el = area.current
+    if (!el || typeof ResizeObserver === 'undefined') return undefined
+    let raf = 0
+    const refit = new ResizeObserver(() => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => latest.current.fitView(FIT))
+    })
+    refit.observe(el)
+    return () => { refit.disconnect(); cancelAnimationFrame(raf) }
+  }, [area])
   return null
 }
 
 export default function AccessGraph({ graph, onOpen }) {
   const [pos, setPos] = useState({})
   const [hovered, setHovered] = useState(null)
+  const area = useRef(null)
   const layoutKey = graph.nodes.map((n) => n.id).join('|')
   useEffect(() => setPos({}), [layoutKey])
   const placed = useMemo(() => graph.nodes.map((n) => (pos[n.id] ? { ...n, position: pos[n.id] } : n)), [graph.nodes, pos])
@@ -92,12 +109,14 @@ export default function AccessGraph({ graph, onOpen }) {
     return next
   })
   return (
+    <div ref={area} className="h-full w-full">
     <KGraphCanvas nodes={shown.nodes} edges={shown.edges} onNodesChange={onNodesChange}
       nodeTypes={nodeTypes} edgeTypes={edgeTypes} defaultEdgeOptions={defaultEdgeOptions}
       theme={canvasTheme} showMiniMap={false} miniMap={miniMapTheme()} showBackground backgroundGap={24} dotColor={dotColor} nodesConnectable={false} style={{ width: '100%', height: '100%' }}
       onNodeMouseEnter={(_, n) => setHovered(n.id)} onNodeMouseLeave={() => setHovered(null)}
       onNodeClick={(_, n) => onOpen?.(n)}>
-      <Organizer layoutKey={layoutKey} />
+      <Organizer layoutKey={layoutKey} area={area} />
     </KGraphCanvas>
+    </div>
   )
 }
