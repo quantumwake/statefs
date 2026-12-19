@@ -4,6 +4,8 @@ Status: **as built 2026-09-07** — §5 was proposed in the morning,
 accepted, and built the same day (`own` capability; admin
 seats for any kind; owners grant; search on read; durability follows the
 lifecycle rule). §4 keeps the morning's as-built for the record.
+A picture of this structure, with the ticket decision and a who-can-change-what matrix, is in
+[PERMISSION-MAP.md](PERMISSION-MAP.md).
 Companion to [RFC-0011](../rfcs/cluster/RFC-0011-identity-model.md)
 (the identity model) and [RFC-0015](../rfcs/cluster/RFC-0015-operator-identity.md)
 (operators). Vocabulary: IDENTITY, MEMBERSHIP (a seat), AUTHENTICATOR
