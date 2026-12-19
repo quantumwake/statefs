@@ -3131,8 +3131,9 @@ func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
 
 	// A direct none is not an edge. Neither is a team grant on that seat
 	// and namespace: the none is the whole access, and the edge would
-	// name a namespace the seat cannot open. The grant list still
-	// returns those rows. Counts keep only read and write.
+	// name a namespace the seat cannot open. This holds when the pin is
+	// in the trash, because the list still contains that none. The grant
+	// list still returns those rows. Counts keep only read and write.
 	grants = graphGrantEdges(grants)
 	for _, byAccess := range granted {
 		delete(byAccess, cluster.GrantNone)

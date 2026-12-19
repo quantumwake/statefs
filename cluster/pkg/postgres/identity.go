@@ -1098,11 +1098,13 @@ func (s *Store) DeleteGrant(ctx context.Context, membershipID, namespace string)
 }
 
 // ListGrants answers a tenant's grants: each direct row on the live
-// pin, then each team grant whose incarnation is that pin's. source is
-// direct or the team name. replaces_team is set on a direct row when a
-// team grant for that seat and namespace is hidden by it. A grant whose
-// incarnation is not the live pin's is absent. With no team rows the
-// direct rows are the same as before, plus source.
+// pin, then each team grant whose incarnation is that pin's. A direct
+// none on a trashed pin of that same incarnation is included. The graph
+// reads this list and drops the team edge that the none hides. A direct
+// read or write on a trashed pin is absent. source is direct or the
+// team name. replaces_team is set on a direct row when a team grant for
+// that seat and namespace is hidden by it. A grant whose incarnation is
+// not that pin's is absent.
 func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT membership_id, username, namespace, access, kinds, created_at, source, replaces_team
@@ -1127,7 +1129,7 @@ func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error
 		   JOIN statefs_identity i ON i.id = m.identity_id
 		   JOIN statefs_cluster_namespace_pin gp
 		     ON gp.namespace = g.namespace AND gp.incarnation = g.incarnation
-		    AND gp.deleted_at IS NULL
+		    AND (gp.deleted_at IS NULL OR g.access = 'none')
 		  WHERE m.tenant_id = $1
 		 UNION ALL
 		 SELECT tm.membership_id, i.username, tg.namespace, tg.access,

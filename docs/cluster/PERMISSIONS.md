@@ -609,15 +609,15 @@ A direct grant on that seat and namespace wins whole. The team grants are not ad
 
 With no direct grant, the team grants combine. Access is `write` if one team grants `write`. Otherwise it is `read`. Kinds come from the `write` team grants only. The order is the team name, then the kinds inside that team. A kind is kept once. A `read` team grant gives no kinds.
 
-The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Its edges omit a direct `none` and a team grant that `none` hides. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
+The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Its edges omit a direct `none` and a team grant that `none` hides. That is also true when the pin is in the trash. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
 
-The tables and the read path are in place. No route makes a team yet. The rule for who may write a direct grant over a team grant comes with those routes. A team name cannot be empty, and it cannot be `direct`. A grant on a trashed pin is no row, so a count matches the listing. A direct grant stores the pin's incarnation. A grant from an earlier life of that name gives nothing. A stale direct grant does not hide a team grant on the new pin.
+The tables and the read path are in place. No route makes a team yet. The rule for who may write a direct grant over a team grant comes with those routes. A team name cannot be empty, and it cannot be `direct`. A trashed pin is absent from the effective grant, the count, and the listing. A count matches the listing. The grant list still returns a direct `none` on that pin, and the team row beside it. A direct `read` or `write` on a trashed pin is not a grant-list row. A direct grant stores the pin's incarnation. A grant from an earlier life of that name gives nothing. A stale direct grant does not hide a team grant on the new pin.
 
 A move to another organization removes every team grant on that namespace. The audit row keeps those rows as `team_grants_before`. A reversal of that same move restores a row whose team still exists, and it removes a team grant made in the target organization after the move. A later move back does not restore the old rows.
 
 A sponsor with `read` sees the live namespace record. A sponsor with `own` sees it too. In the trash, a sponsor with `read` does not see the record. The listings show the sponsored namespace.
 
-Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/postgres/teams_pg_test.go`, and `cluster/pkg/postgres/teams_gap_pg_test.go` (`TestStaleDirectGrantGivesNothing`).
+Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/postgres/teams_pg_test.go` (`TestTrashedDirectNoneStaysVisibleToTheGraph`), `cluster/pkg/postgres/teams_gap_pg_test.go` (`TestStaleDirectGrantGivesNothing`), and `cluster/pkg/api/graph_trash_pg_test.go`.
 
 ## 6. Where it lives (as built)
 
