@@ -4,7 +4,7 @@
 // deletes teams, in dialogs; any other seat sees the teams it is in.
 // Each team is one row: its seats and namespaces by name, and what it gives as
 // tags. A team opens in the inspector: its seats and its grants.
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { TerminalButton, ListRow, ListRows } from '@quantumwake/terminal-ux-components'
 import { Plus, Users } from 'lucide-react'
 import { session } from '../../api'
@@ -65,6 +65,21 @@ export default function Teams({ ctx }) {
   // A rename moves the open row to the stored name (the link moves with it, in the shell).
   // This runs before the forget below: the list may already carry the new name.
   useEffect(() => { if (renamed) move(renamed.from, renamed.to) }, [renamed]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The renamed row is made again under its new name (rows are keyed by name), so the button that
+  // opened the dialog is gone and focus would fall to the page: it goes to the row's own toggle.
+  const refocus = useRef(null)
+  useEffect(() => { if (renamed) refocus.current = renamed.to }, [renamed])
+  useEffect(() => {
+    if (!refocus.current || !(teams || []).some((t) => t.name === refocus.current)) return
+    const to = refocus.current
+    refocus.current = null
+    const focus = () => {
+      const row = document.getElementById(rowId('team', to))
+      ;(row?.querySelector('button[aria-expanded]') || row)?.focus()
+    }
+    focus()
+    setTimeout(focus, 0) // the dialog gives focus back as it closes
+  }, [teams, renamed])
   // A deleted team is forgotten once the list no longer holds it.
   useEffect(() => { if (Array.isArray(teams)) retain(teams.map((t) => t.name)) }, [teams]) // eslint-disable-line react-hooks/exhaustive-deps
   // A team that a link named is gone after Delete: leave its link, so a new team of the same name opens.

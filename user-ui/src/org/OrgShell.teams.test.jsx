@@ -97,6 +97,22 @@ describe('after a team rename', () => {
     expect(screen.queryByText('This team is gone')).toBeNull()
     late?.()
   })
+
+  it('focus goes to the renamed row, not to the page', async () => {
+    teams = [REVIEWERS]
+    setup()
+    await api.login('alice', 'x', 'acme')
+    render(tree({ section: 'teams', id: '' }, { log: vi.fn(), events: [], flash: '' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^reviewers/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
+    fireEvent.change(screen.getByPlaceholderText('reviewers'), { target: { value: 'checkers' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Rename' }).pop())
+    await waitFor(() => expect(screen.getByRole('button', { name: /^checkers/ }).getAttribute('aria-expanded')).toBe('true'))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /^checkers/ })))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^checkers/ }))
+    late?.()
+  })
 })
 
 // A row that the person closed opens again when the search picks the same item.
