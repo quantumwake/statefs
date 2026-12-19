@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.7.3 (2026-12-19)
+
+### Changed
+
+- Directory: the change log names who made each change. "grant set",
+  "grant kinds set", "member added" and "namespace created" carry the
+  caller (seat, or operator), the credential kind and id, the token id and
+  the tenant. A grant removal and a password set are logged too. No
+  password, hash or token is ever written.
+- home: the overview shows the guide's next step and the newest
+  namespaces only; the counts stay in the side menu. The allowed kinds of
+  a channel are one table again, top to bottom, with one header row.
 
 ### Fixed
 
