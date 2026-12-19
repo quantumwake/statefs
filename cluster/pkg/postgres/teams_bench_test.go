@@ -438,7 +438,9 @@ func TestNamespaceListPlan(t *testing.T) {
 }
 
 // BenchmarkNamespaceList is the list half of the RFC-0039 §8 rig.
-// "before" is the direct-grant join. "after" is the team-aware list.
+// "before" is the direct-grant join. "after" is the team-aware list
+// on operator-made pins. "application-made" is that list once a
+// creator is set, so the seat sees the pins through team grants.
 func BenchmarkNamespaceList(b *testing.B) {
 	s := benchPrivateStore(b)
 	world := seedGrantBench(b, s)
@@ -465,6 +467,34 @@ func BenchmarkNamespaceList(b *testing.B) {
 		}
 	})
 	b.Run("after, team grant", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			rows, err := world.store.FindByName(ctx, tenant, "", "", world.seat, 100, 0, "")
+			if err != nil || len(rows) != 100 {
+				b.Fatalf("%d %v", len(rows), err)
+			}
+		}
+	})
+	b.Run("application-made", func(b *testing.B) {
+		// Seat 1 is not the measured seat. With a creator set, the
+		// operator-made short-circuit is false and the team set runs.
+		if _, err := world.store.db.ExecContext(ctx, `
+			UPDATE statefs_cluster_namespace_pin
+			   SET created_by_membership_id = '10000000-0000-4000-8000-000000000001'
+		`); err != nil {
+			b.Fatal(err)
+		}
+
+		if _, err := world.store.db.ExecContext(ctx, `ANALYZE statefs_cluster_namespace_pin, statefs_team_grant, statefs_team_member, statefs_grant`); err != nil {
+			b.Fatal(err)
+		}
+
+		rows, err := world.store.FindByName(ctx, tenant, "", "", world.seat, 100, 0, "")
+		if err != nil || len(rows) != 100 {
+			b.Fatalf("seed check: %d %v", len(rows), err)
+		}
+
+		b.ResetTimer()
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
 			rows, err := world.store.FindByName(ctx, tenant, "", "", world.seat, 100, 0, "")
