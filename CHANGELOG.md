@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Longer usernames
+
+- A username can have up to 192 characters. Before, the limit was 63.
+  The directory refused long names, for example the member of the Slack
+  gateway in an organization with a long slug
+  (`<slug>.slack-gateway-<slug>`, up to 141 characters).
+- 192 holds an organization slug (63), a dot and the 128 characters that
+  home lets a plugin choose for its member.
+- A tenant slug stays at 63 characters. The names that the directory makes
+  for a new seat or an account keep their 63-character form.
+
 ### Allowed kinds (RFC-0035)
 
 - An administrator can limit which kinds of rows a namespace accepts:
