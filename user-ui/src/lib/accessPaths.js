@@ -30,6 +30,10 @@ const palette = tailwind.theme.extend.colors.midnight
 // the graph. A type this console does not know gets the muted colour.
 export const routeColor = (type) => palette[ROUTES[type]?.tone] || palette['text-muted']
 
+// replacedColor: the one colour of a route that does not count, for the
+// dashed edge and its legend entry.
+export const replacedColor = palette['text-subdued']
+
 // kindWord: "post.decision" → "decision".
 export const kindWord = (k) => String(k).replace(/^post\./, '')
 

@@ -16,7 +16,7 @@ import { Waypoints } from 'lucide-react'
 import { api } from '../../api'
 import { useResource } from '../../lib/cache'
 import { Empty, Actions, muted } from '../../ui/bits'
-import { ROUTES, routeColor, routeLabel, routeWords, replacedNote, kindWord, seatGraph, namespaceGraph, sortItems } from '../../lib/accessPaths'
+import { ROUTES, routeColor, replacedColor, routeLabel, routeWords, replacedNote, kindWord, seatGraph, namespaceGraph, sortItems } from '../../lib/accessPaths'
 
 const AccessGraph = lazy(() => import('../../graph/AccessGraph'))
 
@@ -94,7 +94,7 @@ function Legend() {
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-studio-line px-3 py-2 text-[12px] text-studio-faint">
       {Object.entries(ROUTES).map(([type, r]) => <StatusDot key={type} color={routeColor(type)} label={r.label} size={7} labelTone="text" />)}
-      <StatusDot color={routeColor('')} label="dashed: replaced, does not count" size={7} labelTone="text" />
+      <StatusDot color={replacedColor} label="dashed: replaced, does not count" size={7} labelTone="text" />
     </div>
   )
 }

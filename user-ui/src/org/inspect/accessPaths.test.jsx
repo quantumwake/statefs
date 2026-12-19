@@ -2,6 +2,10 @@
 // replaced route struck through, and nothing at all on 404 (a caller who may
 // not read the answer, or a directory without the route).
 import { it, expect, beforeEach, afterEach, vi } from 'vitest'
+
+// The canvas needs a real layout engine; jsdom has none. The window's list
+// and its More are what these tests read.
+vi.mock('../../graph/AccessGraph', () => ({ default: () => null }))
 import { render, screen, cleanup, waitFor, fireEvent, act } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
@@ -166,4 +170,17 @@ it.each([['alice', true, 'm-bob', true], ['bob', false, 'm-bob', true], ['carol'
   show(<NamespaceProperties ns={ns} graph={{ members: [carol], people: [carol], authenticators: [], grants: [] }} grantsTick={0} onQuery={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} />)
   await waitFor(() => expect(screen.getByText('Actions')).toBeTruthy())
   expect(!!screen.queryByText(/^Who has access/)).toBe(shown)
+})
+
+it('marks the graph window partial, and its More reads the next page', async () => {
+  pages('alice', true, { '': { items: [row('a')], next: 'c2' }, c2: { items: [row('b')], next: '' } })
+  await api.login('alice', 'x', 'acme')
+  show(<SeatAccess member={{ username: 'dee' }} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Show as a graph' }))
+  expect((await screen.findAllByText('Access · 1+')).length).toBeGreaterThan(1)
+  // The page behind the window is hidden from assistive tech: the window's More is the one a reader can reach.
+  expect(screen.getAllByRole('button', { name: 'More', hidden: true })).toHaveLength(2)
+  fireEvent.click(screen.getByRole('button', { name: 'More' }))
+  expect((await screen.findAllByText('Access · 2')).length).toBeGreaterThan(1)
+  expect(screen.queryAllByRole('button', { name: 'More', hidden: true })).toHaveLength(0)
 })
