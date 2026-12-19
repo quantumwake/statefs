@@ -222,6 +222,23 @@ func (w *mxWorld) oLifecycle(a *mxActor, n *mxNS) bool {
 	return w.oOwner(a, n) || w.oSponsor(a, n) == "own"
 }
 
+// oCreateExistingToday is what the create route answers on the base
+// commit for a seat naming an existing namespace: 200 with the record
+// to any seat of an owner's tenant, 403 otherwise, 409 in the trash.
+// It is NOT an expectation: it only marks which cells the fix on
+// fix/create-existing-record-wall changes (mxKnownDefect).
+func (w *mxWorld) oCreateExistingToday(a *mxActor, n *mxNS) int {
+	if !w.oSameTenant(a, n) || n.creator != "" {
+		return http.StatusForbidden
+	}
+
+	if n.trashed {
+		return http.StatusConflict
+	}
+
+	return http.StatusOK
+}
+
 // mxExpect is the oracle.
 func (w *mxWorld) mxExpect(a *mxActor, n *mxNS, op string) mxWant {
 	switch mxOpGroup(op) {
@@ -674,9 +691,10 @@ func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 
 		return wantOK("§3 tenant wall only")
 	case "create.existing":
-		// §5.1 last row / §5.3: never a takeover. The caller's own tenant
-		// gets 200 with the record unchanged; anyone else, and any bearer
-		// facing an unowned pin, 403. The operator's create is idempotent.
+		// §5.1 (being aligned): naming an existing namespace in a create
+		// is never a takeover, and it answers exactly what the record
+		// route answers to that caller. The operator's create is
+		// idempotent; a cluster seat is never a namespace tenant (§5.3).
 		if a.op {
 			if n.trashed {
 				// rule from code: cluster/pkg/api/namespaces.go:641, trash.go:266 refuseDeletedName.
@@ -690,16 +708,9 @@ func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 			return want(http.StatusForbidden, "§5.3 a cluster seat is never a namespace tenant")
 		}
 
-		if !w.oSameTenant(a, n) || n.owner == "" {
-			return want(http.StatusForbidden, "§5.1 never a takeover")
-		}
-
-		if n.trashed {
-			// rule from code: cluster/pkg/api/namespaces.go:641, trash.go:266 refuseDeletedName (409, inside the tenant).
-			return want(http.StatusConflict, "the name of a namespace in the trash stays taken")
-		}
-
-		return wantOK("§5.1 the caller's own tenant: 200 unchanged")
+		m := w.oMeta(a, n, "record")
+		m.rule = "§5.1: the same answer as GET record (" + m.rule + ")"
+		return m
 	}
 
 	// resolve and repin: the operator plane (authorizeCluster, §5.3 "every

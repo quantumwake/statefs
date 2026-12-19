@@ -482,24 +482,20 @@ func (w *mxWorld) mxKnownDefect(a *mxActor, n *mxNS, op string) string {
 		return "MX-4, fixed by fix/create-existing-record-wall"
 	}
 
-	if op != "create.existing" || a.op || a.app || !w.oSameTenant(a, n) || n.trashed || !a.can("write") {
+	if op != "create.existing" || a.op || a.app {
 		return ""
 	}
 
-	// MX-1: POST /api/v1/cluster/namespaces naming an existing namespace
-	// answers 200 with its record (scope, index declarations, group and
-	// member address) to ANY seat of its tenant. §5.3.3 hides exactly
-	// that record from a seat with no path; the record route does.
-	// namespaces.go reuseExistingNamespace / mayReuseNamespace.
-	if n.owner != "" && w.oNoPath(a, n) {
+	// MX-1 and MX-2: POST /api/v1/cluster/namespaces naming an existing
+	// namespace answers 200 with its record (scope, index declarations,
+	// group and member address) to ANY seat of the owner's tenant, 403
+	// outside it, 409 in the trash. The rule is the record route's
+	// answer (§5.1 aligned; §5.3.3). Every cell where the two differ is
+	// known. namespaces.go reuseExistingNamespace / mayReuseNamespace.
+	got := w.oCreateExistingToday(a, n)
+	exp := w.oMeta(a, n, "record")
+	if got != exp.status {
 		return "MX-1, fixed by fix/create-existing-record-wall"
-	}
-
-	// MX-2: the same route answers 200 for an operator-made pin. §5.1 and
-	// §5.3 say 403 ("including a bearer facing an unowned
-	// operator-created pin"). The pin is tenant-wide, so no access widens.
-	if n.owner == "" && n.creator == "" {
-		return "MX-2, open: no fix branch yet"
 	}
 
 	return ""
@@ -653,45 +649,54 @@ func (w *mxWorld) mxScan(a *mxActor, body string, target *mxNS, status int) stri
 	return ""
 }
 
-// mxReadException names the known defect of one tenant read, or "".
-// MX-3: the graph lists the seat's own grant rows, `none` included, so
-// it names a namespace the seat may not open. No route writes `none`
-// today (SQL only). Fixed in #32 (feat/teams-resolver) by cove.
-func (w *mxWorld) mxReadException(a *mxActor, path string) string {
+// mxReadKnown names the known defect of one tenant read, or "".
+// MX-5 (Postgres): ListGrants drops a direct row on a trashed pin but
+// keeps the team rows there (postgres/identity.go:1125-1144). The graph
+// hides a team edge only under a listed direct none, so a seat whose
+// direct none denies the namespace sees the team edge naming the
+// trashed namespace. For #32 (cove). The fake has no such gap.
+func (w *mxWorld) mxReadKnown(a *mxActor, path string) string {
 	if !strings.HasPrefix(path, "/api/v1/tenant/graph") {
 		return ""
 	}
 
 	for _, id := range w.nsOrder {
-		if d, ok := w.direct[a.seat+"|"+id]; ok && d.access == "none" {
-			return "MX-3, fixed in #32 by cove"
+		n := w.ns[id]
+		if d, ok := w.direct[a.seat+"|"+id]; ok && d.access == "none" && n.trashed && w.mxTeamGrantOn(a.seat, n) {
+			return "MX-5, for #32 (cove)"
 		}
 	}
 
 	return ""
 }
 
-// mxScanExcept is mxScan for a graph answer that may name the
-// namespaces on which the seat holds a direct `none` (MX-3: the graph
-// lists the seat's own grant rows, `none` included). Every other
+// mxTeamGrantOn: one of the seat's teams has a grant on the namespace.
+func (w *mxWorld) mxTeamGrantOn(seat string, n *mxNS) bool {
+	for _, tm := range w.teams {
+		if _, ok := tm.grants[n.id]; ok && tm.seats[seat] && tm.tenant == n.tenant {
+			return true
+		}
+	}
+
+	return false
+}
+
+// mxScanSkipping is mxScan that allows the namespaces MX-5 names (a
+// trashed pin under the seat's direct none with a team grant); any other
 // namespace with no path must still be absent.
-func (w *mxWorld) mxScanExcept(a *mxActor, body string, reason string) string {
+func (w *mxWorld) mxScanSkipping(a *mxActor, body, _ string) string {
 	for _, id := range w.nsOrder {
 		n := w.ns[id]
 		if !w.oNoPath(a, n) {
 			continue
 		}
 
-		if d, ok := w.direct[a.seat+"|"+id]; ok && d.access == "none" {
-			if strings.Contains(body, n.display) {
-				return fmt.Sprintf("%s: the answer names %s by display name", reason, n.id)
-			}
-
-			continue // the id is in the seat's own `none` row (MX-3)
+		if d, ok := w.direct[a.seat+"|"+id]; ok && d.access == "none" && n.trashed && w.mxTeamGrantOn(a.seat, n) {
+			continue
 		}
 
 		if strings.Contains(body, n.display) || strings.Contains(body, n.id) {
-			return fmt.Sprintf("the answer names %s, which %s has no path to", n.id, a.name)
+			return n.id
 		}
 	}
 
@@ -880,29 +885,15 @@ func runMatrix(t *testing.T, w *mxWorld) *mxRun {
 				run.cells++
 				run.byGroup["tenant-reads"]++
 				v := w.mxScan(a, string(raw), nil, st)
-				if reason := w.mxReadException(a, path); reason != "" {
-					// MX-3 is known only while the plain scan still fails
-					// and the scan that allows the seat's own `none` rows
-					// passes. A fix makes the plain scan pass: then this
-					// fails until the rule is removed.
-					if v == "" {
-						t.Errorf("%s/%s: known defect %s no longer reproduces; remove it from mxReadException", a.name, path, reason)
-						return
-					}
-
-					if ve := w.mxScanExcept(a, string(raw), reason); ve != "" {
-						run.mismatches++
-						t.Errorf("ISOLATION GET %s → %d: %s", path, st, ve)
-						return
-					}
-
+				known := w.mxReadKnown(a, path)
+				switch {
+				case v != "" && known != "" && w.mxScanSkipping(a, string(raw), known) == "":
 					run.known++
-					run.defects = append(run.defects, a.name+" GET "+path+" ("+reason+"): "+v)
-					t.Logf("KNOWN DEFECT %s: GET %s → %d: %s", reason, path, st, v)
-					return
-				}
-
-				if v != "" {
+					run.defects = append(run.defects, a.name+" GET "+path+" ("+known+"): "+v)
+					t.Logf("KNOWN DEFECT %s: GET %s → %d: %s", known, path, st, v)
+				case v == "" && known != "" && w.backend.name() == "postgres":
+					t.Errorf("%s GET %s: known defect %s no longer reproduces; remove it from mxReadKnown", a.name, path, known)
+				case v != "":
 					run.mismatches++
 					t.Errorf("ISOLATION GET %s → %d: %s", path, st, v)
 				}
