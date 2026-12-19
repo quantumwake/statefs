@@ -8,7 +8,7 @@ import ConnectivityPanel from '../components/ConnectivityPanel'
 import { fmtBytes } from '../components/GroupsPanel'
 import { GroupDetails } from '../inspect/Inspectors'
 import { useOpenRows, useReveal, rowId } from '../lib/openRows'
-import { usePalette } from '../topology/theme'
+import { usePalette } from '../graphkit/theme'
 
 // HealthPage — the cluster's numbers, one page: the headline tiles, the
 // control-path charts (ConnectivityPanel), every group's registration and

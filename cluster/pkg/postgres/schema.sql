@@ -1192,9 +1192,14 @@ BEGIN
          WHERE conname = 'statefs_grant_access_values'
            AND conrelid = 'statefs_grant'::regclass
     ) THEN
+        -- NOT VALID: new and changed rows are checked at once, but the
+        -- schema run does not scan the rows already stored. A row with
+        -- another value would otherwise stop the directory from starting.
+        -- An operator validates the old rows later:
+        --   ALTER TABLE statefs_grant VALIDATE CONSTRAINT statefs_grant_access_values;
         ALTER TABLE statefs_grant
             ADD CONSTRAINT statefs_grant_access_values
-            CHECK (access IN ('read', 'write', 'none'));
+            CHECK (access IN ('read', 'write', 'none')) NOT VALID;
     END IF;
 END $$;
 

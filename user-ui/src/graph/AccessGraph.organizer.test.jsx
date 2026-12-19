@@ -9,7 +9,7 @@ vi.mock('@quantumwake/kgraph', () => ({
   KGraphCanvas: (props) => { kg.canvas = props; return <div data-testid="canvas">{props.children}</div> },
   useKGraph: () => kg,
 }))
-vi.mock('@quantumwake/kgraph-extended', () => ({ AnimatedEdge: () => null, focusGraph: (nodes, edges) => ({ nodes, edges }) }))
+vi.mock('@quantumwake/kgraph-extended', async (importOriginal) => ({ ...(await importOriginal()), AnimatedEdge: () => null, focusGraph: (nodes, edges) => ({ nodes, edges }) }))
 vi.mock('./canvasTheme', () => ({ canvasTheme: {}, miniMapTheme: () => ({}), dotColor: '#000' }))
 
 const observers = []
