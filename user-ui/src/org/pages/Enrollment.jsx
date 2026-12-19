@@ -4,12 +4,13 @@
 // AGENT INVITATIONS are the policy-bound kind (in_ tokens) that create the
 // identity on redemption — listed here with their use, revocable.
 import { useState } from 'react'
-import { PanelGrid, ContentPanel, TerminalSelect, TerminalTable, TerminalButton, TerminalInput, TerminalDialogConfirmation } from '@quantumwake/terminal-ux-components'
+import { PanelGrid, ContentPanel, TerminalSelect, TerminalButton, TerminalInput, TerminalDialogConfirmation, ListRow, ListRows } from '@quantumwake/terminal-ux-components'
 import { api } from '../../api'
 import { useResource, invalidate } from '../../lib/cache'
 import { EnrollmentInline } from '../inspect/inspect'
 import { fragmentToken as tokenOf } from '../../lib/invite'
-import { Page, Field, Tag, Empty, fmtDay, muted, errText } from '../../ui/bits'
+import { Page, Field, Tag, Empty, Prop, fmtDay, muted, errText } from '../../ui/bits'
+import { useOpenRows, rowId } from '../../lib/openRows'
 import { personName } from '../../lib/people'
 
 function MintPanel({ ctx }) {
@@ -53,7 +54,7 @@ function RevokePanel({ log }) {
   )
 }
 
-function AgentInvitations({ log }) {
+function AgentInvitations({ log, routeId }) {
   const res = useResource('agent-invitations', api.agentInvitations)
   const [revoke, setRevoke] = useState(null)
   const list = res.data?.invitations || []
@@ -61,22 +62,39 @@ function AgentInvitations({ log }) {
     setRevoke(null)
     try { await api.revokeAgentInvitation(inv.id); log(`agent invitation ${inv.name_prefix || inv.id} revoked`); invalidate('agent-invitations') } catch (e) { log('revoke failed: ' + errText(e)) }
   }
+  const { open, toggle } = useOpenRows(list.some((i) => i.id === routeId) ? routeId : '')
   const live = (i) => !i.revoked_at && new Date(i.expires_at) > new Date() && i.uses_left !== 0
   return (
     <ContentPanel span={12} padding={0} title={`Agent invitations · ${list.length}`}
       subtitle="Policy-bound enrollment: each redemption creates a service or agent seat under the policy (kind, capability ceiling, name prefix). Minted with the SDK or CLI; listed and revoked here.">
       {res.error ? <Empty title="Agent invitations could not be read">{errText(res.error)}</Empty> : (
-        <TerminalTable look="studio" framed={false} rows={list} rowKey={(i) => i.id} empty={res.loading ? 'Loading…' : 'No agent invitations'}
-          columns={[
-            { key: 'name_prefix', label: 'Prefix', mono: true, render: (i) => i.name_prefix || '—' },
-            { key: 'kind', label: 'Kind' },
-            { key: 'caps', label: 'Ceiling', render: (i) => (i.caps || []).join(' · ') },
-            { key: 'uses', label: 'Uses left', align: 'right', mono: true, render: (i) => (i.uses_left < 0 ? 'unlimited' : `${i.uses_left} of ${i.uses_total}`) },
-            { key: 'made', label: 'Seats made', align: 'right', mono: true, render: (i) => `${i.created_identities || 0} (${i.live_identities || 0} live)` },
-            { key: 'state', label: 'State', render: (i) => (i.revoked_at ? <Tag>Revoked</Tag> : live(i) ? <Tag tone="ok">Active</Tag> : <Tag tone="warn">Expired</Tag>) },
-            { key: 'expires_at', label: 'Expires', render: (i) => fmtDay(i.expires_at) },
-            { key: 'act', label: '', align: 'right', render: (i) => (live(i) ? <TerminalButton size="small" variant="ghost" onClick={() => setRevoke(i)}>Revoke</TerminalButton> : null) },
-          ]} />
+        <div className="px-3 pb-3">
+          {list.length === 0 ? <Empty plain title={res.loading ? 'Loading…' : 'No agent invitations'} /> : (
+            <ListRows label="Agent invitations">
+              {list.map((i) => {
+                const state = i.revoked_at ? <Tag>Revoked</Tag> : live(i) ? <Tag tone="ok">Active</Tag> : <Tag tone="warn">Expired</Tag>
+                return (
+                  <ListRow key={i.id} id={rowId('agent-invitation', i.id)} title={i.name_prefix || i.id} titleMono
+                    subtitle={`${i.kind} · ${(i.caps || []).join(' · ') || 'no capabilities'} · ${i.uses_left < 0 ? 'unlimited' : `${i.uses_left} of ${i.uses_total}`} uses left`}
+                    meta={state} expanded={open.has(i.id)} onClick={() => toggle(i.id)}
+                    details={(
+                      <div className="flex flex-col gap-3">
+                        <div className="bg-studio-card">
+                          <Prop k="Prefix" v={i.name_prefix || '—'} mono />
+                          <Prop k="Kind" v={i.kind} />
+                          <Prop k="Ceiling" v={(i.caps || []).join(' · ') || '—'} />
+                          <Prop k="Uses left" v={i.uses_left < 0 ? 'unlimited' : `${i.uses_left} of ${i.uses_total}`} />
+                          <Prop k="Seats made" v={`${i.created_identities || 0} (${i.live_identities || 0} live)`} />
+                          <Prop k="Expires" v={fmtDay(i.expires_at)} />
+                        </div>
+                        {live(i) && <div><TerminalButton size="small" variant="ghost" onClick={() => setRevoke(i)}>Revoke</TerminalButton></div>}
+                      </div>
+                    )} />
+                )
+              })}
+            </ListRows>
+          )}
+        </div>
       )}
       <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke agent invitation"
         content="Revoke this agent invitation? It can no longer be redeemed; seats it already made stay." onCancel={() => setRevoke(null)} onAccept={() => doRevoke(revoke)} />
@@ -90,7 +108,7 @@ export default function Enrollment({ ctx }) {
       <PanelGrid padding={0}>
         <MintPanel ctx={ctx} />
         <RevokePanel log={ctx.log} />
-        <AgentInvitations log={ctx.log} />
+        <AgentInvitations log={ctx.log} routeId={ctx.routeId} />
       </PanelGrid>
     </Page>
   )

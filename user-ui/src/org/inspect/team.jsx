@@ -1,15 +1,15 @@
-// team.jsx: one team in the inspector (RFC-0039): a header band with its
-// name, one line of facts and its actions; then its seats and its grants, each
-// in a card one step up the background ladder, one row each. Every seat in the
-// team has each of its grants, unless the seat has a grant of its own on that
-// namespace (a direct grant replaces the team's, whole). An administrator with
-// "manage" changes a team; any other seat only reads its own teams. The
-// windows that change it are in dialogs/TeamDialogs.jsx.
+// team.jsx: what one team shows when its row is open on the Teams page
+// (RFC-0039): one line of facts and its actions, then its seats and its
+// grants, one row each. Every seat in the team has each of its grants, unless
+// the seat has a grant of its own on that namespace (a direct grant replaces
+// the team's, whole). An administrator with "manage" changes a team; any other
+// seat only reads its own teams. The windows that change it are in
+// dialogs/TeamDialogs.jsx.
 import { useRef, useState } from 'react'
-import { TerminalButton, TerminalDialogConfirmation, ContentPanel, ListRow, ListRows, PersonBadge, initialsOf } from '@quantumwake/terminal-ux-components'
+import { TerminalButton, TerminalDialogConfirmation, ListRow, ListRows, PersonBadge, initialsOf } from '@quantumwake/terminal-ux-components'
 import { Plus, Network, Database, Pencil, X } from 'lucide-react'
 import { api, session } from '../../api'
-import { NamespaceRow, Tag, Empty, nsLabel, errText, fmtDay } from '../../ui/bits'
+import { NamespaceRow, Tag, Empty, Section, nsLabel, errText, fmtDay } from '../../ui/bits'
 import { nameFor, personName } from '../../lib/people'
 import { rulesOf } from '../../lib/allowedKinds'
 import { teamHeadline } from '../../lib/teamGrants'
@@ -28,8 +28,8 @@ function focusAfterDelete() {
 
 const KIND_WORD = { person: 'Person', agent: 'Agent', service: 'Service' }
 
-// TeamProperties: `team` is a row of GET /api/v1/tenant/teams.
-export function TeamProperties({ team, people, onSelect, onClear, onDialog, onShowNamespaces, onShowGraph, log }) {
+// TeamDetails: `team` is a row of GET /api/v1/tenant/teams.
+export function TeamDetails({ team, people, onSelect, onClear = () => {}, onDialog, onShowNamespaces, onShowGraph, log }) {
   const [confirm, setConfirm] = useState(null) // { kind: 'team' | 'seat' | 'grant', ... }
   const heading = useRef(null)
   const manage = session.canSetKinds()
@@ -62,14 +62,14 @@ export function TeamProperties({ team, people, onSelect, onClear, onDialog, onSh
     const m = people.find((x) => x.username === u)
     const name = m ? personName(m) : u
     return (
-      <ListRow key={u} tone="panel" dense leading={<PersonBadge glyph={initialsOf(name)} size={28} />} title={name}
+      <ListRow key={u} dense leading={<PersonBadge glyph={initialsOf(name)} size={28} />} title={name}
         subtitle={[KIND_WORD[m?.kind], m && name !== u && u].filter(Boolean).join(' · ')}
         onClick={() => open(u)}
         trailing={manage && u !== session.username() && <TerminalButton size="small" variant="ghost" icon={<X className="h-4 w-4" />} aria-label={`Remove ${name}`} title="Remove from the team" onClick={() => setConfirm({ kind: 'seat', username: u })} />} />
     )
   }
   const grantRow = (g) => (
-    <NamespaceRow key={g.namespace} tone="panel" n={metas[g.namespace] || { namespace: g.namespace }}
+    <NamespaceRow key={g.namespace} n={metas[g.namespace] || { namespace: g.namespace }}
       meta={(
         <span className="grid justify-items-end gap-0.5">
           <Tag tone={g.access === 'write' ? 'warn' : 'dim'}>{g.access === 'write' ? 'Write' : 'Read'}</Tag>
@@ -85,30 +85,26 @@ export function TeamProperties({ team, people, onSelect, onClear, onDialog, onSh
       )} />
   )
   return (
-    <>
-      <header className="flex flex-col gap-3 bg-studio-card px-4 py-4">
-        <div className="grid gap-0.5">
-          <h3 ref={heading} tabIndex={-1} className="m-0 break-words text-base font-semibold text-studio-text outline-none">{team.name}</h3>
-          <p className="m-0 text-[13px] text-studio-faint">{teamHeadline(team, fmtDay(team.created_at))}</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <TerminalButton size="small" icon={<Database className="h-4 w-4" />} onClick={() => onShowNamespaces(team.name)}>Show namespaces</TerminalButton>
-          <TerminalButton size="small" variant="secondary" icon={<Network className="h-4 w-4" />} onClick={() => onShowGraph(team.name)}>Show in graph</TerminalButton>
-          {manage && <TerminalButton size="small" variant="secondary" onClick={() => onDialog('team', { team: team.name })}>Rename</TerminalButton>}
-          {manage && <TerminalButton size="small" variant="ghost" onClick={() => setConfirm({ kind: 'team' })}>Delete</TerminalButton>}
-        </div>
-      </header>
-      <div className="flex flex-col gap-3 p-3">
-        <ContentPanel tone="card" level={3} padding={8} title={`Seats · ${seats.length}`}
-          actions={manage && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onDialog('teamSeat', { team: team.name })}>Add seats</TerminalButton>}>
-          {seats.length === 0 ? <Empty plain title="No seats yet">Add the seats that share this team's grants.</Empty> : <ListRows label="Seats" gap={6}>{seats.map(seatRow)}</ListRows>}
-        </ContentPanel>
-        <ContentPanel tone="card" level={3} padding={8} title={`Namespaces · ${grants.length}`}
-          actions={manage && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onDialog('teamGrant', { team: team.name })}>Set a grant</TerminalButton>}>
-          {grants.length === 0 ? <Empty plain title="No grants yet">Give this team read or write on a namespace.</Empty> : <ListRows label="Grants" gap={6}>{grants.map(grantRow)}</ListRows>}
-        </ContentPanel>
+    <div className="flex flex-col gap-4">
+      {/* The name of the team, for a screen reader. It stays when a seat or a grant goes, so
+          keyboard focus can rest on it. */}
+      <h3 ref={heading} tabIndex={-1} className="sr-only">{team.name}</h3>
+      <p className="m-0 text-[13px] text-studio-muted max-sm:hidden">{teamHeadline(team, fmtDay(team.created_at))}</p>
+      <div className="flex flex-wrap gap-2">
+        <TerminalButton size="small" icon={<Database className="h-4 w-4" />} onClick={() => onShowNamespaces(team.name)}>Show namespaces</TerminalButton>
+        <TerminalButton size="small" variant="secondary" icon={<Network className="h-4 w-4" />} onClick={() => onShowGraph(team.name)}>Show in graph</TerminalButton>
+        {manage && <TerminalButton size="small" variant="secondary" onClick={() => onDialog('team', { team: team.name })}>Rename</TerminalButton>}
+        {manage && <TerminalButton size="small" variant="ghost" onClick={() => setConfirm({ kind: 'team' })}>Delete</TerminalButton>}
       </div>
+      <Section title="Seats" count={seats.length}
+        actions={manage && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onDialog('teamSeat', { team: team.name })}>Add seats</TerminalButton>}>
+        {seats.length === 0 ? <Empty plain title="No seats yet">Add the seats that share this team's grants.</Empty> : <ListRows label="Seats" gap={6}>{seats.map(seatRow)}</ListRows>}
+      </Section>
+      <Section title="Namespaces" count={grants.length}
+        actions={manage && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onDialog('teamGrant', { team: team.name })}>Set a grant</TerminalButton>}>
+        {grants.length === 0 ? <Empty plain title="No grants yet">Give this team read or write on a namespace.</Empty> : <ListRows label="Grants" gap={6}>{grants.map(grantRow)}</ListRows>}
+      </Section>
       <TerminalDialogConfirmation isOpen={!!confirm} onClose={() => setConfirm(null)} title={title} content={content} onCancel={() => setConfirm(null)} onAccept={run} />
-    </>
+    </div>
   )
 }

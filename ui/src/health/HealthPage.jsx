@@ -6,6 +6,8 @@ import ErrorBoundary from '../components/ErrorBoundary'
 import EventsPanel from '../components/EventsPanel'
 import ConnectivityPanel from '../components/ConnectivityPanel'
 import { fmtBytes } from '../components/GroupsPanel'
+import { GroupDetails } from '../inspect/Inspectors'
+import { useOpenRows, useReveal, rowId } from '../lib/openRows'
 import { usePalette } from '../topology/theme'
 
 // HealthPage — the cluster's numbers, one page: the headline tiles, the
@@ -18,8 +20,13 @@ import { usePalette } from '../topology/theme'
 // LIVE primary (primaryInstance). A "node" row IS a replication group, so
 // the figure is one member's, never an aggregate; a leaderless group gets
 // an em dash rather than an arbitrary member's heap. Per-member readings
-// are in the group's inspector. Nothing here polls on its own: it all rides
+// are in the group's open row. Nothing here polls on its own: it all rides
 // App's 2s refresh (ConnectivityPanel reads the directory's history).
+//
+// A group's row opens in place (a click, Enter or Space; several can be open):
+// its status, cordon and evict, the primary's figures, its members and their
+// promote, and its events. A link (#/health/<group>) opens one; the topology's
+// click on a group is such a link.
 
 const STATUS = { ACTIVE: [studio.success, 'Active'], DRAINING: [studio.warning, 'Draining'] }
 const status = (s) => { const [c, w] = STATUS[s] || [studio.danger, s ? s.charAt(0) + s.slice(1).toLowerCase() : 'Unknown']; return <StatusDot color={c} label={w} size={7} labelTone="text" /> }
@@ -29,7 +36,9 @@ export function primaryInstance(groups, nodeId) {
   return instances.find((i) => i.role === 'PRIMARY' && i.status !== 'DEAD') || null
 }
 
-function NodesTable({ nodes, perNode, nodeMetrics, groups }) {
+export function NodesTable({ nodes, perNode, nodeMetrics, groups, linked, actions }) {
+  const rows = useOpenRows(linked)
+  useReveal('group', linked, nodes.some((n) => n.node_id === linked))
   const met = (n) => nodeMetrics[n.node_id] || {}
   const rep = (n) => met(n).reported || {}
   const res = (n) => primaryInstance(groups || {}, n.node_id)?.resources
@@ -45,7 +54,11 @@ function NodesTable({ nodes, perNode, nodeMetrics, groups }) {
     { key: 'go', label: 'Goroutines', align: 'right', mono: true, render: (n) => res(n)?.goroutines ?? '—' },
     { key: 'heartbeat', label: 'Heartbeat', mono: true, render: (n) => (n.last_heartbeat ? new Date(n.last_heartbeat).toLocaleTimeString() : '—') },
   ]
-  return <TerminalTable look="studio" framed={false} columns={columns} rows={nodes} rowKey={(n) => n.node_id} empty="No groups registered" />
+  return (
+    <TerminalTable look="studio" framed={false} columns={columns} rows={nodes} rowKey={(n) => n.node_id} empty="No groups registered"
+      rowId={(n) => rowId('group', n.node_id)} expandedKeys={rows.open} onRowClick={(n) => rows.toggle(n.node_id)}
+      renderDetails={(n) => <GroupDetails id={n.node_id} status={n.status} instances={groups?.[n.node_id]?.instances || []} {...actions} />} />
+  )
 }
 
 function LoadBars({ nodes, perNode }) {
@@ -96,7 +109,7 @@ function ResolveState() {
   )
 }
 
-export default function HealthPage({ nodes, perNode, nodeMetrics, groups, events, rps, p95hist, metrics }) {
+export default function HealthPage({ nodes, perNode, nodeMetrics, groups, events, rps, p95hist, metrics, linked = '', actions = {} }) {
   const lat = metrics?.request_latency_ms || {}
   const byStatus = metrics?.by_status || {}
   const total = metrics?.requests_total || 0
@@ -121,7 +134,7 @@ export default function HealthPage({ nodes, perNode, nodeMetrics, groups, events
           <ErrorBoundary label="connectivity"><ConnectivityPanel groups={groups} /></ErrorBoundary>
         </ContentPanel>
         <ContentPanel title="Groups" subtitle="Registrations and load, one row per replication group" span={12} padding={0}>
-          <div className="overflow-x-auto"><NodesTable nodes={nodes} perNode={perNode} nodeMetrics={nodeMetrics} groups={groups} /></div>
+          <div className="overflow-x-auto"><NodesTable nodes={nodes} perNode={perNode} nodeMetrics={nodeMetrics} groups={groups} linked={linked} actions={actions} /></div>
         </ContentPanel>
         <ContentPanel title="States per group" span={6}><LoadBars nodes={nodes} perNode={perNode} /></ContentPanel>
         <ContentPanel title="Find a state" span={6}><ResolveState /></ContentPanel>

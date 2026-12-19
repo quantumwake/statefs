@@ -5,8 +5,11 @@
 // Each row is the grant that the seat has in the end, and where it comes
 // from: its own grant, or its teams (RFC-0039). A team grant is changed on the
 // Teams page; a change here makes a grant of the seat's own, which replaces it.
+// A click on a row opens the grant under it (who, which namespace, the access,
+// where it comes from, the types, Change and Revoke); a second click closes
+// it; a link /o/<org>/grants/<member id>:<namespace> opens one.
 import { useState } from 'react'
-import { TerminalTable, TerminalButton, TerminalDialogConfirmation } from '@quantumwake/terminal-ux-components'
+import { TerminalButton, TerminalDialogConfirmation, ListRow, ListRows } from '@quantumwake/terminal-ux-components'
 import { Share2 } from 'lucide-react'
 import { api, session } from '../../api'
 import { useResource, invalidate } from '../../lib/cache'
@@ -14,7 +17,8 @@ import { useNamespaceMetas } from '../inspect/inspect'
 import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf, effectiveGrants, isDirect } from '../../lib/allowedKinds'
 import { sourceWords, mayChange, mayRevoke, LOCKED } from '../../lib/teamGrants'
-import { Page, Tag, Empty, Link, nsLabel, errText } from '../../ui/bits'
+import { Page, Tag, Empty, Link, Prop, Hint, nsLabel, errText } from '../../ui/bits'
+import { useOpenRows, rowId } from '../../lib/openRows'
 import { nameFor, personName } from '../../lib/people'
 
 // Source: where the grant comes from. A team is a link to the team.
@@ -40,12 +44,14 @@ function revokeWords(x, name) {
 
 export default function Grants({ ctx }) {
   const manage = session.canSetKinds()
-  const { g, people, select, go, grant, changeGrant, log, grantsTick } = ctx
+  const { g, people, select, openTeam, grant, changeGrant, log, grantsTick, routeId } = ctx
   const who = (username) => nameFor(people || g.members, username)
   const res = useResource('grants:' + grantsTick, () => api.grants())
   const list = effectiveGrants(res.data?.grants)
   const metas = useNamespaceMetas([...new Set(list.map((x) => x.namespace))])
   const [revoke, setRevoke] = useState(null)
+  const keyOf = (x) => x.membership_id + ':' + x.namespace
+  const { open, toggle } = useOpenRows(list.some((x) => keyOf(x) === routeId) ? routeId : '')
 
   const doRevoke = async (x) => {
     setRevoke(null)
@@ -61,24 +67,38 @@ export default function Grants({ ctx }) {
           Give a member read or write access to a namespace they do not own.
         </Empty>
       ) : (
-        <TerminalTable look="studio" rows={list} rowKey={(x) => x.membership_id + ':' + x.namespace} stickyHeader empty="Loading…"
-          columns={[
-            { key: 'username', label: 'Member', render: (x) => <Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link> },
-            { key: 'namespace', label: 'Namespace', render: (x) => <Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(metas[x.namespace] || { namespace: x.namespace })}</Link> },
-            { key: 'access', label: 'Access', render: (x) => <Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag> },
-            { key: 'source', label: 'From', render: (x) => <Source x={x} onTeam={(name) => { go('teams'); select({ type: 'team', id: name }) }} /> },
-            { key: 'kinds', label: 'More types of posts', render: (x) => (x.kinds?.length ? <GrantKinds kinds={x.kinds} rules={metas[x.namespace] && rulesOf(metas[x.namespace])} /> : '—') },
-            { key: 'owner', label: 'Owner', render: (x) => { const o = g.members.find((m) => m.id === metas[x.namespace]?.owner_membership_id); return o ? personName(o) : '—' } },
-            { key: 'act', label: '', align: 'right', render: (x) => {
-              if (!mayChange(x, manage)) return <span className="text-xs text-studio-faint">{LOCKED}</span>
-              return (
-                <span className="inline-flex gap-1">
-                  <TerminalButton size="small" variant="ghost" onClick={() => changeGrant(x.username, x.namespace, nsLabel(metas[x.namespace] || { namespace: x.namespace }))}>Change</TerminalButton>
-                  {mayRevoke(x, manage) && <TerminalButton size="small" variant="ghost" onClick={() => setRevoke(x)}>Revoke</TerminalButton>}
-                </span>
-              )
-            } },
-          ]} />
+        <ListRows label="Grants">
+          {list.map((x) => {
+            const meta = metas[x.namespace] || { namespace: x.namespace }
+            const owner = g.members.find((m) => m.id === metas[x.namespace]?.owner_membership_id)
+            const rules = metas[x.namespace] && rulesOf(metas[x.namespace])
+            return (
+              <ListRow key={keyOf(x)} id={rowId('grant', keyOf(x))} leading={<Share2 className="h-4 w-4" />}
+                title={<>{who(x.username)}<span className="font-normal text-studio-faint"> · {nsLabel(meta)}</span></>}
+                subtitle={`${sourceWords(x)}${x.kinds?.length ? ` · ${x.kinds.length} more ${x.kinds.length === 1 ? 'type' : 'types'} of posts` : ''}`}
+                meta={<Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>}
+                expanded={open.has(keyOf(x))} onClick={() => toggle(keyOf(x))}
+                details={(
+                  <div className="flex flex-col gap-3">
+                    <div className="bg-studio-card">
+                      <Prop k="Member" v={<Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link>} />
+                      <Prop k="Namespace" v={<Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(meta)}</Link>} />
+                      <Prop k="Access" v={<Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>} />
+                      <Prop k="From" v={<Source x={x} onTeam={openTeam} />} />
+                      <Prop k="Owner" v={owner ? personName(owner) : '—'} />
+                      {x.kinds?.length > 0 && <div className="px-4 py-2"><span className="text-[13px] text-studio-faint">More types of posts</span><GrantKinds kinds={x.kinds} rules={rules} /></div>}
+                    </div>
+                    {mayChange(x, manage) ? (
+                      <div className="flex flex-wrap gap-2">
+                        <TerminalButton size="small" onClick={() => changeGrant(x.username, x.namespace, nsLabel(meta))}>Change</TerminalButton>
+                        {mayRevoke(x, manage) && <TerminalButton size="small" variant="ghost" onClick={() => setRevoke(x)}>Revoke</TerminalButton>}
+                      </div>
+                    ) : <span className="text-xs text-studio-faint">{LOCKED}</span>}
+                  </div>
+                )} />
+            )
+          })}
+        </ListRows>
       )}
       <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke grant"
         content={revokeWords(revoke, revoke ? who(revoke.username) : '')}

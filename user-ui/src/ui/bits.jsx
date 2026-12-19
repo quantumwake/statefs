@@ -153,8 +153,9 @@ export function ClassTags({ scope }) {
 // classes and kind as badges, and the day it was made. A list that says
 // something else about the namespace (a team's grant: the access, the kinds)
 // gives `subtitle` and `meta` in place of those, and `trailing` for its
-// buttons; `tone="panel"` is for a row on a card.
-export function NamespaceRow({ n, onClick, active = false, subtitle, meta, trailing, tone }) {
+// buttons; `tone="panel"` is for a row on a card. `expanded` and `details` make
+// it a row that opens in place (the page owns the state).
+export function NamespaceRow({ n, onClick, active = false, subtitle, meta, trailing, tone, expanded, details, id }) {
   const named = !!n.display_name
   const kind = kindOf(n.scope)
   const Icon = KIND_LOOK[kind].icon
@@ -163,7 +164,7 @@ export function NamespaceRow({ n, onClick, active = false, subtitle, meta, trail
     <ListRow leading={<Icon className="h-4 w-4" />} title={named ? n.display_name : short(n.namespace)} titleMono={!named}
       subtitle={subtitle ?? ((n.scope?.tags || []).join(' · ') || (named ? <span className="font-mono">{short(n.namespace)}</span> : ''))}
       meta={meta ?? own} trailing={trailing} tone={tone}
-      onClick={onClick} active={active} tooltip={n.namespace} />
+      onClick={onClick} active={active} tooltip={n.namespace} id={id} expanded={expanded} details={details} />
   )
 }
 

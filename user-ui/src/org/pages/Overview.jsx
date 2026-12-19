@@ -8,6 +8,7 @@
 //
 // When every job of the guide is done, or the person hides the guide, the
 // page shows the namespaces and a link that shows the guide again.
+// Every list opens its item in place: a click opens it under its row.
 import { useState } from 'react'
 import { PanelGrid, ContentPanel, TerminalButton, ListRows } from '@quantumwake/terminal-ux-components'
 import { Plus } from 'lucide-react'
@@ -19,15 +20,25 @@ import { GROUP_SHARED, groupParams } from '../../lib/groups'
 import { kindOf, KIND_CHANNEL } from '../../lib/kinds'
 import { visibleSections } from '../sections'
 import Guide from './Guide'
+import { NamespaceDetailsOf } from '../inspect/inspect'
+import { useOpenRows } from '../../lib/openRows'
 
-// Namespaces: the five newest, each opens in the inspector.
-function Namespaces({ recent, go, select }) {
+// Namespaces: the five newest. A click opens one under its row.
+function Namespaces({ recent, go, ctx }) {
   const list = recent.data?.namespaces || []
+  const rows = useOpenRows()
   return (
     <ContentPanel span={12} title="Newest namespaces" actions={<Link onClick={() => go('namespaces')}>All namespaces</Link>}>
       {list.length === 0
         ? <Empty title={recent.loading ? 'Loading…' : 'No namespaces yet'}>{recent.loading ? null : 'Create one to start writing data.'}</Empty>
-        : <ListRows label="Newest namespaces">{list.map((n) => <NamespaceRow key={n.namespace} n={n} onClick={() => select({ type: 'namespace', id: n.namespace })} />)}</ListRows>}
+        : (
+          <ListRows label="Newest namespaces">
+            {list.map((n) => (
+              <NamespaceRow key={n.namespace} n={n} expanded={rows.open.has(n.namespace)} onClick={() => rows.toggle(n.namespace)}
+                details={<NamespaceDetailsOf id={n.namespace} graph={ctx.gi} grantsTick={ctx.grantsTick} onQuery={() => ctx.queryNamespace(n.namespace)} onSelect={ctx.select} onRefresh={ctx.refresh} onShare={ctx.share} onChangeGrant={ctx.changeGrant} log={ctx.log} />} />
+            ))}
+          </ListRows>
+        )}
     </ContentPanel>
   )
 }
@@ -56,7 +67,7 @@ export default function Overview({ ctx, config }) {
       <PanelGrid padding={0}>
         {guiding && <Guide jobs={jobs} first={firstOpen(jobs)} channels={channels} openDialog={openDialog} go={go} select={select} log={log}
           onHide={() => show(false)} onMark={(id, done) => setMarks((m) => markGuide(m, id, done))} />}
-        <Namespaces recent={recent} go={go} select={select} />
+        <Namespaces recent={recent} go={go} ctx={ctx} />
       </PanelGrid>
       {ready && !guiding && <div><Link onClick={() => show(true)}>Show the guide</Link></div>}
     </Page>

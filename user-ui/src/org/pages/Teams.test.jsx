@@ -7,7 +7,7 @@ import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
 import { TeamDialog, TeamSeatDialog, TeamGrantDialog } from '../dialogs/TeamDialogs'
-import { TeamProperties } from '../inspect/team'
+import { TeamDetails } from '../inspect/team'
 import Teams from './Teams'
 
 const PEOPLE = [
@@ -54,7 +54,7 @@ afterEach(cleanup)
 
 describe('the Teams page', () => {
   const page = (extra = {}) => {
-    const ctx = { teams, people: PEOPLE, select: vi.fn(), sel: null, openDialog: vi.fn(), ...extra }
+    const ctx = { teams, people: PEOPLE, select: vi.fn(), sel: null, openDialog: vi.fn(), showNamespaces: vi.fn(), showGraph: vi.fn(), log, ...extra }
     render(wrap(<Teams ctx={ctx} />))
     return ctx
   }
@@ -65,8 +65,6 @@ describe('the Teams page', () => {
     const row = screen.getByText('reviewers').closest('li') || screen.getByText('reviewers').closest('div')
     expect(await screen.findByText('2 seats: Carol Diaz, coder · 1 namespace: orders')).toBeTruthy()
     expect(row.parentElement.textContent).toContain('write ×1')
-    fireEvent.click(screen.getByText('reviewers'))
-    expect(ctx.select).toHaveBeenCalledWith({ type: 'team', id: 'reviewers' })
     fireEvent.click(screen.getByRole('button', { name: 'New team' }))
     expect(ctx.openDialog).toHaveBeenCalledWith('team', { team: '' })
   })
@@ -242,11 +240,11 @@ describe('the window that sets a team grant', () => {
   })
 })
 
-describe('a team in the inspector', () => {
+describe('the details of a team', () => {
   const view = (team, who = 'alice', manage) => {
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
     return login(who, manage).then(() => {
-      render(wrap(<TeamProperties team={team} people={PEOPLE} log={log} {...f} />))
+      render(wrap(<TeamDetails team={team} people={PEOPLE} log={log} {...f} />))
       return f
     })
   }
@@ -306,7 +304,7 @@ describe('a team in the inspector', () => {
   it('after Delete team, focus goes to the New team button of the page', async () => {
     await login('alice')
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
-    render(wrap(<><button type="button">New team</button><TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} /></>))
+    render(wrap(<><button type="button">New team</button><TeamDetails team={REVIEWERS} people={PEOPLE} log={log} {...f} /></>))
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(f.onClear).toHaveBeenCalled())
@@ -331,17 +329,96 @@ describe('a team in the inspector', () => {
   })
 })
 
-describe('the open team: a header, seats and namespaces as rows', () => {
+describe('a team opens under its row', () => {
+  const page = async (extra = {}) => {
+    await login('alice')
+    const ctx = { teams, people: PEOPLE, select: vi.fn(), openDialog: vi.fn(), showNamespaces: vi.fn(), showGraph: vi.fn(), log, ...extra }
+    render(wrap(<Teams ctx={ctx} />))
+    return ctx
+  }
+  const row = (name) => screen.getByRole('button', { name: new RegExp(`^${name}`) })
+
+  it('a click opens the details, a second click closes them; aria-expanded says which', async () => {
+    await page()
+    expect(row('reviewers').getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('button', { name: 'Show in graph' })).toBeNull()
+    fireEvent.click(row('reviewers'))
+    expect(row('reviewers').getAttribute('aria-expanded')).toBe('true')
+    expect(await screen.findByRole('button', { name: 'Show in graph' })).toBeTruthy()
+    expect(screen.getByText(/^2 seats · 1 namespace · made /)).toBeTruthy()
+    fireEvent.click(row('reviewers'))
+    expect(row('reviewers').getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('button', { name: 'Show in graph' })).toBeNull()
+  })
+
+  it('more than one team is open at once, and a click on one leaves the other', async () => {
+    await page()
+    fireEvent.click(row('reviewers'))
+    fireEvent.click(row('writers'))
+    expect(row('reviewers').getAttribute('aria-expanded')).toBe('true')
+    expect(row('writers').getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getAllByRole('button', { name: 'Show in graph' })).toHaveLength(2)
+    fireEvent.click(row('writers'))
+    expect(row('reviewers').getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getAllByRole('button', { name: 'Show in graph' })).toHaveLength(1)
+  })
+
+  it('a link to a team opens it, and a later link opens another and keeps the first', async () => {
+    await login('alice')
+    const ctx = { teams, people: PEOPLE, select: vi.fn(), openDialog: vi.fn(), showNamespaces: vi.fn(), showGraph: vi.fn(), log }
+    const { rerender } = render(wrap(<Teams ctx={{ ...ctx, routeTeam: 'writers' }} />))
+    expect(row('writers').getAttribute('aria-expanded')).toBe('true')
+    expect(row('reviewers').getAttribute('aria-expanded')).toBe('false')
+    rerender(wrap(<Teams ctx={{ ...ctx, routeTeam: 'reviewers' }} />))
+    expect(row('reviewers').getAttribute('aria-expanded')).toBe('true')
+    expect(row('writers').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('the actions work from an open row', async () => {
+    const ctx = await page()
+    fireEvent.click(row('reviewers'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add seats' }))
+    expect(ctx.openDialog).toHaveBeenLastCalledWith('teamSeat', { team: 'reviewers' })
+    fireEvent.click(screen.getByRole('button', { name: 'Set a grant' }))
+    expect(ctx.openDialog).toHaveBeenLastCalledWith('teamGrant', { team: 'reviewers' })
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    expect(ctx.openDialog).toHaveBeenLastCalledWith('team', { team: 'reviewers' })
+    fireEvent.click(screen.getByRole('button', { name: 'Show namespaces' }))
+    expect(ctx.showNamespaces).toHaveBeenCalledWith('reviewers')
+    fireEvent.click(screen.getByRole('button', { name: 'Show in graph' }))
+    expect(ctx.showGraph).toHaveBeenCalledWith('reviewers')
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined]))
+  })
+
+  it('a button inside the open row does not close it', async () => {
+    await page()
+    fireEvent.click(row('reviewers'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show namespaces' }))
+    expect(row('reviewers').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('a seat and a namespace of the open row open the member and the namespace', async () => {
+    const ctx = await page()
+    fireEvent.click(row('reviewers'))
+    fireEvent.click((await screen.findByText('Carol Diaz')).closest('button'))
+    expect(ctx.select).toHaveBeenLastCalledWith({ type: 'member', id: 'm-carol' })
+    fireEvent.click((await screen.findByText('orders')).closest('button'))
+    expect(ctx.select).toHaveBeenLastCalledWith({ type: 'namespace', id: 'n-orders' })
+  })
+})
+
+describe('the open team: its facts, seats and namespaces as rows', () => {
   const view = async (who = 'alice', manage) => {
     await login(who, manage)
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn(), onShowNamespaces: vi.fn(), onShowGraph: vi.fn() }
-    render(wrap(<TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
+    render(wrap(<TeamDetails team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
     return f
   }
 
-  it('has a header with the name and the facts, and the two ways to see the team', async () => {
+  it('has one line of facts, and the two ways to see the team', async () => {
     const f = await view()
-    expect(screen.getByRole('heading', { name: 'reviewers' })).toBeTruthy()
     expect(screen.getByText(/^2 seats · 1 namespace · made /)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Show namespaces' }))
     expect(f.onShowNamespaces).toHaveBeenCalledWith('reviewers')
@@ -379,7 +456,7 @@ describe('what the directory may leave out, and what a refusal leaves alone', ()
   it('a team with no seats or grants fields is read as empty, not as a crash', async () => {
     await login('alice')
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
-    render(wrap(<TeamProperties team={{ name: 'bare' }} people={PEOPLE} log={log} {...f} />))
+    render(wrap(<TeamDetails team={{ name: 'bare' }} people={PEOPLE} log={log} {...f} />))
     expect(screen.getByText('No seats yet')).toBeTruthy()
     expect(screen.getByText('No grants yet')).toBeTruthy()
     cleanup()
@@ -392,7 +469,7 @@ describe('what the directory may leave out, and what a refusal leaves alone', ()
     await login('alice')
     refuse = 'only an administrator with manage can do this'
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
-    render(wrap(<TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
+    render(wrap(<TeamDetails team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('failed')))
@@ -402,7 +479,7 @@ describe('what the directory may leave out, and what a refusal leaves alone', ()
   it('an administrator is not offered to remove its own seat from a team', async () => {
     await login('carol', true)
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
-    render(wrap(<TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
+    render(wrap(<TeamDetails team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
     expect(screen.getAllByRole('button', { name: /^Remove/ })).toHaveLength(2) // coder, and the one grant
   })
 })

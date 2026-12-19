@@ -3,7 +3,7 @@
 // from the shell down to the cards. The route is a real one (lib/router), so
 // the test follows the person: a team, its two buttons, then away.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
@@ -87,14 +87,22 @@ describe('from a team to its namespaces', () => {
 })
 
 describe('a rename while a team limits a page', () => {
+  // The team opens in its row on the Teams page, and "Show namespaces" leaves that page. The
+  // person comes back with the browser's Back button, renames the team there, and goes forward.
   const rename = async (to) => {
+    act(() => window.history.back())
+    await waitFor(() => expect(window.location.pathname).toBe('/o/acme/teams'))
+    fireEvent.click(await screen.findByText('reviewers')) // the page is new, so its row is closed
+    await screen.findByRole('button', { name: 'Rename' })
     fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
     fireEvent.change(await screen.findByPlaceholderText('reviewers'), { target: { value: to } })
     const buttons = await screen.findAllByRole('button', { name: 'Rename' })
     fireEvent.click(buttons[buttons.length - 1])
+    await waitFor(() => expect(screen.queryByText('Rename the team')).toBeNull())
+    act(() => window.history.forward())
   }
 
-  it('the Namespaces page follows the team to its new name, with the inspector still open', async () => {
+  it('the Namespaces page follows the team to its new name, after the person renames it on the Teams page', async () => {
     directory(); await api.login('alice', 'x', 'acme')
     render(wrap(<Host />))
     fireEvent.click(await screen.findByText('reviewers'))
@@ -115,12 +123,12 @@ describe('a rename while a team limits a page', () => {
     await rename('checkers')
     await waitFor(() => expect(screen.getAllByText(/checkers/).length).toBeGreaterThan(0))
     expect(screen.queryByText('This team is gone')).toBeNull()
-    expect(screen.getByText(/Centred on the team/)).toBeTruthy()
+    expect(await screen.findByText(/Centred on the team/)).toBeTruthy()
   })
 })
 
 describe('the Namespaces page of a team', () => {
-  const ctx = (over) => ({ g: { namespace_count: 3, members: PEOPLE }, select: vi.fn(), openDialog: vi.fn(), sel: null, nsTick: 0, teams: [REVIEWERS], focus: { namespaces: 'reviewers', graph: '' }, clearFocus: vi.fn(), ...over })
+  const ctx = (over) => ({ g: { namespace_count: 3, members: PEOPLE }, gi: { members: PEOPLE, people: PEOPLE, authenticators: [], grants: [] }, select: vi.fn(), openDialog: vi.fn(), queryNamespace: vi.fn(), share: vi.fn(), changeGrant: vi.fn(), refresh: vi.fn(), log: vi.fn(), grantsTick: 0, routeId: '', nsTick: 0, teams: [REVIEWERS], focus: { namespaces: 'reviewers', graph: '' }, clearFocus: vi.fn(), ...over })
 
   it('lists the namespaces of the team with the access, and opens one', async () => {
     directory(); await api.login('alice', 'x', 'acme')
@@ -130,7 +138,11 @@ describe('the Namespaces page of a team', () => {
     expect(orders.textContent).toContain('Write')
     expect((await screen.findByText('trades')).closest('button').textContent).toContain('Read')
     fireEvent.click(orders)
-    expect(c.select).toHaveBeenCalledWith({ type: 'namespace', id: 'n-orders' })
+    expect(orders.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(await screen.findByRole('button', { name: 'Query' }))
+    expect(c.queryNamespace).toHaveBeenCalledWith('n-orders')
+    fireEvent.click(orders)
+    expect(orders.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('says so when the team is gone or has no grant', async () => {

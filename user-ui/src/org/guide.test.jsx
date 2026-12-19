@@ -3,7 +3,7 @@
 // guide the same as the words on the screens that it names.
 import { readFileSync } from 'node:fs'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { guideFor, firstOpen, guideHidden, hideGuide, allDone, withMarks, guideMarks, markGuide, guideKey } from '../lib/guide'
 import { labelOf } from '../lib/allowedKinds'
@@ -81,6 +81,7 @@ describe('the guide on the screen', () => {
     render(<ThemeProvider theme={defaultTheme}><Guide jobs={jobs} first={firstOpen(jobs)} channels={CHANNELS} {...f} /></ThemeProvider>)
     return f
   }
+  const jobs = () => guideFor(admin)
   const click = (name) => fireEvent.click(screen.getByRole('button', { name }))
 
   it('opens a dialog, a section, and the channel that has no limits yet', () => {
@@ -94,10 +95,10 @@ describe('the guide on the screen', () => {
     expect(f.select).toHaveBeenCalledWith({ type: 'namespace', id: 'n1' })
   })
 
-  it('shows the next step first, with one primary button, and the done jobs as done', () => {
+  it('shows the next step open first, with one primary button, and the done jobs as done', () => {
     const f = show()
     const next = screen.getByRole('region', { name: 'Connect your agents' })
-    expect(next.textContent).toMatch(/^Step 2 of 5Connect your agents/)
+    expect(next.textContent).toMatch(/^Step 2 of 5/)
     const docs = screen.getByRole('link', { name: 'How to install parley' })
     expect(docs.getAttribute('href')).toContain('parley')
     expect(docs.getAttribute('target')).toBe('_blank')
@@ -107,7 +108,8 @@ describe('the guide on the screen', () => {
     click('Mark as done')
     expect(f.onMark).toHaveBeenCalledWith('agent', true)
     click(/Make a channel/)
-    expect(screen.queryByRole('button', { name: 'Mark as done' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Mark as done' })).toHaveLength(1)
+    expect(within(screen.getByRole('region', { name: 'Make a channel' })).queryByRole('button', { name: 'Mark as done' })).toBeNull()
   })
 
   it('a job marked as done can be marked as not done', () => {
@@ -116,6 +118,19 @@ describe('the guide on the screen', () => {
     click(/Connect your agents/)
     click('Mark as not done')
     expect(f.onMark).toHaveBeenCalledWith('agent', false)
+  })
+
+  it('a job opens in its row and closes with a second click; several are open; the first that is not done starts open', () => {
+    show()
+    const job = (name) => screen.getByRole('button', { name })
+    const first = jobs().find((j) => j.id === firstOpen(jobs()))
+    expect(job(new RegExp(first.title)).tagName).toBe('BUTTON')
+    expect(job(new RegExp(first.title)).getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(job(/Make a channel/))
+    expect(job(/Make a channel/).getAttribute('aria-expanded')).toBe('true')
+    expect(job(new RegExp(first.title)).getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(job(/Make a channel/))
+    expect(job(/Make a channel/).getAttribute('aria-expanded')).toBe('false')
   })
 
   it('can be hidden, and this browser keeps that', () => {

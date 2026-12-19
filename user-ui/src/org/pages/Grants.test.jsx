@@ -1,7 +1,7 @@
 // The Grants page shows the grant that each seat has in the end, and where it
 // comes from (RFC-0039 §6.3): its own grant, or its teams.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, within } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
@@ -34,12 +34,18 @@ beforeEach(async () => {
 const as = async (name) => { signOut(); clear(); who = name; await api.login(name, 'x', 'acme') }
 afterEach(cleanup)
 
-const show = () => {
-  const ctx = { g: { members: MEMBERS }, people: MEMBERS, select: vi.fn(), go: vi.fn(), grant: vi.fn(), changeGrant: vi.fn(), log: vi.fn(), grantsTick: 0 }
+const show = (over = {}) => {
+  const ctx = { g: { members: MEMBERS }, people: MEMBERS, select: vi.fn(), openTeam: vi.fn(), grant: vi.fn(), changeGrant: vi.fn(), log: vi.fn(), grantsTick: 0, routeId: '', ...over }
   render(<ThemeProvider theme={defaultTheme}><Grants ctx={ctx} /></ThemeProvider>)
   return ctx
 }
-const rowOf = async (name) => (await screen.findByRole('button', { name: new RegExp(`^${name}$`) })).closest('tr')
+const head = async (name) => screen.findByRole('button', { name: new RegExp(`^${name} `) })
+// rowOf opens the row of a seat and answers the details under it.
+const rowOf = async (name) => {
+  const b = await head(name)
+  if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b)
+  return document.getElementById(b.getAttribute('aria-controls'))
+}
 
 describe('one row for each seat and namespace', () => {
   it('a direct grant over a team grant is one row, and says which team it replaces', async () => {
@@ -47,7 +53,23 @@ describe('one row for each seat and namespace', () => {
     const cy = await rowOf('cy')
     expect(cy.textContent).toContain('Direct, replaces team reviewers')
     expect(cy.textContent).toContain('Read')
-    expect(screen.getAllByRole('button', { name: 'cy' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: /^cy / })).toHaveLength(1)
+  })
+
+  it('a click opens a grant, a second closes it; several are open; a link opens one', async () => {
+    show()
+    const b = await head('eve')
+    expect(b.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(b)
+    expect(b.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(b)
+    expect(b.getAttribute('aria-expanded')).toBe('false')
+    await rowOf('eve'); await rowOf('ana')
+    expect((await head('eve')).getAttribute('aria-expanded')).toBe('true')
+    expect((await head('ana')).getAttribute('aria-expanded')).toBe('true')
+    cleanup(); signOut(); clear(); await api.login('alice', 'x', 'acme')
+    show({ routeId: 'm-cy:n-orders' })
+    await waitFor(async () => expect((await head('cy')).getAttribute('aria-expanded')).toBe('true'))
   })
 
   it('team grants add up into one row that links to each team', async () => {
@@ -55,9 +77,17 @@ describe('one row for each seat and namespace', () => {
     const ana = await rowOf('ana')
     expect(ana.textContent).toContain('Write')
     fireEvent.click(within(ana).getByRole('button', { name: 'reviewers' }))
-    expect(ctx.go).toHaveBeenCalledWith('teams')
-    expect(ctx.select).toHaveBeenCalledWith({ type: 'team', id: 'reviewers' })
+    expect(ctx.openTeam).toHaveBeenCalledWith('reviewers')
     expect(within(ana).getByRole('button', { name: 'writers' })).toBeTruthy()
+  })
+
+  it('the member and the namespace of the grant are links', async () => {
+    const ctx = show()
+    const eve = await rowOf('eve')
+    fireEvent.click(within(eve).getByRole('button', { name: 'eve' }))
+    expect(ctx.select).toHaveBeenLastCalledWith({ type: 'member', id: 'm-eve' })
+    fireEvent.click(within(eve).getByRole('button', { name: 'orders' }))
+    expect(ctx.select).toHaveBeenLastCalledWith({ type: 'namespace', id: 'n-orders' })
   })
 
   it('a team grant is changed on the Teams page: no Revoke here; a direct grant has it', async () => {
@@ -71,11 +101,13 @@ describe('one row for each seat and namespace', () => {
     expect(eve.textContent).toContain('Direct')
   })
 
-  it('says what a revoke gives back when a direct grant replaces a team grant', async () => {
+  it('says what a revoke gives back when a direct grant replaces a team grant, then revokes', async () => {
     show()
     const cy = await rowOf('cy')
     fireEvent.click(within(cy).getByRole('button', { name: 'Revoke' }))
     expect(await screen.findByText(/The seat then has what the team reviewers gives\./)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => String(u).includes('/tenant/grants?username=cy') && i?.method === 'DELETE')).toBe(true))
   })
 })
 
