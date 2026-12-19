@@ -178,16 +178,18 @@ grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nTrades.na
 grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nEvents.namespace, access: 'read', kinds: [], created_at: ago(10) })
 // Teams (RFC-0039 §6.2): a team belongs to one tenant and holds membership
 // ids, so the access routes and the grants list read the same data. carol
-// and coder are reviewers; bob is a writer, but his direct grant on support
-// replaces the writers' grant there. A team grant has no incarnation here.
+// and coder are reviewers; bob and carol are writers, but bob's direct grant on
+// support replaces the writers' grant there. A team grant has no incarnation here.
 const teamList = [
   { tenant: 'acme', name: 'reviewers', created_at: ago(40), members: [aCarol.id, aCoder.id] },
-  { tenant: 'acme', name: 'writers', created_at: ago(30), members: [aBob.id] },
+  { tenant: 'acme', name: 'writers', created_at: ago(30), members: [aBob.id, aCarol.id] },
 ]
 const teamGrants = [
   { team: 'reviewers', namespace: nRelease.namespace, access: 'write', kinds: ['post.decision'], created_at: ago(12) },
   { team: 'writers', namespace: nSupport.namespace, access: 'write', kinds: [], created_at: ago(11) },
   { team: 'writers', namespace: nTrades.namespace, access: 'read', kinds: [], created_at: ago(9) },
+  // bob owns bob-talk and coder has a grant of its own there: bob may not change it (rule 8)
+  { team: 'reviewers', namespace: nBobTalk.namespace, access: 'read', kinds: [], created_at: ago(8) },
 ]
 const teamsOf = (T) => teamList.filter((t) => t.tenant === T)
 const teamNamed = (T, name) => teamsOf(T).find((t) => t.name === name)
