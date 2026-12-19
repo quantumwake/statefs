@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -84,6 +85,8 @@ type fakeIdentity struct {
 	// of the rules mints no ticket (RFC-0035).
 	kindsErr error
 
+	// tokenCredErr makes TokenCredential fail (audit.go).
+	tokenCredErr error
 	// grantErr makes GrantFor fail, so a test can prove that a failed
 	// grant read mints no ticket.
 	grantErr error
@@ -868,6 +871,28 @@ func (f *fakeIdentity) IdentityByAPIKeyHash(_ context.Context, hash string) (pos
 	}
 
 	return postgres.KeyMatch{}, false, nil
+}
+
+// TokenCredential reads the session the fake recorded for jti.
+func (f *fakeIdentity) TokenCredential(_ context.Context, jti string) (string, string, bool, error) {
+	if f.tokenCredErr != nil {
+		return "", "", false, f.tokenCredErr
+	}
+
+	for _, ss := range f.sessions {
+		if ss.JTI != jti {
+			continue
+		}
+
+		id := ""
+		if ss.AuthenticatorID != nil {
+			id = *ss.AuthenticatorID
+		}
+
+		return ss.Kind, id, true, nil
+	}
+
+	return "", "", false, nil
 }
 
 func (f *fakeIdentity) RecordTokenIssue(_ context.Context, jti, identityID, membershipID string, authenticatorID *string, kind string, expiresAt time.Time, actMembershipID, actUsername *string) error {
@@ -2066,10 +2091,17 @@ func identityHarness(t *testing.T) (*httptest.Server, *fakeIdentity, *vault.Stat
 // so every existing call site is untouched.
 func identityHarnessWithConsole(t *testing.T, consoleToken string) (*httptest.Server, *fakeIdentity, *vault.StaticEd25519, *api.Server) {
 	t.Helper()
+	return identityHarnessLogging(t, consoleToken, discard())
+}
+
+// identityHarnessLogging is identityHarnessWithConsole with the server's
+// logger, so a test can read the lines a route writes (audit_test.go).
+func identityHarnessLogging(t *testing.T, consoleToken string, log *slog.Logger) (*httptest.Server, *fakeIdentity, *vault.StaticEd25519, *api.Server) {
+	t.Helper()
 	dir := inmem.NewDirectory()
 	reg := inmem.NewRegistry()
 	router := cluster.NewRouter(dir, reg, cluster.NewConsistentHash(0), discard())
-	srv := api.New(router, reg, dir, "op-token", discard())
+	srv := api.New(router, reg, dir, "op-token", log)
 	srv.AllowPrivateNodes = true
 	srv.Read = clustercredStatic("op-token")
 	srv.ConsoleToken = consoleToken

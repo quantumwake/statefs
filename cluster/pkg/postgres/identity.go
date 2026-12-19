@@ -1630,6 +1630,26 @@ func (s *Store) RecordTokenIssue(ctx context.Context, jti, identityID, membershi
 	return nil
 }
 
+// TokenCredential answers the credential behind an acting token: its kind
+// (password, api_key, public_key, jwt_claims) and the authenticator id ("" when
+// the authenticator was removed since). found is false for a jti with no
+// row (a swept token, or none). It is the audit chain of RFC-0019 §8: a
+// change log line names the credential, never the secret.
+func (s *Store) TokenCredential(ctx context.Context, jti string) (kind, authenticatorID string, found bool, err error) {
+	var id sql.NullString
+	err = s.db.QueryRowContext(ctx,
+		`SELECT kind, authenticator_id::text FROM statefs_token_issue WHERE jti = $1`, jti).Scan(&kind, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+
+	if err != nil {
+		return "", "", false, fmt.Errorf("token credential: %w", err)
+	}
+
+	return kind, id.String, true, nil
+}
+
 // PageCap bounds every list the consoles page through (RFC-0012 §4):
 // a canvas draws counts, a click opens a list one page at a time.
 const PageCap = 1000

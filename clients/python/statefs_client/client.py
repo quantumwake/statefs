@@ -171,12 +171,13 @@ class Client(QueryStreamMixin):
     ):
         self.directory = (directory or os.environ.get("STATEFS_DIRECTORY", "")).rstrip("/")
         # Ladder rung 1: explicit arguments; rungs 2-3 (env, ~/.statefs/identity)
-        # only when nothing explicit was given.
+        # only when nothing explicit was given. A client with a cluster token
+        # takes the environment but never the default identity file.
         self.credentials = Credentials(api_key=api_key, username=username, password=password,
                                        key_file=key_file, tenant=tenant,
                                        id_token=id_token, id_token_command=id_token_command)
         if not self.credentials.configured() and not token:
-            self.credentials = Credentials.from_env()
+            self.credentials = Credentials.from_env(default_file=not cluster_token)
 
         self._pre_issued = token  # a token handed in from outside is used as-is
         self._acting: Optional[str] = None  # exchanged acting token
