@@ -43,6 +43,9 @@ func teamCaller(a actor) cluster.TeamCaller {
 		Manage:       a.Can(auth.CapManage),
 		Application:  a.clusterSeated(),
 		MembershipID: a.MembershipID,
+		Username:     a.Username,
+		Read:         a.Can(auth.CapRead),
+		Write:        a.Can(auth.CapWrite),
 	}
 }
 
@@ -202,12 +205,19 @@ func (s *Server) handleTeamMember(w http.ResponseWriter, r *http.Request) {
 		action = cluster.TeamAddSeat
 	}
 
+	// The policy is asked before the seat lookup. A refused seat gets
+	// that refusal. It does not learn whether the named seat exists.
+	// An allowed caller then gets the store's 404.
+	if !s.allowTeam(w, a, cluster.TeamSubject{Username: username}, action) {
+		return
+	}
+
 	m, ok := s.memberOf(w, r, a, username, live)
 	if !ok {
 		return
 	}
 
-	if !s.allowTeam(w, a, cluster.TeamSubject{Seat: m.ID}, action) {
+	if !s.allowTeam(w, a, cluster.TeamSubject{Seat: m.ID, Username: username}, action) {
 		return
 	}
 
@@ -236,10 +246,9 @@ func (s *Server) handleTeamMember(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleTeamGrant sets or removes one team grant. Kinds, when the body
-// has the field, need set_grant_kinds. With no kinds field, set_grant
-// allows the operator and an administrator with manage. The owner of
-// the namespace may then set access up to the owner's caps, with no
-// kinds. A sponsor is not that owner.
+// has the field, need set_grant_kinds. With no kinds field, the route
+// asks set_grant. The owner of the namespace may set access up to the
+// caps the caller holds. A sponsor is not that owner. The policy decides.
 func (s *Server) handleTeamGrant(w http.ResponseWriter, r *http.Request) {
 	a, ok := s.teamDoor(w, r)
 	if !ok {
@@ -289,7 +298,7 @@ func (s *Server) putTeamGrant(w http.ResponseWriter, r *http.Request, a actor, n
 		}
 
 		kinds = *req.Kinds
-	} else if !s.allowTeamGrant(w, r, a, req.Namespace, req.Access) {
+	} else if !s.allowOwnerGrant(w, r, a, req.Namespace, req.Access) {
 		return
 	}
 
@@ -301,27 +310,29 @@ func (s *Server) putTeamGrant(w http.ResponseWriter, r *http.Request, a actor, n
 	writeJSON(w, http.StatusOK, map[string]any{"team": name, "namespace": req.Namespace, "access": req.Access})
 }
 
-// allowTeamGrant is set_grant, then the owner of the namespace. The
-// owner may set access the owner holds, and may not send kinds. A
-// missing namespace is 404, already written. true means the write may run.
-func (s *Server) allowTeamGrant(w http.ResponseWriter, r *http.Request, a actor, namespace, access string) bool {
-	err := s.teamPolicy().May(teamCaller(a), cluster.TeamSubject{}, cluster.TeamSetGrant)
-	if err == nil {
-		return true
+// allowOwnerGrant asks the policy for set_grant. access is empty on a
+// delete. When the policy refuses with ErrTeamManage, the route fills
+// the owner facts and asks again. The policy decides. A seat that is
+// still refused gets that refusal. A missing namespace does not turn
+// it into a 404. An administrator with manage, and the operator, are
+// allowed on the first ask, so a missing namespace stays the store's
+// answer. true means the write may run.
+func (s *Server) allowOwnerGrant(w http.ResponseWriter, r *http.Request, a actor, namespace, access string) bool {
+	caller := teamCaller(a)
+	subject := cluster.TeamSubject{GrantAccess: access}
+	err := s.teamPolicy().May(caller, subject, cluster.TeamSetGrant)
+	if errors.Is(err, cluster.ErrTeamManage) {
+		owns, ok := s.callerOwnsNamespace(w, r, a, namespace)
+		if !ok {
+			return false
+		}
+
+		subject.NamespaceOwner = owns
+		err = s.teamPolicy().May(caller, subject, cluster.TeamSetGrant)
 	}
 
-	owns, ok := s.namespaceOwnedByCaller(w, r, a, namespace)
-	if !ok {
-		return false
-	}
-
-	if !owns {
+	if err != nil {
 		writeError(w, http.StatusForbidden, err.Error())
-		return false
-	}
-
-	if !a.Can(access) {
-		writeError(w, http.StatusForbidden, "this credential lacks the "+access+" capability it would grant")
 		return false
 	}
 
@@ -335,17 +346,8 @@ func (s *Server) deleteTeamGrant(w http.ResponseWriter, r *http.Request, a actor
 		return
 	}
 
-	err := s.teamPolicy().May(teamCaller(a), cluster.TeamSubject{}, cluster.TeamSetGrant)
-	if err != nil {
-		owns, ok := s.namespaceOwnedByCaller(w, r, a, ns)
-		if !ok {
-			return
-		}
-
-		if !owns {
-			writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
+	if !s.allowOwnerGrant(w, r, a, ns, "") {
+		return
 	}
 
 	removed, err := s.identity.DeleteTeamGrant(r.Context(), a.tenant.ID, name, ns)
@@ -362,22 +364,22 @@ func (s *Server) deleteTeamGrant(w http.ResponseWriter, r *http.Request, a actor
 	writeJSON(w, http.StatusOK, map[string]any{"team": name, "namespace": ns})
 }
 
-// namespaceOwnedByCaller reports whether this seat owns the namespace.
+// callerOwnsNamespace reports whether this seat owns the namespace.
 // A sponsor does not. A missing pin, or a pin in another organization,
-// is 404, already written. ok false means the response is written.
-func (s *Server) namespaceOwnedByCaller(w http.ResponseWriter, r *http.Request, a actor, ns string) (owns bool, ok bool) {
+// is false. The caller writes no 404: the policy's refusal is the
+// answer. ok false means a store error is already written.
+func (s *Server) callerOwnsNamespace(w http.ResponseWriter, r *http.Request, a actor, ns string) (owns bool, ok bool) {
 	tenantID, owner, found, err := s.identity.NamespaceOwner(r.Context(), ns)
 	if err != nil {
 		s.writeInternal(w, r, err)
 		return false, false
 	}
 
-	if !found || tenantID != a.tenant.ID {
-		writeError(w, http.StatusNotFound, "namespace not in this tenant")
-		return false, false
+	if !found || tenantID != a.tenant.ID || owner == nil {
+		return false, true
 	}
 
-	return owner != nil && *owner == a.MembershipID, true
+	return *owner == a.MembershipID, true
 }
 
 // writeTeamStore maps a store error onto the route answer. true means

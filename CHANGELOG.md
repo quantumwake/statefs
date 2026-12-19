@@ -21,6 +21,11 @@
   explicit kinds list replaces them. A change to `read` clears them.
 - A seat's own team list omits a team grant that the seat's direct
   grant of that life hides, including access `none`.
+- The owner of a namespace sets or removes a team grant through
+  `TeamManagePolicy`. A seat the policy refuses gets that refusal.
+  A missing seat or a missing namespace does not change it.
+- A team name is trimmed and stored in NFC. `direct` is refused in
+  any case. A control character or a format character is refused.
 
 ### Added
 
@@ -29,7 +34,8 @@
   operator, makes a team, renames it, deletes it, and adds or removes
   a seat. The same callers set a team grant. The owner of the namespace
   may set that grant with no kinds, up to the owner's caps. A team
-  name cannot be empty, and it cannot be `direct`.
+  name is trimmed, stored in NFC, and cannot be empty or `direct`
+  in any case. A control character or a format character is refused.
 - When a team grants a namespace, only an administrator with `manage`,
   or the operator, may change the direct grant. The refusal names the
   team.

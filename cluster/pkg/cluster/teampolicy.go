@@ -20,20 +20,32 @@ const (
 )
 
 // TeamCaller is the seat that asks. The route fills it from the token.
+// Read and Write are the caps a set_grant checks for the owner. Manage
+// stays its own field: rule 9 names it.
 type TeamCaller struct {
 	Operator     bool
 	Admin        bool
 	Manage       bool
 	Application  bool
 	MembershipID string
+	Username     string
+	Read         bool
+	Write        bool
 }
 
 // TeamSubject is the team the action names. Seat is the membership an
-// add or a remove names. CallerIsMember is true when the caller is in
-// that team.
+// add or a remove names. Username is that seat's name before the route
+// has resolved it. CallerIsMember is true when the caller is in that
+// team. NamespaceOwner is true when the caller is the owner seat of the
+// namespace a set_grant names, in this organization. A sponsor is not
+// the owner. A missing namespace is false. GrantAccess is the access a
+// set would write. Empty means a delete.
 type TeamSubject struct {
 	Seat           string
+	Username       string
 	CallerIsMember bool
+	NamespaceOwner bool
+	GrantAccess    string
 }
 
 // Refusals from AdminOnly. The route shows the text.
@@ -44,6 +56,17 @@ var (
 	ErrTeamRead           = errors.New("a seat can read only its own teams")
 )
 
+// TeamGrantCapError is a set_grant the owner may not write. The
+// credential does not hold that access.
+type TeamGrantCapError struct {
+	Access string
+}
+
+// Error is the refusal the route shows.
+func (e TeamGrantCapError) Error() string {
+	return "this credential lacks the " + e.Access + " capability it would grant"
+}
+
 // TeamManagePolicy is the management port. nil error means the action
 // is allowed.
 type TeamManagePolicy interface {
@@ -51,9 +74,23 @@ type TeamManagePolicy interface {
 }
 
 // AdminOnly is the first adapter. The operator and an administrator
-// with manage may do each action. A seat may read a team it is in.
-// An application may not. A seat may not add or remove itself.
+// with manage may do each action. The owner of a namespace may set or
+// remove a team grant on that namespace, up to the caps the caller
+// holds, and may not set kinds. A seat may read a team it is in. An
+// application may not. A seat may not add or remove itself.
 type AdminOnly struct{}
+
+// holds reports whether the credential carries access.
+func (c TeamCaller) holds(access string) bool {
+	switch access {
+	case GrantRead:
+		return c.Read
+	case GrantWrite:
+		return c.Write
+	default:
+		return false
+	}
+}
 
 // May answers whether caller may do action on subject.
 func (AdminOnly) May(caller TeamCaller, subject TeamSubject, action string) error {
@@ -61,12 +98,28 @@ func (AdminOnly) May(caller TeamCaller, subject TeamSubject, action string) erro
 		return ErrTeamApplication
 	}
 
-	if (action == TeamAddSeat || action == TeamRemoveSeat) && subject.Seat != "" && subject.Seat == caller.MembershipID {
-		return ErrTeamSelfMembership
+	if action == TeamAddSeat || action == TeamRemoveSeat {
+		if subject.Seat != "" && subject.Seat == caller.MembershipID {
+			return ErrTeamSelfMembership
+		}
+
+		if subject.Username != "" && caller.Username != "" && subject.Username == caller.Username {
+			return ErrTeamSelfMembership
+		}
 	}
 
 	if caller.Operator || (caller.Admin && caller.Manage) {
 		return nil
+	}
+
+	// The owner row of rule 9. Kinds stay with set_grant_kinds, which
+	// this branch does not allow. A delete has no access to hold.
+	if action == TeamSetGrant && subject.NamespaceOwner {
+		if subject.GrantAccess == "" || caller.holds(subject.GrantAccess) {
+			return nil
+		}
+
+		return TeamGrantCapError{Access: subject.GrantAccess}
 	}
 
 	if action == TeamRead && subject.CallerIsMember {

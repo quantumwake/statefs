@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/lib/pq"
+
 	"github.com/quantumwake/statefs/cluster/pkg/cluster"
 )
 
@@ -186,6 +188,43 @@ func TestTeamStoreRoundTrip(t *testing.T) {
 	listed, err = f.store.ListTeams(f.ctx, tn.ID, "")
 	if err != nil || len(listed) != 1 || listed[0].Name != "readers" {
 		t.Fatalf("after delete %+v %v", listed, err)
+	}
+}
+
+// TestTeamNameShape is the name rule in Go and in the check. The stored
+// name is trimmed and NFC. direct is refused in any case. A control
+// character and a zero-width character are refused. A raw insert of
+// those names fails the check too.
+func TestTeamNameShape(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	for _, name := range []string{"", "direct", "Direct", " DIRECT ", "di\u200brect", "rev\u0000iew"} {
+		if _, err := f.store.CreateTeam(f.ctx, tn.ID, name, nil); !errors.Is(err, ErrTeamName) {
+			t.Fatalf("create %q: %v", name, err)
+		}
+	}
+
+	rec, err := f.store.CreateTeam(f.ctx, tn.ID, " \u00a0reviewers ", nil)
+	if err != nil || rec.Name != "reviewers" {
+		t.Fatalf("trimmed: %+v %v", rec, err)
+	}
+
+	rec, err = f.store.CreateTeam(f.ctx, tn.ID, "e\u0301quipe", nil)
+	if err != nil || rec.Name != "\u00e9quipe" {
+		t.Fatalf("nfc: %q %v", rec.Name, err)
+	}
+
+	if _, err := f.store.CreateTeam(f.ctx, tn.ID, "\u00e9quipe", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("nfc twin: %v", err)
+	}
+
+	for _, name := range []string{"Direct", " reviewers ", "di\u200brect", "a\u0007", "e\u0301quipe", "\u00a0reviewers"} {
+		_, err := f.store.db.ExecContext(f.ctx,
+			`INSERT INTO statefs_team (tenant_id, name) VALUES ($1::uuid, $2)`, tn.ID, name)
+		var pqe *pq.Error
+		if !errors.As(err, &pqe) || pqe.Code != "23514" {
+			t.Fatalf("check %q: %v", name, err)
+		}
 	}
 }
 

@@ -68,6 +68,10 @@ type fakeIdentity struct {
 	head         map[string]int64
 	lastAppendAt map[string]time.Time
 
+	// teamGrantErr, when set, is the error DeleteTeamGrant returns.
+	// A route test uses it for the store-failure answer.
+	teamGrantErr error
+
 	// listMembershipsErr makes ListMemberships answer a store failure on
 	// demand (SR-17: a 500 must never echo it to the caller).
 	listMembershipsErr error
@@ -1323,6 +1327,15 @@ func (f *fakeIdentity) liveTeamGrant(membershipID, namespace string) bool {
 	return len(f.liveTeamGrants(membershipID, namespace)) > 0
 }
 
+func canonTeamName(name string) (string, error) {
+	canon, ok := cluster.CanonicalTeamName(name)
+	if !ok {
+		return "", postgres.ErrTeamName
+	}
+
+	return canon, nil
+}
+
 func (f *fakeIdentity) teamByName(tenantID, name string) *fakeTeam {
 	for _, team := range f.teams {
 		if team.tenantID == tenantID && team.name == name {
@@ -1334,8 +1347,9 @@ func (f *fakeIdentity) teamByName(tenantID, name string) *fakeTeam {
 }
 
 func (f *fakeIdentity) CreateTeam(_ context.Context, tenantID, name string, _ *string) (postgres.TeamRecord, error) {
-	if name == "" || name == cluster.GrantSourceDirect {
-		return postgres.TeamRecord{}, postgres.ErrTeamName
+	name, err := canonTeamName(name)
+	if err != nil {
+		return postgres.TeamRecord{}, err
 	}
 
 	if f.teamByName(tenantID, name) != nil {
@@ -1356,8 +1370,15 @@ func (f *fakeIdentity) CreateTeam(_ context.Context, tenantID, name string, _ *s
 }
 
 func (f *fakeIdentity) RenameTeam(_ context.Context, tenantID, name, newName string) error {
-	if name == "" || name == cluster.GrantSourceDirect || newName == "" || newName == cluster.GrantSourceDirect {
-		return postgres.ErrTeamName
+	var err error
+	name, err = canonTeamName(name)
+	if err != nil {
+		return err
+	}
+
+	newName, err = canonTeamName(newName)
+	if err != nil {
+		return err
 	}
 
 	team := f.teamByName(tenantID, name)
@@ -1374,6 +1395,11 @@ func (f *fakeIdentity) RenameTeam(_ context.Context, tenantID, name, newName str
 }
 
 func (f *fakeIdentity) DeleteTeam(_ context.Context, tenantID, name string) (bool, error) {
+	name, err := canonTeamName(name)
+	if err != nil {
+		return false, err
+	}
+
 	team := f.teamByName(tenantID, name)
 	if team == nil {
 		return false, nil
@@ -1384,8 +1410,9 @@ func (f *fakeIdentity) DeleteTeam(_ context.Context, tenantID, name string) (boo
 }
 
 func (f *fakeIdentity) AddTeamSeat(_ context.Context, tenantID, name, membershipID string, _ *string) error {
-	if name == "" || name == cluster.GrantSourceDirect {
-		return postgres.ErrTeamName
+	name, err := canonTeamName(name)
+	if err != nil {
+		return err
 	}
 
 	team := f.teamByName(tenantID, name)
@@ -1407,6 +1434,11 @@ func (f *fakeIdentity) AddTeamSeat(_ context.Context, tenantID, name, membership
 }
 
 func (f *fakeIdentity) RemoveTeamSeat(_ context.Context, tenantID, name, membershipID string) (bool, error) {
+	name, err := canonTeamName(name)
+	if err != nil {
+		return false, err
+	}
+
 	team := f.teamByName(tenantID, name)
 	if team == nil {
 		return false, postgres.ErrTeamNotFound
@@ -1421,8 +1453,9 @@ func (f *fakeIdentity) RemoveTeamSeat(_ context.Context, tenantID, name, members
 }
 
 func (f *fakeIdentity) UpsertTeamGrant(_ context.Context, tenantID, name, namespace, access string, kinds []string, setKinds bool, _ *string) error {
-	if name == "" || name == cluster.GrantSourceDirect {
-		return postgres.ErrTeamName
+	name, err := canonTeamName(name)
+	if err != nil {
+		return err
 	}
 
 	if access != cluster.GrantRead && access != cluster.GrantWrite {
@@ -1463,6 +1496,15 @@ func (f *fakeIdentity) UpsertTeamGrant(_ context.Context, tenantID, name, namesp
 }
 
 func (f *fakeIdentity) DeleteTeamGrant(_ context.Context, tenantID, name, namespace string) (bool, error) {
+	if f.teamGrantErr != nil {
+		return false, f.teamGrantErr
+	}
+
+	name, err := canonTeamName(name)
+	if err != nil {
+		return false, err
+	}
+
 	team := f.teamByName(tenantID, name)
 	if team == nil {
 		return false, postgres.ErrTeamNotFound

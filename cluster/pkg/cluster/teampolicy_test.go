@@ -43,6 +43,16 @@ func TestTeamManagePolicyConformance(t *testing.T) {
 		{"an application admin is refused", TeamCaller{Application: true, Admin: true, Manage: true}, TeamSubject{}, TeamSetGrant, ErrTeamApplication},
 		{"an unknown action is allowed for an administrator", admin, TeamSubject{}, "grant_self", nil},
 		{"a seat is refused an unknown action", caller, member, "grant_self", ErrTeamManage},
+		{"owner sets read on its namespace", TeamCaller{MembershipID: "own", Read: true}, TeamSubject{NamespaceOwner: true, GrantAccess: GrantRead}, TeamSetGrant, nil},
+		{"owner sets write when it holds write", TeamCaller{MembershipID: "own", Read: true, Write: true}, TeamSubject{NamespaceOwner: true, GrantAccess: GrantWrite}, TeamSetGrant, nil},
+		{"owner cannot set write without the cap", TeamCaller{MembershipID: "own", Read: true}, TeamSubject{NamespaceOwner: true, GrantAccess: GrantWrite}, TeamSetGrant, TeamGrantCapError{Access: GrantWrite}},
+		{"owner deletes a team grant on its namespace", TeamCaller{MembershipID: "own"}, TeamSubject{NamespaceOwner: true}, TeamSetGrant, nil},
+		{"owner cannot set kinds", TeamCaller{MembershipID: "own", Write: true}, TeamSubject{NamespaceOwner: true, GrantAccess: GrantWrite}, TeamSetGrantKinds, ErrTeamManage},
+		{"a seat cannot set a grant it does not own", caller, TeamSubject{GrantAccess: GrantRead}, TeamSetGrant, ErrTeamManage},
+		{"an application that owns the namespace is refused", TeamCaller{Application: true, Read: true, Write: true, MembershipID: "app"}, TeamSubject{NamespaceOwner: true, GrantAccess: GrantRead}, TeamSetGrant, ErrTeamApplication},
+		{"an administrator without manage sets a grant it owns", TeamCaller{Admin: true, MembershipID: "admin-2", Read: true}, TeamSubject{NamespaceOwner: true, GrantAccess: GrantRead}, TeamSetGrant, nil},
+		{"a seat cannot add another seat by name", caller, TeamSubject{Username: "other"}, TeamAddSeat, ErrTeamManage},
+		{"a seat cannot add itself by name", TeamCaller{MembershipID: "seat-1", Username: "seat"}, TeamSubject{Username: "seat"}, TeamAddSeat, ErrTeamSelfMembership},
 	}
 
 	for _, policy := range policies {
