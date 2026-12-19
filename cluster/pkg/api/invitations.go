@@ -55,7 +55,7 @@ const (
 )
 
 // namePrefixRe bounds the prefix so that <prefix>-<fingerprint> is always
-// a legal username (slugRe).
+// a legal username (usernameRe).
 var namePrefixRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,31}$`)
 
 // codePassphraseRequired is the machine-readable 401 a host gets when it
@@ -652,7 +652,7 @@ func invitedUsername(inv postgres.Invitation, pub []byte, proposed string) (stri
 		return inv.NamePrefix + "-" + auth.Fingerprint(pub), true
 	}
 
-	if !slugRe.MatchString(proposed) || !strings.HasPrefix(proposed, inv.NamePrefix+"-") {
+	if !usernameRe.MatchString(proposed) || !strings.HasPrefix(proposed, inv.NamePrefix+"-") {
 		return "", false
 	}
 

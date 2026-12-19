@@ -185,11 +185,11 @@ func TestGrantHandlerErrorPaths(t *testing.T) {
 	wantStatusText(t, call(t, ts, http.MethodGet, "/auth/ticket?ns=bobs&verbs=read", sam, ""), http.StatusForbidden, "no grant covers read")
 	ids.sponsorSeat(bobSeat.ID, sponsor.ID, "own")
 	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/bobs", sam, ""), http.StatusOK, "bobs")
-	// A read sponsor does not own the record. A failed grant read
-	// then fails closed, the same 404 as no grant.
+	// A read sponsor sees the live record. The sponsor check answers
+	// before the grant read, so a failed grant read is still 200.
 	ids.sponsorSeat(bobSeat.ID, sponsor.ID, "read")
 	ids.grantErr = storeErr
-	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/bobs", sam, ""), http.StatusNotFound, "namespace not pinned")
+	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/bobs", sam, ""), http.StatusOK, "bobs")
 	ids.grantErr = nil
 
 	// A token with no caps claim is the pre-capability seat.

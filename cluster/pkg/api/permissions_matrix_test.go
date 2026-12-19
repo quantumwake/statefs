@@ -561,8 +561,8 @@ type accessCase struct {
 // TestGrantAccessMatrix is the RFC-0039 permission matrix. It extends
 // this file. It does not replace TestPermissionMatrix. Team routes and
 // rule 8 are step 2, so this table records today's answer for a direct
-// grant over a team grant. A read sponsor still does not see the record.
-// That split is the step 0 fix, which is a different pull request.
+// grant over a team grant. A read sponsor sees the live record. In the
+// trash that seat gets 404. An own sponsor still sees the trashed record.
 func TestGrantAccessMatrix(t *testing.T) {
 	ts, ids, _ := identityHarness(t)
 	must := func(resp *http.Response, what string) {
@@ -577,7 +577,7 @@ func TestGrantAccessMatrix(t *testing.T) {
 	admin, _ := exchange(t, ts, `{"username":"alice","password":"a"}`, http.StatusOK)
 	foreign, _ := exchange(t, ts, `{"username":"mallory","password":"m"}`, http.StatusOK)
 
-	people := []string{"ana", "ben", "cy", "dee", "eve", "fay", "gil", "own", "nix", "stale", "overlay", "more", "trasher", "peek", "spon-read", "spon-own", "spon-trash", "child-r", "child-o", "old", "mgr"}
+	people := []string{"ana", "ben", "cy", "dee", "eve", "fay", "gil", "own", "nix", "stale", "overlay", "more", "trasher", "peek", "spon-read", "spon-own", "spon-trash", "spon-read-trash", "gone-r", "child-r", "child-o", "old", "mgr"}
 	for _, u := range people {
 		must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", admin, `{"username":"`+u+`","password":"`+u+`"}`), "seat "+u)
 	}
@@ -620,6 +620,7 @@ func TestGrantAccessMatrix(t *testing.T) {
 
 	pin("own", "orders")
 	pin("trasher", "gone")
+	pin("gone-r", "goner")
 	pin("child-r", "childr")
 	pin("child-o", "childo")
 	pin("ana-bot", "botns")
@@ -671,6 +672,7 @@ func TestGrantAccessMatrix(t *testing.T) {
 	ids.sponsorSeat(idOf("child-r"), idOf("spon-read"), "read")
 	ids.sponsorSeat(idOf("child-o"), idOf("spon-own"), "own")
 	ids.sponsorSeat(idOf("trasher"), idOf("spon-trash"), "own")
+	ids.sponsorSeat(idOf("gone-r"), idOf("spon-read-trash"), "read")
 
 	priv, tenant, target := actAsFixture(t, ts, "desk", "tenant.read")
 	_, appTok, _ := exchangeApplication(t, ts, "desk", priv, http.StatusOK)
@@ -694,6 +696,7 @@ func TestGrantAccessMatrix(t *testing.T) {
 	}
 
 	must(opCall(t, ts, http.MethodDelete, "/api/v1/cluster/namespaces/gone", ""), "trash gone")
+	must(opCall(t, ts, http.MethodDelete, "/api/v1/cluster/namespaces/goner", ""), "trash goner")
 
 	both := []string{"post.comment", "post.decision"}
 	everyone := []string{"post.comment"}
@@ -742,10 +745,10 @@ func TestGrantAccessMatrix(t *testing.T) {
 		{"act_as uses the target grant", "acting", http.MethodGet, "/auth/ticket?ns=desk-ns&verbs=write", "", http.StatusOK, "", []string{"write"}, both, false, nil, nil, nil},
 		{"a retired seat token still reads", "old", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
 
-		// Sponsorship. Read does not open the record. Own does.
+		// Sponsorship. A read sponsor sees the live record. An own sponsor does too.
 		{"I-6 read sponsor ticket", "spon-read", http.MethodGet, "/auth/ticket?ns=childr&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
 		{"I-6 read sponsor write refused", "spon-read", http.MethodGet, "/auth/ticket?ns=childr&verbs=write", "", http.StatusForbidden, writeOnly, nil, nil, false, nil, nil, nil},
-		{"I-6 read sponsor record hidden", "spon-read", http.MethodGet, "/api/v1/cluster/namespaces/childr", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
+		{"I-6 read sponsor record", "spon-read", http.MethodGet, "/api/v1/cluster/namespaces/childr", "", http.StatusOK, "childr", nil, nil, false, nil, nil, nil},
 		{"own sponsor read", "spon-own", http.MethodGet, "/auth/ticket?ns=childo&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
 		{"own sponsor write kinds are everyone", "spon-own", http.MethodGet, "/auth/ticket?ns=childo&verbs=write", "", http.StatusOK, "", []string{"write"}, everyone, false, nil, nil, nil},
 		{"own sponsor record", "spon-own", http.MethodGet, "/api/v1/cluster/namespaces/childo", "", http.StatusOK, "childo", nil, nil, false, nil, nil, nil},
@@ -759,13 +762,16 @@ func TestGrantAccessMatrix(t *testing.T) {
 		{"ana index detail", "ana", http.MethodGet, "/api/v1/cluster/namespaces/orders/indexes", "", 0, "", nil, nil, false, nil, nil, nil},
 		{"fay index detail", "fay", http.MethodGet, "/api/v1/cluster/namespaces/orders/indexes", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
 
-		// Trash. A grantee sees nothing. The owner, the own sponsor, and an admin read.
+		// Trash. A grantee sees nothing. A read sponsor sees nothing.
+		// The owner, the own sponsor, and an admin read.
 		{"owner read of a deleted namespace", "trasher", http.MethodGet, "/auth/ticket?ns=gone&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
 		{"owner write of a deleted namespace", "trasher", http.MethodGet, "/auth/ticket?ns=gone&verbs=write", "", http.StatusLocked, "namespace is deleted", nil, nil, false, nil, nil, nil},
 		{"grantee of a deleted namespace", "peek", http.MethodGet, "/auth/ticket?ns=gone&verbs=read", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
 		{"admin read of a deleted namespace", "alice", http.MethodGet, "/auth/ticket?ns=gone&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
 		{"own sponsor read of a deleted namespace", "spon-trash", http.MethodGet, "/auth/ticket?ns=gone&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
 		{"deleted record hidden from a grantee", "peek", http.MethodGet, "/api/v1/cluster/namespaces/gone", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
+		{"read sponsor ticket of a deleted namespace", "spon-read-trash", http.MethodGet, "/auth/ticket?ns=goner&verbs=read", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
+		{"deleted record hidden from a read sponsor", "spon-read-trash", http.MethodGet, "/api/v1/cluster/namespaces/goner", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
 		{"deleted record open to the owner", "trasher", http.MethodGet, "/api/v1/cluster/namespaces/gone", "", http.StatusOK, "gone", nil, nil, false, nil, nil, nil},
 
 		// Listings. Two teams are one row. A read sponsor is listed.

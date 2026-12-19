@@ -44,8 +44,9 @@ const SCOPE_HELP = {
 }
 const ALL_SCOPES = Object.keys(SCOPE_HELP)
 
-// The same shape the directory enforces on a username (identity.go:142).
-const slugValid = (name) => /^[a-z0-9][a-z0-9_.@-]{0,62}$/.test(name)
+// The same shape the directory enforces on a username (usernameRe in
+// cluster/pkg/api/identity.go): at most 192 characters.
+const slugValid = (name) => /^[a-z0-9][a-z0-9_.@-]{0,191}$/.test(name)
 
 const publicKeyHint = "Paste the application's public key (the half statefs keygen prints). The private key stays with the platform and is never entered here."
 

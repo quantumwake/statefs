@@ -812,9 +812,10 @@ func (s *Server) handleNamespaceMeta(w http.ResponseWriter, r *http.Request) {
 //
 // The operator (no identity in the request) and any admin seat keep the
 // whole tenant wall. Any other seat sees it when it owns the pin, holds a
-// grant on it, sponsors its owner, or the pin is unowned with no creator
-// (an operator-made namespace, tenant-wide as it has always been). The
-// pin's own tenant is checked first, never the scope blob (finding 1).
+// grant on it, sponsors its owner with read or own, or the pin is unowned
+// with no creator (an operator-made namespace, tenant-wide as it has
+// always been). The pin's own tenant is checked first, never the scope
+// blob (finding 1).
 func (s *Server) metaVisibleTo(r *http.Request, meta postgres.NamespaceMeta) bool {
 	if s.identity == nil {
 		return true
@@ -863,7 +864,10 @@ func (s *Server) metaVisibleTo(r *http.Request, meta postgres.NamespaceMeta) boo
 		return true
 	}
 
-	if owner != nil && s.sponsorOwns(r, actor{Identity: id}, owner) {
+	// sponsorOwns is owner-equivalent and stays on lifecycle routes.
+	// A read sponsor already gets a read ticket. The record must agree,
+	// or that seat can read the data and not the name.
+	if owner != nil && s.sponsorAccess(r, actor{Identity: id}, owner) != "" {
 		return true
 	}
 
