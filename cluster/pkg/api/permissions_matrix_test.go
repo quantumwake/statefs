@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -837,6 +838,32 @@ func TestGrantAccessMatrix(t *testing.T) {
 	runAccessCase(t, ts, tok, accessCase{"a new grant on a retired seat", "alice", http.MethodPost, "/api/v1/tenant/grants", `{"username":"old","namespace":"orders","access":"write"}`, http.StatusNotFound, "not a live member", nil, nil, false, nil, nil, nil})
 	runAccessCase(t, ts, tok, accessCase{"owner cannot set allowed kinds", "own", http.MethodPut, "/api/v1/cluster/namespaces/orders/allowed-kinds", rules, http.StatusForbidden, "only a tenant administrator", nil, nil, false, nil, nil, nil})
 	runAccessCase(t, ts, tok, accessCase{"admin with manage sets allowed kinds", "adminMg", http.MethodPut, "/api/v1/cluster/namespaces/orders/allowed-kinds", rules, http.StatusOK, "orders", nil, nil, false, nil, nil, nil})
+
+	// The access views (RFC-0039 §6.3 Routes): their readers, then the
+	// oracle over this matrix's seats and namespaces.
+	for _, c := range []accessCase{
+		{"a seat reads its own access", "ana", http.MethodGet, "/api/v1/tenant/access/seat", "", http.StatusOK, "", nil, nil, false, nil, nil, nil},
+		{"a seat reads another's access", "ana", http.MethodGet, "/api/v1/tenant/access/seat?username=ben", "", http.StatusNotFound, "", nil, nil, false, nil, nil, nil},
+		{"admin with manage reads a seat", "alice", http.MethodGet, "/api/v1/tenant/access/seat?username=ben", "", http.StatusOK, "", nil, nil, false, nil, nil, nil},
+		{"admin key with manage but no read", "adminMg", http.MethodGet, "/api/v1/tenant/access/seat?username=ben", "", http.StatusForbidden, "lacks the read capability", nil, nil, false, nil, nil, nil},
+		{"admin with read only reads a seat", "adminRO", http.MethodGet, "/api/v1/tenant/access/seat?username=ben", "", http.StatusNotFound, "", nil, nil, false, nil, nil, nil},
+		{"a member with manage, not admin, reads a seat", "mgrKey", http.MethodGet, "/api/v1/tenant/access/seat?username=ben", "", http.StatusNotFound, "", nil, nil, false, nil, nil, nil},
+		{"a retired seat's access", "alice", http.MethodGet, "/api/v1/tenant/access/seat?username=old", "", http.StatusNotFound, "", nil, nil, false, nil, nil, nil},
+		{"the owner reads who reaches orders", "own", http.MethodGet, "/api/v1/tenant/access/namespace?namespace=orders", "", http.StatusOK, "", nil, nil, false, nil, nil, nil},
+		{"a team member reads who reaches orders", "ana", http.MethodGet, "/api/v1/tenant/access/namespace?namespace=orders", "", http.StatusNotFound, "", nil, nil, false, nil, nil, nil},
+		{"the owner's sponsor reads who reaches it", "spon-own", http.MethodGet, "/api/v1/tenant/access/namespace?namespace=childo", "", http.StatusNotFound, "", nil, nil, false, nil, nil, nil},
+		{"the owner of a namespace in the trash", "trasher", http.MethodGet, "/api/v1/tenant/access/namespace?namespace=gone", "", http.StatusNotFound, "", nil, nil, false, nil, nil, nil},
+		{"another tenant", "mallory", http.MethodGet, "/api/v1/tenant/access/namespace?namespace=orders", "", http.StatusNotFound, "", nil, nil, false, nil, nil, nil},
+		// Not in the closed table of routes an application may call.
+		{"an application in its own tenant", "app", http.MethodGet, "/api/v1/tenant/access/namespace?namespace=desk-ns&tenant=" + tenant, "", http.StatusForbidden, "an application may not call this route", nil, nil, false, nil, nil, nil},
+	} {
+		runAccessCase(t, ts, tok, c)
+	}
+
+	seats := append([]string{"alice"}, people...)
+	seats = slices.DeleteFunc(seats, func(u string) bool { return u == "old" }) // retired: no ticket, no view
+	seats = append(seats, "ana-bot", "ben-bot", "pipe")
+	assertViewsMatchTicket(t, ts, tok, seats, []string{"orders", "ops-log", "childr", "childo", "botns"})
 }
 
 func runAccessCase(t *testing.T, ts *httptest.Server, tok map[string]string, c accessCase) {

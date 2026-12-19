@@ -675,15 +675,11 @@ func (s *Server) sponsorAccess(r *http.Request, a actor, owner *string) string {
 	}
 
 	sponsor, access, err := s.identity.SponsorOf(r.Context(), *owner)
-	if err != nil || sponsor == "" || sponsor != a.MembershipID {
+	if err != nil {
 		return ""
 	}
 
-	if access != "read" && access != "own" {
-		return ""
-	}
-
-	return access
+	return sponsorFor(owner, a.MembershipID, sponsor, access)
 }
 
 // sponsorOwns answers whether the actor may act as the OWNER of a

@@ -87,6 +87,7 @@ type fakeIdentity struct {
 	upsertGrantErr error
 	ownerErr       error
 	creatorErr     error
+	accessErr      error // SeatAccess and NamespaceAccess (access_fake_test.go)
 
 	// teams is RFC-0039. GrantFor, KindsFor, ListGrants and
 	// TenantGrantCounts apply ResolveGrant. No team rows leaves every
