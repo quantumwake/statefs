@@ -49,14 +49,14 @@ export function TeamDetails({ team, people, onSelect, onClear = () => {}, onDial
     const m = people.find((x) => x.username === u)
     const name = m ? personName(m) : u
     return (
-      <ListRow key={u} tone="panel" dense leading={<PersonBadge glyph={initialsOf(name)} size={28} />} title={name}
+      <ListRow key={u} dense leading={<PersonBadge glyph={initialsOf(name)} size={28} />} title={name}
         subtitle={[KIND_WORD[m?.kind], m && name !== u && u].filter(Boolean).join(' · ')}
         onClick={() => open(u)}
         trailing={manage && u !== session.username() && <TerminalButton size="small" variant="ghost" icon={<X className="h-4 w-4" />} aria-label={`Remove ${name}`} title="Remove from the team" onClick={() => setConfirm({ kind: 'seat', username: u })} />} />
     )
   }
   const grantRow = (g) => (
-    <NamespaceRow key={g.namespace} tone="panel" n={metas[g.namespace] || { namespace: g.namespace }}
+    <NamespaceRow key={g.namespace} n={metas[g.namespace] || { namespace: g.namespace }}
       meta={(
         <span className="grid justify-items-end gap-0.5">
           <Tag tone={g.access === 'write' ? 'warn' : 'dim'}>{g.access === 'write' ? 'Write' : 'Read'}</Tag>
