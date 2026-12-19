@@ -12,6 +12,8 @@
 //     member makes (namespace, verb, exp, MAC, replay) — there is no open
 //     mode here: a listener without a verifier does not construct (§6.3.1
 //     condition 3, I-1);
+//   - refuses 403 a browser origin that is not allowed for the ticket's
+//     own tenant, as a member does (cors.go, I-1);
 //   - takes a downstream slot, or refuses 503 events_proxy_at_capacity
 //     (§6.3.5, I-3);
 //   - resolves the member for the namespace and attaches to the shared
@@ -67,6 +69,10 @@ type Config struct {
 	// kernel memory, not 4 MiB. The server must install TailConnContext for
 	// it to take effect.
 	SendBuffer int
+	// Origins narrows a browser origin to the ticket's own tenant once the
+	// ticket has verified (I-1; see cors.go). The zero value refuses no
+	// origin.
+	Origins Origins
 }
 
 // DefaultMaxPerIdentity is the member's own default for the per-identity
@@ -117,6 +123,7 @@ type Stats struct {
 	Open            int    // downstream streams open now
 	RefusedTotal    uint64 // refused before the first byte, for any reason
 	RefusedTicket   uint64 // the ticket did not verify (401)
+	RefusedOrigin   uint64 // the browser origin is not allowed for the ticket's tenant (403)
 	RefusedCap      uint64 // no downstream slot (503 events_proxy_at_capacity)
 	RefusedPosition uint64 // a bad from / Last-Event-ID (400)
 	RefusedUpstream uint64 // the upstream could not be opened (503 events_upstream_unavailable)
@@ -124,6 +131,7 @@ type Stats struct {
 	DeadlineTotal   uint64 // dropped at the write deadline (its socket would not take a frame in time)
 	GapTotal        uint64 // disconnected because a row could not be produced in order
 	ExpiredTotal    uint64 // ended at the viewer's own ticket expiry
+	DrainedTotal    uint64 // ended with `expired` because this replica is shutting down
 }
 
 // Handler serves the events route in front of an upstream.Manager.
@@ -136,6 +144,11 @@ type Handler struct {
 
 	refused, slow, deadline, gaps, expired                atomic.Uint64
 	refusedTicket, refusedCap, refusedPosition, refusedUp atomic.Uint64
+	refusedOrigin, drained                                atomic.Uint64
+
+	// drain is cancelled once, by Drain, when the replica shuts down.
+	drain     context.Context
+	drainStop context.CancelFunc
 }
 
 // New builds the listener. verifier must be non-nil; mgr and resolve are
@@ -159,15 +172,28 @@ func New(cfg Config, verifier *ticket.Verifier, mgr *upstream.Manager, resolve R
 	if cfg.SendBuffer == 0 {
 		cfg.SendBuffer = defaultSendBuffer
 	}
-	return &Handler{cfg: cfg, verifier: verifier, mgr: mgr, resolve: resolve, slots: newSlots(cfg)}, nil
+	drain, drainStop := context.WithCancel(context.Background())
+	return &Handler{cfg: cfg, verifier: verifier, mgr: mgr, resolve: resolve, slots: newSlots(cfg), drain: drain, drainStop: drainStop}, nil
 }
 
-// Register serves the route on mux when MaxDownstream is set; with 0 the
-// route is not served at all, and a client's 404 means "go to a member"
+// Drain ends every open stream with `expired`, the clean end RFC-0025
+// defines: the client reconnects from its last id, to another replica or
+// to a member, and misses nothing. A viewer that arrives after Drain is
+// refused 503 events_proxy_at_capacity with Retry-After. Install it with
+// http.Server.RegisterOnShutdown: http.Server.Shutdown does not cancel a
+// request's context, so without Drain a stream holds Shutdown until its
+// deadline. Drain is safe to call more than once.
+func (h *Handler) Drain() { h.drainStop() }
+
+// Register serves the route on mux when both sides are on: MaxDownstream
+// is set and the upstream manager is enabled (PROXY_UPSTREAM_MAX > 0, the
+// off switch of RFC-0027 §10 step 1). With either at 0 the route is not
+// served at all, and a client's 404 means "go to a member"
 // (client.ErrEventsUnsupported), the same fallback the member's own off
-// switch gives.
+// switch gives. A served route with the upstream side off would answer
+// every viewer 503, which a client retries here instead of going direct.
 func (h *Handler) Register(mux *http.ServeMux) bool {
-	if h.cfg.MaxDownstream <= 0 {
+	if h.cfg.MaxDownstream <= 0 || !h.mgr.Enabled() {
 		return false
 	}
 	mux.Handle("GET /api/v1/state/{ns}/events", h)
@@ -180,6 +206,7 @@ func (h *Handler) Stats() Stats {
 		Open:            h.slots.open(),
 		RefusedTotal:    h.refused.Load(),
 		RefusedTicket:   h.refusedTicket.Load(),
+		RefusedOrigin:   h.refusedOrigin.Load(),
 		RefusedCap:      h.refusedCap.Load(),
 		RefusedPosition: h.refusedPosition.Load(),
 		RefusedUpstream: h.refusedUp.Load(),
@@ -187,6 +214,7 @@ func (h *Handler) Stats() Stats {
 		DeadlineTotal:   h.deadline.Load(),
 		GapTotal:        h.gaps.Load(),
 		ExpiredTotal:    h.expired.Load(),
+		DrainedTotal:    h.drained.Load(),
 	}
 }
 
@@ -194,12 +222,38 @@ func (h *Handler) Stats() Stats {
 // the first byte, in the member's own words; after it, a fault is a frame
 // or the end of the body.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.drain.Err() != nil {
+		h.refused.Add(1)
+		h.refusedCap.Add(1)
+		w.Header().Set("Retry-After", retryAfterSeconds)
+		writeCapError(w, http.StatusServiceUnavailable,
+			"this proxy is shutting down; retry shortly, dial another replica, or a member", "events_proxy_at_capacity")
+		return
+	}
+
+	// ctx ends with the request or when the replica drains, so a viewer
+	// still waiting for its upstream to open is let go at shutdown too.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stopDrain := context.AfterFunc(h.drain, cancel)
+	defer stopDrain()
+
 	namespace := r.PathValue("ns")
 	tk, err := h.verifier.VerifyRequest(r, namespace, ticket.VerbRead, nil, time.Now())
 	if err != nil {
 		h.refused.Add(1)
 		h.refusedTicket.Add(1)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "valid grant ticket required"})
+		return
+	}
+
+	// The member's second question (ticketgate.go): the tenant claim is
+	// trustworthy only now, after the signature check, so the origin is
+	// narrowed to that tenant here and not in the CORS middleware.
+	if !h.cfg.Origins.AllowedForTenant(tk.Tenant, r.Header.Get("Origin")) {
+		h.refused.Add(1)
+		h.refusedOrigin.Add(1)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not permitted for this tenant"})
 		return
 	}
 
@@ -222,13 +276,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cred := upstream.Credential{Raw: r.Header.Get(ticket.HeaderTicket), Exp: time.Unix(tk.Exp, 0), Subject: tk.User}
-	v, step, err := h.open(r.Context(), namespace, from, cred)
+	v, step, err := h.open(ctx, namespace, from, cred)
 	var moved *upstream.MovedError
 	if errors.As(err, &moved) {
 		// The remembered member no longer has the namespace (RFC-0036):
 		// forget it, ask the directory, and try one more time.
 		h.forget(namespace)
-		v, step, err = h.open(r.Context(), namespace, from, cred)
+		v, step, err = h.open(ctx, namespace, from, cred)
 	}
 	if errors.As(err, &moved) {
 		// The directory's member refuses too: this viewer's ticket names the
@@ -265,7 +319,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = rc.Flush()
 
 	s := &stream{w: w, rc: rc, h: h, v: v, at: from, exp: exp, namespace: namespace}
-	s.run(r.Context())
+	s.run(ctx)
 }
 
 // open attaches a viewer to the namespace's upstream and waits until the
@@ -346,7 +400,8 @@ type stream struct {
 }
 
 // run ships until the viewer goes, its ticket expires, the upstream ends,
-// or the viewer was dropped.
+// the viewer was dropped, or the replica drains. A drain wins over any
+// other end: the viewer gets `expired` and reconnects from its last id.
 func (s *stream) run(ctx context.Context) {
 	expiry := time.NewTimer(time.Until(s.exp))
 	defer expiry.Stop()
@@ -355,6 +410,7 @@ func (s *stream) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			s.drained()
 			return
 		case <-expiry.C:
 			s.h.expired.Add(1)
@@ -367,7 +423,11 @@ func (s *stream) run(ctx context.Context) {
 			}
 		case b, ok := <-s.v.C:
 			if !ok {
-				s.end(<-s.v.Done)
+				end := <-s.v.Done
+				if s.drained() {
+					return
+				}
+				s.end(end)
 				return
 			}
 			if err := s.rows(b); err != nil {
@@ -377,6 +437,18 @@ func (s *stream) run(ctx context.Context) {
 			beat.Reset(s.h.cfg.Heartbeat)
 		}
 	}
+}
+
+// drained sends `expired` when the replica is draining, and answers
+// whether it did. A viewer that went away itself gets nothing (its
+// connection is gone).
+func (s *stream) drained() bool {
+	if s.h.drain.Err() == nil {
+		return false
+	}
+	s.h.drained.Add(1)
+	_ = s.emit("expired", "", map[string]any{"exp": time.Now().Unix()})
+	return true
 }
 
 // dropped counts a frame the viewer's socket would not take in time: the

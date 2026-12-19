@@ -539,6 +539,10 @@ func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The namespace is claimed: it exists from here on, also if a later
+	// step refuses the request, so the line is written now.
+	s.logChange(r, "namespace created", s.namespaceChanger(r), "namespace", namespace, "node_id", nodeID.ID)
+
 	if req.Scope != nil {
 		if err := s.scopes.SetScope(r.Context(), namespace, req.Scope, false); err != nil {
 			s.writeInternal(w, r, err)
@@ -572,7 +576,6 @@ func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Info("namespace created", "namespace", namespace, "node_id", nodeID.ID)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -591,19 +594,29 @@ func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 // data it had written. Nothing else on the create path checks, because
 // bearerOwnsNamespace guards enrich and delete, not create.
 //
-// The rule, for an existing name:
+// The rule, for an existing name — the create answers what the record
+// route (GET …/namespaces/{ns}, handleNamespaceMeta) would answer:
 //
-//   - the caller's own tenant owns it → 200 with the record UNCHANGED.
-//     Not 409: clients (and the smoke) create idempotently, and a create
-//     that answers "it is already yours, here it is" breaks none of them
-//     while still overwriting nothing. Changing a namespace is the enrich
-//     route's job (PATCH), which has its own owner check.
-//   - anyone else, including a bearer facing an unowned operator-created
-//     pin → 403, worded so it adds nothing to what the caller could learn
-//     by asking for the namespace directly.
+//   - a bearer inside the pin's tenant that may read the RECORD (the same
+//     walls: namespaceReadableByBearer — owner, grant, own sponsor, admin,
+//     or an operator-made pin of its tenant) → 200 with the record
+//     UNCHANGED. Not 409: clients (and the smoke) create idempotently,
+//     and a create that answers "it is already yours, here it is" breaks
+//     none of them while still overwriting nothing. Changing a namespace
+//     is the enrich route's job (PATCH), which has its own owner check.
+//   - any other bearer — another tenant, a pin with no tenant, or a seat
+//     of the same tenant with no path to the record → 403 "not
+//     available", with no record in the body. Without the record wall a
+//     member with no grant read the scope, display name and placement of
+//     a namespace the record route hides from it (matrix finding MX-1).
 //   - the OPERATOR → 200 unchanged, the same idempotent answer, because
 //     creation is creation: restamping an existing namespace's tenant is
 //     the meta/enrich route's job, not this one's.
+//   - then, for whoever passed: a name in the trash → 409 with the purge
+//     date (refuseDeletedName), and a namespace an application created →
+//     403 to every bearer (see below).
+//   - last, a key with write but not read → 200 with only
+//     {namespace, existing}: no record, as the record route needs read.
 //
 // handled=true means the response is already written. Requires the
 // identity store: without it (a deployment with no identity subsystem)
@@ -635,22 +648,32 @@ func (s *Server) reuseExistingNamespace(w http.ResponseWriter, r *http.Request, 
 		return true
 	}
 
+	hidden, err := s.recordHiddenFrom(r, namespace, claims)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return true
+	}
+
+	if hidden {
+		writeError(w, http.StatusForbidden, "this namespace is not available to this caller")
+		return true
+	}
+
 	// The name of a namespace in the trash stays taken until its purge
-	// (trash.go). Told plainly, with the date, only to a caller inside its
-	// tenant — the check above already answered everyone else.
+	// (trash.go). Told plainly, with the date, only to a caller that may
+	// read the trashed record (the owner, its own sponsor, an admin, the
+	// operator) — the checks above already answered everyone else, so a
+	// grantee or a plain member never learns the name is in the trash.
 	if s.refuseDeletedName(w, r, namespace) {
 		return true
 	}
 
-	// A namespace an APPLICATION created is never handed back to a plain
-	// bearer, even one seated in the same tenant: the
-	// tenant owns it in the pin row, so the rule above would answer 200
-	// with its record — the display name, scope and placement of a
-	// namespace that bearer cannot open without a grant, which is exactly
-	// the disclosure the search and record routes were just narrowed to
-	// stop. The operator still gets the idempotent answer, since it sees
-	// everything anyway; the application's own re-create goes through its
-	// own route, which reads the creator directly.
+	// A namespace an APPLICATION created is never handed back to a
+	// bearer, even one that may read its record (an admin, a grantee):
+	// this rule is older than the record wall above and stricter than it,
+	// and it stays. The operator still gets the idempotent answer, since
+	// it sees everything anyway; the application's own re-create goes
+	// through its own route, which reads the creator directly.
 	if claims != nil {
 		_, createdBy, _, err := s.identity.NamespaceCreator(r.Context(), namespace)
 		if err != nil {
@@ -664,8 +687,28 @@ func (s *Server) reuseExistingNamespace(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	// A key with write but not read keeps its idempotent create, but gets
+	// no record: the record route refuses it (bearerMayRead), so the
+	// create says only that the name exists and is reachable.
+	if s.bearerLacksRead(r, claims) {
+		writeJSON(w, http.StatusOK, map[string]any{"namespace": namespace, "existing": true})
+		return true
+	}
+
 	s.writeExistingNamespace(w, r, namespace)
 	return true
+}
+
+// bearerLacksRead answers whether this bearer's credential is narrowed
+// to exclude the read capability. The operator (nil claims) and
+// pre-capability tokens hold read, as bearerCan reads them.
+func (s *Server) bearerLacksRead(r *http.Request, claims map[string]any) bool {
+	if claims == nil {
+		return false
+	}
+
+	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
+	return ok && id.Caps != nil && !id.Can(auth.CapRead)
 }
 
 // mayReuseNamespace answers whether this caller may be handed an existing
@@ -679,6 +722,24 @@ func (s *Server) mayReuseNamespace(r *http.Request, claims map[string]any, owner
 
 	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
 	return ok && ownerTenantID != "" && id.TenantID == ownerTenantID
+}
+
+// recordHiddenFrom answers whether the record route would hide this
+// namespace's record from the caller (true = refuse). The operator (nil
+// claims) sees every record. A bearer is held to the record route's own
+// walls (namespaceReadableByBearer); a pin with no record at all is
+// hidden, as the record route answers 404 for it.
+func (s *Server) recordHiddenFrom(r *http.Request, namespace string, claims map[string]any) (bool, error) {
+	if claims == nil {
+		return false, nil
+	}
+
+	meta, found, err := s.scopes.NamespaceMetaOf(r.Context(), namespace)
+	if err != nil {
+		return false, err
+	}
+
+	return !found || !s.namespaceReadableByBearer(r, meta), nil
 }
 
 // writeExistingNamespace answers an existing namespace in the shape a
@@ -771,7 +832,7 @@ func (s *Server) declareIndexesAtBirth(
 // handleNamespaceMeta: GET /api/v1/cluster/namespaces/{ns} — the
 // directory record: placement + scope.
 func (s *Server) handleNamespaceMeta(w http.ResponseWriter, r *http.Request) {
-	if !s.authorizeRead(w, r) || !s.scopesEnabled(w) {
+	if !s.authorizeRead(w, r) || !s.scopesEnabled(w) || !s.bearerMayRead(w, r) {
 		return
 	}
 
@@ -787,15 +848,10 @@ func (s *Server) handleNamespaceMeta(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The tenant wall applies to the record itself, not only to routing:
-	// a bearer sees the metadata of its own tenant's namespaces only.
-	if s.scopeAuth != nil {
-		if permitted, ok := s.scopeAuth.PermittedScope(r); ok && permitted != nil && !scopeContainsClaims(meta.Scope, permitted) {
-			writeError(w, http.StatusNotFound, "namespace not pinned")
-			return
-		}
-	}
-
-	if !s.metaVisibleTo(r, meta) {
+	// a bearer sees the metadata of its own tenant's namespaces only, and
+	// inside the tenant only what metaVisibleTo allows. The create of an
+	// existing name and the index detail route use the same walls.
+	if !s.namespaceReadableByBearer(r, meta) {
 		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return
 	}
@@ -1658,4 +1714,40 @@ func cordonOnMember(ctx context.Context, controlURL, namespace string, cordoned 
 	}
 
 	return nil
+}
+
+// namespaceChanger is who created a namespace, with the tenant that
+// stampOwnership gave it: a bearer's own tenant, or the operator's
+// ?tenant= when that tenant exists (else stampOwnership claims nothing,
+// and the line names no tenant). A signed bearer that names no seat is
+// named by its sub. The verified cluster credential sent with a bearer
+// marks the line authorized_by=cluster_token.
+func (s *Server) namespaceChanger(r *http.Request) changer {
+	operator := s.cluster.Enabled() && clustercred.Presented(r) && s.cluster.Verify(r)
+	claims := s.bearerClaims(r)
+	if id, ok := auth.IdentityFromClaims(claims); ok && id.MembershipID != "" {
+		return changer{id: id, operator: operator, tenant: id.TenantSlug}
+	}
+
+	if sub, _ := claims["sub"].(string); sub != "" {
+		tenant, _ := claims["tenant"].(string)
+		return changer{sub: sub, operator: operator, tenant: tenant}
+	}
+
+	return changer{operator: operator, tenant: s.claimedTenant(r)}
+}
+
+// claimedTenant is the operator's ?tenant= when that tenant exists: the
+// one stampOwnership claimed the namespace for.
+func (s *Server) claimedTenant(r *http.Request) string {
+	slug := r.URL.Query().Get("tenant")
+	if slug == "" || s.identity == nil {
+		return ""
+	}
+
+	if _, found, err := s.identity.TenantBySlug(r.Context(), slug); err != nil || !found {
+		return ""
+	}
+
+	return slug
 }

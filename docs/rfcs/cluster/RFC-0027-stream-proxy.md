@@ -1,7 +1,7 @@
 # RFC-0027 — A stream proxy: one connection to a member instead of one per viewer
 
 - **Decision:** Proposal 2026-09-25. Option A (§4) was built.
-- **Build:** built as `statefs-proxy` (`proxy/cmd/statefs-proxy`, chart `deploy/charts/statefs-proxy`)
+- **Build:** built as `statefs-proxy` (`proxy/cmd/statefs-proxy`, chart `deploy/charts/statefs-proxy`): delivery steps 1–3 (§10). The step-4 kind drill is in the enterprise repository. Step 5 (a client pointed at the proxy) is not started. The proxy is off by default and not deployed.
 - **Series:** cluster
 - **Depends on:** [RFC-0025](RFC-0025-live-tail-over-server-sent-events.md) (the live tail this sits in front of, unchanged); [RFC-0022](../engine/RFC-0022-member-request-caps.md) (refuse-never-queue, D-M1…D-M6 — the rule this must not violate at a second tier); `pkg/ticket` (the ticket and MAC verification this reuses, not reinvents).
 - **Related:** [RFC-0026](RFC-0026-a-namespace-socket.md) (§6.5 answers its own multiplexing question the same way this RFC answers its); [RFC-0019](RFC-0019-applications-and-application-keys.md) (applications are tenant-scoped — why the proxy cannot hold one, §6.3.1); [RFC-0009 §5](RFC-0009-query-engine-v2.md) and [RFC-0018 §2](RFC-0018-index-read-surface-and-query-path.md) ("the directory is never a data hop" — §3 Option D); `pkg/clustercred` (the shared cluster credential, which the proxy must not use).
