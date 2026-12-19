@@ -137,6 +137,28 @@ export function namespaceGraph(namespace, items = [], label = '', more = false) 
   return { nodes, edges }
 }
 
+// teamGraph: the identity graph centred on one team (RFC-0039): its seats at
+// the left, the team, then the namespaces that it has grants on, each edge
+// saying the access. `seatKind(username)` gives person, agent or service;
+// `nsName(id)` and `nsKind(id)` the words and the kind of a namespace.
+export function teamGraph(team, { seatKind = () => '', nsName = (id) => id, nsKind = () => '' } = {}) {
+  const seats = team?.seats || []
+  const grants = team?.grants || []
+  const root = `t:${team?.name}`
+  const nodes = [{ id: root, type: 'route', position: at, ...NODE.route, data: { route: 'team', label: `team ${team?.name}`, root: true, sub: `${count(seats.length, 'seat')} · ${count(grants.length, 'namespace')}` } }]
+  const edges = []
+  for (const u of seats) {
+    nodes.push({ id: `s:${u}`, type: 'seat', position: at, ...NODE.seat, data: { label: u, kind: seatKind(u), sub: '' } })
+    edges.push(edge(`s:${u}>${root}`, `s:${u}`, root, { type: 'team', replaced: false }))
+  }
+  for (const g of grants) {
+    const words = routeWords({ access: g.access, kinds: g.kinds })
+    nodes.push({ id: `n:${g.namespace}`, type: 'namespace', position: at, ...NODE.namespace, data: { label: nsName(g.namespace), kind: nsKind(g.namespace), sub: words, access: g.access } })
+    edges.push(edge(`${root}>n:${g.namespace}`, root, `n:${g.namespace}`, { type: 'team', replaced: false }, words))
+  }
+  return { nodes, edges }
+}
+
 // sortItems: write before read, then by name, so the list reads the same
 // in every answer page.
 export function sortItems(items, key) {

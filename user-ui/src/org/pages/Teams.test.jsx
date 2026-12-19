@@ -50,7 +50,7 @@ afterEach(cleanup)
 
 describe('the Teams page', () => {
   const page = (extra = {}) => {
-    const ctx = { teams, select: vi.fn(), sel: null, openDialog: vi.fn(), ...extra }
+    const ctx = { teams, people: PEOPLE, select: vi.fn(), sel: null, openDialog: vi.fn(), ...extra }
     render(wrap(<Teams ctx={ctx} />))
     return ctx
   }
@@ -58,7 +58,9 @@ describe('the Teams page', () => {
   it('an administrator sees each team with its seats and grants, opens one, and makes a new one', async () => {
     await login('alice')
     const ctx = page()
-    expect(screen.getByText('reviewers').closest('tr').textContent).toMatch(/reviewers\s*2\s*1/)
+    const row = screen.getByText('reviewers').closest('li') || screen.getByText('reviewers').closest('div')
+    expect(await screen.findByText('2 seats: Carol Diaz, coder · 1 namespace: orders')).toBeTruthy()
+    expect(row.parentElement.textContent).toContain('write ×1')
     fireEvent.click(screen.getByText('reviewers'))
     expect(ctx.select).toHaveBeenCalledWith({ type: 'team', id: 'reviewers' })
     fireEvent.click(screen.getByRole('button', { name: 'New team' }))
@@ -241,11 +243,11 @@ describe('a team in the inspector', () => {
 
   it('removes a seat, a grant and the team, each after a question', async () => {
     const f = await view(REVIEWERS)
-    fireEvent.click(screen.getAllByRole('button', { name: 'remove' })[0])
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove/ })[0])
     expect(screen.getByText(/Remove Carol Diaz from reviewers/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers/members/carol', undefined]))
-    fireEvent.click(screen.getAllByRole('button', { name: 'remove' })[2]) // two seats, then the grant
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove/ })[2]) // two seats, then the grant
     expect(screen.getByText(/Remove the access of reviewers to/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers/grants?namespace=n-orders', undefined]))
@@ -259,17 +261,61 @@ describe('a team in the inspector', () => {
     await view(REVIEWERS, 'carol', false)
     expect(screen.getByText('Carol Diaz')).toBeTruthy()
     for (const name of ['Rename', 'Delete', 'Add seats', 'Set a grant']) expect(screen.queryByRole('button', { name })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'remove' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'change' })).toBeNull()
   })
 
   it('logs the refusal and keeps the team when the directory refuses a removal', async () => {
     const f = await view(REVIEWERS)
     refuse = 'only a tenant administrator may change teams'
-    fireEvent.click(screen.getAllByRole('button', { name: 'remove' })[0])
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove/ })[0])
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('failed: only a tenant administrator may change teams')))
     expect(f.onClear).not.toHaveBeenCalled()
+  })
+})
+
+describe('the open team: a header, seats and namespaces as rows', () => {
+  const view = async (who = 'alice', manage) => {
+    await login(who, manage)
+    const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn(), onShowNamespaces: vi.fn(), onShowGraph: vi.fn() }
+    render(wrap(<TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
+    return f
+  }
+
+  it('has a header with the name and the facts, and the two ways to see the team', async () => {
+    const f = await view()
+    expect(screen.getByRole('heading', { name: 'reviewers' })).toBeTruthy()
+    expect(screen.getByText(/^2 seats · 1 namespace · made /)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show namespaces' }))
+    expect(f.onShowNamespaces).toHaveBeenCalledWith('reviewers')
+    fireEvent.click(screen.getByRole('button', { name: 'Show in graph' }))
+    expect(f.onShowGraph).toHaveBeenCalledWith('reviewers')
+  })
+
+  it('a seat that is not an administrator has the two views, and no change', async () => {
+    await view('carol', false)
+    expect(screen.getByRole('button', { name: 'Show namespaces' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show in graph' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull()
+  })
+
+  it('each seat is a row with its kind; a click opens the member', async () => {
+    const f = await view()
+    const row = (await screen.findByText('Carol Diaz')).closest('button')
+    expect(row.textContent).toContain('Person')
+    expect(screen.getByText('coder').closest('button').textContent).toContain('Agent')
+    fireEvent.click(row)
+    expect(f.onSelect).toHaveBeenCalledWith({ type: 'member', id: 'm-carol' })
+  })
+
+  it('each grant is a namespace row with a coloured access tag and the types under it; a click opens the namespace', async () => {
+    const f = await view()
+    const row = (await screen.findByText('orders')).closest('button')
+    expect(row.textContent).toContain('Write')
+    expect(row.textContent).toContain('Approve requests')
+    fireEvent.click(row)
+    expect(f.onSelect).toHaveBeenCalledWith({ type: 'namespace', id: 'n-orders' })
   })
 })
 
@@ -282,7 +328,8 @@ describe('what the directory may leave out, and what a refusal leaves alone', ()
     expect(screen.getByText('No grants yet')).toBeTruthy()
     cleanup()
     render(wrap(<Teams ctx={{ teams: [{ name: 'bare' }], select: vi.fn(), openDialog: vi.fn() }} />))
-    expect(screen.getByText('bare').closest('tr').textContent).toMatch(/bare\s*0\s*0/)
+    expect(screen.getByText('No seats · No namespaces')).toBeTruthy()
+    expect(screen.getByText('No grants')).toBeTruthy()
   })
 
   it('a refused delete keeps the team open: onClear only after the directory accepts', async () => {
@@ -300,7 +347,7 @@ describe('what the directory may leave out, and what a refusal leaves alone', ()
     await login('carol', true)
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
     render(wrap(<TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
-    expect(screen.getAllByRole('button', { name: 'remove' })).toHaveLength(2) // coder, and the one grant
+    expect(screen.getAllByRole('button', { name: /^Remove/ })).toHaveLength(2) // coder, and the one grant
   })
 })
 

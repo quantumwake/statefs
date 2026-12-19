@@ -82,3 +82,32 @@ function accessChange(who, now, after) {
   if (after === 'read') return [`${who} can no longer write.`]
   return [`${who} can no longer read or write.`]
 }
+
+// ── what a team shows ────────────────────────────────────────────────────
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
+
+// accessCounts: how many grants of the team are write, how many read.
+export function accessCounts(team) {
+  const grants = team?.grants || []
+  return { write: grants.filter((g) => g.access === 'write').length, read: grants.filter((g) => g.access === 'read').length }
+}
+
+// names: the first three of a list, then "+n".
+const names = (list) => (list.length > 3 ? `${list.slice(0, 3).join(', ')} +${list.length - 3}` : list.join(', '))
+
+// teamLine: the line under a team in the list: its seats and its
+// namespaces, by name. `seatName` and `nsName` give the words of one.
+export function teamLine(team, seatName, nsName) {
+  const seats = team?.seats || []
+  const grants = team?.grants || []
+  const part = (count, one, many, list) => (count ? `${plural(count, one, many)}: ${names(list)}` : `No ${many}`)
+  return [part(seats.length, 'seat', 'seats', seats.map(seatName)), part(grants.length, 'namespace', 'namespaces', grants.map((g) => nsName(g.namespace)))].join(' · ')
+}
+
+// teamHeadline: the line under the name in the team's header.
+export function teamHeadline(team, made) {
+  const seats = (team?.seats || []).length
+  const grants = (team?.grants || []).length
+  return [plural(seats, 'seat', 'seats'), plural(grants, 'namespace', 'namespaces'), made && `made ${made}`].filter(Boolean).join(' · ')
+}

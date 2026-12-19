@@ -2,7 +2,7 @@
 // grant takes from an account that its team gives access to (RFC-0039
 // example 4: dee loses post.decision).
 import { describe, it, expect } from 'vitest'
-import { directLoss, sourceWords, underTeam } from './teamGrants'
+import { accessCounts, directLoss, sourceWords, teamHeadline, teamLine, underTeam } from './teamGrants'
 import { effectiveGrants } from './allowedKinds'
 
 const RULES = { everyone: ['post.comment'], by_grant: ['post.decision'] }
@@ -126,5 +126,31 @@ describe('directLoss: what a direct grant keeps and gives', () => {
   it('a seat with a direct none has no access now: a read grant gives read', () => {
     const item = { effective: { access: '', kinds: null }, routes: [{ type: 'direct', access: 'none' }, { ...team, replaced: true }] }
     expect(directLoss({ who: 'x', item, access: 'read', kinds: [], rules: null }).text).toMatch(/x can then read\./)
+  })
+})
+
+describe('what a team shows', () => {
+  const team = { name: 'reviewers', seats: ['carol', 'coder'], grants: [{ namespace: 'n1', access: 'write' }, { namespace: 'n2', access: 'write' }, { namespace: 'n3', access: 'read' }] }
+  const nsName = (n) => ({ n1: 'release-notes', n2: 'bob-talk', n3: 'trades' })[n]
+
+  it('counts the grants by access', () => {
+    expect(accessCounts(team)).toEqual({ write: 2, read: 1 })
+    expect(accessCounts({})).toEqual({ write: 0, read: 0 })
+  })
+
+  it('says the seats and the namespaces by name, three at most, then a count', () => {
+    expect(teamLine(team, (u) => u, nsName)).toBe('2 seats: carol, coder · 3 namespaces: release-notes, bob-talk, trades')
+    const big = { seats: ['a', 'b', 'c', 'd', 'e'], grants: [{ namespace: 'n1' }] }
+    expect(teamLine(big, (u) => u, nsName)).toBe('5 seats: a, b, c +2 · 1 namespace: release-notes')
+  })
+
+  it('says so for a team with no seat or no grant, and for a team the directory sent bare', () => {
+    expect(teamLine({ seats: [], grants: [] }, (u) => u, nsName)).toBe('No seats · No namespaces')
+    expect(teamLine({}, (u) => u, nsName)).toBe('No seats · No namespaces')
+  })
+
+  it('has a headline with the day when there is one', () => {
+    expect(teamHeadline(team, '12/17/2026')).toBe('2 seats · 3 namespaces · made 12/17/2026')
+    expect(teamHeadline({ seats: ['a'], grants: [] }, '')).toBe('1 seat · 0 namespaces')
   })
 })

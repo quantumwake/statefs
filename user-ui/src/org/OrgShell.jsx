@@ -128,6 +128,9 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   const [dialog, setDialog] = useState(null)
   const [grantsTick, setGrantsTick] = useState(0)
   const [open, setOpen] = useState(null) // the identity graph's expanded members
+  // A team that the Namespaces page and the Identity graph are limited to, or ''.
+  // Both end when the person goes to another section.
+  const [focus, setFocus] = useState({ namespaces: '', graph: '' })
   const enrollment = useEnrollment(log)
 
   // One read for the organization: lists for members/credentials/grants,
@@ -154,7 +157,10 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   const nsRes = useResource(ns ? 'ns:' + ns : null, () => api.namespaceMeta(ns))
   const nsMeta = nsRes.data && nsRes.data.namespace === ns ? nsRes.data : null
 
-  const go = useCallback((id) => navigate(orgPath(tenant, id)), [tenant])
+  const go = useCallback((id) => { setFocus({ namespaces: '', graph: '' }); navigate(orgPath(tenant, id)) }, [tenant])
+  const showNamespaces = useCallback((team) => { setFocus({ namespaces: team, graph: '' }); navigate(orgPath(tenant, 'namespaces')) }, [tenant])
+  const showGraph = useCallback((team) => { setFocus({ namespaces: '', graph: team }); navigate(orgPath(tenant, 'graph')) }, [tenant])
+  const clearFocus = useCallback(() => setFocus({ namespaces: '', graph: '' }), [])
   const credential = useCallback((memberId) => {
     const m = g.members.find((x) => x.id === memberId)
     if (m) setDialog({ kind: 'credential', username: m.username, memberKind: m.kind, which: 'menu' })
@@ -178,7 +184,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
 
   // ctx: what every page may use — the graph, selection, dialogs, the log.
   const ctx = {
-    g, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, teams, teamsError: teamsRes.error?.status === 404 ? null : teamsRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
+    g, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, teams, focus, clearFocus, teamsError: teamsRes.error?.status === 404 ? null : teamsRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
     openDialog: (kind, extra = {}) => setDialog({ kind, ...extra }), credential, grant, changeGrant, share,
     activity,
   }
@@ -203,7 +209,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
     tenant: () => <TenantProperties graph={gi} onSeat={() => setDialog({ kind: 'seat' })} onNewNamespace={() => setDialog({ kind: 'namespace' })} onSelect={follow} />,
     person: () => { const m = people.find((x) => x.username === sel.id); return m && <PersonProperties member={m} graph={gi} onGrant={() => changeGrant(m.username)} /> },
     member: () => { const m = g.members.find((x) => x.id === sel.id); return m && <MemberProperties member={m} graph={gi} grantsTick={grantsTick} onCredential={credential} onGrant={grant} onSelect={follow} onRefresh={refresh} onClear={back} onShare={share} onChangeGrant={changeGrant} log={log} enrollment={enrollment} /> },
-    team: () => { const t = (teams || []).find((x) => x.name === sel.id); return t && <TeamProperties team={t} people={people} onSelect={follow} onClear={back} onDialog={(kind, extra) => setDialog({ kind, ...extra })} log={log} /> },
+    team: () => { const t = (teams || []).find((x) => x.name === sel.id); return t && <TeamProperties team={t} people={people} onSelect={follow} onClear={back} onDialog={(kind, extra) => setDialog({ kind, ...extra })} onShowNamespaces={showNamespaces} onShowGraph={showGraph} log={log} /> },
     credential: () => { const a = g.authenticators.find((x) => x.id === sel.id); return a && <CredentialProperties cred={a} graph={gi} onSelect={follow} onRefresh={refresh} onClear={back} log={log} /> },
     sessions: () => <SessionList memberId={sel.id} graph={gi} onSelect={follow} />,
     session: () => sel.session && <SessionProperties s={sel.session} graph={gi} onSelect={follow} />,

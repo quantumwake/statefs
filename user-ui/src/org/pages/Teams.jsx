@@ -2,14 +2,32 @@
 // a namespace once; every seat in it has that access, unless the seat has a
 // grant of its own there. An administrator with "manage" makes, renames and
 // deletes teams, in dialogs; any other seat sees the teams it is in.
-// A team opens in the inspector: its seats and its grants.
-import { TerminalTable, TerminalButton } from '@quantumwake/terminal-ux-components'
-import { Plus } from 'lucide-react'
+// Each team is one row: its seats and namespaces by name, and what it gives as
+// tags. A team opens in the inspector: its seats and its grants.
+import { TerminalButton, ListRow, ListRows } from '@quantumwake/terminal-ux-components'
+import { Plus, Users } from 'lucide-react'
 import { session } from '../../api'
-import { Page, Empty } from '../../ui/bits'
+import { Page, Empty, Hint, Tag, nsLabel } from '../../ui/bits'
+import { nameFor } from '../../lib/people'
+import { accessCounts, teamLine } from '../../lib/teamGrants'
+import { useNamespaceMetas } from '../inspect/inspect'
 
-// Content: the table, or why there is none.
-function Content({ teams, error, manage, sel, select, make }) {
+// AccessTags: the access that a team gives, as tags in the colours of the
+// Grants page (write warm, read quiet): "write ×2", "read ×1".
+function AccessTags({ team }) {
+  const { write, read } = accessCounts(team)
+  if (!write && !read) return <span className="text-xs text-studio-faint">No grants</span>
+  return (
+    <span className="flex items-center gap-3">
+      {write > 0 && <Tag tone="warn">{`write ×${write}`}</Tag>}
+      {read > 0 && <Tag tone="dim">{`read ×${read}`}</Tag>}
+    </span>
+  )
+}
+
+// Content: the teams, one row each, or why there is none.
+function Content({ teams, error, manage, sel, select, make, people }) {
+  const metas = useNamespaceMetas([...new Set((teams || []).flatMap((t) => (t.grants || []).map((g) => g.namespace)))])
   if (error) return <Empty title="Teams could not be read">{String(error.message || error)}</Empty>
   if (teams && teams.length === 0) {
     return (
@@ -18,20 +36,23 @@ function Content({ teams, error, manage, sel, select, make }) {
       </Empty>
     )
   }
+  if (!teams) return <Hint>Loading…</Hint>
+  const nsName = (id) => nsLabel(metas[id] || { namespace: id })
   return (
-    <TerminalTable look="studio" rows={teams || []} rowKey={(t) => t.name} stickyHeader truncate empty="Loading…"
-      activeKey={sel?.type === 'team' ? sel.id : null}
-      onRowClick={(t) => select({ type: 'team', id: t.name })}
-      columns={[
-        { key: 'name', label: 'Team', render: (t) => <span className="font-medium text-studio-text">{t.name}</span> },
-        { key: 'seats', label: 'Seats', align: 'right', mono: true, render: (t) => t.seat_count ?? (t.seats || []).length },
-        { key: 'grants', label: 'Grants', align: 'right', mono: true, render: (t) => t.grant_count ?? (t.grants || []).length },
-      ]} />
+    <ListRows label="Teams">
+      {teams.map((t) => (
+        <ListRow key={t.name} leading={<Users className="h-4 w-4" />} title={t.name}
+          subtitle={teamLine(t, (u) => nameFor(people, u), nsName)}
+          meta={<AccessTags team={t} />}
+          active={sel?.type === 'team' && sel.id === t.name}
+          onClick={() => select({ type: 'team', id: t.name })} />
+      ))}
+    </ListRows>
   )
 }
 
 export default function Teams({ ctx }) {
-  const { teams, teamsError, select, sel, openDialog } = ctx
+  const { teams, teamsError, select, sel, openDialog, people } = ctx
   const manage = session.canSetKinds()
   const make = () => openDialog('team', { team: '' })
   return (
@@ -40,7 +61,7 @@ export default function Teams({ ctx }) {
         ? 'A team is a set of seats that share grants. Give a team access to a namespace once; each seat in it has that access.'
         : 'The teams that you are in. Each gives you the access that it has to a namespace.'}
       actions={manage && <TerminalButton icon={<Plus className="h-4 w-4" />} onClick={make}>New team</TerminalButton>}>
-      <Content teams={teams} error={teamsError} manage={manage} sel={sel} select={select} make={make} />
+      <Content teams={teams} error={teamsError} manage={manage} sel={sel} select={select} make={make} people={people} />
     </Page>
   )
 }
