@@ -46,9 +46,10 @@ describe('an agent invitation opens under its row', () => {
     const { calls } = await show()
     fireEvent.click(await screen.findByRole('button', { name: /^old/ }))
     await screen.findByText('Seats made')
-    expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Revoke' })).toHaveLength(1) // the form above, not an invitation
     fireEvent.click(screen.getByRole('button', { name: /^scout/ }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }))
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Revoke' })).toHaveLength(2))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Revoke' })[1])
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/invitations/g1', undefined]))
   })
