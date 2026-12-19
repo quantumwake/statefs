@@ -4,9 +4,11 @@
 //
 //   DialogBody    a long form that scrolls, with the result and the buttons
 //                 always in view (the library's dialog does not scroll)
-//   RulesEditor   the switch, the picture, and a choice for each type
+//   RulesEditor   the switch, the picture, and a choice for each type: one
+//                 table, from top to bottom, with one header row
 //   Result        the sentence that says what the choices do
-//   RulesSummary  the same limits, to read only
+//   RulesSummary  the same limits, to read only: the sentence, and the
+//                 types on request
 import { useId, useState } from 'react'
 import { TerminalButton, TerminalInput, TerminalToggle } from '@quantumwake/terminal-ux-components'
 import * as Kinds from '../lib/allowedKinds'
@@ -53,132 +55,85 @@ export function TypeName({ kind }) {
 
 const CHOICES = [Kinds.EVERYONE, Kinds.CHOSEN, Kinds.NOBODY]
 
-// ChoiceRow: one type and its three choices. The library has no radio
-// button, so this is the browser's own, in the colour of the theme.
-// On a narrow screen the three choices sit under the name, each with its
-// words, so a long name is never split to make room for the columns.
-function ChoiceRow({ row, name, labels, onChoose }) {
-  const words = Kinds.labelOf(row.kind) || row.kind
-  return (
-    <div className="grid gap-1 border-b border-studio-rule py-1.5 last:border-b-0 sm:grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(4.75rem,1fr))] sm:items-center sm:gap-1">
-      <div className="min-w-0 text-left font-normal"><TypeName kind={row.kind} /></div>
-      <div className="grid grid-cols-3 gap-1 sm:col-span-3 sm:col-start-2">
-        {CHOICES.map((c) => (
-          <label key={c} className="flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 px-0.5 hover:bg-studio-selected">
-            <input type="radio" name={`${name}-${row.kind}`} checked={row.choice === c} onChange={() => onChoose(row.kind, c)} aria-label={`${words}: ${labels[c]}`}
-              className="m-0 h-4 w-4 cursor-pointer" style={{ accentColor: 'var(--studio-accent)' }} />
-            <span className="text-center text-[11px] leading-tight text-studio-faint sm:hidden">{labels[c]}</span>
-          </label>
-        ))}
-      </div>
-    </div>
-  )
-}
+// ORDER: the groups from top to bottom. The asks come just before their one
+// answer, so the reader sees the pair. A group that is not named here comes
+// after these; the types that the console does not know are last.
+const ORDER = ['talk', 'work', 'ask', 'decide', 'instruct', 'goals']
 
-// groupsOf: the rows under their headings. The types that the console does
-// not know are last.
+// groupsOf: the rows under their headings, in ORDER.
 function groupsOf(kinds) {
   const of = (id) => kinds.filter((k) => Kinds.CATALOGUE.some((c) => c.kind === k.kind && c.group === id))
+  const rank = (g) => (ORDER.includes(g.id) ? ORDER.indexOf(g.id) : ORDER.length)
   return [
-    ...Kinds.GROUPS.map((g) => ({ id: g.id, title: Kinds.capital(g.phrase), rows: of(g.id) })),
+    ...[...Kinds.GROUPS].sort((a, b) => rank(a) - rank(b)).map((g) => ({ id: g.id, title: Kinds.capital(g.phrase), rows: of(g.id) })),
     { id: 'own', title: 'Other types', rows: kinds.filter((k) => !Kinds.isKnown(k.kind)) },
   ].filter((g) => g.rows.length)
 }
 
-// GroupTable: one heading's types. Wide screens keep the three choices in
-// columns under one heading. Narrow screens repeat the words under each
-// radio, so the heading is not the only place they appear.
-function GroupTable({ rows, name, labels, onChoose }) {
+// The one answer of the asks has a note under its name, when the asks are
+// in the table too. The answer is a single type, not one for each ask.
+const ANSWERS_ASKS = 'Answers every ask above.'
+
+// ChoiceRow: one type and its three choices. The library has no radio
+// button, so this is the browser's own, in the colour of the theme.
+// On a narrow screen the row is a grid: the name on its own line, then the
+// three choices, each with its words under it. So a long technical name
+// wraps, and never splits the columns.
+function ChoiceRow({ row, name, labels, note, onChoose }) {
+  const words = Kinds.labelOf(row.kind) || row.kind
   return (
-    <div className="grid">
-      <div className="hidden grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(4.75rem,1fr))] gap-1 sm:grid" aria-hidden>
-        <span className="py-1 pr-2 text-xs font-medium text-studio-faint">Type of post</span>
-        {CHOICES.map((c) => <span key={c} title={labels[c]} className="px-1 py-1 text-center text-xs font-medium leading-tight text-studio-faint">{labels[c]}</span>)}
-      </div>
-      {rows.map((r) => <ChoiceRow key={r.kind} row={r} name={name} labels={labels} onChoose={onChoose} />)}
-    </div>
+    <tr className="border-b border-studio-rule max-sm:grid max-sm:grid-cols-3 max-sm:gap-x-1 max-sm:py-1.5">
+      <th scope="row" className="py-1.5 pl-2 pr-2 text-left align-middle font-normal max-sm:col-span-3 max-sm:block max-sm:py-0.5">
+        <TypeName kind={row.kind} />
+        {note && <span className="block text-[11px] leading-snug text-studio-faint">{note}</span>}
+      </th>
+      {CHOICES.map((c) => (
+        <td key={c} className="p-0 align-middle max-sm:block">
+          <label className="flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 px-0.5 hover:bg-studio-selected">
+            <input type="radio" name={`${name}-${row.kind}`} checked={row.choice === c} onChange={() => onChoose(row.kind, c)} aria-label={`${words}: ${labels[c]}`}
+              className="m-0 h-4 w-4 cursor-pointer" style={{ accentColor: 'var(--studio-accent)' }} />
+            <span className="text-center text-[11px] leading-tight text-studio-faint sm:hidden" aria-hidden>{labels[c]}</span>
+          </label>
+        </td>
+      ))}
+    </tr>
   )
 }
 
-// sectionsOf keeps every group, and puts the asks and their one answer in
-// one section. The answer is a single type. It is not one approve for each ask.
-function sectionsOf(groups) {
-  const ask = groups.find((g) => g.id === 'ask')
-  const decide = groups.find((g) => g.id === 'decide')
-  const out = []
-  let placed = false
-  for (const g of groups) {
-    if (g.id === 'ask' || g.id === 'decide') {
-      if (!placed) {
-        out.push({ id: 'decisions', ask, decide })
-        placed = true
-      }
-      continue
-    }
-    out.push(g)
-  }
-  return out
-}
-
-function answerName(answers) {
-  const kind = answers[0]?.kind || Kinds.DECISION
-  return Kinds.labelOf(kind) || kind
-}
-
-function decisionCopy(asks, answers, name) {
-  const covers = 'That answer covers an approval, a merge, a release and a delete. The post names which ask it answers.'
-  if (asks.length && answers.length) return `An ask and its answer are a pair. Each ask on the left is its own type. They share the one answer on the right, ${name}. ${covers}`
-  if (asks.length) return `Each ask is its own type. They share one answer, ${name}. ${covers}`
-  return `The answer is ${name}. The post names which ask it answers.`
-}
-
-function DecisionSection({ ask, decide, name, labels, onChoose }) {
-  const asks = ask?.rows || []
-  const answers = decide?.rows || []
-  const called = answerName(answers)
-  return (
-    <section aria-label="Decisions" className="grid gap-3 border border-studio-rule p-3 md:col-span-2">
-      <div className="grid gap-1">
-        <h3 className="m-0 text-xs font-semibold text-studio-muted">Decisions</h3>
-        <p className={`m-0 ${faint}`}>{decisionCopy(asks, answers, called)}</p>
-      </div>
-      <div className="grid items-start gap-4 md:grid-cols-2">
-        {asks.length > 0 && (
-          <div className="grid gap-2">
-            <h4 className="m-0 text-xs font-medium text-studio-faint">Asks, one type each</h4>
-            <GroupTable rows={asks} name={name} labels={labels} onChoose={onChoose} />
-          </div>
-        )}
-        {answers.length > 0 && (
-          <div className="grid gap-2 border border-studio-rule bg-studio-ground p-3">
-            <h4 className="m-0 text-xs font-medium text-studio-faint">One answer for every ask</h4>
-            <GroupTable rows={answers} name={name} labels={labels} onChoose={onChoose} />
-            {asks.length > 0 && (
-              <ul className="m-0 grid gap-1 border-t border-studio-rule pt-2" style={{ listStyle: 'none', padding: 0 }}>
-                {asks.map((r) => <li key={r.kind} className="text-[13px] text-studio-muted">{Kinds.labelOf(r.kind)} → {called}</li>)}
-              </ul>
-            )}
-          </div>
-        )}
-      </div>
-    </section>
-  )
-}
+// ChoiceTable: one table, from top to bottom. One header row names the
+// three choices; it stays at the top while the window scrolls. Each group
+// starts with a heading row. Only the window scrolls: the table has no
+// scroll of its own. On a narrow screen the header row is hidden, because
+// each radio has its words under it.
+//
+// The header's background is the surface under the table, so the rows do
+// not show through it. A group's heading row is one step off that surface.
+// A host that draws the table on another surface sets --rules-surface and
+// --rules-band (the access window does).
+const STICKY = 'sticky top-0 z-10 bg-[var(--rules-surface,var(--m-surface))]'
+const BAND = 'bg-[var(--rules-band,var(--studio-ground))]'
 
 function ChoiceTable({ draft, you, onChoose }) {
   const name = useId()
   const labels = Kinds.choiceLabels(you)
+  const groups = groupsOf(draft.kinds)
+  const asks = groups.some((g) => g.id === 'ask')
   return (
-    <div className="grid items-start gap-3 md:grid-cols-2">
-      {sectionsOf(groupsOf(draft.kinds)).map((g) => (g.id === 'decisions'
-        ? <DecisionSection key="decisions" ask={g.ask} decide={g.decide} name={name} labels={labels} onChoose={onChoose} />
-        : (
-          <section key={g.id} aria-label={g.title} className="min-w-0 border border-studio-rule p-3">
-            <h3 className="m-0 mb-1 text-xs font-semibold text-studio-muted">{g.title}</h3>
-            <GroupTable rows={g.rows} name={name} labels={labels} onChoose={onChoose} />
-          </section>
-        )))}
-    </div>
+    <table className="w-full table-fixed border-collapse max-sm:block">
+      <colgroup><col />{CHOICES.map((c) => <col key={c} className="w-[6.5rem]" />)}</colgroup>
+      <thead className="max-sm:hidden">
+        <tr>
+          <th scope="col" className={`${STICKY} py-2 pl-2 pr-2 text-left align-bottom text-xs font-medium text-studio-faint`}>Type of post</th>
+          {CHOICES.map((c) => <th key={c} scope="col" className={`${STICKY} px-1 py-2 text-center align-bottom text-xs font-medium leading-tight text-studio-faint`}>{labels[c]}</th>)}
+        </tr>
+      </thead>
+      {groups.map((g) => (
+        <tbody key={g.id} className="max-sm:block">
+          <tr className="max-sm:block"><th scope="rowgroup" colSpan={4} className={`${BAND} px-2 py-1.5 text-left text-xs font-semibold text-studio-muted max-sm:block`}>{g.title}</th></tr>
+          {g.rows.map((r) => <ChoiceRow key={r.kind} row={r} name={name} labels={labels} onChoose={onChoose} note={g.id === 'decide' && r.kind === Kinds.DECISION && asks ? ANSWERS_ASKS : ''} />)}
+        </tbody>
+      ))}
+    </table>
   )
 }
 
@@ -248,17 +203,24 @@ export function Facts({ off = false }) {
   return <ul className={`m-0 grid gap-0.5 pl-5 ${faint}`} style={{ listStyle: 'disc' }}>{facts.map((f) => <li key={f}>{f}</li>)}</ul>
 }
 
-// RulesSummary: the limits to read only: the types under each choice.
+// RulesSummary: the limits to read only. First the sentence. The types
+// follow on request, one under the other: the words, then the technical
+// name, under each choice. The sentence says it all for most readers, so the
+// list starts closed and the section stays short.
 export function RulesSummary({ rules, you = false }) {
+  const [open, setOpen] = useState(false)
   if (!rules) return <p className={`m-0 ${faint}`}>No limits. {Kinds.resultOf(null)}</p>
   const labels = Kinds.choiceLabels(false)
+  const lists = [[Kinds.EVERYONE, rules.everyone], [Kinds.CHOSEN, rules.by_grant]].filter(([, list]) => list.length)
+  const count = rules.everyone.length + rules.by_grant.length
   return (
-    <div className="grid gap-3">
+    <div className="grid gap-2">
       <p className="m-0 text-[13px] leading-relaxed text-studio-text">{Kinds.resultOf(rules, { you })}</p>
-      {[[Kinds.EVERYONE, rules.everyone], [Kinds.CHOSEN, rules.by_grant]].filter(([, list]) => list.length).map(([c, list]) => (
+      {count > 0 && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="justify-self-start text-[13px] text-studio-link underline-offset-2 hover:underline">{open ? 'Hide the types' : `Show the types (${count})`}</button>}
+      {open && lists.map(([c, list]) => (
         <div key={c} className="grid gap-1">
           <span className="text-xs font-medium text-studio-faint">{labels[c]}</span>
-          <div className="flex flex-wrap gap-x-3 gap-y-1">{list.map((k) => <span key={k} className="break-all font-mono text-[11px] text-studio-muted" title={Kinds.labelOf(k) || undefined}>{k}</span>)}</div>
+          <ul className="m-0 grid gap-1 p-0" style={{ listStyle: 'none' }}>{list.map((k) => <li key={k}><TypeName kind={k} /></li>)}</ul>
         </div>
       ))}
     </div>
