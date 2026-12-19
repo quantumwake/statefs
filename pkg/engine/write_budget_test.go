@@ -95,7 +95,12 @@ func TestWriteBudgetReleasesOnRetire(t *testing.T) {
 	if _, err := e.Append(ctx, ns, batch); err != nil {
 		t.Fatalf("first append (fills the budget, triggers rotation+seal): %v", err)
 	}
-	waitForSealed(t, e, ns, 5) // the seal retires the segment, releasing its reservation
+	// The sealed rows show at the manifest commit; retireHead gives the
+	// budget back just after. Wait on the release itself, or the second
+	// append can come in between and be refused (enterprise CI run
+	// 50548599602, the same race as run 47702818061 in the test below).
+	waitForSealed(t, e, ns, 5)
+	waitForBudgetReleased(t, e)
 
 	if _, err := e.Append(ctx, ns, makeRecs(5, 5)); err != nil {
 		t.Fatalf("second append after retire should be admitted (budget released): %v", err)
