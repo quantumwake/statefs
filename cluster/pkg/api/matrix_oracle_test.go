@@ -265,6 +265,8 @@ func (w *mxWorld) mxExpect(a *mxActor, n *mxNS, op string) mxWant {
 		return want(http.StatusForbidden, "§5.4 console credential only")
 	case "routing":
 		return w.oRouting(a, n, op)
+	case "teamgrant":
+		return w.oTeamGrantOp(a, n, op)
 	}
 
 	w.t.Fatalf("no oracle for %s", op)
@@ -549,9 +551,17 @@ func (w *mxWorld) oGrants(a *mxActor, n *mxNS, op string) mxWant {
 	withKinds := op == "grant.kinds"
 	// rule from code: cluster/pkg/api/identity.go:2833-2848 (a trashed namespace takes no new grant: 409;
 	// removing a grant is not refused).
+	// Rule 8 (RFC-0039 §6.3): when a team grants the namespace to the
+	// grantee, live pin or trashed, only the operator or an admin with
+	// manage changes the direct row. An application is not that admin.
+	rule8 := w.oTeamGrantsSeat(w.probe, n) && !(a.op || (!a.app && a.admin && a.can("manage")))
 	trashGate := func(rule string) mxWant {
 		if write && n.trashed {
 			return want(http.StatusConflict, "a deleted namespace takes no new grant")
+		}
+
+		if rule8 {
+			return want(http.StatusForbidden, "RFC-0039 rule 8: a team grants this namespace")
 		}
 
 		return wantOK(rule)
@@ -606,6 +616,19 @@ func (w *mxWorld) oGrants(a *mxActor, n *mxNS, op string) mxWant {
 	}
 
 	return trashGate("§2 grant/revoke")
+}
+
+// oTeamGrantsSeat: one of the seat's teams grants the namespace, for
+// rule 8: the team and the pin share a tenant and the incarnation is
+// the pin's. A trashed pin still counts (the restore brings it back).
+func (w *mxWorld) oTeamGrantsSeat(seat string, n *mxNS) bool {
+	for _, tm := range w.teams {
+		if _, ok := tm.grants[n.id]; ok && tm.seats[seat] && tm.tenant == n.tenant && !n.staleTeams {
+			return true
+		}
+	}
+
+	return false
 }
 
 // mxHasGrantRows: the namespaces with grant rows in the world: every

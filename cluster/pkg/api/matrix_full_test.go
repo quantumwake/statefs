@@ -104,6 +104,14 @@ var mxRouteClass = map[string]string{
 	"POST /api/v1/tenant/person-invitations":                                "tenant",
 	"DELETE /api/v1/tenant/person-invitations/{id}":                         "tenant",
 	"GET /api/v1/tenant/graph":                                              "namespace",
+	"GET /api/v1/tenant/teams":                                              "tenant",
+	"POST /api/v1/tenant/teams":                                             "tenant",
+	"PATCH /api/v1/tenant/teams/{name}":                                     "tenant",
+	"DELETE /api/v1/tenant/teams/{name}":                                    "tenant",
+	"PUT /api/v1/tenant/teams/{name}/members/{username}":                    "tenant",
+	"DELETE /api/v1/tenant/teams/{name}/members/{username}":                 "tenant",
+	"PUT /api/v1/tenant/teams/{name}/grants":                                "namespace",
+	"DELETE /api/v1/tenant/teams/{name}/grants":                             "namespace",
 	"GET /api/v1/tenant/sessions":                                           "tenant",
 	"GET /api/v1/tenant/grants":                                             "namespace",
 	"POST /api/v1/tenant/grants":                                            "namespace",
@@ -236,6 +244,16 @@ func TestMatrixRouteInventory(t *testing.T) {
 		covered[op.pattern] = true
 	}
 
+	for _, op := range mxTeamOps {
+		covered[op.pattern] = true
+	}
+
+	for _, r := range routes {
+		if strings.HasPrefix(r[strings.Index(r, " ")+1:], "/api/v1/tenant/teams") && !covered[r] {
+			t.Errorf("team route %q has no op in mxTeamOps", r)
+		}
+	}
+
 	byClass := map[string]int{}
 	for _, r := range routes {
 		byClass[mxRouteClass[r]]++
@@ -282,6 +300,8 @@ func mxOpGroup(op string) string {
 		return "console"
 	case "route", "resolve", "repin", "create.existing":
 		return "routing"
+	case "teamgrant.put-read", "teamgrant.put-write", "teamgrant.put-kinds", "teamgrant.delete":
+		return "teamgrant"
 	}
 
 	return ""
@@ -474,6 +494,14 @@ var mxIsolationExceptions = map[string]string{
 // here is removed. Any mismatch not named here fails at once. Each is a
 // mismatch between PERMISSIONS.md and the code, found by this matrix.
 func (w *mxWorld) mxKnownDefect(a *mxActor, n *mxNS, op string) string {
+	if tag := w.mxLifeKnown(a, n, op); tag != "" {
+		return tag
+	}
+
+	if tag := w.mxTeamKnown(a, n, op); tag != "" {
+		return tag
+	}
+
 	// MX-4: the trash list shows a trashed namespace to the READ sponsor
 	// of its owner, while the trashed record (§5.3.3) and the ticket
 	// answer that seat 404. The readers disagree (RFC-0039 I-6).
@@ -579,6 +607,10 @@ func (w *mxWorld) mxCell(t *testing.T, run *mxRun, a *mxActor, situation string,
 		problems = append(problems, fmt.Sprintf("listed %d times, want %d", got.listed, exp.listed))
 	}
 
+	if msg := w.mxPostCheck(a, n, op.name, status); msg != "" {
+		problems = append(problems, msg)
+	}
+
 	if op.name == "list.counts" && status == http.StatusOK {
 		if msg := mxCountsMatchPage(raw); msg != "" {
 			problems = append(problems, msg)
@@ -596,7 +628,9 @@ func (w *mxWorld) mxCell(t *testing.T, run *mxRun, a *mxActor, situation string,
 
 	run.cells++
 	run.byGroup[mxOpGroup(op.name)]++
-	run.answers[cell] = got
+	if !strings.HasPrefix(n.label, "life") {
+		run.answers[cell] = got
+	}
 	if op.mutates && (status/100 == 2 || status/100 == 5) {
 		w.reconcile(t, n, op.name, status)
 	}
@@ -647,60 +681,6 @@ func (w *mxWorld) mxScan(a *mxActor, body string, target *mxNS, status int) stri
 		echo := target != nil && target.id == n.id && status/100 != 2
 		if !echo && strings.Contains(body, n.id) {
 			return fmt.Sprintf("the answer names %s, which %s has no path to", n.id, a.name)
-		}
-	}
-
-	return ""
-}
-
-// mxReadKnown names the known defect of one tenant read, or "".
-// MX-5 (Postgres): ListGrants drops a direct row on a trashed pin but
-// keeps the team rows there (postgres/identity.go:1125-1144). The graph
-// hides a team edge only under a listed direct none, so a seat whose
-// direct none denies the namespace sees the team edge naming the
-// trashed namespace. For #32 (cove). The fake has no such gap.
-func (w *mxWorld) mxReadKnown(a *mxActor, path string) string {
-	if !strings.HasPrefix(path, "/api/v1/tenant/graph") {
-		return ""
-	}
-
-	for _, id := range w.nsOrder {
-		n := w.ns[id]
-		if d, ok := w.direct[a.seat+"|"+id]; ok && d.access == "none" && n.trashed && w.mxTeamGrantOn(a.seat, n) {
-			return "MX-5, for #32 (cove)"
-		}
-	}
-
-	return ""
-}
-
-// mxTeamGrantOn: one of the seat's teams has a grant on the namespace.
-func (w *mxWorld) mxTeamGrantOn(seat string, n *mxNS) bool {
-	for _, tm := range w.teams {
-		if _, ok := tm.grants[n.id]; ok && tm.seats[seat] && tm.tenant == n.tenant {
-			return true
-		}
-	}
-
-	return false
-}
-
-// mxScanSkipping is mxScan that allows the namespaces MX-5 names (a
-// trashed pin under the seat's direct none with a team grant); any other
-// namespace with no path must still be absent.
-func (w *mxWorld) mxScanSkipping(a *mxActor, body, _ string) string {
-	for _, id := range w.nsOrder {
-		n := w.ns[id]
-		if !w.oNoPath(a, n) {
-			continue
-		}
-
-		if d, ok := w.direct[a.seat+"|"+id]; ok && d.access == "none" && n.trashed && w.mxTeamGrantOn(a.seat, n) {
-			continue
-		}
-
-		if strings.Contains(body, n.display) || strings.Contains(body, n.id) {
-			return n.id
 		}
 	}
 
@@ -810,6 +790,8 @@ func (w *mxWorld) reconcile(t *testing.T, n *mxNS, op string, status int) {
 		if n.trashed {
 			opdo(http.MethodDelete, nsBase+n.id, "")
 		}
+	case "teamgrant.put-read", "teamgrant.put-write", "teamgrant.put-kinds", "teamgrant.delete":
+		w.reconcileTeamGrant(t, n)
 	case "purge", "move", "transfer.create", "repin":
 		t.Fatalf("%s on %s answered %d: the fixture is gone", op, n.id, status)
 	}
@@ -888,16 +870,7 @@ func runMatrix(t *testing.T, w *mxWorld) *mxRun {
 				st, raw := w.do(http.MethodGet, path, a.token, "", false)
 				run.cells++
 				run.byGroup["tenant-reads"]++
-				v := w.mxScan(a, string(raw), nil, st)
-				known := w.mxReadKnown(a, path)
-				switch {
-				case v != "" && known != "" && w.mxScanSkipping(a, string(raw), known) == "":
-					run.known++
-					run.defects = append(run.defects, a.name+" GET "+path+" ("+known+"): "+v)
-					t.Logf("KNOWN DEFECT %s: GET %s → %d: %s", known, path, st, v)
-				case v == "" && known != "" && w.backend.name() == "postgres":
-					t.Errorf("%s GET %s: known defect %s no longer reproduces; remove it from mxReadKnown", a.name, path, known)
-				case v != "":
+				if v := w.mxScan(a, string(raw), nil, st); v != "" {
 					run.mismatches++
 					t.Errorf("ISOLATION GET %s → %d: %s", path, st, v)
 				}
@@ -908,6 +881,8 @@ func runMatrix(t *testing.T, w *mxWorld) *mxRun {
 	w.mxGraphCounts(t, run)
 	w.mxStoreFailure(t, run)
 	w.mxPortTrash(t, run)
+	w.mxTeamCells(t, run)
+	w.mxLifeCells(t, run)
 	return run
 }
 

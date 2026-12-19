@@ -661,7 +661,7 @@ Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/cluster/teampolicy_test
 ## 7. How the rules are tested
 
 - `TestMatrixRouteInventory` (`cluster/pkg/api/matrix_full_test.go`) reads every route in `Handler()`. A route with no class fails, so a new route must join the matrix.
-- `TestPermissionMatrixFull` runs 24 actors × 8 namespace situations × 37 namespace operations on the in-memory fake. Each case is a subtest `actor/situation/op`. An N/A case is in a table with its reason.
+- `TestPermissionMatrixFull` runs 26 actors × 8 namespace situations × 41 namespace operations on the in-memory fake, plus the team, seat and name routes for each actor, and two lifecycle sequences (a repin, and a grant change in the trash). Each case is a subtest `actor/situation/op`. An N/A case is in a table with its reason.
 - The expected answers come from an oracle (`matrix_oracle_test.go`) written from this document and RFC-0039 §6.3. It calls no production decision function. A line marked `rule from code` records the code where this document is silent.
 - On top of the oracle, each case checks isolation: a caller with no path to a namespace gets no 2xx on it, and no answer names it.
 - `TestPermissionMatrixPostgres` runs the same cases on Postgres, in a database of its own, and asserts that the fake and Postgres agree.

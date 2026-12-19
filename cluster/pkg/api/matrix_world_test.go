@@ -496,6 +496,30 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 		w.teamGrant(readers, id, "read", nil)
 	}
 
+	// The team-route fixtures (matrix_teams_test.go). probes: the probe
+	// seat in a team that reads every namespace of acme, so rule 8
+	// guards each direct grant the grant routes write. mxt: no seats, a
+	// write grant with kinds on every namespace, for the team-grant
+	// routes. mxm: no grants, every seat of acme, for the seat routes.
+	// mxr and mxd: empty, renamed and deleted by the team routes.
+	probes := w.teamOfSeats("acme", "probes", w.probe)
+	mxt := w.teamOfSeats("acme", "mxt")
+	for _, id := range acmeNS {
+		w.teamGrant(probes, id, "read", nil)
+		w.teamGrant(mxt, id, "write", []string{"post.decision"})
+	}
+
+	var acmeSeats []string
+	for _, a := range w.actors {
+		if a.tenant == "acme" && a.seat != "" && !contains(acmeSeats, a.seat) {
+			acmeSeats = append(acmeSeats, a.seat)
+		}
+	}
+
+	w.teamOfSeats("acme", "mxm", acmeSeats...)
+	w.teamOfSeats("acme", "mxr")
+	w.teamOfSeats("acme", "mxd")
+
 	// ── the trash, and the retired seat (its token stays valid) ──
 	for _, n := range []*mxNS{shared["trash"], readSet["trash"]} {
 		w.asOp("trash "+n.id, http.MethodDelete, "/api/v1/cluster/namespaces/"+n.id, "")
@@ -553,6 +577,19 @@ func (w *mxWorld) team(tenant, name string, actors ...string) *mxTeam {
 	for _, a := range actors {
 		seats = append(seats, w.byName[a].seat)
 		tm.seats[w.byName[a].seat] = true
+	}
+
+	tm.id = w.backend.addTeam(w.t, w.tenants[tenant].ID, name, seats...)
+	w.teams = append(w.teams, tm)
+	return tm
+}
+
+// teamOfSeats is team with seats named by membership id.
+func (w *mxWorld) teamOfSeats(tenant, name string, seats ...string) *mxTeam {
+	w.t.Helper()
+	tm := &mxTeam{name: name, tenant: tenant, seats: map[string]bool{}, grants: map[string]mxDirect{}}
+	for _, s := range seats {
+		tm.seats[s] = true
 	}
 
 	tm.id = w.backend.addTeam(w.t, w.tenants[tenant].ID, name, seats...)
