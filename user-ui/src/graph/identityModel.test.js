@@ -33,14 +33,24 @@ describe('buildIdentity', () => {
   const node = (id) => graph.nodes.find((n) => n.id === id)
   const edge = (id) => graph.edges.find((e) => e.id === id)
 
-  it('frames the organization round its seats, with its numbers', () => {
-    expect(node(ORG_ID)).toMatchObject({ type: 'frame', data: { kind: 'org', label: 'acme', members: 5, namespaces: 7, admin: true } })
-    expect(node('m:1').parentId).toBe(ORG_ID)
+  it('puts the organization at the root, joined to its teams and to the seats in no team', () => {
+    expect(node(ORG_ID)).toMatchObject({ type: 'org', data: { label: 'acme', members: 5, namespaces: 7, admin: true } })
+    expect(node('m:1').parentId).toBeUndefined()
+    expect(edge('seat:m:1')).toMatchObject({ source: ORG_ID, target: 'm:1', data: { kind: 'seat' } })
+    expect(edge('seat:writers')).toMatchObject({ source: ORG_ID, target: 'team:writers' })
+    expect(edge('seat:m:2')).toBeUndefined()
     expect(node(NS_ID).parentId).toBeUndefined()
+    expect(edge('holds')).toBeUndefined()
+  })
+
+  it('joins the organization to the namespaces when no access reaches them', () => {
+    const bare = buildIdentity({ g: { ...g, owned_counts: {}, granted_counts: {} }, open: new Set() })
+    expect(bare.edges.find((e) => e.id === 'holds')).toMatchObject({ source: ORG_ID, target: NS_ID })
   })
 
   it('frames a team round its seats; a seat in two teams sits in the first by name', () => {
-    expect(node('team:reviewers')).toMatchObject({ parentId: ORG_ID, data: { kind: 'team', seats: 2, grants: 0 } })
+    expect(node('team:reviewers')).toMatchObject({ type: 'frame', data: { kind: 'team', seats: 2, grants: 0 } })
+    expect(node('team:reviewers').parentId).toBeUndefined()
     expect(node('m:3').parentId).toBe('team:reviewers')
     expect(node('m:3').data.teams).toEqual(['reviewers', 'writers'])
     expect(node('m:2').parentId).toBe('team:writers')
@@ -61,7 +71,8 @@ describe('buildIdentity', () => {
   })
 
   it('draws the credentials and sessions of an open seat only, in its frame', () => {
-    expect(node('a:k1')).toMatchObject({ type: 'credential', parentId: ORG_ID })
+    expect(node('a:k1')).toMatchObject({ type: 'credential' })
+    expect(node('a:k1').parentId).toBeUndefined()
     expect(node('a:k3')).toBeUndefined()
     expect(node('s:1').data.count).toBe(3)
     expect(edge('cred:k2')).toMatchObject({ source: 'm:1', target: 'a:k2' })
@@ -78,7 +89,7 @@ describe('buildIdentity', () => {
 
   it('works with no teams and with nothing at all', () => {
     const plain = buildIdentity({ g, open: new Set() })
-    expect(plain.nodes.filter((n) => n.type === 'frame').map((n) => n.id)).toEqual([ORG_ID])
+    expect(plain.nodes.filter((n) => n.type === 'frame')).toEqual([])
     expect(buildIdentity().nodes.map((n) => n.id)).toEqual([ORG_ID, NS_ID])
   })
 })

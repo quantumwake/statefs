@@ -1,15 +1,17 @@
 // identityModel.js — the organization as a graph: pure functions, no React.
 //
-// The identity graph (RFC-0012) draws the organization as nested frames,
-// the way the operator console draws the cluster (ui/src/topology):
+// The identity graph (RFC-0012) draws the organization the way the
+// operator console draws the cluster (ui/src/topology): one node at the
+// root, frames that fold around it, the data last.
 //
-//   organization   a frame round its seats; it folds to one chip
-//     ├─ team        a frame round its seats (RFC-0039); folds the same way
+//   organization   the root node (the topology's Directory)
+//     ├─ team        a frame round its seats (RFC-0039); folds to a chip
 //     │    └─ member     a seat: a person, a service or an agent
 //     │         ├─ credential   its password, keys and enrollments (when open)
 //     │         └─ sessions     how many tokens are live (when open)
-//     └─ member      a seat in no team sits in the organization's frame
-//   namespaces     outside the frame: the organization's namespaces, a count
+//     └─ member      a seat in no team hangs off the organization itself
+//   namespaces     the organization's namespaces, a count, reached through
+//                  the seats' and the teams' access
 //
 // A frame holds each node once, so a seat in several teams sits in the
 // first of them by name, and an "also in" edge joins it to each other one
@@ -19,12 +21,15 @@
 //
 // Edges carry what a person reads off the picture:
 //
+//   seat       organization → team, organization → a seat in no team
 //   cred       member → credential
 //   session    member → sessions
 //   grant      member → namespaces, labelled in the inspector's words
 //              ("owns 2 · granted 1 (1 read)")
 //   teamGrant  team → namespaces, labelled the same way
 //   alsoIn     member → another team of the seat
+//   holds      organization → namespaces, only when no access edge reaches
+//              them (so the namespaces still sit in the picture's flow)
 //
 // Node ids: the organization is ORG_ID, the namespaces node NS_ID, a team
 // `team:<name>`, a member `m:<membership id>`, a credential `a:<id>`, a
@@ -97,17 +102,18 @@ export function buildIdentity({ g, teams, open } = {}) {
   const edge = (id, source, target, kind, data = {}) => out.edges.push({ id, source, target, data: { kind, ...data } })
 
   out.nodes.push({
-    id: ORG_ID, type: 'frame', position: at,
-    data: { kind: 'org', label: g?.tenant?.slug || 'organization', members: members.length, namespaces: g?.namespace_count || 0, admin: !!viewer.is_admin },
+    id: ORG_ID, type: 'org', position: at, ...SIZE,
+    data: { label: g?.tenant?.slug || 'organization', members: members.length, namespaces: g?.namespace_count || 0, admin: !!viewer.is_admin },
   })
 
   const framed = new Set([...homes.values()].map((names) => names[0]))
   for (const t of [...(teams || [])].sort((a, b) => a.name.localeCompare(b.name))) {
     if (!framed.has(t.name)) continue
     out.nodes.push({
-      id: teamId(t.name), type: 'frame', parentId: ORG_ID, position: at,
+      id: teamId(t.name), type: 'frame', position: at,
       data: { kind: 'team', label: t.name, seats: (t.seats || []).length, grants: (t.grants || []).length },
     })
+    edge(`seat:${t.name}`, ORG_ID, teamId(t.name), 'seat')
     const counts = accessCounts(t.grants)
     if (!grantedTotal(counts)) continue
     edge(`tg:${t.name}`, teamId(t.name), NS_ID, 'teamGrant', { label: ownershipWords(0, counts) })
@@ -115,12 +121,12 @@ export function buildIdentity({ g, teams, open } = {}) {
 
   for (const m of members) {
     const names = homes.get(m.id) || []
-    const parentId = names.length ? teamId(names[0]) : ORG_ID
+    const parentId = names.length ? teamId(names[0]) : undefined
     const mid = memberId(m.id)
     const mine = creds.filter((a) => a.identity_id === m.identity_id)
     const expanded = !!open?.has(m.id)
     out.nodes.push({
-      id: mid, type: 'member', parentId, position: at, ...SIZE,
+      id: mid, type: 'member', ...(parentId ? { parentId } : {}), position: at, ...SIZE,
       data: {
         ...m, kind: kindOf(m), self: m.username === viewer.username, teams: names,
         creds: mine.length, live: live[m.id] || 0, open: expanded,
@@ -128,6 +134,7 @@ export function buildIdentity({ g, teams, open } = {}) {
         canAct: !!viewer.is_admin || m.username === viewer.username,
       },
     })
+    if (!parentId) edge(`seat:m:${m.id}`, ORG_ID, mid, 'seat')
     for (const other of names.slice(1).filter((n) => framed.has(n))) edge(`also:${m.id}:${other}`, mid, teamId(other), 'alsoIn')
     if (holdsAnything(owned[m.id], granted[m.id])) {
       edge(`grant:${m.id}`, mid, NS_ID, 'grant', { label: ownershipWords(owned[m.id], granted[m.id]), member: m.id })
@@ -135,15 +142,16 @@ export function buildIdentity({ g, teams, open } = {}) {
     if (!expanded) continue
 
     for (const a of mine) {
-      out.nodes.push({ id: `a:${a.id}`, type: 'credential', parentId, position: at, ...SIZE, data: { ...a, member: m.id } })
+      out.nodes.push({ id: `a:${a.id}`, type: 'credential', ...(parentId ? { parentId } : {}), position: at, ...SIZE, data: { ...a, member: m.id } })
       edge(`cred:${a.id}`, mid, `a:${a.id}`, 'cred')
     }
     if (!live[m.id]) continue
-    out.nodes.push({ id: `s:${m.id}`, type: 'sessions', parentId, position: at, ...SIZE, data: { memberId: m.id, count: live[m.id] } })
+    out.nodes.push({ id: `s:${m.id}`, type: 'sessions', ...(parentId ? { parentId } : {}), position: at, ...SIZE, data: { memberId: m.id, count: live[m.id] } })
     edge(`session:${m.id}`, mid, `s:${m.id}`, 'session')
   }
 
   out.nodes.push({ id: NS_ID, type: 'namespaces', position: at, ...SIZE, data: { count: g?.namespace_count || 0 } })
+  if (!out.edges.some((e) => e.target === NS_ID)) edge('holds', ORG_ID, NS_ID, 'holds')
   return out
 }
 

@@ -1,18 +1,21 @@
 // AccessGraph.jsx — the access paths as a graph (views A and C of the
 // identity view): seat → route → namespace, laid out left to right.
 //
-// @quantumwake/kgraph draws the canvas and lays it out (layered, LR);
+// @quantumwake/kgraph draws the canvas and lays it out (layered, LR, or
+// the layout the caller picks: graphkit, shared with the other graphs);
 // @quantumwake/kgraph-extended labels the edges (AnimatedEdge) and traces
 // a hovered card's paths (focusGraph). The shapes come from
 // lib/accessPaths.js. A replaced route is drawn dashed and grey: it does
 // not count, but it says what the seat would get without its direct grant.
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { KGraphCanvas, useKGraph } from '@quantumwake/kgraph'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { KGraphCanvas } from '@quantumwake/kgraph'
 import { AnimatedEdge, focusGraph } from '@quantumwake/kgraph-extended'
 import { User, Bot, Cog, Users, Crown, ShieldCheck, KeyRound, Globe, Link2, LogIn, Database, CircleHelp } from 'lucide-react'
 import tailwind from '../../tailwind.config.js'
 import { canvasTheme, miniMapTheme, dotColor } from './canvasTheme'
 import { routeColor as tone, replacedColor } from '../lib/accessPaths'
+import { Organizer } from '../graphkit/canvas'
+import { edgeEnds } from '../graphkit/layouts'
 
 const c = tailwind.theme.extend.colors.midnight
 const ROUTE_ICON = { owner: Crown, admin: ShieldCheck, sponsor: Link2, operator_pin: Globe, direct: KeyRound, team: Users, join: LogIn }
@@ -51,19 +54,19 @@ const edgeTypes = { default: AnimatedEdge }
 
 // DIRECTION: the layout runs left to right, so every edge leaves its
 // source on the side the flow goes to and enters its target on the side
-// the flow comes from: right → left. ENDS names those sides in kgraph's
-// handle ids (`*-2` left, `*-3` right, `*-4` bottom, `*-1` top); with the
-// `fixed` anchor and no handle drawn, an end sits at that side's midpoint.
-// A floating anchor took the nearest side instead, so an edge to a card
-// above left from the top and curved into the next card's side.
+// the flow comes from: right → left. graphkit edgeEnds names those sides
+// in kgraph's handle ids, with the `fixed` anchor (an end sits at that
+// side's midpoint). A floating anchor took the nearest side instead, so an
+// edge to a card above left from the top and curved into the next card's
+// side. A layout with no direction (radial, grid…) joins the facing sides.
 const DIRECTION = 'LR'
-const ENDS = { LR: { sourceHandle: 'source-3', targetHandle: 'target-2' }, TB: { sourceHandle: 'source-4', targetHandle: 'target-1' } }
 const defaultEdgeOptions = { anchor: 'fixed', path: 'bezier' }
 
-// paint: the ends of each edge from the layout direction, and its
-// colour, width and dash from its route.
-export function paint(edges, direction = DIRECTION) {
-  const ends = ENDS[direction]
+// paint: the ends of each edge from the layout (`choice`, default the
+// layered one) and its direction, and its colour, width and dash from its
+// route.
+export function paint(edges, direction = DIRECTION, choice = 'layered') {
+  const ends = edgeEnds(choice, direction)
   return edges.map((e) => {
     const d = e.data || {}
     const placed = { ...e, ...ends }
@@ -74,53 +77,38 @@ export function paint(edges, direction = DIRECTION) {
 }
 
 // FIT: the frame of a fit. A small graph is not blown up past 1.25.
-const FIT = { padding: 0.08, duration: 0, maxZoom: 1.25 }
+const FIT = { padding: 0.08, maxZoom: 1.25 }
 
-// Organizer: lays the graph out once its cards are measured, then fits
-// it, and fits it again each time its area changes size (a page or a
-// window that settles after the first paint). It goes through the latest
-// kgraph handle, as the topology does: a handle kept from the first render
-// fits nothing.
-function Organizer({ layoutKey, area }) {
-  const kg = useKGraph()
-  const latest = useRef(kg)
-  latest.current = kg
-  useEffect(() => {
-    let raf = requestAnimationFrame(() => {
-      raf = requestAnimationFrame(() => {
-        latest.current.organize({ direction: DIRECTION, nodeGap: 18, layerGap: 190, animate: 0, fitView: false })
-        raf = requestAnimationFrame(() => latest.current.fitView(FIT))
-      })
-    })
-    return () => cancelAnimationFrame(raf)
-  }, [layoutKey])
-  useEffect(() => {
-    const el = area.current
-    if (!el || typeof ResizeObserver === 'undefined') return undefined
-    let raf = 0
-    const refit = new ResizeObserver(() => {
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => latest.current.fitView(FIT))
-    })
-    refit.observe(el)
-    return () => { refit.disconnect(); cancelAnimationFrame(raf) }
-  }, [area])
-  return null
-}
-
-export default function AccessGraph({ graph, onOpen }) {
+// The graph is laid out by graphkit's Organizer once its cards are
+// measured, then fitted, and fitted again each time its area changes size
+// (a page or a window that settles after the first paint).
+//
+// `layout` (optional) is a graphkit layout (layered, tree, radial…) and
+// `trace` a focusGraph mode; the team view passes the viewer's choices.
+// Without them the graph is layered left to right, as it always was, and a
+// hover lights both ways. The radial layouts centre on the card the graph
+// is about (data.root).
+export default function AccessGraph({ graph, onOpen, layout, trace = 'lineage' }) {
+  const choice = layout || 'layered'
   const [pos, setPos] = useState({})
   const [hovered, setHovered] = useState(null)
   const area = useRef(null)
-  const layoutKey = graph.nodes.map((n) => n.id).join('|')
+  const layoutKey = graph.nodes.map((n) => n.id).join('|') + '#' + choice
   useEffect(() => setPos({}), [layoutKey])
   const placed = useMemo(() => graph.nodes.map((n) => (pos[n.id] ? { ...n, position: pos[n.id] } : n)), [graph.nodes, pos])
-  const shown = useMemo(() => focusGraph(placed, paint(graph.edges), hovered, { mode: 'lineage', dim: 0.18 }), [placed, graph.edges, hovered])
+  const shown = useMemo(() => focusGraph(placed, paint(graph.edges, DIRECTION, choice), hovered, { mode: trace, dim: 0.18 }), [placed, graph.edges, hovered, choice, trace])
   const onNodesChange = (changes) => setPos((p) => {
     const next = { ...p }
     for (const ch of changes) if (ch.type === 'position' && ch.position) next[ch.id] = ch.position
     return next
   })
+  const latestNodes = useRef(graph.nodes)
+  latestNodes.current = graph.nodes
+  const extra = useCallback(() => {
+    const r = area.current?.getBoundingClientRect()
+    const root = latestNodes.current.find((n) => n.data?.root)?.id
+    return { direction: DIRECTION, nodeGap: 18, layerGap: 190, root, aspect: r && r.height > 0 ? r.width / r.height : 1.6 }
+  }, [])
   return (
     <div ref={area} className="h-full w-full">
     <KGraphCanvas nodes={shown.nodes} edges={shown.edges} onNodesChange={onNodesChange}
@@ -128,7 +116,7 @@ export default function AccessGraph({ graph, onOpen }) {
       theme={canvasTheme} showMiniMap={false} miniMap={miniMapTheme()} showBackground backgroundGap={24} dotColor={dotColor} nodesConnectable={false} style={{ width: '100%', height: '100%' }}
       onNodeMouseEnter={(_, n) => setHovered(n.id)} onNodeMouseLeave={() => setHovered(null)}
       onNodeClick={(_, n) => onOpen?.(n)}>
-      <Organizer layoutKey={layoutKey} area={area} />
+      <Organizer layoutKey={layoutKey} choice={choice} extra={extra} area={area} fit={FIT} animate={layout ? 500 : 0} />
     </KGraphCanvas>
     </div>
   )
