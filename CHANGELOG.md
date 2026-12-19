@@ -74,6 +74,8 @@
   with the default identity file, `~/.statefs/identity`. An operator script
   on a person's computer signed a sign-in with that person's key before.
   The environment variables still apply.
+- `GET /api/v1/cluster/namespaces/{ns}` answers 200 to a sponsor with
+  `read`. It answered 404 before.
 
 ## v0.7.2 (2026-12-18)
 
