@@ -4,7 +4,7 @@
 - **Build:** ⬜ not started.
 - **Series:** cluster. A new client-facing surface on the member; no engine change is proposed.
 - **Depends on:** `pkg/ticket` (the per-request MAC this has to replace with something per frame); [RFC-0022](../engine/RFC-0022-member-request-caps.md) (refuse, never queue, and the append caps a frame is still bound by); [RFC-0025](RFC-0025-live-tail-over-server-sent-events.md) (the read tail this sits beside, and whose Q3 this answers the same way).
-- **Related:** [RFC-0004](RFC-0004-replica-feed-protocol.md) / [RFC-0006](RFC-0006-replicafeed-grpc-protocol.md) (the replication feed, whose fencing and ack shape this borrows and whose endpoint it must NOT reuse — see §3 option D).
+- **Related:** [RFC-0004](RFC-0004-replica-feed-protocol.md) / [RFC-0006](RFC-0006-replicafeed-grpc-protocol.md) (the replication feed, whose fencing and ack shape this borrows and whose endpoint it must NOT reuse — see §3 option D). [RFC-0043](RFC-0043-multiplexed-streams-between-proxy-and-member.md) (2026-12-19: multiplexed subscriptions between the stream proxy and a member; it takes the multiplexing question for that hop only and does not supersede this RFC, see its §6.6).
 - **Verified against:** `pkg/ticket/ticket.go:127-159` (MACKey, ComputeMAC, CheckMAC), `pkg/ticket/verifier.go:37-90` (the replay window), `cluster/pkg/api/identity.go:134` (the 5-minute ticket), `node/cmd/statefs-member/state_routes.go:29-160` (the append path and its caps), `node/cmd/statefs-member/events.go` (the tail), `node/node.go:591` (the feed's gRPC server), `deploy/charts/statefs-group/templates/ingress.yaml` (what is public) — read on `main` at `7d2f96c9`.
 
 ## Summary
