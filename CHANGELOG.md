@@ -12,6 +12,24 @@
 - `GET /api/v1/tenant/graph` omits a direct `none` and a team grant
   that `none` hides, including when the namespace is in the trash.
   The grant list still returns those rows.
+- A repin to another group moves the direct grants of that life with
+  the team grants. A direct `read` or `none` on the old incarnation
+  does not let the team grant apply.
+- When a team grants a namespace, a trashed pin of the same life still
+  blocks a change to the direct grant. A grant from another life does not.
+- A team-grant write that omits kinds keeps the stored kinds. An
+  explicit kinds list replaces them. A change to `read` clears them.
+- A seat's own team list omits a team grant that the seat's direct
+  grant of that life hides, including access `none`.
+- The owner of a namespace sets or removes a team grant through
+  `TeamManagePolicy`. A seat the policy refuses gets that refusal.
+  A missing seat or a missing namespace does not change it.
+- A team name is trimmed and stored in NFC. `direct` is refused in
+  any case. A control character or a format character is refused.
+- `PATCH` of a team answers the stored name, trimmed and in NFC.
+- The owner path of a team grant needs the `own` capability, as a
+  direct grant does. A key with `read` and `write` and no `own` is
+  refused. An administrator with `manage` does not need `own`.
 
 ### Added
 
@@ -19,8 +37,11 @@
   the teams a seat may see. An administrator with `manage`, or the
   operator, makes a team, renames it, deletes it, and adds or removes
   a seat. The same callers set a team grant. The owner of the namespace
-  may set that grant with no kinds, up to the owner's caps. A team
-  name cannot be empty, and it cannot be `direct`.
+  may set that grant when the credential holds `own`, with no kinds,
+  up to the owner's other caps. An administrator with `manage` does
+  not need `own`. A team
+  name is trimmed, stored in NFC, and cannot be empty or `direct`
+  in any case. A control character or a format character is refused.
 - When a team grants a namespace, only an administrator with `manage`,
   or the operator, may change the direct grant. The refusal names the
   team.
@@ -28,8 +49,8 @@
   `delete`, `members` and `grants` change them. `statefs grants` shows
   `source` and whether a direct row replaces a team grant.
 - Unpin, the pending-delete unpin, and the grant sweep delete the team
-  grants with the namespace. A repin to another group keeps the live
-  team grants on the pin's new incarnation.
+  grants with the namespace. A repin to another group keeps the direct
+  grants and the team grants of that life on the pin's new incarnation.
 - `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
   `direct` or the team name. A direct row has `replaces_team` when that
   direct row hides a live team grant.

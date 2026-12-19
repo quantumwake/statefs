@@ -2,8 +2,8 @@
 //
 // The tables are in schema.sql. A team, its seats and its grants stay in
 // one organization. A team grant stores the pin's incarnation and takes
-// the same share lock as a direct grant. A team name cannot be empty
-// and it cannot be "direct".
+// the same share lock as a direct grant. A team name is trimmed and
+// stored in NFC. It cannot be empty, and it cannot be direct in any case.
 package postgres
 
 import (
@@ -19,7 +19,8 @@ import (
 	"github.com/quantumwake/statefs/cluster/pkg/cluster"
 )
 
-// ErrTeamName is an empty team name or the name "direct".
+// ErrTeamName is an empty team name, the name direct in any case, or a
+// name with a control or format character.
 var ErrTeamName = errors.New("team name is empty or direct")
 
 // ErrTeamNotFound is a missing team in this organization.
@@ -45,18 +46,24 @@ type TeamGrantRecord struct {
 	Kinds     []string `json:"kinds"`
 }
 
-func validTeamName(name string) bool {
-	return name != "" && name != cluster.GrantSourceDirect
+func teamName(name string) (string, error) {
+	canon, ok := cluster.CanonicalTeamName(name)
+	if !ok {
+		return "", ErrTeamName
+	}
+
+	return canon, nil
 }
 
 // CreateTeam inserts one team. A repeated name is ErrConflict.
 func (s *Store) CreateTeam(ctx context.Context, tenantID, name string, createdBy *string) (TeamRecord, error) {
-	if !validTeamName(name) {
-		return TeamRecord{}, ErrTeamName
+	name, err := teamName(name)
+	if err != nil {
+		return TeamRecord{}, err
 	}
 
 	var rec TeamRecord
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`INSERT INTO statefs_team (tenant_id, name, created_by)
 		 VALUES ($1::uuid, $2, $3::uuid)
 		 RETURNING name, created_at`,
@@ -77,8 +84,15 @@ func (s *Store) CreateTeam(ctx context.Context, tenantID, name string, createdBy
 
 // RenameTeam changes the team name in this organization.
 func (s *Store) RenameTeam(ctx context.Context, tenantID, name, newName string) error {
-	if !validTeamName(name) || !validTeamName(newName) {
-		return ErrTeamName
+	var err error
+	name, err = teamName(name)
+	if err != nil {
+		return err
+	}
+
+	newName, err = teamName(newName)
+	if err != nil {
+		return err
 	}
 
 	res, err := s.db.ExecContext(ctx,
@@ -103,6 +117,11 @@ func (s *Store) RenameTeam(ctx context.Context, tenantID, name, newName string) 
 
 // DeleteTeam removes the team. Seats and team grants go with it.
 func (s *Store) DeleteTeam(ctx context.Context, tenantID, name string) (bool, error) {
+	name, err := teamName(name)
+	if err != nil {
+		return false, err
+	}
+
 	res, err := s.db.ExecContext(ctx,
 		`DELETE FROM statefs_team WHERE tenant_id = $1::uuid AND name = $2`,
 		tenantID, name)
@@ -117,12 +136,13 @@ func (s *Store) DeleteTeam(ctx context.Context, tenantID, name string) (bool, er
 // AddTeamSeat puts a seat of this organization on the team. A seat that
 // is already on the team stays. The call is safe to repeat.
 func (s *Store) AddTeamSeat(ctx context.Context, tenantID, name, membershipID string, addedBy *string) error {
-	if !validTeamName(name) {
-		return ErrTeamName
+	name, err := teamName(name)
+	if err != nil {
+		return err
 	}
 
 	var teams int
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`WITH team AS (
 		   SELECT id, tenant_id FROM statefs_team WHERE tenant_id = $1::uuid AND name = $2
 		 ), ins AS (
@@ -151,8 +171,13 @@ func (s *Store) AddTeamSeat(ctx context.Context, tenantID, name, membershipID st
 // RemoveTeamSeat takes a seat off the team. false means the seat was
 // not on the team. A missing team is ErrTeamNotFound.
 func (s *Store) RemoveTeamSeat(ctx context.Context, tenantID, name, membershipID string) (bool, error) {
+	name, err := teamName(name)
+	if err != nil {
+		return false, err
+	}
+
 	var teamID string
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`SELECT id::text FROM statefs_team WHERE tenant_id = $1::uuid AND name = $2`,
 		tenantID, name).Scan(&teamID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -175,18 +200,21 @@ func (s *Store) RemoveTeamSeat(ctx context.Context, tenantID, name, membershipID
 }
 
 // UpsertTeamGrant sets the team's access on a live pin in this
-// organization. A read grant stores no kinds. The row keeps the pin's
-// incarnation.
-func (s *Store) UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, access string, kinds []string, createdBy *string) error {
-	if !validTeamName(name) {
-		return ErrTeamName
+// organization. A read grant stores no kinds. setKinds is false when
+// the caller omits kinds: a write keeps the stored kinds, and an insert
+// stores none. setKinds true replaces the kinds, and an empty list
+// clears them. The row keeps the pin's incarnation.
+func (s *Store) UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, access string, kinds []string, setKinds bool, createdBy *string) error {
+	name, err := teamName(name)
+	if err != nil {
+		return err
 	}
 
 	if access != cluster.GrantRead && access != cluster.GrantWrite {
 		return fmt.Errorf("team grant access must be read or write")
 	}
 
-	if access != cluster.GrantWrite {
+	if access != cluster.GrantWrite || !setKinds {
 		kinds = nil
 	}
 
@@ -217,9 +245,13 @@ func (s *Store) UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, 
 		  WHERE t.tenant_id = $1::uuid AND t.name = $7
 		 ON CONFLICT (team_id, namespace) DO UPDATE
 		    SET access = EXCLUDED.access,
-		        kinds = EXCLUDED.kinds,
+		        kinds = CASE
+		          WHEN EXCLUDED.access <> 'write' THEN '[]'::jsonb
+		          WHEN $8::bool THEN EXCLUDED.kinds
+		          ELSE statefs_team_grant.kinds
+		        END,
 		        incarnation = EXCLUDED.incarnation`,
-		tenantID, namespace, access, encodeKinds(kinds), incarnation, createdBy, name)
+		tenantID, namespace, access, encodeKinds(kinds), incarnation, createdBy, name, setKinds)
 	if err != nil {
 		return fmt.Errorf("team grant: %w", err)
 	}
@@ -239,8 +271,13 @@ func (s *Store) UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, 
 // DeleteTeamGrant removes one team grant. false means the team has no
 // grant on that namespace. A missing team is ErrTeamNotFound.
 func (s *Store) DeleteTeamGrant(ctx context.Context, tenantID, name, namespace string) (bool, error) {
+	name, err := teamName(name)
+	if err != nil {
+		return false, err
+	}
+
 	var teamID string
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`SELECT id::text FROM statefs_team WHERE tenant_id = $1::uuid AND name = $2`,
 		tenantID, name).Scan(&teamID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -262,9 +299,10 @@ func (s *Store) DeleteTeamGrant(ctx context.Context, tenantID, name, namespace s
 	return n > 0, nil
 }
 
-// TeamGrantNames answers the live team grants on one seat and namespace.
-// The names are in byte order. A trashed pin is not a row: deleting the
-// direct grant would not give that team access back.
+// TeamGrantNames answers the team grants of this life on one seat and
+// namespace. The names are in byte order. A trashed pin of this life
+// counts: a restore would apply the team grant if the direct grant were
+// gone. A grant from another life does not count.
 func (s *Store) TeamGrantNames(ctx context.Context, membershipID, namespace string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT t.name
@@ -275,7 +313,7 @@ func (s *Store) TeamGrantNames(ctx context.Context, membershipID, namespace stri
 		     ON tg.team_id = t.id AND tg.namespace = $2 AND tg.access IN ('read', 'write')
 		   JOIN statefs_cluster_namespace_pin p
 		     ON p.namespace = tg.namespace AND p.tenant_id = t.tenant_id
-		    AND p.incarnation = tg.incarnation AND p.deleted_at IS NULL
+		    AND p.incarnation = tg.incarnation
 		  WHERE tm.membership_id = $1::uuid
 		  ORDER BY t.name COLLATE "C"`,
 		membershipID, namespace)
@@ -299,7 +337,9 @@ func (s *Store) TeamGrantNames(ctx context.Context, membershipID, namespace stri
 
 // ListTeams answers the teams of one organization. membershipID limits
 // the list to teams that seat is in. An empty membershipID is every team.
-// A grant whose incarnation is not the pin's is absent.
+// A grant whose incarnation is not the pin's is absent. A seat's own
+// list also omits a grant that the seat's direct grant of this life
+// hides, including access none.
 func (s *Store) ListTeams(ctx context.Context, tenantID, membershipID string) ([]TeamRecord, error) {
 	var member any
 	if membershipID != "" {
@@ -326,6 +366,12 @@ func (s *Store) ListTeams(ctx context.Context, tenantID, membershipID string) ([
 		              ON p.namespace = tg.namespace AND p.tenant_id = t.tenant_id
 		             AND p.incarnation = tg.incarnation
 		           WHERE tg.team_id = t.id
+		             AND ($2::uuid IS NULL OR NOT EXISTS (
+		                   SELECT 1 FROM statefs_grant g
+		                    WHERE g.membership_id = $2::uuid
+		                      AND g.namespace = tg.namespace
+		                      AND g.incarnation = tg.incarnation
+		                 ))
 		        ), '[]'::json)
 		   FROM statefs_team t
 		  WHERE t.tenant_id = $1::uuid

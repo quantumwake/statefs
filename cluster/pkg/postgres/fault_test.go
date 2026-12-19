@@ -32,6 +32,10 @@ type faultHook struct {
 	scanCol              int
 	scanVal              driver.Value
 	failCommit           bool
+	// failBegin makes BeginTx return the fault. The call starts no transaction.
+	failBegin bool
+	// forced is the error a matched exec or query returns. Nil means errFault.
+	forced error
 }
 
 func (h *faultHook) rejectExec(query string) bool {
@@ -66,6 +70,23 @@ func (h *faultHook) commitFails() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.failCommit
+}
+
+func (h *faultHook) beginFails() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.failBegin
+}
+
+// driven is the error a matched call returns.
+func (h *faultHook) driven() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.forced != nil {
+		return h.forced
+	}
+
+	return errFault
 }
 
 // faultConnector opens a pq connection and wraps it. The store uses
@@ -109,6 +130,10 @@ func (c *faultConn) PrepareContext(ctx context.Context, query string) (driver.St
 }
 
 func (c *faultConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if c.hook.beginFails() {
+		return nil, errFault
+	}
+
 	tx, err := c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -164,7 +189,7 @@ func (t *faultTx) Commit() error {
 
 func (h *faultHook) exec(ctx context.Context, execer driver.ExecerContext, query string, args []driver.NamedValue) (driver.Result, error) {
 	if h.rejectExec(query) {
-		return nil, errFault
+		return nil, h.driven()
 	}
 
 	res, err := execer.ExecContext(ctx, query, args)
@@ -181,7 +206,7 @@ func (h *faultHook) exec(ctx context.Context, execer driver.ExecerContext, query
 
 func (h *faultHook) query(ctx context.Context, queryer driver.QueryerContext, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if h.rejectQuery(query) {
-		return nil, errFault
+		return nil, h.driven()
 	}
 
 	rows, err := queryer.QueryContext(ctx, query, args)
@@ -403,11 +428,14 @@ func TestUnpinWithPendingDeletesTeamGrantError(t *testing.T) {
 
 func TestRepinTeamGrantUpdateError(t *testing.T) {
 	hook := &faultHook{}
-	f, _, _ := faultWorld(t, hook)
+	f, tn, m := faultWorld(t, hook)
 	if err := f.store.Register(f.ctx, cluster.Node{ID: "group-b", BaseURL: "http://member-b"}); err != nil {
 		t.Fatal(err)
 	}
 
+	team := f.makeTeam(tn, "reviewers")
+	f.addToTeam(team, tn, m.ID)
+	f.teamGrant(team, "pins", cluster.GrantWrite, []string{"post.decision"})
 	before := pinIncarnationOf(t, f, "pins")
 	hook.execContains = "UPDATE statefs_team_grant"
 	err := f.store.Repin(f.ctx, "pins", "group-b")
@@ -417,6 +445,20 @@ func TestRepinTeamGrantUpdateError(t *testing.T) {
 
 	if pinIncarnationOf(t, f, "pins") != before {
 		t.Fatal("a failed repin changed the incarnation")
+	}
+
+	if grantIncarnationOf(t, f, m.ID, "pins") != before {
+		t.Fatal("a failed repin moved the direct grant")
+	}
+
+	var teamInc string
+	if err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT incarnation::text FROM statefs_team_grant WHERE team_id = $1 AND namespace = 'pins'`, team).Scan(&teamInc); err != nil {
+		t.Fatal(err)
+	}
+
+	if teamInc != before {
+		t.Fatal("a failed repin moved the team grant")
 	}
 }
 

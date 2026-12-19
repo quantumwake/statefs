@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/lib/pq"
+
 	"github.com/quantumwake/statefs/cluster/pkg/cluster"
 )
 
@@ -54,19 +56,50 @@ func TestTeamStoreRoundTrip(t *testing.T) {
 		t.Fatalf("missing team: %v", err)
 	}
 
-	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, nil); err != nil {
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantNone, nil, nil); err == nil {
+	listed, err := f.store.ListTeams(f.ctx, tn.ID, ana.ID)
+	if err != nil || len(listed) != 1 || len(listed[0].Grants) != 1 || len(listed[0].Grants[0].Kinds) != 0 {
+		t.Fatalf("omitted kinds on insert: %+v %v", listed, err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err = f.store.ListTeams(f.ctx, tn.ID, ana.ID)
+	if err != nil || len(listed) != 1 || len(listed[0].Grants) != 1 || !slices.Equal(listed[0].Grants[0].Kinds, []string{"post.decision"}) {
+		t.Fatalf("omitted kinds cleared the stored kinds: %+v %v", listed, err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err = f.store.ListTeams(f.ctx, tn.ID, ana.ID)
+	if err != nil || len(listed[0].Grants) != 1 || len(listed[0].Grants[0].Kinds) != 0 {
+		t.Fatalf("explicit empty kinds: %+v %v", listed, err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantNone, nil, false, nil); err == nil {
 		t.Fatal("a team grant accepted none")
 	}
 
-	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "missing", cluster.GrantRead, nil, nil); !errors.Is(err, ErrNamespaceNotPinned) {
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "missing", cluster.GrantRead, nil, false, nil); !errors.Is(err, ErrNamespaceNotPinned) {
 		t.Fatalf("missing pin: %v", err)
 	}
 
-	listed, err := f.store.ListTeams(f.ctx, tn.ID, "")
+	listed, err = f.store.ListTeams(f.ctx, tn.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +131,24 @@ func TestTeamStoreRoundTrip(t *testing.T) {
 		t.Fatalf("lee teams %+v %v", none, err)
 	}
 
-	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantRead, []string{"post.decision"}, nil); err != nil {
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantRead, nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var stored string
+	if err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT kinds::text FROM statefs_team_grant g
+		   JOIN statefs_team t ON t.id = g.team_id
+		  WHERE t.tenant_id = $1 AND t.name = 'reviewers' AND g.namespace = 'orders'`,
+		tn.ID).Scan(&stored); err != nil || stored != "[]" {
+		t.Fatalf("a read keeps the write kinds: %s %v", stored, err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantRead, []string{"post.decision"}, true, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -121,7 +171,7 @@ func TestTeamStoreRoundTrip(t *testing.T) {
 		t.Fatalf("stale grant still listed: %+v %v", own, err)
 	}
 
-	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, nil); err != nil {
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, true, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -155,6 +205,43 @@ func TestTeamStoreRoundTrip(t *testing.T) {
 	listed, err = f.store.ListTeams(f.ctx, tn.ID, "")
 	if err != nil || len(listed) != 1 || listed[0].Name != "readers" {
 		t.Fatalf("after delete %+v %v", listed, err)
+	}
+}
+
+// TestTeamNameShape is the name rule in Go and in the check. The stored
+// name is trimmed and NFC. direct is refused in any case. A control
+// character and a zero-width character are refused. A raw insert of
+// those names fails the check too.
+func TestTeamNameShape(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	for _, name := range []string{"", "direct", "Direct", " DIRECT ", "di\u200brect", "rev\u0000iew"} {
+		if _, err := f.store.CreateTeam(f.ctx, tn.ID, name, nil); !errors.Is(err, ErrTeamName) {
+			t.Fatalf("create %q: %v", name, err)
+		}
+	}
+
+	rec, err := f.store.CreateTeam(f.ctx, tn.ID, " \u00a0reviewers ", nil)
+	if err != nil || rec.Name != "reviewers" {
+		t.Fatalf("trimmed: %+v %v", rec, err)
+	}
+
+	rec, err = f.store.CreateTeam(f.ctx, tn.ID, "e\u0301quipe", nil)
+	if err != nil || rec.Name != "\u00e9quipe" {
+		t.Fatalf("nfc: %q %v", rec.Name, err)
+	}
+
+	if _, err := f.store.CreateTeam(f.ctx, tn.ID, "\u00e9quipe", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("nfc twin: %v", err)
+	}
+
+	for _, name := range []string{"Direct", " reviewers ", "di\u200brect", "a\u0007", "e\u0301quipe", "\u00a0reviewers"} {
+		_, err := f.store.db.ExecContext(f.ctx,
+			`INSERT INTO statefs_team (tenant_id, name) VALUES ($1::uuid, $2)`, tn.ID, name)
+		var pqe *pq.Error
+		if !errors.As(err, &pqe) || pqe.Code != "23514" {
+			t.Fatalf("check %q: %v", name, err)
+		}
 	}
 }
 
