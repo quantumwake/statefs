@@ -74,6 +74,149 @@ func TestStaleTeamGrantDoesNotCount(t *testing.T) {
 	}
 }
 
+// TestStaleDirectGrantGivesNothing is the incarnation on a direct grant.
+// The sweep does not run. The pin row is deleted and the grant row
+// stays. The next pin of that name has another incarnation. The old
+// row gives nothing, and a stale none does not hide a team grant on
+// the new pin. A grant written on the new pin binds to it.
+func TestStaleDirectGrantGivesNothing(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	ada := f.seat("ada", tn.ID)
+	lee := f.seat("lee", tn.ID)
+	f.pin(pinSpec{namespace: "orders", tenantID: tn.ID, owner: &ada.ID, createdBy: &ada.ID})
+	f.grant(lee.ID, "orders", cluster.GrantRead)
+
+	var first string
+	if err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT incarnation::text FROM statefs_cluster_namespace_pin WHERE namespace = 'orders'`).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.store.db.ExecContext(f.ctx, `DELETE FROM statefs_cluster_namespace_pin WHERE namespace = 'orders'`); err != nil {
+		t.Fatal(err)
+	}
+
+	f.pin(pinSpec{namespace: "orders", tenantID: tn.ID, owner: &ada.ID, createdBy: &ada.ID})
+
+	var pinNow, grantLife string
+	if err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT incarnation::text FROM statefs_cluster_namespace_pin WHERE namespace = 'orders'`).Scan(&pinNow); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT incarnation::text FROM statefs_grant WHERE membership_id = $1 AND namespace = 'orders'`,
+		lee.ID).Scan(&grantLife); err != nil {
+		t.Fatal(err)
+	}
+
+	if grantLife != first || pinNow == first {
+		t.Fatalf("grant life %s pin %s first pin %s", grantLife, pinNow, first)
+	}
+
+	got, err := f.store.EffectiveGrant(f.ctx, lee.ID, "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Access != "" || len(got.Source) != 0 {
+		t.Fatalf("stale direct grant gives %+v", got)
+	}
+
+	if listed := grantSources(t, f, tn.ID, lee.ID, "orders"); len(listed) != 0 {
+		t.Fatalf("stale direct grant is listed: %v", listed)
+	}
+
+	if got := namespaceNames(t, f, tn.ID, lee.ID); len(got) != 0 {
+		t.Fatalf("stale grant lists %v", got)
+	}
+
+	if got := namespaceNames(t, f, tn.ID, ada.ID); !slices.Equal(got, []string{"orders"}) {
+		t.Fatalf("owner sees %v", got)
+	}
+
+	if _, err := f.store.db.ExecContext(f.ctx,
+		`UPDATE statefs_grant SET access = 'none' WHERE membership_id = $1 AND namespace = 'orders'`,
+		lee.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	writers := f.makeTeam(tn.ID, "writers")
+	f.addToTeam(writers, tn.ID, lee.ID)
+	f.teamGrant(writers, "orders", cluster.GrantWrite, nil)
+	got, err = f.store.EffectiveGrant(f.ctx, lee.ID, "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Access != cluster.GrantWrite || !slices.Equal(got.Source, []string{"writers"}) {
+		t.Fatalf("stale none hid the team grant: %+v", got)
+	}
+
+	f.grant(lee.ID, "orders", cluster.GrantRead)
+	got, err = f.store.EffectiveGrant(f.ctx, lee.ID, "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Access != cluster.GrantRead || !slices.Equal(got.Source, []string{cluster.GrantSourceDirect}) {
+		t.Fatalf("new grant %+v", got)
+	}
+
+	var bound string
+	if err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT incarnation::text FROM statefs_grant WHERE membership_id = $1 AND namespace = 'orders'`,
+		lee.ID).Scan(&bound); err != nil {
+		t.Fatal(err)
+	}
+
+	if bound != pinNow {
+		t.Fatalf("new grant bound to %s, pin is %s", bound, pinNow)
+	}
+
+	listed := grantSources(t, f, tn.ID, lee.ID, "orders")
+	if !slices.Contains(listed, cluster.GrantSourceDirect) || !slices.Contains(listed, "writers") {
+		t.Fatalf("new grant listed as %v", listed)
+	}
+
+	if got := namespaceNames(t, f, tn.ID, lee.ID); !slices.Equal(got, []string{"orders"}) {
+		t.Fatalf("new grant lists %v", got)
+	}
+}
+
+func grantSources(t *testing.T, f *fixture, tenantID, membershipID, namespace string) []string {
+	t.Helper()
+	listed, err := f.store.ListGrants(f.ctx, tenantID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var sources []string
+	for _, g := range listed {
+		if g.MembershipID == membershipID && g.Namespace == namespace {
+			sources = append(sources, g.Source)
+		}
+	}
+
+	return sources
+}
+
+func namespaceNames(t *testing.T, f *fixture, tenantID, viewer string) []string {
+	t.Helper()
+	rows, err := f.store.FindByName(f.ctx, tenantID, "", "", viewer, 20, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var names []string
+	for _, row := range rows {
+		names = append(names, row.Namespace)
+	}
+
+	return names
+}
+
 // TestReadTeamGrantListsNoKinds stores kinds on a read team grant.
 // The list returns an empty kinds list.
 func TestReadTeamGrantListsNoKinds(t *testing.T) {
@@ -110,8 +253,10 @@ func TestDirectReadDropsKinds(t *testing.T) {
 	cy := f.seat("cy", tn.ID)
 	f.pin(pinSpec{namespace: "orders", tenantID: tn.ID, owner: &cy.ID})
 	if _, err := f.store.db.ExecContext(f.ctx, `
-		INSERT INTO statefs_grant (membership_id, namespace, access, kinds)
-		VALUES ($1, 'orders', 'read', '["post.decision"]')
+		INSERT INTO statefs_grant (membership_id, namespace, access, kinds, incarnation)
+		SELECT $1, 'orders', 'read', '["post.decision"]', p.incarnation
+		  FROM statefs_cluster_namespace_pin p
+		 WHERE p.namespace = 'orders'
 	`, cy.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +476,10 @@ func TestGrantAccessCheckRejectsAnotherValue(t *testing.T) {
 	own := f.seat("own", tn.ID)
 	f.pin(pinSpec{namespace: "orders", tenantID: tn.ID, owner: &own.ID})
 	_, err := f.store.db.ExecContext(f.ctx, `
-		INSERT INTO statefs_grant (membership_id, namespace, access) VALUES ($1, 'orders', 'bogus')
+		INSERT INTO statefs_grant (membership_id, namespace, access, incarnation)
+		SELECT $1, 'orders', 'bogus', p.incarnation
+		  FROM statefs_cluster_namespace_pin p
+		 WHERE p.namespace = 'orders'
 	`, own.ID)
 	var pqe *pq.Error
 	if !errors.As(err, &pqe) || pqe.Code != "23514" {

@@ -99,9 +99,10 @@ func (s *Store) KindsFor(ctx context.Context, membershipID, namespace string) (*
 func (s *Store) UpsertGrantKinds(ctx context.Context, membershipID, namespace, access string, kinds []string, createdBy *string) error {
 	column := encodeKinds(kinds)
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO statefs_grant (membership_id, namespace, access, kinds, created_by)
-		 SELECT $1::uuid, $2, $3, $4::jsonb, $5::uuid FROM `+grantPin+`
-		 ON CONFLICT (membership_id, namespace) DO UPDATE SET access = EXCLUDED.access, kinds = EXCLUDED.kinds`,
+		`INSERT INTO statefs_grant (membership_id, namespace, access, kinds, created_by, incarnation)
+		 SELECT $1::uuid, $2, $3, $4::jsonb, $5::uuid, pin.incarnation FROM `+grantPin+`
+		 ON CONFLICT (membership_id, namespace) DO UPDATE
+		    SET access = EXCLUDED.access, kinds = EXCLUDED.kinds, incarnation = EXCLUDED.incarnation`,
 		membershipID, namespace, access, column, createdBy)
 	if err != nil {
 		return fmt.Errorf("upsert grant kinds: %w", err)

@@ -181,9 +181,9 @@ type IdentityStore interface {
 	// answers whether this call took it — the create paths' race guard,
 	// a review finding.
 	ClaimNamespace(ctx context.Context, namespace, tenantID string, ownerMembershipID, createdByMembershipID *string) (bool, error)
-	// DeleteGrantsForNamespace clears a deleted namespace's grants, so a
-	// name recreated later does not hand its old grantees their access
-	// back (finding 5).
+	// DeleteGrantsForNamespace clears a deleted namespace's direct grants.
+	// A row it leaves behind does not open a later pin of the same name:
+	// the grant stores the pin's incarnation.
 	DeleteGrantsForNamespace(ctx context.Context, namespace string) (int64, error)
 	StampNamespaceCreator(ctx context.Context, namespace, membershipID string) (bool, error)
 	NamespaceCreator(ctx context.Context, namespace string) (tenantID string, createdBy *string, ok bool, err error)

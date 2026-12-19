@@ -110,10 +110,11 @@ func seedGrantBench(tb testing.TB, s *Store) grantBench {
 	// Other seats hold direct grants. The measured seat does not, so the
 	// view takes the team branch. The grant table is not empty.
 	if _, err := s.db.ExecContext(ctx, `
-		INSERT INTO statefs_grant (membership_id, namespace, access)
+		INSERT INTO statefs_grant (membership_id, namespace, access, incarnation)
 		SELECT ('10000000-0000-4000-8000-' || lpad(to_hex(s), 12, '0'))::uuid,
 		       'ns-' || lpad(n::text, 5, '0'),
-		       'read'
+		       'read',
+		       ('30000000-0000-4000-8000-' || lpad(to_hex(n), 12, '0'))::uuid
 		  FROM generate_series(1, 99) AS s
 		  CROSS JOIN generate_series(0, 99) AS n
 	`); err != nil {

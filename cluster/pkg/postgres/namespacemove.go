@@ -868,13 +868,20 @@ func executeNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequ
 // writer to a reader, or promote a reader to a writer. write wins over
 // read and over none. none does not become read: a direct none is a
 // choice of no access, and both orders of none and read store none.
+// The insert reads the pin's incarnation. The move and the reversal
+// both update that pin before this statement, so the pin is there.
+// A repeat write stores the current pin's incarnation.
 const upsertGrantKeepingHigherAccess = `
-	INSERT INTO statefs_grant (membership_id, namespace, access, kinds) VALUES ($1, $2, $3, $4::jsonb)
+	INSERT INTO statefs_grant (membership_id, namespace, access, kinds, incarnation)
+	SELECT $1, $2, $3, $4::jsonb, p.incarnation
+	  FROM statefs_cluster_namespace_pin p
+	 WHERE p.namespace = $2
 	ON CONFLICT (membership_id, namespace) DO UPDATE
 	   SET access = CASE
 	       WHEN statefs_grant.access = 'write' OR EXCLUDED.access = 'write' THEN 'write'
 	       WHEN statefs_grant.access = 'none' OR EXCLUDED.access = 'none' THEN 'none'
-	       ELSE EXCLUDED.access END`
+	       ELSE EXCLUDED.access END,
+	       incarnation = EXCLUDED.incarnation`
 
 func insertGrantRow(ctx context.Context, tx *sql.Tx, namespace string, g GrantRow) error {
 	_, err := tx.ExecContext(ctx, upsertGrantKeepingHigherAccess, g.MembershipID, namespace, g.Access, encodeKinds(g.Kinds))
