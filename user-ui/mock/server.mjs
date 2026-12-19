@@ -846,8 +846,8 @@ async function route(req, res) {
       const setKinds = b.kinds !== undefined && b.kinds !== null
       if (setKinds) {
         if (!manage) return json(res, 403, { error: KINDS_ADMIN_ONLY })
-        // TODO: align the text with the real route (cluster/pkg/api) when it takes access none.
-        if (b.access !== 'write' && b.kinds.length > 0) return json(res, 400, { error: 'kinds need access write: a read grant has no kinds' })
+        if (b.access === 'none' && b.kinds.length > 0) return json(res, 400, { error: 'a grant of none has no kinds' })
+        if (b.access === 'read' && b.kinds.length > 0) return json(res, 400, { error: 'kinds need access write: a read grant has no kinds' })
         const bad = kindsError(b.kinds)
         if (bad) return json(res, 400, { error: bad })
       }
@@ -863,7 +863,7 @@ async function route(req, res) {
       const had = grants.find((x) => x.membership_id === m.id && x.namespace === b.namespace)
       if (had) Object.assign(had, { access: b.access, kinds: b.access !== 'write' ? [] : setKinds ? [...b.kinds] : had.kinds || [] })
       else grants.push({ membership_id: m.id, username: m.username, namespace: b.namespace, access: b.access, kinds: setKinds && b.access === 'write' ? [...b.kinds] : [], created_at: new Date().toISOString() })
-      return json(res, 200, { granted: { username: b.username, namespace: b.namespace, access: b.access, ...(setKinds ? { kinds: b.kinds } : {}) } })
+      return json(res, 200, { granted: { username: b.username, namespace: b.namespace, access: b.access, ...(setKinds && b.access !== 'none' ? { kinds: b.kinds } : {}) } })
     }
   }
   if (p === '/api/v1/cluster/namespaces' && M === 'GET') {

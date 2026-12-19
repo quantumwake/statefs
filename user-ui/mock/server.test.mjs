@@ -479,9 +479,14 @@ describe('rule 8 on the direct grant routes, and the shapes of the grants list',
     expect(row).toMatchObject({ access: 'none', kinds: [] })
   })
 
-  it('POST access none with kinds is 400 (the text is the mock\'s until the real route says otherwise)', async () => {
+  it('POST access none with kinds is 400; an omitted or empty kinds list is accepted and the answer has no kinds', async () => {
     const r = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: w.ns.support, access: 'none', kinds: ['post.close'] })
-    expect([r.status, r.body.error]).toEqual([400, 'kinds need access write: a read grant has no kinds'])
+    expect([r.status, r.body.error]).toEqual([400, 'a grant of none has no kinds'])
+    const empty = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: w.ns.support, access: 'none', kinds: [] })
+    expect([empty.status, empty.body]).toEqual([200, { granted: { username: 'carol', namespace: w.ns.support, access: 'none' } }])
+    const read = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: w.ns.support, access: 'read', kinds: ['post.close'] })
+    expect([read.status, read.body.error]).toEqual([400, 'kinds need access write: a read grant has no kinds'])
+    await w.call('alice', 'DELETE', `${DIRECT}?username=carol&namespace=${w.ns.support}`)
   })
 
   it('rule 8 holds for none: the owner may not set it under a team grant; the owner may where no team reaches', async () => {
