@@ -15,7 +15,7 @@
     "@quantumwake/kgraph": "^0.6.0",
     "@quantumwake/kgraph-extended": "^0.2.0",
     "@quantumwake/terminal-ux-components": "^0.21.0",
-    "@quantumwake/terminal-ux-dashboard-components": "^0.1.36",
+    "@quantumwake/terminal-ux-dashboard-components": "^0.1.37",
     "lucide-react": "^0.460.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

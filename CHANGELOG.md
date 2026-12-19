@@ -10,6 +10,23 @@
   (direct or a team) and what a direct grant replaces.
 - home: access paths for a seat and for a namespace (who can reach what,
   and through which grant).
+- Every list in both consoles opens its item in place: a click on a row
+  shows its details right under it, a second click closes it, and
+  several rows can be open. Changes still open a dialog; long detail or a
+  workflow stays one click deeper (a member's access paths, a
+  namespace's indexes, a plugin's full screen). The side inspector is
+  gone for list items. A link to an item (home `/o/<org>/<section>/<id>`,
+  ops `#/<section>/<item>`) opens and shows its row.
+  - home: Teams, Members, Credentials (with the sessions each minted),
+    Sessions, Invitations, Enrollment, Grants, Namespaces, Plugins, and
+    the overview. The overview's next step is one large focal block; the
+    other steps are rows under it.
+  - ops: the Groups, Tenants members and Namespaces tables keep their
+    columns, and a row opens under itself; a group's row has what the
+    group window had, and the topology opens it. Applications are rows.
+    The cluster view stays a window.
+- The consoles use terminal-ux-components 0.21 and
+  terminal-ux-dashboard-components 0.1.37.
 - home: the Identity graph switches views like the operator topology
   (Layered, Tree, Radial, Concentric, Force, Circle, Grid), with Trace,
   Fit, Find my seat and folding team frames.
@@ -75,6 +92,9 @@
   that a direct grant replaces is named and struck.
 
 ### Fixed
+
+- home: after a team rename, a page limited to that team no longer says
+  "This team is gone" until the team list reloads.
 
 - Stream proxy: when every viewer of a namespace uses one identity (one
   user in many tabs, or an application), the upstream now moves to a newer
