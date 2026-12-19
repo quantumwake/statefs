@@ -539,6 +539,10 @@ func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The namespace is claimed: it exists from here on, also if a later
+	// step refuses the request, so the line is written now.
+	s.logChange(r, "namespace created", s.namespaceChanger(r), "namespace", namespace, "node_id", nodeID.ID)
+
 	if req.Scope != nil {
 		if err := s.scopes.SetScope(r.Context(), namespace, req.Scope, false); err != nil {
 			s.writeInternal(w, r, err)
@@ -572,7 +576,6 @@ func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Info("namespace created", "namespace", namespace, "node_id", nodeID.ID)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -1707,4 +1710,40 @@ func cordonOnMember(ctx context.Context, controlURL, namespace string, cordoned 
 	}
 
 	return nil
+}
+
+// namespaceChanger is who created a namespace, with the tenant that
+// stampOwnership gave it: a bearer's own tenant, or the operator's
+// ?tenant= when that tenant exists (else stampOwnership claims nothing,
+// and the line names no tenant). A signed bearer that names no seat is
+// named by its sub. The verified cluster credential sent with a bearer
+// marks the line authorized_by=cluster_token.
+func (s *Server) namespaceChanger(r *http.Request) changer {
+	operator := s.cluster.Enabled() && clustercred.Presented(r) && s.cluster.Verify(r)
+	claims := s.bearerClaims(r)
+	if id, ok := auth.IdentityFromClaims(claims); ok && id.MembershipID != "" {
+		return changer{id: id, operator: operator, tenant: id.TenantSlug}
+	}
+
+	if sub, _ := claims["sub"].(string); sub != "" {
+		tenant, _ := claims["tenant"].(string)
+		return changer{sub: sub, operator: operator, tenant: tenant}
+	}
+
+	return changer{operator: operator, tenant: s.claimedTenant(r)}
+}
+
+// claimedTenant is the operator's ?tenant= when that tenant exists: the
+// one stampOwnership claimed the namespace for.
+func (s *Server) claimedTenant(r *http.Request) string {
+	slug := r.URL.Query().Get("tenant")
+	if slug == "" || s.identity == nil {
+		return ""
+	}
+
+	if _, found, err := s.identity.TenantBySlug(r.Context(), slug); err != nil || !found {
+		return ""
+	}
+
+	return slug
 }
