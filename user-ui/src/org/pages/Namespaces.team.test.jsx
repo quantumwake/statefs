@@ -127,6 +127,36 @@ describe('a rename while a team limits a page', () => {
   })
 })
 
+describe('a rename of a team that is open in its row', () => {
+  const renameTo = async (to) => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
+    fireEvent.change(await screen.findByPlaceholderText('reviewers'), { target: { value: to } })
+    const buttons = await screen.findAllByRole('button', { name: 'Rename' })
+    fireEvent.click(buttons[buttons.length - 1])
+    await waitFor(() => expect(screen.queryByText('Rename the team')).toBeNull())
+  }
+
+  it('the row stays open under the stored name', async () => {
+    directory(); await api.login('alice', 'x', 'acme')
+    render(wrap(<Host />))
+    fireEvent.click(await screen.findByText('reviewers'))
+    await renameTo('Cafe\u0301')
+    const row = await screen.findByRole('button', { name: /Caf\u00e9/ })
+    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Show namespaces' })).toBeTruthy()
+  })
+
+  it('the link /teams/<name> moves to the stored name', async () => {
+    window.history.replaceState(null, '', '/o/acme/teams/reviewers')
+    directory(); await api.login('alice', 'x', 'acme')
+    render(wrap(<Host />))
+    await screen.findByRole('button', { name: 'Rename' }) // the link opened the row
+    await renameTo('Cafe\u0301')
+    await waitFor(() => expect(decodeURIComponent(window.location.pathname)).toBe('/o/acme/teams/Caf\u00e9'))
+    expect((await screen.findByRole('button', { name: /Caf\u00e9/ })).getAttribute('aria-expanded')).toBe('true')
+  })
+})
+
 describe('the Namespaces page of a team', () => {
   const ctx = (over) => ({ g: { namespace_count: 3, members: PEOPLE }, gi: { members: PEOPLE, people: PEOPLE, authenticators: [], grants: [] }, select: vi.fn(), openDialog: vi.fn(), queryNamespace: vi.fn(), share: vi.fn(), changeGrant: vi.fn(), refresh: vi.fn(), log: vi.fn(), grantsTick: 0, routeId: '', nsTick: 0, teams: [REVIEWERS], focus: { namespaces: 'reviewers', graph: '' }, clearFocus: vi.fn(), ...over })
 
