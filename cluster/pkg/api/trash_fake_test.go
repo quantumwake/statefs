@@ -29,6 +29,8 @@ type fakeTrash struct {
 	deleted   map[string]postgres.TrashRecord
 	claimed   map[string]time.Time
 	retention map[string]int // tenant id -> days
+	// trashErr makes TrashedNamespace fail.
+	trashErr error
 }
 
 func newFakeTrash(scopes *fakeScopes, ids *fakeIdentity, dir cluster.Directory) *fakeTrash {
@@ -107,6 +109,10 @@ func (f *fakeTrash) TrashNamespace(_ context.Context, ns string, deletedBy *stri
 }
 
 func (f *fakeTrash) TrashedNamespace(_ context.Context, ns string) (postgres.TrashRecord, bool, error) {
+	if f.trashErr != nil {
+		return postgres.TrashRecord{}, false, f.trashErr
+	}
+
 	if _, ok := f.pinned(ns); !ok {
 		f.mu.Lock()
 		delete(f.deleted, ns)

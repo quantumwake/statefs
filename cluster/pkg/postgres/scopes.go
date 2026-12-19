@@ -289,14 +289,14 @@ func (s *Store) FindByScope(
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+pinColumnsP+`
 		   FROM statefs_cluster_namespace_pin p
-		   LEFT JOIN statefs_grant g ON g.membership_id::text = $3 AND g.namespace = p.namespace
+		   LEFT JOIN statefs_effective_grant g ON g.membership_id::text = $3 AND g.namespace = p.namespace
 		   LEFT JOIN statefs_membership owner_m ON owner_m.id = p.owner_membership_id
 		  WHERE p.scope @> $1::jsonb
 		    AND p.deleted_at IS NULL
 		    AND ($4 = '' OR p.tenant_id::text = $4)
 		    AND ($3 = '' OR p.owner_membership_id::text = $3
 		         OR (p.owner_membership_id IS NULL AND p.created_by_membership_id IS NULL)
-		         OR g.membership_id IS NOT NULL OR owner_m.sponsor_id::text = $3)
+		         OR g.access IN ('read', 'write') OR owner_m.sponsor_id::text = $3)
 		  ORDER BY `+namespaceFindOrderBy(order, "p.")+`
 		  LIMIT $2`, string(b), limit, viewer, tenantID)
 	if err != nil {
@@ -318,9 +318,9 @@ func (s *Store) FindByScope(
 // result to pins this caller could obtain a ticket for — handleTicket's
 // own rule (§15.6), re-read as a set: the viewer owns the pin, or the pin
 // is unowned AND has no creator (an operator-made pin — reachable by any
-// seat in the tenant, exactly as at ticket time), or a statefs_grant row
-// exists for (viewer, namespace), or the pin's owner is a seat the viewer
-// sponsors. RFC-0019 §16 (I-A11.6) is why "unowned" alone is not enough
+// seat in the tenant, exactly as at ticket time), or the viewer's
+// effective grant on the namespace is read or write, or the pin's owner
+// is a seat the viewer sponsors. RFC-0019 §16 (I-A11.6) is why "unowned" alone is not enough
 // any more: an APPLICATION-created pin is unowned by design and is
 // grant-gated at ticket time, so listing it to every seat in the tenant
 // would break the parity this clause exists to keep — a seat would read
@@ -330,8 +330,9 @@ func (s *Store) FindByScope(
 // before paging, never a short page padded from rows the caller cannot
 // see, and no count or offset ever discloses the size of what the tenant
 // actually holds. The two LEFT JOINs answer at most one row apiece
-// (statefs_grant's key is (membership_id, namespace); statefs_membership's
-// is its own id), so neither can multiply a pin into duplicate rows.
+// (statefs_effective_grant is one row per seat and namespace;
+// statefs_membership's key is its own id), so neither can multiply a pin
+// into duplicate rows. A direct none is not access.
 //
 // order is delta 14's addition (RFC-0018 §11): "" keeps the ORDER BY
 // above; "last_append" sorts by last_append_at descending, never-stamped

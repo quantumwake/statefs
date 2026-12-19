@@ -118,13 +118,16 @@ const unclassifiedPredicate = `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(` 
 //     owns, an unowned pin with no creator (operator-made), a pin it holds
 //     a grant on, or a pin whose owner it sponsors — handleTicket's rule.
 //
-// The two LEFT JOINs answer at most one row apiece (statefs_grant's key is
-// (membership_id, namespace); statefs_membership's is its id), so neither
-// can multiply a pin into duplicate rows or inflate a count.
+// The two LEFT JOINs answer at most one row apiece. The grant join is
+// statefs_effective_grant: one row per seat and namespace, so two team
+// grants cannot list the pin twice or inflate a count.
+// statefs_membership's key is its id. A direct none is a row whose
+// access is empty, so the predicate asks for read or write. With no
+// team rows and no none row, that is the same as a statefs_grant row.
 func tenantNamespaceBase(f TenantNamespaceFilter) (from, where string, args []any) {
 	from = `
 		   FROM statefs_cluster_namespace_pin p
-		   LEFT JOIN statefs_grant g ON g.membership_id::text = $4 AND g.namespace = p.namespace
+		   LEFT JOIN statefs_effective_grant g ON g.membership_id::text = $4 AND g.namespace = p.namespace
 		   LEFT JOIN statefs_membership owner_m ON owner_m.id = p.owner_membership_id`
 	tags := ""
 	if f.Tags {
@@ -138,7 +141,7 @@ func tenantNamespaceBase(f TenantNamespaceFilter) (from, where string, args []an
 		    AND ($3 = '' OR p.owner_membership_id::text = $3)
 		    AND ($4 = '' OR p.owner_membership_id::text = $4
 		         OR (p.owner_membership_id IS NULL AND p.created_by_membership_id IS NULL)
-		         OR g.membership_id IS NOT NULL OR owner_m.sponsor_id::text = $4)`
+		         OR g.access IN ('read', 'write') OR owner_m.sponsor_id::text = $4)`
 	return from, where, []any{f.TenantID, f.Query, f.Owner, f.Viewer}
 }
 

@@ -76,6 +76,24 @@ type fakeIdentity struct {
 	// of the rules mints no ticket (RFC-0035).
 	kindsErr error
 
+	// grantErr makes GrantFor fail, so a test can prove that a failed
+	// grant read mints no ticket.
+	grantErr error
+
+	// These make one store call fail, so a test can reach that
+	// handler's error answer.
+	listGrantsErr  error
+	deleteGrantErr error
+	upsertGrantErr error
+	ownerErr       error
+	creatorErr     error
+
+	// teams is RFC-0039. GrantFor, KindsFor, ListGrants and
+	// TenantGrantCounts apply ResolveGrant. No team rows leaves every
+	// answer as it was.
+	teams          map[string]*fakeTeam
+	pinIncarnation map[string]int64
+
 	// scopes, when wired by the harness, lets MoveNamespaces rewrite the
 	// scope blob's "tenant" key and read cordoned/scope the way the real
 	// store's single table would — RFC-0023's move touches both the pin's
@@ -957,6 +975,10 @@ func (f *fakeIdentity) TouchAuthenticator(_ context.Context, id string) {
 }
 
 func (f *fakeIdentity) UpsertGrant(_ context.Context, membershipID, namespace, access string, _ *string) error {
+	if f.upsertGrantErr != nil {
+		return f.upsertGrantErr
+	}
+
 	f.grants[membershipID+"|"+namespace] = access
 	if access != "write" {
 		delete(f.grantKinds, membershipID+"|"+namespace)
@@ -971,17 +993,28 @@ func (f *fakeIdentity) UpsertGrantKinds(ctx context.Context, membershipID, names
 }
 
 // KindsFor mirrors the store's one statement: the rules on the pin, and
-// the kinds of a WRITE grant only.
+// the kinds of an effective WRITE grant only. A team grant is part of
+// that effective grant.
 func (f *fakeIdentity) KindsFor(_ context.Context, membershipID, namespace string) (*cluster.AllowedKinds, []string, error) {
 	if f.kindsErr != nil {
 		return nil, nil, f.kindsErr
 	}
 
-	if f.grants[membershipID+"|"+namespace] != "write" {
-		return f.scopes.rulesOf(namespace), nil, nil
+	// The store joins the pin to the seat's tenant. A miss is the same
+	// error a moved namespace returns, so the mint stops.
+	rec, pinned := f.owners[namespace]
+	m, seated := f.memberships[membershipID]
+	if !pinned || !seated || m.TenantID != rec[0] {
+		return nil, nil, fmt.Errorf("kinds for %q: %w", namespace, postgres.ErrNamespaceNotPinned)
 	}
 
-	return f.scopes.rulesOf(namespace), f.grantKinds[membershipID+"|"+namespace], nil
+	rules := f.scopes.rulesOf(namespace)
+	g := f.effective(membershipID, namespace)
+	if g.Access != cluster.GrantWrite {
+		return rules, nil, nil
+	}
+
+	return rules, append([]string{}, g.Kinds...), nil
 }
 
 // dropGrant removes the grant row: the access and the kinds together.
@@ -996,6 +1029,10 @@ func (f *fakeIdentity) kindsOfGrant(key string) []string {
 }
 
 func (f *fakeIdentity) DeleteGrant(_ context.Context, membershipID, namespace string) (bool, error) {
+	if f.deleteGrantErr != nil {
+		return false, f.deleteGrantErr
+	}
+
 	_, ok := f.grants[membershipID+"|"+namespace]
 	f.dropGrant(membershipID + "|" + namespace)
 	return ok, nil
@@ -1004,6 +1041,10 @@ func (f *fakeIdentity) DeleteGrant(_ context.Context, membershipID, namespace st
 // ListGrants answers the tenant's grants the way the Postgres store does:
 // one row per (seat, namespace), the member's username joined in.
 func (f *fakeIdentity) ListGrants(_ context.Context, tenantID string) ([]postgres.Grant, error) {
+	if f.listGrantsErr != nil {
+		return nil, f.listGrantsErr
+	}
+
 	var out []postgres.Grant
 	for key, access := range f.grants {
 		parts := strings.SplitN(key, "|", 2)
@@ -1012,28 +1053,268 @@ func (f *fakeIdentity) ListGrants(_ context.Context, tenantID string) ([]postgre
 			continue
 		}
 
-		out = append(out, postgres.Grant{MembershipID: m.ID, Username: m.Username, Namespace: parts[1], Access: access, Kinds: f.kindsOfGrant(key)})
+		out = append(out, postgres.Grant{
+			MembershipID: m.ID, Username: m.Username, Namespace: parts[1], Access: access,
+			Kinds: f.kindsOfGrant(key), Source: cluster.GrantSourceDirect,
+			ReplacesTeam: f.liveTeamGrant(m.ID, parts[1]),
+		})
+	}
+
+	for _, team := range f.teams {
+		if team.tenantID != tenantID || team.name == "" {
+			continue
+		}
+
+		for ns, g := range team.grants {
+			if !f.teamGrantLive(team, ns, g) {
+				continue
+			}
+
+			kinds := []string{}
+			if g.access == cluster.GrantWrite {
+				kinds = append([]string{}, g.kinds...)
+			}
+
+			for memberID := range team.members {
+				m, ok := f.memberships[memberID]
+				if !ok || m.TenantID != tenantID {
+					continue
+				}
+
+				out = append(out, postgres.Grant{
+					MembershipID: m.ID, Username: m.Username, Namespace: ns, Access: g.access,
+					Kinds: kinds, Source: team.name,
+				})
+			}
+		}
 	}
 
 	return out, nil
 }
 
-func (f *fakeIdentity) TenantGrantCounts(ctx context.Context, tenantID string) (map[string]map[string]int, error) {
-	grants, _ := f.ListGrants(ctx, tenantID)
-	out := map[string]map[string]int{}
-	for _, g := range grants {
-		if out[g.MembershipID] == nil {
-			out[g.MembershipID] = map[string]int{}
+func (f *fakeIdentity) TenantGrantCounts(_ context.Context, tenantID string) (map[string]map[string]int, error) {
+	seen := map[string]map[string]struct{}{}
+	add := func(member, ns string) {
+		m, ok := f.memberships[member]
+		if !ok || m.TenantID != tenantID {
+			return
 		}
 
-		out[g.MembershipID][g.Access]++
+		if seen[member] == nil {
+			seen[member] = map[string]struct{}{}
+		}
+
+		seen[member][ns] = struct{}{}
+	}
+
+	for key := range f.grants {
+		parts := strings.SplitN(key, "|", 2)
+		add(parts[0], parts[1])
+	}
+
+	for _, team := range f.teams {
+		for ns, g := range team.grants {
+			if !f.teamGrantLive(team, ns, g) {
+				continue
+			}
+
+			for memberID := range team.members {
+				add(memberID, ns)
+			}
+		}
+	}
+
+	out := map[string]map[string]int{}
+	for member, nss := range seen {
+		for ns := range nss {
+			g := f.effective(member, ns)
+			if !g.HasAccess() {
+				continue
+			}
+
+			if out[member] == nil {
+				out[member] = map[string]int{}
+			}
+
+			out[member][g.Access]++
+		}
 	}
 
 	return out, nil
 }
 
 func (f *fakeIdentity) GrantFor(_ context.Context, membershipID, namespace string) (string, error) {
-	return f.grants[membershipID+"|"+namespace], nil
+	if f.grantErr != nil {
+		return "", f.grantErr
+	}
+
+	g := f.effective(membershipID, namespace)
+	if !g.HasAccess() {
+		return "", nil
+	}
+
+	return g.Access, nil
+}
+
+// fakeTeam is one team. Its grants are the rows the view would read.
+// incarnation 0 matches a pin a test has not moved.
+type fakeTeam struct {
+	id, tenantID, name string
+	members            map[string]struct{}
+	grants             map[string]fakeTeamGrant
+}
+
+type fakeTeamGrant struct {
+	access      string
+	kinds       []string
+	incarnation int64
+}
+
+func (f *fakeIdentity) addTeam(tenantID, name string, memberIDs ...string) string {
+	if f.teams == nil {
+		f.teams = map[string]*fakeTeam{}
+	}
+
+	members := map[string]struct{}{}
+	for _, id := range memberIDs {
+		members[id] = struct{}{}
+	}
+
+	teamID := f.id("team")
+	f.teams[teamID] = &fakeTeam{
+		id: teamID, tenantID: tenantID, name: name, members: members, grants: map[string]fakeTeamGrant{},
+	}
+	return teamID
+}
+
+func (f *fakeIdentity) grantTeam(teamID, namespace, access string, kinds []string, incarnation int64) {
+	f.teams[teamID].grants[namespace] = fakeTeamGrant{access: access, kinds: append([]string{}, kinds...), incarnation: incarnation}
+}
+
+// teamGrantOutcomes is the dry-run list. A move drops every team grant.
+// Name, then team id, so two runs list the same rows.
+func (f *fakeIdentity) teamGrantOutcomes(namespace string) []postgres.TeamGrantOutcome {
+	var out []postgres.TeamGrantOutcome
+	for _, team := range f.teams {
+		g, ok := team.grants[namespace]
+		if !ok {
+			continue
+		}
+
+		out = append(out, postgres.TeamGrantOutcome{
+			TeamID: team.id, Name: team.name, Access: g.access,
+			Kinds: append([]string{}, g.kinds...), Dropped: true,
+		})
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+
+		return out[i].TeamID < out[j].TeamID
+	})
+	return out
+}
+
+// teamGrantRows is the audit snapshot. An empty list is [], not null.
+func (f *fakeIdentity) teamGrantRows(namespace string) []postgres.TeamGrantRow {
+	out := []postgres.TeamGrantRow{}
+	for _, team := range f.teams {
+		g, ok := team.grants[namespace]
+		if !ok {
+			continue
+		}
+
+		out = append(out, postgres.TeamGrantRow{
+			TeamID: team.id, Access: g.access, Kinds: append([]string{}, g.kinds...),
+			Incarnation: fmt.Sprintf("%d", g.incarnation),
+		})
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].TeamID < out[j].TeamID })
+	return out
+}
+
+func (f *fakeIdentity) clearTeamGrants(namespace string) {
+	for _, team := range f.teams {
+		delete(team.grants, namespace)
+	}
+}
+
+func (f *fakeIdentity) seatByUsername(username string) (postgres.Membership, bool) {
+	for _, m := range f.memberships {
+		if m.Username == username {
+			return m, true
+		}
+	}
+
+	return postgres.Membership{}, false
+}
+
+// sponsorSeat makes sponsorID the sponsor of childID. access is the
+// invitation's sponsor_access: read, own, or any other word.
+func (f *fakeIdentity) sponsorSeat(childID, sponsorID, access string) {
+	m := f.memberships[childID]
+	m.SponsorID = &sponsorID
+	invID := f.id("v")
+	m.InvitedBy = &invID
+	f.memberships[childID] = m
+	f.invites["sp|"+invID] = fakeInvite{Invitation: postgres.Invitation{ID: invID, SponsorAccess: access, TenantID: m.TenantID}}
+}
+
+func (f *fakeIdentity) pinTenant(namespace string) (string, bool) {
+	rec, ok := f.owners[namespace]
+	if !ok {
+		return "", false
+	}
+
+	return rec[0], true
+}
+
+func (f *fakeIdentity) teamGrantLive(team *fakeTeam, namespace string, g fakeTeamGrant) bool {
+	if team.name == "" || (g.access != cluster.GrantRead && g.access != cluster.GrantWrite) {
+		return false
+	}
+
+	tenantID, ok := f.pinTenant(namespace)
+	return ok && tenantID == team.tenantID && g.incarnation == f.pinIncarnation[namespace]
+}
+
+func (f *fakeIdentity) liveTeamGrants(membershipID, namespace string) []cluster.TeamGrant {
+	var out []cluster.TeamGrant
+	for _, team := range f.teams {
+		if _, member := team.members[membershipID]; !member {
+			continue
+		}
+
+		g, ok := team.grants[namespace]
+		if !ok || !f.teamGrantLive(team, namespace, g) {
+			continue
+		}
+
+		out = append(out, cluster.TeamGrant{Name: team.name, Access: g.access, Kinds: append([]string{}, g.kinds...)})
+	}
+
+	return out
+}
+
+func (f *fakeIdentity) liveTeamGrant(membershipID, namespace string) bool {
+	return len(f.liveTeamGrants(membershipID, namespace)) > 0
+}
+
+func (f *fakeIdentity) directOf(membershipID, namespace string) cluster.DirectGrant {
+	key := membershipID + "|" + namespace
+	access, ok := f.grants[key]
+	if !ok {
+		return cluster.DirectGrant{}
+	}
+
+	return cluster.DirectGrant{Exists: true, Access: access, Kinds: append([]string{}, f.grantKinds[key]...)}
+}
+
+func (f *fakeIdentity) effective(membershipID, namespace string) cluster.EffectiveGrant {
+	return cluster.ResolveGrant(f.directOf(membershipID, namespace), f.liveTeamGrants(membershipID, namespace))
 }
 
 func (f *fakeIdentity) CreateEnrollmentToken(_ context.Context, hash, identityID string, mintedInTenantID, _ *string, caps []string, expiresAt time.Time, passphraseHash string) error {
@@ -1114,6 +1395,10 @@ func (f *fakeIdentity) SetNamespaceOwner(_ context.Context, namespace, tenantID 
 }
 
 func (f *fakeIdentity) NamespaceOwner(_ context.Context, namespace string) (string, *string, bool, error) {
+	if f.ownerErr != nil {
+		return "", nil, false, f.ownerErr
+	}
+
 	rec, ok := f.owners[namespace]
 	if !ok {
 		return "", nil, false, nil
@@ -1215,6 +1500,10 @@ func (f *fakeIdentity) DeleteGrantsForNamespace(_ context.Context, namespace str
 // NamespaceCreator mirrors the store's read: ok=false means unpinned
 // (f.owners carries no row), never merely uncreated-by-an-application.
 func (f *fakeIdentity) NamespaceCreator(_ context.Context, namespace string) (string, *string, bool, error) {
+	if f.creatorErr != nil {
+		return "", nil, false, f.creatorErr
+	}
+
 	rec, ok := f.owners[namespace]
 	if !ok {
 		return "", nil, false, nil
@@ -1302,7 +1591,7 @@ func (f *fakeIdentity) visibleTo(viewer, ns, ownerMembershipID string) bool {
 		}
 	}
 
-	if _, granted := f.grants[viewer+"|"+ns]; granted {
+	if f.effective(viewer, ns).HasAccess() {
 		return true
 	}
 
@@ -2481,6 +2770,7 @@ func (f *fakeIdentity) MoveNamespaces(_ context.Context, req postgres.NamespaceM
 			item.Grants = append(item.Grants, g)
 		}
 
+		item.TeamGrants = f.teamGrantOutcomes(ns)
 		plan.Namespaces = append(plan.Namespaces, item)
 	}
 
@@ -2501,6 +2791,8 @@ func (f *fakeIdentity) MoveNamespaces(_ context.Context, req postgres.NamespaceM
 				plan.Totals.GrantsMapped++
 			}
 		}
+
+		plan.Totals.TeamGrantsRemoved += len(item.TeamGrants)
 	}
 
 	if req.DryRun {
@@ -2571,6 +2863,8 @@ func (f *fakeIdentity) MoveNamespaces(_ context.Context, req postgres.NamespaceM
 		}
 
 		grantsAfter := f.grantRowsFake(item.Namespace)
+		teamBefore := f.teamGrantRows(item.Namespace)
+		f.clearTeamGrants(item.Namespace)
 
 		f.moveAudit = append(f.moveAudit, postgres.NamespaceMoveAudit{
 			ID: f.id("aud"), BatchID: plan.BatchID, Namespace: item.Namespace,
@@ -2578,7 +2872,8 @@ func (f *fakeIdentity) MoveNamespaces(_ context.Context, req postgres.NamespaceM
 			FromTenantSlug: fromTenant.Slug, ToTenantSlug: toTenant.Slug,
 			FromOwnerMembershipID: fromOwnerPtr, ToOwnerMembershipID: toOwnerPtr,
 			FromScope: fromScope, GrantsBefore: grantsBefore, GrantsAfter: grantsAfter,
-			MovedBy: req.MovedBy, Note: req.Note, MovedAt: movedAt,
+			TeamGrantsBefore: teamBefore,
+			MovedBy:          req.MovedBy, Note: req.Note, MovedAt: movedAt,
 		})
 	}
 
@@ -2684,6 +2979,22 @@ func (f *fakeIdentity) ReverseNamespaceMove(_ context.Context, batchID, reversed
 
 			f.grants[g.MembershipID+"|"+a.Namespace] = g.Access
 			f.grantKinds[g.MembershipID+"|"+a.Namespace] = g.Kinds
+		}
+
+		f.clearTeamGrants(a.Namespace)
+		for _, g := range a.TeamGrantsBefore {
+			team, ok := f.teams[g.TeamID]
+			if !ok {
+				result.Namespaces[n].DroppedTeams = append(result.Namespaces[n].DroppedTeams, g.TeamID)
+				continue
+			}
+
+			var inc int64
+			if _, err := fmt.Sscan(g.Incarnation, &inc); err != nil {
+				return postgres.NamespaceMoveReversal{}, fmt.Errorf("reverse namespace move: team grant %s: %w", g.TeamID, err)
+			}
+
+			team.grants[a.Namespace] = fakeTeamGrant{access: g.Access, kinds: append([]string{}, g.Kinds...), incarnation: inc}
 		}
 
 		a.ReversedAt = &now

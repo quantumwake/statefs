@@ -74,7 +74,7 @@ flowchart LR
 | caps | `statefs_authenticator.caps` → copied into the acting token | subset of `read, write, own, manage`; default `read,write,own` | the person who mints the key or enrollment token; a password login carries all four |
 | scope | `namespace.scope` (JSON), always containing `tenant` | the tenant wall, plus tags and any keys the creator set | stamped at create (`tenant`), enriched by owner/admin |
 | ownership | `namespace.owner` (a membership id) | the creator, or none (operator-created) | stamped at create |
-| grant | `statefs_grant(membership, namespace, access)` | read · write | the namespace's owner (cap `own`, ≤ own caps) or a tenant admin (cap `manage`) |
+| grant | `statefs_grant(membership, namespace, access)`, or a team grant (§5.8) | read · write, or `none` on a direct grant | the namespace's owner (cap `own`, ≤ own caps) or a tenant admin (cap `manage`). No route makes a team yet |
 
 ### 1a. A credential alone reads nothing
 
@@ -416,7 +416,7 @@ Seven rows join the closed `clusterSeatRoutes` table so an application can manag
 
 | Route | Rule | Code |
 |---|---|---|
-| `GET /api/v1/cluster/namespaces?q=` | the operator and any seat with `is_admin` keep the whole tenant wall; every other seat sees only what `handleTicket` would mint it a ticket for — the pin it owns, an unowned pin, one it holds a `statefs_grant` on, or one owned by a seat it sponsors. `?q=` and `?owner=` stay filters INSIDE whichever wall applies, and the narrowing is part of the same `WHERE`, so `limit`/`offset` page the narrowed set (no short pages, and no count that discloses the size of the set the caller cannot see) | `findByName`, `FindByName` (new `viewer` argument), `handleTicket` |
+| `GET /api/v1/cluster/namespaces?q=` | the operator and any seat with `is_admin` keep the whole tenant wall; every other seat sees only what `handleTicket` would mint it a ticket for — the pin it owns, an unowned pin, one its effective grant opens (§5.8), or one owned by a seat it sponsors. `?q=` and `?owner=` stay filters INSIDE whichever wall applies, and the narrowing is part of the same `WHERE`, so `limit`/`offset` page the narrowed set (no short pages, and no count that discloses the size of the set the caller cannot see) | `findByName`, `FindByName` (new `viewer` argument), `handleTicket` |
 | `GET/PUT /api/v1/cluster/applications/origins[?username=<app>]` | an application's OWN CORS origin allowlist, on its own identity row — not a single operator-wide knob. Any LIVE application seat manages its own list with no scope spent (naming another application's username is 403); the operator must name `?username=` and may name any application. `PUT` replaces the list wholesale: at most 8 entries, each a plain `scheme://host[:port]` origin (no path/query/fragment/credentials, no wildcard), `https` unless the host is `localhost`/`127.0.0.1`. Every successful `PUT`, and a revoke or purge of an application holding a non-empty list, bumps the cluster-wide settings epoch | `handleApplicationOrigins`, `authorizeApplicationSeat`, `validateApplicationOrigins`, `Store.SetApplicationCORSOrigins`, `Store.BumpSettingsEpoch` |
 | CORS on the member data plane | the settings pull hands down the UNION of every live application's own list plus the operator's own `CLUSTER_CORS_ORIGINS` (for the consoles), never blind `Origin` reflection: an allowed origin gets `Access-Control-Allow-Origin`/`Vary`/`Allow-Methods: GET, POST, OPTIONS`/`Allow-Headers: Authorization, Content-Type, X-Statefs-Ticket, X-Statefs-TS, X-Statefs-Nonce, X-Statefs-MAC, X-Durability`/`Expose-Headers`/`Max-Age`, and `OPTIONS` answers 204; any other origin gets no `Access-Control` header and a 403 preflight. An empty union means no header at all. CORS grants nothing on its own — the ticket verifier is untouched, and no cookie is allowed | `node.CORS` (`node/cors.go`), `applySettings` (`node/settings.go`) |
 | the tighter, per-request check | on an ordinary (non-preflight) data-plane request carrying a ticket AND an `Origin` header: the origin must be on the union (as above), AND, when the ticket's own `tenant` claim names a tenant an application created, the origin must be in THAT application's list (or the operator's — already folded in) — never another application's, even though both may sit on the cluster-wide union. A tenant no application created (or none registered an origin) falls back to the union alone. Applied on `POST`/`GET /api/v1/state/{ns}` only (see the RFC's own note on the index-read routes) | `Verifier.VerifyRequest` (`pkg/ticket`), `Node.CORSOriginAllowedForTenant` (`node/settings.go`) |
@@ -437,7 +437,7 @@ Four more rows in the closed `clusterSeatRoutes` table, and one new column on th
 | the operator on these four routes | 403. It has the full namespace plane at `/api/v1/cluster/namespaces`, and a namespace it created here would carry a NULL creator that no application could then manage | the same four handlers |
 | grants on an application-created namespace | already allowed before this amendment and unchanged by it: `tenantAdminPower` counts a confined cluster seat as its tenant's admin, and the grant POST requires only that the namespace's `tenant_id` match the acting tenant. Nothing is widened. Note the shape honestly: an application CAN grant a namespace it did not create when that namespace sits in a tenant it created (an operator-made pin, say) — the creator key confines lifecycle, the tenant wall bounds sharing | `tenantAdminPower`, `handleGrants` |
 | `GET /auth/ticket?ns=<ns>` on a namespace with a creator | grant-gated for every non-admin seat although `owner_membership_id` is NULL — an application-created namespace is ownerless by design, and without this an ownerless pin would be tenant-wide, so the application's grants would decide nothing. An ownerless pin with NO creator (operator-made) stays tenant-wide as before | `handleTicket`, `NamespaceCreator` |
-| `GET /api/v1/cluster/namespaces?q=` and `?scope=` on a namespace with a creator | both searches take the D-A10 viewer narrowing, so they keep answering exactly what a ticket would: a non-admin seat sees an application-created namespace only with a grant (or sponsorship), never merely because it is unowned | `FindByName` / `FindByScope` viewer clause, `searchViewer` |
+| `GET /api/v1/cluster/namespaces?q=` and `?scope=` on a namespace with a creator | both searches take the D-A10 viewer narrowing, so they keep answering exactly what a ticket would: a non-admin seat sees an application-created namespace only with an effective grant (§5.8) or by sponsorship, never merely because it is unowned | `FindByName` / `FindByScope` viewer clause, `searchViewer` |
 | `GET /api/v1/cluster/namespaces/{ns}` (the record) | same rule, through the third door — and a narrowing beyond applications: a seat with no grant on a namespace another member owns no longer reads its display name, scope and placement either. Ownership is read from the identity store, the same source `handleTicket` reads | `metaVisibleTo`, `namespaceNeedsGrant` |
 | `scope.tenant` on the application routes | a scope may not name another tenant (400); the server stamps this tenant's slug on create and PATCH. `bearerOwnsNamespace`, the record route AND the `?scope=` search read the pin's `tenant_id` column, never the scope blob — otherwise a namespace whose scope merely SAID another tenant was listed to, and lifecycle-managed by, that tenant's admin | `scopeTenantMatches`, `scopeWithTenant`, `bearerOwnsNamespace`, `searchViewer` |
 | a create that loses the ownership claim | leaves the winner's record entirely alone, scope included: the claim runs BEFORE the scope is written, so a losing create cannot replace the scope of a pin it does not own (which would drop the namespace out of its own tenant's `?scope=` discovery). A claim that fails to RUN unpins and answers 500 rather than 200 | `handleNamespaceCreate`, `stampOwnership` |
@@ -497,7 +497,7 @@ That is why the gate (`authorizeConsole`, `cluster/pkg/api/server.go`) is a cred
 
 **The console's CSRF defence (SR-27) is built** (`ui/nginx.conf.template`): the console's nginx refuses any cross-site request to `/api/` before it reaches the proxy, so a foreign page cannot make the operator's own browser spend this credential. That is a property of the console, not of these three routes — a caller reaching the directory directly still needs the token itself.
 
-The move itself, once inside the gate: a dry run and a real run share ONE planner (`postgres.Store.MoveNamespaces`) so they cannot disagree (I-3); a real run is all-or-nothing (I-4) and reversible while the source tenant's seats exist (I-5); nothing here bumps the settings epoch. The allowed kinds stay on the namespace, and each grant that moves keeps its kinds (§5.7). `DELETE /api/v1/tenant/members/{name}` now refuses to remove a seat that still owns namespaces (`seat_owns_namespaces`, 409) for every caller of that route, operator included.
+The move itself, once inside the gate: a dry run and a real run share ONE planner (`postgres.Store.MoveNamespaces`) so they cannot disagree (I-3); a real run is all-or-nothing (I-4) and reversible while the source tenant's seats exist (I-5); nothing here bumps the settings epoch. The allowed kinds stay on the namespace, and each grant that moves keeps its kinds (§5.7). When two grants land on one seat, `write` wins over `read` and over `none`. `none` and `read`, in either order, store `none`. A team grant does not move. The move removes it, and only a reversal of that move restores it (§5.8). `DELETE /api/v1/tenant/members/{name}` now refuses to remove a seat that still owns namespaces (`seat_owns_namespaces`, 409) for every caller of that route, operator included.
 
 **The operator console's combined namespace/group listing** (a separate, smaller addition ahead of the move UI itself): `GET /api/v1/cluster/namespaces` already answers a tenant seat's own search (D-A10, unchanged); a TRUE operator credential (the cluster token, or a `_cluster` seat holding `manage`) naming `?tenant=` and/or `?group=` gets ONE query combining tenant, group (`node_id`), a name/scope search, an owner filter, and a total count (`ScopeStore.FindNamespaces`) — capped at 500 rows a page. This listing stays on the pre-existing `authorizeRead` gate (it is a read, and it answers less than the move itself ever could); only the three move routes above take `authorizeConsole`.
 
@@ -601,6 +601,24 @@ A namespace can have rules for the `kind` of its rows. The rules have two lists.
 
 Proof: `cluster/pkg/api/allowedkinds_test.go`, the rows with "kinds" in `TestPermissionMatrix`, `cluster/pkg/postgres/allowedkinds_pg_test.go` on a real Postgres, and `node/cmd/statefs-member/kinds_test.go`.
 
+### 5.8 Teams (RFC-0039)
+
+A team is a named set of seats in one organization. A team grant gives each seat of that team the same access on one namespace.
+
+A direct grant on that seat and namespace wins whole. The team grants are not added to it. Access `none` is a direct grant only. It is no access for that seat. It does not take away access the seat has as owner, as administrator, as sponsor, or on an operator-made pin.
+
+With no direct grant, the team grants combine. Access is `write` if one team grants `write`. Otherwise it is `read`. Kinds come from the `write` team grants only. The order is the team name, then the kinds inside that team. A kind is kept once. A `read` team grant gives no kinds.
+
+The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
+
+The tables and the read path are in place. No route makes a team yet. The rule for who may write a direct grant over a team grant comes with those routes. A team name cannot be empty, and it cannot be `direct`. A grant on a trashed pin is no row, so a count matches the listing.
+
+A move to another organization removes every team grant on that namespace. The audit row keeps those rows as `team_grants_before`. A reversal of that same move restores a row whose team still exists, and it removes a team grant made in the target organization after the move. A later move back does not restore the old rows.
+
+A sponsor with `read` does not see the namespace record. The listings show the sponsored namespace.
+
+Proof: `cluster/pkg/cluster/teams_test.go` and `cluster/pkg/postgres/teams_pg_test.go`.
+
 ## 6. Where it lives (as built)
 
 - Caps: `cluster/pkg/auth/identity.go` (`CapRead/CapWrite/CapOwn/CapManage`,
@@ -609,7 +627,9 @@ Proof: `cluster/pkg/api/allowedkinds_test.go`, the rows with "kinds" in `TestPer
 - Ownership: `namespaces.go` `stampOwnership`, `bearerOwnsNamespace`;
   store `NamespaceOwner` / `SetNamespaceOwner`.
 - Grants: `identity.go` `handleGrants`, `ownsNamespace`, `grantsOnMine`;
-  store `GrantFor`. Minting bound: `withinCaps`.
+  store `GrantFor` (the effective grant, §5.8). Minting bound: `withinCaps`.
+  Teams: `cluster/pkg/cluster/teams.go` `ResolveGrant`; view
+  `statefs_effective_grant`; store `postgres/teams.go`.
 - Allowed kinds: routes, the grant check and the join for the ticket
   `allowedkinds.go`; validation and the join rule
   `cluster/pkg/cluster/allowedkinds.go`; store

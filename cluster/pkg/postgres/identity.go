@@ -192,9 +192,15 @@ type Grant struct {
 	MembershipID string    `json:"membership_id"`
 	Username     string    `json:"username"`
 	Namespace    string    `json:"namespace"`
-	Access       string    `json:"access"` // read | write
+	Access       string    `json:"access"` // read | write | none. none is a direct grant and it is no access
 	Kinds        []string  `json:"kinds"`  // by_grant kinds this seat also gets (RFC-0035); [] = none
 	CreatedAt    time.Time `json:"created_at"`
+	// Source is "direct" or the team name (RFC-0039). One list row is one
+	// stored grant, not the combined effective grant.
+	Source string `json:"source,omitempty"`
+	// ReplacesTeam is true on a direct grant when a live team grant on
+	// the same seat and namespace is hidden by this row.
+	ReplacesTeam bool `json:"replaces_team,omitempty"`
 }
 
 // Actor is the resolved-principal shape (owned by the auth package).
@@ -1088,14 +1094,49 @@ func (s *Store) DeleteGrant(ctx context.Context, membershipID, namespace string)
 	return n > 0, nil
 }
 
-// ListGrants answers a tenant's grants.
+// ListGrants answers a tenant's grants: each direct row, then each live
+// team grant. source is direct or the team name. replaces_team is set on
+// a direct row when a team grant for that seat and namespace is hidden
+// by it. A team grant whose incarnation is not the pin's is absent.
+// With no team rows the direct rows are the same as before, plus source.
 func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT g.membership_id, i.username, g.namespace, g.access, g.kinds::text, g.created_at
+		`SELECT membership_id, username, namespace, access, kinds, created_at, source, replaces_team
+		   FROM (
+		 SELECT g.membership_id, i.username, g.namespace, g.access, g.kinds::text AS kinds, g.created_at,
+		        'direct' AS source,
+		        EXISTS (
+		          SELECT 1
+		            FROM statefs_team_member tm
+		            JOIN statefs_team t
+		              ON t.id = tm.team_id AND t.tenant_id = tm.tenant_id AND t.name <> ''
+		            JOIN statefs_team_grant tg
+		              ON tg.team_id = t.id AND tg.namespace = g.namespace
+		             AND tg.access IN ('read', 'write')
+		            JOIN statefs_cluster_namespace_pin p
+		              ON p.namespace = tg.namespace AND p.tenant_id = t.tenant_id
+		             AND p.incarnation = tg.incarnation
+		           WHERE tm.membership_id = g.membership_id
+		        ) AS replaces_team
 		   FROM statefs_grant g
 		   JOIN statefs_membership m ON m.id = g.membership_id
 		   JOIN statefs_identity i ON i.id = m.identity_id
-		  WHERE m.tenant_id = $1 ORDER BY g.created_at DESC`, tenantID)
+		  WHERE m.tenant_id = $1
+		 UNION ALL
+		 SELECT tm.membership_id, i.username, tg.namespace, tg.access,
+		        CASE WHEN tg.access = 'write' THEN tg.kinds::text ELSE '[]' END,
+		        tg.created_at, t.name, false
+		   FROM statefs_team_grant tg
+		   JOIN statefs_team t ON t.id = tg.team_id AND t.name <> ''
+		   JOIN statefs_team_member tm ON tm.team_id = t.id AND tm.tenant_id = t.tenant_id
+		   JOIN statefs_membership m ON m.id = tm.membership_id AND m.tenant_id = t.tenant_id
+		   JOIN statefs_identity i ON i.id = m.identity_id
+		   JOIN statefs_cluster_namespace_pin p
+		     ON p.namespace = tg.namespace AND p.tenant_id = t.tenant_id
+		    AND p.incarnation = tg.incarnation
+		  WHERE m.tenant_id = $1 AND tg.access IN ('read', 'write')
+		   ) listed
+		  ORDER BY created_at DESC`, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list grants: %w", err)
 	}
@@ -1105,7 +1146,7 @@ func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error
 	for rows.Next() {
 		var g Grant
 		var kinds string
-		if err := rows.Scan(&g.MembershipID, &g.Username, &g.Namespace, &g.Access, &kinds, &g.CreatedAt); err != nil {
+		if err := rows.Scan(&g.MembershipID, &g.Username, &g.Namespace, &g.Access, &kinds, &g.CreatedAt, &g.Source, &g.ReplacesTeam); err != nil {
 			return nil, err
 		}
 
@@ -1119,21 +1160,23 @@ func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error
 	return out, rows.Err()
 }
 
-// GrantFor answers a membership's access to a namespace ("" = none).
+// GrantFor answers a membership's effective access to a namespace
+// ("" = no access). A direct row wins, so access none and any other
+// value that is not read or write are no access. With no direct row the
+// team grants combine. A missing row is also no access. Owner,
+// administrator, sponsor and operator-made-pin paths do not call this
+// for the right to open the namespace.
 func (s *Store) GrantFor(ctx context.Context, membershipID, namespace string) (string, error) {
-	var access string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT access FROM statefs_grant WHERE membership_id = $1 AND namespace = $2`,
-		membershipID, namespace).Scan(&access)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-
+	g, err := s.EffectiveGrant(ctx, membershipID, namespace)
 	if err != nil {
 		return "", fmt.Errorf("grant lookup: %w", err)
 	}
 
-	return access, nil
+	if !g.HasAccess() {
+		return "", nil
+	}
+
+	return g.Access, nil
 }
 
 // ── enrollment tokens ───────────────────────────────────────────────────
@@ -1703,16 +1746,19 @@ func (s *Store) TenantNamespaceStats(ctx context.Context, tenantID string) (int,
 	return total, owned, rows.Err()
 }
 
-// TenantGrantCounts answers, per member, how many namespaces the seat is
-// granted by access (membership id → access → count) — the graph's
-// "read a · write b" labels and the inspector's summary line, without
-// listing the grants.
+// TenantGrantCounts answers, per member, how many namespaces the seat
+// can open by effective access (membership id → access → count). The
+// graph's labels read only the read and write keys (user-ui
+// ownership.js). Access none is no access, so it is not a key. The
+// source of each grant is on the grant row, not a key here: a new key
+// would show up as another access label.
 func (s *Store) TenantGrantCounts(ctx context.Context, tenantID string) (map[string]map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT g.membership_id::text, g.access, count(*)
-		   FROM statefs_grant g
+		   FROM statefs_effective_grant g
 		   JOIN statefs_membership m ON m.id = g.membership_id
 		  WHERE m.tenant_id = $1
+		    AND g.access IN ('read', 'write')
 		  GROUP BY g.membership_id, g.access`, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("grant counts: %w", err)
@@ -1724,7 +1770,7 @@ func (s *Store) TenantGrantCounts(ctx context.Context, tenantID string) (map[str
 		var member, access string
 		var n int
 		if err := rows.Scan(&member, &access, &n); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("grant counts: %w", err)
 		}
 
 		if out[member] == nil {

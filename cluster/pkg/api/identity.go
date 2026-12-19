@@ -103,13 +103,18 @@ type IdentityStore interface {
 	UpsertGrant(ctx context.Context, membershipID, namespace, access string, createdBy *string) error
 	DeleteGrant(ctx context.Context, membershipID, namespace string) (bool, error)
 	ListGrants(ctx context.Context, tenantID string) ([]postgres.Grant, error)
+	// GrantFor is the effective access: read, write, or "" for no access.
+	// A direct row wins, so none is "". Team grants apply only when there
+	// is no direct row. Owner, admin, sponsor and operator-made pins do
+	// not use this for the right to open the namespace.
 	GrantFor(ctx context.Context, membershipID, namespace string) (string, error)
 	// UpsertGrant keeps the kinds of a write grant and clears them when
 	// the access is read (RFC-0035); it never adds one.
 	// UpsertGrantKinds replaces them, and only an administrator gets there.
 	UpsertGrantKinds(ctx context.Context, membershipID, namespace, access string, kinds []string, createdBy *string) error
 	// KindsFor reads the rules of a namespace (nil = none) and the kinds in
-	// this seat's WRITE grant. A failed read is an error, never "no rules".
+	// this seat's effective write grant, owners and administrators
+	// included. A failed read is an error, never "no rules".
 	KindsFor(ctx context.Context, membershipID, namespace string) (rules *cluster.AllowedKinds, granted []string, err error)
 
 	CreateEnrollmentToken(ctx context.Context, tokenHash, identityID string, mintedInTenantID, createdBy *string, caps []string, expiresAt time.Time, passphraseHash string) error
@@ -142,6 +147,8 @@ type IdentityStore interface {
 	LiveSessions(ctx context.Context, tenantID, membershipID string, limit, offset int) ([]postgres.Session, error)
 	CountLiveSessions(ctx context.Context, tenantID string) (map[string]int, error)
 	TenantNamespaceStats(ctx context.Context, tenantID string) (total int, ownedBy map[string]int, err error)
+	// TenantGrantCounts is membership id → access → count, for read and
+	// write only. none is not a key. The source stays on the grant row.
 	TenantGrantCounts(ctx context.Context, tenantID string) (map[string]map[string]int, error)
 	TenantAuthenticators(ctx context.Context, tenantID string) ([]postgres.Authenticator, error)
 	TenantNamespaces(ctx context.Context, tenantID string, limit int) ([]postgres.NamespaceMeta, error)
