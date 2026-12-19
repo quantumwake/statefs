@@ -539,9 +539,11 @@ func (w *mxWorld) oGrants(a *mxActor, n *mxNS, op string) mxWant {
 		return w.oGrantList(a, n)
 	}
 
+	// grant.none uses the same callers as a read or write grant. none
+	// grants nothing, so the owner does not also need read or write.
 	write := op != "grant.delete"
 	withKinds := op == "grant.kinds"
-	// rule from code: cluster/pkg/api/identity.go:2833-2848 (a trashed namespace takes no new grant: 409;
+	// rule from code: cluster/pkg/api/identity.go:2833-2869 (a trashed namespace takes no new grant: 409;
 	// removing a grant is not refused).
 	// Rule 8 (RFC-0039 §6.3): when a team grants the namespace to the
 	// grantee, live pin or trashed, only the operator or an admin with

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `POST /api/v1/tenant/grants` accepts a direct grant of `none`, with no
+  kinds. A kinds list that is not empty is refused. `statefs grant
+  --access none` sets it. An owner needs `own` and does not need `read`
+  or `write`. Under a team grant, only an administrator with `manage`,
+  or the operator, may set it.
+
 ## v0.7.4 (2026-12-19)
 
 ### Added

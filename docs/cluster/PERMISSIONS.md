@@ -74,7 +74,7 @@ flowchart LR
 | caps | `statefs_authenticator.caps` → copied into the acting token | subset of `read, write, own, manage`; default `read,write,own` | the person who mints the key or enrollment token; a password login carries all four |
 | scope | `namespace.scope` (JSON), always containing `tenant` | the tenant wall, plus tags and any keys the creator set | stamped at create (`tenant`), enriched by owner/admin |
 | ownership | `namespace.owner` (a membership id) | the creator, or none (operator-created) | stamped at create |
-| grant | `statefs_grant(membership, namespace, access, incarnation)`, or a team grant (§5.8) | read · write, or `none` on a direct grant | the namespace's owner (cap `own`, ≤ own caps) or a tenant admin (cap `manage`). Team routes are §5.8 |
+| grant | `statefs_grant(membership, namespace, access, incarnation)`, or a team grant (§5.8) | read · write, or `none` on a direct grant | the namespace's owner (cap `own`; a `read` or `write` grant only up to the caps the owner holds; `none` needs no access cap) or a tenant admin (cap `manage`). Team routes are §5.8 |
 
 ### 1a. A credential alone reads nothing
 
@@ -632,6 +632,8 @@ A team is a named set of seats in one organization. A team grant gives each seat
 
 A direct grant on that seat and namespace wins whole. The team grants are not added to it. Access `none` is a direct grant only. It is no access for that seat. It does not take away access the seat has as owner, as administrator, as sponsor, or on an operator-made pin.
 
+`POST /api/v1/tenant/grants` accepts `access` `none`. The same callers may set it as set `read` or `write`. The door is `own`. `none` grants nothing, so the owner does not need to hold `read` or `write`. `manage` still counts as `own`. A kinds list that is not empty is 400, `a grant of none has no kinds`. An omitted kinds field, or an empty list, stores no kinds. The answer is `{"granted":{"username","namespace","access":"none"}}` with no `kinds` field. The directory logs `grant set` with `access` `none`. The CLI is `statefs grant -n <ns> --to <member> --access none`. Under a team grant, only an administrator with `manage`, or the operator, may set it.
+
 With no direct grant, the team grants combine. Access is `write` if one team grants `write`. Otherwise it is `read`. Kinds come from the `write` team grants only. The order is the team name, then the kinds inside that team. A kind is kept once. A `read` team grant gives no kinds.
 
 The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Its edges omit a direct `none` and a team grant that `none` hides. That is also true when the pin is in the trash. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
@@ -648,7 +650,7 @@ A move to another organization removes every team grant on that namespace. The a
 
 A sponsor with `read` sees the live namespace record. A sponsor with `own` sees it too. In the trash, a sponsor with `read` does not see the record. The listings show the sponsored namespace.
 
-Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/cluster/teampolicy_test.go`, `cluster/pkg/api/teams_test.go` (`TestTeamSeatRefusalIsThePolicy`), `cluster/pkg/postgres/teams_pg_test.go` (`TestTrashedDirectNoneStaysVisibleToTheGraph`), `cluster/pkg/postgres/teams_life_pg_test.go` (`TestRepinCarriesDirectGrants`, `TestTeamGrantNamesCountsATrashedPin`, `TestSeatTeamListOmitsAHiddenGrant`), `cluster/pkg/postgres/teams_gap_pg_test.go` (`TestStaleDirectGrantGivesNothing`), `cluster/pkg/api/graph_trash_pg_test.go`, and `cluster/pkg/api/repin_grant_pg_test.go`.
+Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/cluster/teampolicy_test.go`, `cluster/pkg/api/teams_test.go` (`TestTeamSeatRefusalIsThePolicy`), `cluster/pkg/api/grant_none_test.go` (`TestDirectGrantNone`), `cluster/pkg/api/grant_none_pg_test.go` (`TestRouteSetsDirectNoneOverATeamGrant`), `cluster/pkg/postgres/teams_pg_test.go` (`TestTrashedDirectNoneStaysVisibleToTheGraph`), `cluster/pkg/postgres/teams_life_pg_test.go` (`TestRepinCarriesDirectGrants`, `TestTeamGrantNamesCountsATrashedPin`, `TestSeatTeamListOmitsAHiddenGrant`), `cluster/pkg/postgres/teams_gap_pg_test.go` (`TestStaleDirectGrantGivesNothing`), `cluster/pkg/api/graph_trash_pg_test.go`, and `cluster/pkg/api/repin_grant_pg_test.go`.
 
 ## 6. Where it lives (as built)
 

@@ -2830,17 +2830,36 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if req.Access != ticket.VerbRead && req.Access != ticket.VerbWrite {
-			writeError(w, http.StatusBadRequest, "access must be read or write")
+		if req.Access != ticket.VerbRead && req.Access != ticket.VerbWrite && req.Access != cluster.GrantNone {
+			writeError(w, http.StatusBadRequest, "access must be read, write, or none")
 			return
+		}
+
+		// A direct none stores no kinds. A list that is not empty is
+		// refused here, so an owner who sends kinds gets 400, not the
+		// administrator-only refusal. An omitted field or an empty list
+		// is no kinds. PERMISSIONS.md §5.8.
+		if req.Access == cluster.GrantNone {
+			if req.Kinds != nil && len(*req.Kinds) > 0 {
+				writeError(w, http.StatusBadRequest, "a grant of none has no kinds")
+				return
+			}
+
+			req.Kinds = nil
 		}
 
 		if req.Kinds != nil && !s.mayGrantKinds(w, a, req.Access, *req.Kinds) {
 			return
 		}
 
-		// An owner grants ≤ what their own credential holds.
-		if !admin && (!s.ownsNamespace(w, r, a, req.Namespace) || !a.Can(req.Access)) {
+		// An owner grants read or write only up to the caps they hold.
+		// none grants nothing, so it needs no access cap. own is the
+		// door above. PERMISSIONS.md §5.8.
+		if req.Access == cluster.GrantNone {
+			if !admin && !s.ownsNamespace(w, r, a, req.Namespace) {
+				return
+			}
+		} else if !admin && (!s.ownsNamespace(w, r, a, req.Namespace) || !a.Can(req.Access)) {
 			if a.Can(req.Access) {
 				return
 			}

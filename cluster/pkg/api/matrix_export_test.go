@@ -249,6 +249,7 @@ var mxxOpWords = map[string][2]string{
 	"kinds.put":           {"E", "Set the allowed-kinds rules of the namespace."},
 	"kinds.delete":        {"E", "Remove the allowed-kinds rules of the namespace."},
 	"grant.create":        {"D", "Give the probe seat a direct grant read on the namespace."},
+	"grant.none":          {"D", "Give the probe seat a direct grant of none on the namespace. none grants no access."},
 	"grant.kinds":         {"E", "Give the probe seat a direct grant write with the kind post.decision."},
 	"grant.delete":        {"D", "Remove the direct grant of the probe seat."},
 	"grants.list":         {"F", "List the grants on the namespace. Is this namespace in the answer?"},

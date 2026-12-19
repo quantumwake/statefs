@@ -140,7 +140,7 @@ A credential carries capabilities: `read` (list, scan, query), `write` (create n
 
 ### How do I share a namespace?
 
-Grant another member of your tenant `read` or `write` access to a namespace you own: `statefs grant -n <ns> --to <username> --access read`. `statefs grants` lists your grants, and `statefs revoke` removes one. A tenant admin sees every grant in the tenant. See [examples/cli/recipes.md](../../examples/cli/recipes.md#share-a-namespace-you-own).
+Grant another member of your tenant `read`, `write`, or `none` on a namespace you own: `statefs grant -n <ns> --to <username> --access read`. `none` grants no access, and it needs `own` but not `read` or `write`. `statefs grants` lists your grants, and `statefs revoke` removes one. A tenant admin sees every grant in the tenant. See [examples/cli/recipes.md](../../examples/cli/recipes.md#share-a-namespace-you-own).
 
 ### Can I use my own identity provider?
 

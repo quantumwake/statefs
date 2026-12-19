@@ -87,7 +87,7 @@ A scope match is containment: a namespace with the scope `{"team":"fx","example"
 ## Share a namespace you own
 
 ```bash
-statefs grant -n "$ns" --to demo.check --access read    # read or write
+statefs grant -n "$ns" --to demo.check --access read    # read, write, or none
 statefs grants                                          # grants on what you own; an admin sees the tenant's
 statefs revoke -n "$ns" --from demo.check
 ```
