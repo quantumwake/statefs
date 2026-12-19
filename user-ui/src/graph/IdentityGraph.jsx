@@ -8,6 +8,7 @@ import { copyText, only, tidy, useEdgeOverrides, viewOnly } from '../graphkit/ca
 import { FitButton, LayoutPicker, Organizer, TracePicker } from '../graphkit/canvas'
 import { alignEdges, loadPrefs, pickLayout, pickTrace, savePrefs } from '../graphkit/layouts'
 import { useCanvasLook } from '../graphkit/theme'
+import { RING_LAYOUTS } from './identityLayout'
 import { NS_ID, ORG_ID, SIZE, buildIdentity, isDense, memberId, nodeOf, selectionOf, structureKey } from './identityModel'
 
 // IdentityGraph — the organization on the canvas (RFC-0012): its seats in
@@ -34,7 +35,8 @@ import { NS_ID, ORG_ID, SIZE, buildIdentity, isDense, memberId, nodeOf, selectio
 // layouts put it in the centre with the teams and seats round it.
 //
 // Fit: never smaller than MIN_ZOOM, so the cards stay readable; past it
-// the view holds the organization and the person pans.
+// the view holds the organization and the person pans. On a phone Fit
+// shows the whole graph, smaller.
 //
 // Tracing: hover a node to light what it depends on and what depends on
 // it; a frame stands for its seats. A click opens the inspector and pins
@@ -60,17 +62,17 @@ const LAYER_GAP = 170
 // read: past MIN_ZOOM the view holds the organization and the person pans.
 const MIN_ZOOM = 0.7
 const DIRECTED = new Set(['layered', 'tree'])
-// RINGS: the layouts that place nodes on rings round a centre. The cards
-// are wide, so the rings sit close; the concentric rings follow the
-// model's depth (the organization, then teams and seats, then the rest),
-// as the radial ones do, not the node's degree.
-const RINGS = new Set(['radial', 'concentric', 'circle'])
-const ringOf = (id) => (id === ORG_ID ? 3 : id.startsWith('team:') || id.startsWith('m:') ? 2 : 1)
+// The radial, concentric and circle choices use the identity graph's own
+// ring layouts (identityLayout.js): the library's place the wide cards on
+// rings too large for one screen.
 // The organization is the place to start where the layout puts it first
 // (left) or in the middle (radial, concentric); circle, force and grid
 // keep the middle of the picture.
 const CENTRED = new Set(['radial', 'concentric'])
-const fitFor = (choice) => {
+const fitFor = (choice, narrow) => {
+  // A phone has no room for a readable whole: Fit shows all of it smaller,
+  // and the person zooms in.
+  if (narrow) return { maxZoom: 1 }
   if (DIRECTED.has(choice)) return { maxZoom: 1, minZoom: MIN_ZOOM, anchor: ORG_ID, anchorAt: 'left' }
   if (CENTRED.has(choice)) return { maxZoom: 1, minZoom: MIN_ZOOM, anchor: ORG_ID, anchorAt: 'center' }
   return { maxZoom: 1, minZoom: MIN_ZOOM }
@@ -440,14 +442,17 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
   const folded = [...compound.collapsed].sort().join('|')
   const layoutKey = `${structureKey(model)}#${folded}#${choice}#${tick}`
   const markReady = useCallback(() => setReady(true), [])
-  const fit = useMemo(() => fitFor(choice), [choice])
+  const narrow = !!useAppShell()?.narrow
+  const fit = useMemo(() => fitFor(choice, narrow), [choice, narrow])
   const box = useRef(null)
   const extra = useCallback((c) => {
     const r = box.current?.getBoundingClientRect()
     const base = { direction: LR, layerGap: LAYER_GAP, groupPadding: FRAME_PADDING, groupHeader: FRAME_HEADER, root: ORG_ID, aspect: r && r.height > 0 ? r.width / r.height : 1.6 }
     if (c === 'grid') return { ...base, cellGap: 56 }
-    if (!RINGS.has(c)) return base
-    return { ...base, nodeGap: 14, ringGap: 36, ...(c === 'concentric' ? { metric: ringOf } : {}) }
+    // The force layout keeps the wide cards clear of each other.
+    if (c === 'force') return { ...base, padding: 28, collideStrength: 1, linkDistance: 90 }
+    if (RING_LAYOUTS[c]) return { ...base, layout: RING_LAYOUTS[c] }
+    return base
   }, [])
   // tidyUp: forget the viewer's drags and edge choices, and lay out again.
   const tidyUp = useCallback(() => { setPos({}); edgeView.reset(); setTick((n) => n + 1) }, [edgeView])
@@ -464,7 +469,6 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
     onGrant(c.source.slice(2))
   }
 
-  const narrow = !!useAppShell()?.narrow
   const miniMap = useMemo(() => ({ ...look.miniMap, nodeColor: (n) => (n.type === 'frame' ? 'transparent' : look.s.dashed) }), [look])
   const anyFolded = compound.collapsed.size > 0
 
