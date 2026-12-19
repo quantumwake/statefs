@@ -22,6 +22,6 @@ export const rowId = (kind, key) => `${kind}-${String(key).replace(/[^A-Za-z0-9_
 export function useReveal(kind, linked, ready = true) {
   useEffect(() => {
     if (!linked || !ready) return
-    document.getElementById(rowId(kind, linked))?.scrollIntoView?.({ block: 'nearest' })
+    document.getElementById(rowId(kind, linked))?.scrollIntoView?.({ block: 'start' })
   }, [kind, linked, ready])
 }
