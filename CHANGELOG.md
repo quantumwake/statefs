@@ -49,15 +49,33 @@
   still exists. The move result names `team_grants`,
   `team_grants_removed`, and `dropped_teams`.
 - The directory refuses a grant whose access is not `read`, `write`,
-  or `none`. The check is `statefs_grant_access_values`.
+  or `none`. The check is `statefs_grant_access_values`. It is added
+  `NOT VALID`, so a stored row with another value does not stop the
+  directory from starting.
+- A direct grant may hold access `none`. It takes the seat out of a
+  namespace that a team grants it; the direct grant wins whole.
+- `GET /api/v1/tenant/graph` omits a direct `none` and a team grant
+  that `none` hides, including when the namespace is in the trash.
+  The grant list still returns those rows.
+- A repin to another group moves the direct grants of that life with
+  the team grants. A direct `read` or `none` on the old incarnation
+  does not let the team grant apply.
+- When a team grants a namespace, a trashed pin of the same life still
+  blocks a change to the direct grant. A grant from another life does not.
+- A team-grant write that omits kinds keeps the stored kinds. An
+  explicit kinds list replaces them. A change to `read` clears them.
+- A seat's own team list omits a team grant that the seat's direct
+  grant of that life hides, including access `none`.
+- The owner of a namespace sets or removes a team grant through
+  `TeamManagePolicy`. A seat the policy refuses gets that refusal.
+  A missing seat or a missing namespace does not change it.
+- `PATCH` of a team answers the stored name, trimmed and in NFC.
+- ops: the namespace limits window shows each account once, with its
+  effective grant and its source (direct or the teams). A team grant
+  that a direct grant replaces is named and struck.
 
 ### Fixed
 
-- The directory starts even when an old grant row holds an access value
-  other than `read`, `write` or `none`. The new check on that column is
-  added NOT VALID: new and changed rows are refused, old rows are not
-  scanned at start. An operator validates them later with
-  `ALTER TABLE statefs_grant VALIDATE CONSTRAINT statefs_grant_access_values`.
 - Stream proxy: when every viewer of a namespace uses one identity (one
   user in many tabs, or an application), the upstream now moves to a newer
   ticket of that identity before the old one expires. Before, it ended,
@@ -87,27 +105,28 @@
 - A direct grant stores the pin's incarnation. A grant from an earlier
   life of that name gives nothing. A failed sweep after purge does not
   hand the old grantees the new pin.
-- `GET /api/v1/tenant/graph` omits a direct `none` and a team grant
-  that `none` hides, including when the namespace is in the trash.
-  The grant list still returns those rows.
-- A repin to another group moves the direct grants of that life with
-  the team grants. A direct `read` or `none` on the old incarnation
-  does not let the team grant apply.
-- When a team grants a namespace, a trashed pin of the same life still
-  blocks a change to the direct grant. A grant from another life does not.
-- A team-grant write that omits kinds keeps the stored kinds. An
-  explicit kinds list replaces them. A change to `read` clears them.
-- A seat's own team list omits a team grant that the seat's direct
-  grant of that life hides, including access `none`.
-- The owner of a namespace sets or removes a team grant through
-  `TeamManagePolicy`. A seat the policy refuses gets that refusal.
-  A missing seat or a missing namespace does not change it.
-- A team name is trimmed and stored in NFC. `direct` is refused in
-  any case. A control character or a format character is refused.
-- `PATCH` of a team answers the stored name, trimmed and in NFC.
-- The owner path of a team grant needs the `own` capability, as a
-  direct grant does. A key with `read` and `write` and no `own` is
-  refused. An administrator with `manage` does not need `own`.
+
+### Upgrade and rollback
+
+- Upgrade: the schema run backfills `statefs_grant.incarnation` from each
+  grant's pin and then sets it `NOT NULL`. During the rolling update a
+  v0.7.3 pod cannot write a grant (it does not set `incarnation`); reads
+  are not affected. The window ends when the last old pod stops.
+- Rollback to v0.7.3 needs two steps in the directory database before
+  the v0.7.3 pods start, because v0.7.3 cannot write a grant on this
+  schema and reads a direct `none` as `read`:
+
+  ```sql
+  DELETE FROM statefs_grant WHERE access = 'none';
+  ALTER TABLE statefs_grant ALTER COLUMN incarnation DROP NOT NULL;
+  ```
+
+  Deleting a `none` row leaves the seat with no direct grant. v0.7.3 has
+  no teams, so the seat then has no access there, as before. A later
+  upgrade fills the empty `incarnation` values again.
+- The access check `statefs_grant_access_values` is added `NOT VALID`.
+  Validate it after the read-only count
+  `SELECT access, count(*) FROM statefs_grant GROUP BY access`.
 
 ## v0.7.3 (2026-12-19)
 
