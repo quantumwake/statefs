@@ -19,7 +19,8 @@ Resolution ladder (boto3-style; first hit wins):
 2. environment: ``STATEFS_ID_TOKEN`` | ``STATEFS_ID_TOKEN_COMMAND`` |
    ``STATEFS_API_KEY`` | ``STATEFS_KEY_FILE`` |
    ``STATEFS_PRIVATE_KEY`` (inline identity-file JSON, for CI) + ``STATEFS_TENANT``
-3. the default identity file, ``~/.statefs/identity``
+3. the default identity file, ``~/.statefs/identity`` (never for a client
+   that holds a cluster token)
 
 The identity file is one small JSON document shared byte-for-byte with the
 Go SDK: ``{"username", "alg", "private_key" (b64 seed), "public_key" (b64)}``.
@@ -156,8 +157,10 @@ class Credentials:
                     or (self.username and self.password) or self.key_file or self.identity)
 
     @classmethod
-    def from_env(cls) -> "Credentials":
-        """Rungs 2 and 3 of the ladder."""
+    def from_env(cls, default_file: bool = True) -> "Credentials":
+        """Rungs 2 and 3 of the ladder. ``default_file=False`` skips rung 3,
+        the default identity file: an operator client (a cluster token) must
+        not sign in as the person whose key sits in this home folder."""
         c = cls(id_token=os.environ.get("STATEFS_ID_TOKEN") or None,
                 id_token_command=os.environ.get("STATEFS_ID_TOKEN_COMMAND") or None,
                 api_key=os.environ.get("STATEFS_API_KEY") or None,
@@ -167,7 +170,7 @@ class Credentials:
         if inline:
             c.identity = IdentityFile.parse(inline)
 
-        if c.configured():
+        if c.configured() or not default_file:
             return c
 
         if os.path.exists(DEFAULT_IDENTITY_PATH):
