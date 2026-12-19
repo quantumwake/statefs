@@ -186,6 +186,28 @@ describe('links', () => {
     expect(calls).toEqual(['plugin.call', 'revokeGrant'])
     expect(call).toHaveBeenCalledWith('https://p.example.com', 'DELETE', '/v1/chat/links/a%20b')
   })
+  const team = (access, source = 'reviewers') => ({ username: 'm', namespace: 'ns-1', source, access })
+  const link = (api) => P.addLink(d, 'https://p.example.com', { conversation: 'ns-1', channel: 'C1' }, { namespace: 'ns-1', display_name: 'support' }, 'm', { api, tenant: 'acme' })
+
+  it('a team grant that covers the access is used as it is: no direct grant replaces it', async () => {
+    const { api, calls } = fakeApi({ grants: async () => ({ grants: [team('write')] }) })
+    await link(api)
+    expect(calls).toEqual(['plugin.call'])
+  })
+  it('a team grant that is narrower stops the step, and nothing is granted', async () => {
+    const { api, calls } = fakeApi({ grants: async () => ({ grants: [team('read'), team('read', 'writers')] }) })
+    await expect(link(api)).rejects.toMatchObject({ code: 'grant_conflict' })
+    expect(calls).toEqual([])
+  })
+  it('an unlink revokes only the direct grant that home made, never a team row', async () => {
+    const item = { conversation: 'a' }
+    const only = fakeApi({ grants: async () => ({ grants: [team('write')] }) })
+    await P.removeLink(d, 'https://p.example.com', item, 'ns-1', 'm', [item], { api: only.api, tenant: 'acme' })
+    expect(only.calls).toEqual(['plugin.call'])
+    const both = fakeApi({ grants: async () => ({ grants: [team('write'), { ...team('write'), source: 'direct' }] }) })
+    await P.removeLink(d, 'https://p.example.com', item, 'ns-1', 'm', [item], { api: both.api, tenant: 'acme' })
+    expect(both.calls).toEqual(['plugin.call', 'revokeGrant'])
+  })
   it('words a refusal with the description text and the channel name', () => {
     expect(P.reasonText(d, 'not_member', { channel_name: '#support' })).toBe('In the chat app, type /invite @statefs in #support')
     expect(P.reasonText(d, 'private')).toBe('Private')

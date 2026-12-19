@@ -27,6 +27,16 @@ import { RefusalNotice } from './RefusalNotice'
 // paths of seats and namespaces.
 export const teamsChanged = () => ['teams', 'grants', 'access'].forEach((k) => invalidate(k))
 
+// The words of the buttons that save.
+function saveWords(busy, renaming) {
+  if (busy) return 'Saving…'
+  return renaming ? 'Rename' : 'Make the team'
+}
+function addWords(busy, count) {
+  if (busy) return 'Adding…'
+  return count > 1 ? `Add ${count} seats` : 'Add'
+}
+
 // TeamDialog: `target.team` is the team to rename, or '' for a new one.
 export function TeamDialog({ target, onClose, onDone, log }) {
   const [name, setName] = useState('')
@@ -56,7 +66,7 @@ export function TeamDialog({ target, onClose, onDone, log }) {
         <RefusalNotice error={err} />
         <Buttons>
           <TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton>
-          <TerminalButton size="small" disabled={busy} onClick={save}>{busy ? 'Saving…' : renaming ? 'Rename' : 'Make the team'}</TerminalButton>
+          <TerminalButton size="small" disabled={busy} onClick={save}>{saveWords(busy, renaming)}</TerminalButton>
         </Buttons>
       </div>
     </TerminalDialog>
@@ -71,7 +81,7 @@ export function TeamSeatDialog({ target, team, people, onClose, onDone, log }) {
   const [busy, setBusy] = useState(false)
   useEffect(() => { setWho([]); setErr(null); setBusy(false) }, [target])
   if (!target || !team) return null
-  const free = (people || []).filter((m) => !m.retired_at && m.username !== session.username() && !team.seats.includes(m.username))
+  const free = (people || []).filter((m) => !m.retired_at && m.username !== session.username() && !(team.seats || []).includes(m.username))
   const save = async () => {
     setErr(null); setBusy(true)
     const failed = []
@@ -95,7 +105,7 @@ export function TeamSeatDialog({ target, team, people, onClose, onDone, log }) {
         <RefusalNotice error={err} />
         <Buttons>
           <TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton>
-          <TerminalButton size="small" disabled={busy || !who.length} onClick={save}>{busy ? 'Adding…' : who.length > 1 ? `Add ${who.length} seats` : 'Add'}</TerminalButton>
+          <TerminalButton size="small" disabled={busy || !who.length} onClick={save}>{addWords(busy, who.length)}</TerminalButton>
         </Buttons>
       </div>
     </TerminalDialog>
@@ -117,7 +127,7 @@ export function TeamGrantDialog({ target, team, onClose, onDone, log }) {
     setForm({ key: '', access: 'read', kinds: [] }); setErr(null); setBusy(false)
   }, [target])
   const meta = useResource(pick ? 'ns:' + pick.namespace : null, () => api.namespaceMeta(pick.namespace))
-  const had = pick && team?.grants.find((g) => g.namespace === pick.namespace)
+  const had = pick && (team?.grants || []).find((g) => g.namespace === pick.namespace)
   const stored = had?.kinds || []
   const rules = meta.data ? Kinds.rulesOf(meta.data) : null
   const ready = !!pick && !!meta.data && meta.data.namespace === pick.namespace

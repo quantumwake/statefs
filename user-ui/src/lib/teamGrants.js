@@ -16,39 +16,56 @@ export function sourceWords(g) {
   return `${g.teams.length === 1 ? 'Team' : 'Teams'} ${g.teams.join(', ')}`
 }
 
-// fromTeams: what the teams of one account give on one namespace, from the
-// raw rows of the grants list (the same union as the directory's): or null
-// when no team gives anything.
-export function fromTeams(rows, username) {
-  const mine = (rows || []).filter((g) => g.username === username && !Kinds.isDirect(g))
-  if (!mine.length) return null
-  const [row] = Kinds.effectiveGrants(mine)
-  return { names: row.teams, access: row.access, kinds: row.kinds }
-}
+// underTeam: a team also reaches this pair, so a direct grant replaces it
+// (rule 8): only an administrator with "manage" changes or revokes it.
+export const underTeam = (g) => !!g && (g.teams?.length > 0 || g.replaces?.length > 0 || g.replaces_team === true)
+
+// mayChange, mayRevoke: what the buttons offer for a row of the effective
+// list. `manage` = the seat is an administrator with "manage". The
+// directory refuses everybody else on a pair that a team reaches (rule 8), so
+// the buttons are not there. A team grant is revoked on the Teams page.
+export const mayChange = (g, manage) => manage || !underTeam(g)
+export const mayRevoke = (g, manage) => Kinds.isDirect(g) && mayChange(g, manage)
+
+// LOCKED: the words that stand in place of the buttons.
+export const LOCKED = 'An administrator changes this'
 
 const teamWords = (names) => `${names.length === 1 ? 'the team' : 'the teams'} ${Kinds.join(names)}`
 
-// directLoss: what a direct grant of `access` and `kinds` changes for an
-// account that its teams give access to. It is a notice with a lead and a
-// text, or null when no team gives access. `rules` are the limits of the
-// namespace: a kind that the limits do not name has no effect, so it is not
-// counted. With no limits, kinds do not matter.
-export function directLoss({ who, team, access, kinds, rules }) {
-  if (!team) return null
-  const was = team.access === 'write' ? team.kinds : []
-  const will = access === 'write' ? kinds : []
+// STANDING: the routes that give write with no grant (RFC-0039 §6.3 rule 1).
+// A direct grant never takes them away.
+const STANDING = ['owner', 'admin', 'operator_pin']
+
+// directLoss: what a direct grant of `access` and `kinds` changes for a seat
+// that a team gives access to. `item` is the seat's row of the access view
+// of the namespace (GET /api/v1/tenant/access/namespace): its effective grant
+// is what the seat has NOW, and its routes say if it has standing and which
+// teams a direct grant would replace. The directory decides all of it; this
+// only compares NOW with AFTER, where AFTER is the proposed grant plus the
+// standing. A notice with a lead and a text, or null when no team reaches the
+// seat or the directory gave no row (an older directory). `rules` are the
+// limits of the namespace: a kind that they do not name has no effect, and
+// with no limits kinds do not matter.
+export function directLoss({ who, item, access, kinds, rules }) {
+  const routes = item?.routes || []
+  const names = [...new Set(routes.filter((r) => r.type === 'team').map((r) => r.team))].sort()
+  if (!names.length) return null
   const active = (list) => (rules ? Kinds.activeKinds(rules, list) : [])
-  const lostKinds = active(was).filter((k) => !active(will).includes(k))
-  const newKinds = active(will).filter((k) => !active(was).includes(k))
+  const now = item.effective?.access === 'write' ? 'write' : 'read'
+  const nowKinds = active(now === 'write' && Array.isArray(item.effective?.kinds) ? item.effective.kinds : [])
+  const stands = routes.some((r) => STANDING.includes(r.type) && !r.replaced)
+  const after = stands || access === 'write' ? 'write' : 'read'
+  const afterKinds = active(access === 'write' ? kinds : [])
+  const lost = nowKinds.filter((k) => !afterKinds.includes(k))
+  const gained = afterKinds.filter((k) => !nowKinds.includes(k))
   const changes = [
-    team.access === 'write' && access !== 'write' && `${who} can no longer write.`,
-    lostKinds.length > 0 && `${who} can no longer ${Kinds.join(Kinds.phrases(lostKinds))}.`,
-    team.access !== 'write' && access === 'write' && `${who} can then write.`,
-    newKinds.length > 0 && `${who} can then ${Kinds.join(Kinds.phrases(newKinds))}.`,
+    now === 'write' && after !== 'write' && `${who} can no longer write.`,
+    lost.length > 0 && `${who} can no longer ${Kinds.join(Kinds.phrases(lost))}.`,
+    now !== 'write' && after === 'write' && `${who} can then write.`,
+    gained.length > 0 && `${who} can then ${Kinds.join(Kinds.phrases(gained))}.`,
   ].filter(Boolean)
   return {
-    lead: `${who} is in ${teamWords(team.names)}, which ${team.names.length === 1 ? 'gives' : 'give'} access here.`,
+    lead: `${who} is in ${teamWords(names)}, which ${names.length === 1 ? 'gives' : 'give'} access here.`,
     text: `A direct grant replaces what the team gives, all of it. ${changes.length ? changes.join(' ') : `Nothing changes for ${who} now.`}`,
-    loses: changes.length > 0 && (team.access === 'write' && access !== 'write' || lostKinds.length > 0),
   }
 }

@@ -19,7 +19,7 @@ import { api, session } from '../../api'
 import { muted, nsLabel } from '../../ui/bits'
 import { nameFor } from '../../lib/people'
 import { LEVEL, afterWords, nowWords, openToAll, sponsorsOwner, standing } from '../../lib/access'
-import { directLoss, fromTeams, sourceWords } from '../../lib/teamGrants'
+import { directLoss, sourceWords } from '../../lib/teamGrants'
 import * as Kinds from '../../lib/allowedKinds'
 import { Buttons, Problem, Result, TypeName } from '../../kinds/RulesEditor'
 import { AccountPicture, exampleRows } from '../../kinds/pictures'
@@ -27,8 +27,27 @@ import { LimitsButton, LimitsDialog } from '../inspect/allowedKinds'
 import { RefusalNotice } from './RefusalNotice'
 import { AccessChoice, ChangeList, NamespaceStep, PeopleStep, Steps } from './grantSteps'
 
-const UNREAD = { state: 'none', rules: null, rows: [], grants: [], place: 'channel' }
+const UNREAD = { state: 'none', rules: null, rows: [], grants: [], seats: null, place: 'channel' }
 const WIDTH = '50rem'
+
+// readSeats reads the access view of the namespace (RFC-0039 §6.3: each seat
+// that reaches it, its effective grant and its routes), all pages, as a map
+// by username. The view is for an administrator with "manage" and the owner,
+// the people who open this window. A directory that has no such route, or
+// refuses it, gives null: the window then says nothing about teams, and
+// never guesses.
+const SEAT_PAGES = 50
+async function readSeats(namespace) {
+  const seats = new Map()
+  let cursor = ''
+  for (let i = 0; i < SEAT_PAGES; i++) {
+    const out = await api.namespaceAccess(namespace, cursor)
+    for (const it of out.items || []) seats.set(it.username, it)
+    cursor = out.next || ''
+    if (!cursor) return seats
+  }
+  return seats
+}
 
 // usePlace reads the record of the namespace (its limits, its owner) and the
 // grants on it, again when `tick` changes (the limits or a grant are new). An
@@ -40,10 +59,10 @@ function usePlace(namespace, tick) {
   useEffect(() => {
     if (!namespace) return undefined
     let alive = true
-    Promise.all([api.namespaceMeta(namespace), api.grants(namespace)]).then(([meta, out]) => {
+    Promise.all([api.namespaceMeta(namespace), api.grants(namespace), readSeats(namespace).catch(() => null)]).then(([meta, out, seats]) => {
       if (!alive) return
       const rows = (out.grants || []).filter((g) => g.namespace === namespace)
-      setFound({ asked, state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), rows, grants: Kinds.effectiveGrants(rows) })
+      setFound({ asked, state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), rows, grants: Kinds.effectiveGrants(rows), seats })
     }, () => alive && setFound({ ...UNREAD, asked, state: 'failed' }))
     return () => { alive = false }
   }, [namespace, asked])
@@ -267,7 +286,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   // What a direct grant takes from an account that its teams give access to,
   // for an administrator, before the save (RFC-0039 §6.3: the dialog MUST say it).
   const teamNotes = !admin || !read || !access ? [] : who.map((u) => directLoss({
-    who: nameOf(u), team: fromTeams(at.rows, u), access, kinds: u === one ? kinds : ownOf(u)?.kinds || [], rules,
+    who: nameOf(u), item: at.seats?.get(u), access, kinds: u === one ? kinds : ownOf(u)?.kinds || [], rules,
   })).filter(Boolean)
   return (
     <Frame title={title} onClose={onClose} header={stepBar()} footer={(

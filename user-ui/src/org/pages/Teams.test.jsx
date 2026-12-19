@@ -272,3 +272,56 @@ describe('a team in the inspector', () => {
     expect(f.onClear).not.toHaveBeenCalled()
   })
 })
+
+describe('what the directory may leave out, and what a refusal leaves alone', () => {
+  it('a team with no seats or grants fields is read as empty, not as a crash', async () => {
+    await login('alice')
+    const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
+    render(wrap(<TeamProperties team={{ name: 'bare' }} people={PEOPLE} log={log} {...f} />))
+    expect(screen.getByText('No seats yet')).toBeTruthy()
+    expect(screen.getByText('No grants yet')).toBeTruthy()
+    cleanup()
+    render(wrap(<Teams ctx={{ teams: [{ name: 'bare' }], select: vi.fn(), openDialog: vi.fn() }} />))
+    expect(screen.getByText('bare').closest('tr').textContent).toMatch(/bare\s*0\s*0/)
+  })
+
+  it('a refused delete keeps the team open: onClear only after the directory accepts', async () => {
+    await login('alice')
+    refuse = 'only a tenant administrator may change teams'
+    const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
+    render(wrap(<TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('failed')))
+    expect(f.onClear).not.toHaveBeenCalled()
+  })
+
+  it('an administrator is not offered to remove its own seat from a team', async () => {
+    await login('carol', true)
+    const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
+    render(wrap(<TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
+    expect(screen.getAllByRole('button', { name: 'remove' })).toHaveLength(2) // coder, and the one grant
+  })
+})
+
+describe('the more types of a team grant need an administrator with manage', () => {
+  it('an administrator without the manage capability is not offered them, and sends none', async () => {
+    directory('alice', true)
+    const base = global.fetch.getMockImplementation()
+    global.fetch = vi.fn(async (url, init) => {
+      const r = await base(url, init)
+      if (!String(url).includes('/auth/token')) return r
+      const out = await r.json()
+      return { ok: true, status: 200, json: async () => ({ ...out, claims: { ...out.claims, caps: ['read', 'write'] } }) }
+    })
+    await api.login('alice', 'x', 'acme')
+    const f = { onClose: vi.fn(), onDone: vi.fn() }
+    render(wrap(<TeamGrantDialog target={{ team: 'writers', namespace: 'n-orders', label: 'orders' }} team={WRITERS} log={log} {...f} />))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Read and write' }))
+    expect(await screen.findByText('Only an administrator can allow more types of posts.')).toBeTruthy()
+    expect(screen.queryByRole('checkbox', { name: /Approve requests/i })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(f.onClose).toHaveBeenCalled())
+    expect(calls[0][2]).toEqual({ namespace: 'n-orders', access: 'write' })
+  })
+})

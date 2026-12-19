@@ -189,7 +189,7 @@ const teamGrants = [
   { team: 'writers', namespace: nSupport.namespace, access: 'write', kinds: [], created_at: ago(11) },
   { team: 'writers', namespace: nTrades.namespace, access: 'read', kinds: [], created_at: ago(9) },
   // bob owns bob-talk and coder has a grant of its own there: bob may not change it (rule 8)
-  { team: 'reviewers', namespace: nBobTalk.namespace, access: 'read', kinds: [], created_at: ago(8) },
+  { team: 'reviewers', namespace: nBobTalk.namespace, access: 'write', kinds: ['post.decision'], created_at: ago(8) },
 ]
 const teamsOf = (T) => teamList.filter((t) => t.tenant === T)
 const teamNamed = (T, name) => teamsOf(T).find((t) => t.name === name)
@@ -256,6 +256,8 @@ function actor(req, res) {
   return t
 }
 
+// as the directory's CHECK does (name <> '' AND name <> 'direct'): `direct` is the source of a seat's own grant
+const TEAM_NAME_REFUSED = 'a team needs a name, and the name cannot be "direct"'
 const TEAMS_ADMIN_ONLY = 'only a tenant administrator may change teams'
 const KINDS_ADMIN_ONLY = 'only a tenant administrator or the operator may set allowed kinds'
 let kindsFail = Number(process.env.MOCK_KINDS_FAIL || 0)
@@ -583,7 +585,7 @@ async function route(req, res) {
     if (!name && M === 'POST') {
       if (!admin) return json(res, 403, { error: TEAMS_ADMIN_ONLY })
       const nm = String(b.name || '').trim()
-      if (!nm) return json(res, 400, { error: 'a team needs a name' })
+      if (!nm || nm === 'direct') return json(res, 400, { error: TEAM_NAME_REFUSED })
       if (teamNamed(T, nm)) return json(res, 409, { error: `a team named "${nm}" exists already` })
       const t = { tenant: T, name: nm, created_at: new Date().toISOString(), members: [] }
       teamList.push(t)
@@ -611,11 +613,14 @@ async function route(req, res) {
       else teamGrants.push({ team: name, namespace, access: b.access, kinds: b.kinds || [], created_at: new Date().toISOString() })
       return json(res, 200, { ok: true })
     }
+    // A path with no route answers 404 to everybody, before any rule about who may.
+    const known = !!name && ((!part && (M === 'PATCH' || M === 'DELETE')) || (part === 'members' && rawUser && (M === 'PUT' || M === 'DELETE')))
+    if (!known) return fail(res, 404, 'not_found')
     if (!admin) return json(res, 403, { error: TEAMS_ADMIN_ONLY })
     if (!team) return json(res, 404, { error: `no team named "${name}"` })
     if (!part && M === 'PATCH') {
       const nm = String(b.name || '').trim()
-      if (!nm) return json(res, 400, { error: 'a team needs a name' })
+      if (!nm || nm === 'direct') return json(res, 400, { error: TEAM_NAME_REFUSED })
       if (nm !== team.name && teamNamed(T, nm)) return json(res, 409, { error: `a team named "${nm}" exists already` })
       for (const g of teamGrants) if (g.team === team.name) g.team = nm
       team.name = nm

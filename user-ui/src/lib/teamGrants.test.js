@@ -2,7 +2,7 @@
 // grant takes from an account that its team gives access to (RFC-0039
 // example 4: dee loses post.decision).
 import { describe, it, expect } from 'vitest'
-import { directLoss, fromTeams, sourceWords } from './teamGrants'
+import { directLoss, sourceWords, underTeam } from './teamGrants'
 import { effectiveGrants } from './allowedKinds'
 
 const RULES = { everyone: ['post.comment'], by_grant: ['post.decision'] }
@@ -41,43 +41,74 @@ describe('sourceWords', () => {
   })
 })
 
-describe('fromTeams', () => {
-  it('reads only the team rows of the account', () => {
-    const rows = [row('dee', 'direct', 'read'), row('dee', 'reviewers', 'write', ['post.decision']), row('eve', 'writers', 'write')]
-    expect(fromTeams(rows, 'dee')).toEqual({ names: ['reviewers'], access: 'write', kinds: ['post.decision'] })
-    expect(fromTeams(rows, 'fay')).toBeNull()
+describe('underTeam', () => {
+  it('is true when a team reaches the pair, from either side', () => {
+    expect(underTeam({ source: 'direct', replaces: ['a'] })).toBe(true)
+    expect(underTeam({ source: 'a', teams: ['a'] })).toBe(true)
+    expect(underTeam({ source: 'direct', replaces: [], replaces_team: true })).toBe(true)
+    expect(underTeam({ source: 'direct', replaces: [] })).toBe(false)
+    expect(underTeam(undefined)).toBe(false)
   })
 })
 
+// directLoss compares what the seat has NOW (its row of the access view of the
+// namespace) with what it has AFTER the direct grant.
 describe('directLoss', () => {
-  const team = { names: ['reviewers'], access: 'write', kinds: ['post.decision'] }
+  const team = { type: 'team', team: 'reviewers', access: 'write', kinds: ['post.decision'] }
+  const item = (access, kinds, routes) => ({ effective: { access, kinds }, routes })
+  const TICKET = ['post.comment', 'post.decision']
+  const dee = item('write', TICKET, [team])
+  const say = (over) => directLoss({ who: 'dee', item: dee, access: 'write', kinds: [], rules: RULES, ...over })
 
-  it('example 4: write with no kinds loses the decisions', () => {
-    const n = directLoss({ who: 'dee', team, access: 'write', kinds: [], rules: RULES })
-    expect(n.lead).toBe('dee is in the team reviewers, which gives access here.')
-    expect(n.text).toContain('dee can no longer approve requests.')
-    expect(n.loses).toBe(true)
+  it('example 4: dee has the decisions from the team; write with no kinds loses them', () => {
+    const n = say({ item: item('write', ['post.comment'], [{ type: 'direct', access: 'write', kinds: [], replaced: false }, { ...team, replaced: true }]) })
+    // the direct grant is the same as the one proposed: dee already lost the decisions
+    expect(n.text).toContain('Nothing changes for dee now.')
+    const first = say({})
+    expect(first.lead).toBe('dee is in the team reviewers, which gives access here.')
+    expect(first.text).toContain('dee can no longer approve requests.')
+    expect(first.text).not.toContain('no longer write')
   })
 
-  it('read loses the write access and the kinds', () => {
-    const n = directLoss({ who: 'cy', team, access: 'read', kinds: [], rules: RULES })
-    expect(n.text).toContain('cy can no longer write. cy can no longer approve requests.')
+  it('cy has a direct read over the team: no change is no loss; raised to write is a gain', () => {
+    const cy = item('read', ['post.comment'], [{ type: 'direct', access: 'read', kinds: [], replaced: false }, { ...team, replaced: true }])
+    expect(directLoss({ who: 'cy', item: cy, access: 'read', kinds: [], rules: RULES }).text).toBe('A direct grant replaces what the team gives, all of it. Nothing changes for cy now.')
+    const up = directLoss({ who: 'cy', item: cy, access: 'write', kinds: [], rules: RULES })
+    expect(up.text).toContain('cy can then write.')
+    expect(up.text).not.toContain('no longer')
   })
 
-  it('the same kinds change nothing; more access is a gain, not a loss', () => {
-    expect(directLoss({ who: 'dee', team, access: 'write', kinds: ['post.decision'], rules: RULES })).toMatchObject({ text: expect.stringContaining('Nothing changes for dee now.'), loses: false })
-    const gain = directLoss({ who: 'ben', team: { names: ['readers'], access: 'read', kinds: [] }, access: 'write', kinds: ['post.decision'], rules: RULES })
-    expect(gain.text).toContain('ben can then write. ben can then approve requests.')
-    expect(gain.loses).toBe(false)
+  it('an administrator keeps write whatever is chosen: only the kinds are lost (rule 1 and 2)', () => {
+    const adm = item('write', TICKET, [{ type: 'admin', access: 'write' }, team])
+    const n = directLoss({ who: 'adm', item: adm, access: 'read', kinds: [], rules: RULES })
+    expect(n.text).toContain('adm can no longer approve requests.')
+    expect(n.text).not.toContain('no longer write')
+  })
+
+  it('read takes the write too, for a seat with no standing', () => {
+    expect(say({ access: 'read' }).text).toContain('dee can no longer write. dee can no longer approve requests.')
+  })
+
+  it('the same kinds change nothing', () => {
+    expect(say({ kinds: ['post.decision'] }).text).toContain('Nothing changes for dee now.')
+  })
+
+  it('a team that gives read and a write with a kind is a gain, not a loss', () => {
+    const ben = item('read', ['post.comment'], [{ type: 'team', team: 'readers', access: 'read', kinds: [] }])
+    const n = directLoss({ who: 'ben', item: ben, access: 'write', kinds: ['post.decision'], rules: RULES })
+    expect(n.text).toContain('ben can then write. ben can then approve requests.')
   })
 
   it('a kind that the limits do not name has no effect; no limits, no kinds', () => {
-    expect(directLoss({ who: 'dee', team, access: 'write', kinds: [], rules: { everyone: ['post.comment'], by_grant: [] } }).loses).toBe(false)
-    expect(directLoss({ who: 'dee', team, access: 'write', kinds: [], rules: null }).loses).toBe(false)
+    expect(say({ rules: { everyone: ['post.comment'], by_grant: [] } }).text).toContain('Nothing changes')
+    expect(say({ rules: null }).text).toContain('Nothing changes')
   })
 
-  it('names several teams, and says nothing when no team gives access', () => {
-    expect(directLoss({ who: 'a', team: { ...team, names: ['x', 'y'] }, access: 'write', kinds: [], rules: RULES }).lead).toBe('a is in the teams x and y, which give access here.')
-    expect(directLoss({ who: 'a', team: null, access: 'write', kinds: [], rules: RULES })).toBeNull()
+  it('names several teams, and says nothing with no team, no row, or an older directory', () => {
+    const two = item('write', TICKET, [team, { ...team, team: 'ops' }])
+    expect(say({ item: two }).lead).toBe('dee is in the teams ops and reviewers, which give access here.')
+    expect(say({ item: item('write', TICKET, [{ type: 'direct', access: 'write' }]) })).toBeNull()
+    expect(say({ item: undefined })).toBeNull()
+    expect(say({ item: null })).toBeNull()
   })
 })

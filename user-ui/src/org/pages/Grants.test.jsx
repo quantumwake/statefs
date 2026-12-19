@@ -15,20 +15,23 @@ const GRANTS = [
   row('ana', 'reviewers', 'write', ['post.decision']),
   row('ana', 'writers', 'write'),
   row('eve', 'direct', 'write', ['post.decision']),
+  row('nia', 'direct', 'none'),
 ]
-const MEMBERS = ['cy', 'ana', 'eve', 'bob'].map((u) => ({ id: 'm-' + u, username: u, kind: 'person' }))
+const MEMBERS = ['cy', 'ana', 'eve', 'bob', 'nia'].map((u) => ({ id: 'm-' + u, username: u, kind: 'person' }))
 
+let who = 'alice'
 beforeEach(async () => {
-  signOut(); clear()
+  signOut(); clear(); who = 'alice'
   global.fetch = vi.fn(async (url) => {
     const u = new URL(url, 'http://x')
     const ok = (out) => ({ ok: true, status: 200, json: async () => out })
-    if (u.pathname === '/auth/token') return ok({ token: 't', tenant: 'acme', claims: { sub: 'alice', tenant: 'acme', membership: 'm-alice', is_admin: true, caps: ['read', 'write', 'own', 'manage'] } })
+    if (u.pathname === '/auth/token') return ok({ token: 't', tenant: 'acme', claims: { sub: who, tenant: 'acme', membership: 'm-' + who, is_admin: who === 'alice', caps: ['read', 'write', 'own', 'manage'] } })
     if (u.pathname === '/api/v1/tenant/grants') return ok({ grants: GRANTS })
     return ok(SPACE)
   })
   await api.login('alice', 'x', 'acme')
 })
+const as = async (name) => { signOut(); clear(); who = name; await api.login(name, 'x', 'acme') }
 afterEach(cleanup)
 
 const show = () => {
@@ -73,5 +76,35 @@ describe('one row for each seat and namespace', () => {
     const cy = await rowOf('cy')
     fireEvent.click(within(cy).getByRole('button', { name: 'Revoke' }))
     expect(await screen.findByText(/The seat then has what the team reviewers gives\./)).toBeTruthy()
+  })
+})
+
+describe('a seat that is not an administrator (an owner)', () => {
+  it('cannot change or revoke a pair that a team reaches (rule 8): the row says who can', async () => {
+    await as('bob')
+    show()
+    for (const name of ['cy', 'ana']) {
+      const r = await rowOf(name)
+      expect(within(r).queryByRole('button', { name: 'Change' })).toBeNull()
+      expect(within(r).queryByRole('button', { name: 'Revoke' })).toBeNull()
+      expect(r.textContent).toContain('An administrator changes this')
+    }
+  })
+
+  it('still changes and revokes a pair that no team reaches', async () => {
+    await as('bob')
+    show()
+    const eve = await rowOf('eve')
+    expect(within(eve).getByRole('button', { name: 'Change' })).toBeTruthy()
+    expect(within(eve).getByRole('button', { name: 'Revoke' })).toBeTruthy()
+  })
+})
+
+describe('a grant row with access none', () => {
+  it('says No access, never Read', async () => {
+    show()
+    const nia = await rowOf('nia')
+    expect(nia.textContent).toContain('No access')
+    expect(nia.textContent).not.toMatch(/Read/)
   })
 })

@@ -103,9 +103,10 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await section(page, 'Grants')
     await grantRow(page, 'carol', 'support').waitFor()
     await shot('05-grants-page')
-    // coder: a grant of its own on release-notes that replaces the team's decisions.
-    await changeGrant(page, 'coder', 'release-notes')
+    // carol: only the team reviewers gives her the decisions on bob-talk; a grant of her own would take them.
+    await changeGrant(page, 'carol', 'bob-talk')
     await page.getByText(/is in the team reviewers/).waitFor()
+    await page.getByText(/can no longer/).waitFor()
     await shot('06-grant-dialog-loses')
     await page.keyboard.press('Escape')
     // carol: only the team writers gives her access on support.
@@ -124,10 +125,15 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     // grant of his over what the team reviewers gives.
     const bob = await context.newPage()
     await signIn(bob, 'bob')
-    await section(bob, 'Grants')
-    const row = grantRow(bob, 'coder', 'bob-talk')
-    await row.waitFor()
-    await row.getByRole('button', { name: 'Change' }).click()
+    // the Grants page does not offer Change on this pair to an owner (rule 8):
+    // the way left is Share with a member, and the directory refuses the save.
+    await section(bob, 'Namespaces')
+    await bob.getByPlaceholder('Search by name, tag or id').first().fill('bob-talk')
+    await bob.getByText('bob-talk', { exact: true }).first().click()
+    await button(bob, 'Share with a member').click()
+    await bob.getByRole('dialog').last().getByRole('button', { name: /^bob-talk/ }).click()
+    await bob.getByRole('checkbox', { name: /^coder/ }).check()
+    await button(bob, 'Next').click()
     await bob.getByText(/^Now:/).waitFor()
     await button(bob, 'Save').click()
     await bob.getByRole('alert').first().waitFor()
