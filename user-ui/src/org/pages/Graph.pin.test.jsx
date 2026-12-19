@@ -77,7 +77,41 @@ describe('the pin of the Identity graph', () => {
     expect(selected()).toEqual(['m:2'])
     act(() => canvas.props.onPaneClick())
     expect(selected()).toEqual([])
+    // The canvas click also lets the shell's selection go, and opens no item.
+    expect(select.mock.calls).toEqual([[null]])
+  })
+
+  it('Find my seat in the canvas menu pins the seat, and opens no page', () => {
+    const select = vi.fn()
+    render(tree(select))
+    const items = canvas.props.contextMenu({ kind: 'pane' }, [])
+    const find = items.find((i) => i.label === 'Find my seat')
+    expect(find).toBeTruthy()
+    act(() => find.onSelect())
+    expect(selected()).toEqual(['m:1'])
     expect(select).not.toHaveBeenCalled()
+  })
+
+  it('a click on the canvas lets the organization node go (as main does); a select lets the pin go', () => {
+    const select = vi.fn()
+    const org = { type: 'tenant' }
+    const withSel = (s) => (
+      <ThemeProvider theme={defaultTheme}>
+        <Graph ctx={ctx(select)} sel={s} open={new Set(['1', '2'])} setOpen={vi.fn()} />
+      </ThemeProvider>
+    )
+    render(withSel(org))
+    act(() => canvas.props.onPaneClick())
+    expect(select).toHaveBeenCalledWith(null)
+    // A pin, then a select from the graph: the pin goes, so the selection is the shell's alone.
+    cleanup()
+    const select2 = vi.fn()
+    render(<ThemeProvider theme={defaultTheme}><Graph ctx={ctx(select2)} sel={null} open={new Set(['1', '2'])} setOpen={vi.fn()} /></ThemeProvider>)
+    fromMenu('m:2', 'Trace what depends on it')
+    expect(selected()).toEqual(['m:2'])
+    act(() => canvas.props.onNodeClick({}, node('team:writers')))
+    expect(select2).toHaveBeenCalledWith({ type: 'team', id: 'writers' })
+    expect(selected()).toEqual([])
   })
 
   it('"open" still goes to the row of the item', () => {
