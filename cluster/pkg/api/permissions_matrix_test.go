@@ -202,11 +202,13 @@ func TestPermissionMatrix(t *testing.T) {
 		{"rebuild an index on bobs", http.MethodPost, "/api/v1/cluster/namespaces/bobs/indexes/by_seq/rebuild", "",
 			[]string{"op", "adminPw", "adminMg", "ownerPw", "ownerOwn"}, nil, resetBobsIndexes},
 		// The index detail and the column list are read under the record
-		// route's wall: whoever may read bobs's record may read them.
+		// route's wall: whoever may read bobs's record may read them. All
+		// three need the read capability, as a read ticket does, so the
+		// manage-only and own-only keys are refused (bearerMayRead).
 		{"index detail bobs (record wall)", http.MethodGet, "/api/v1/cluster/namespaces/bobs/indexes", "",
-			[]string{"op", "adminPw", "adminRO", "adminMg", "ownerPw", "ownerRW", "ownerRO", "ownerOwn", "peerR", "peerW"}, nil, nil},
+			[]string{"op", "adminPw", "adminRO", "ownerPw", "ownerRW", "ownerRO", "peerR", "peerW"}, nil, nil},
 		{"columns of bobs (record wall)", http.MethodGet, "/api/v1/cluster/namespaces/bobs/columns", "",
-			[]string{"op", "adminPw", "adminRO", "adminMg", "ownerPw", "ownerRW", "ownerRO", "ownerOwn", "peerR", "peerW"}, nil, nil},
+			[]string{"op", "adminPw", "adminRO", "ownerPw", "ownerRW", "ownerRO", "peerR", "peerW"}, nil, nil},
 		{"re-scope unowned (admin∧manage only)", http.MethodPatch, "/api/v1/cluster/namespaces/unowned", `{"scope":{"k":"v"}}`,
 			[]string{"op", "adminPw", "adminMg"}, nil, nil},
 		{"find by name (read)", http.MethodGet, "/api/v1/cluster/namespaces?q=bobs", "",
@@ -218,7 +220,7 @@ func TestPermissionMatrix(t *testing.T) {
 		// hold grants, still pass. Reads through three doors must agree,
 		// or the widest door is the only one that matters.
 		{"namespace record bobs (scope wall + D-A10)", http.MethodGet, "/api/v1/cluster/namespaces/bobs", "",
-			[]string{"op", "adminPw", "adminRO", "adminMg", "ownerPw", "ownerRW", "ownerRO", "ownerOwn", "peerR", "peerW"}, nil, nil},
+			[]string{"op", "adminPw", "adminRO", "ownerPw", "ownerRW", "ownerRO", "peerR", "peerW"}, nil, nil},
 		{"read ticket bobs", http.MethodGet, "/auth/ticket?ns=bobs&verbs=read", "",
 			[]string{"adminPw", "adminRO", "ownerPw", "ownerRW", "ownerRO", "peerR", "peerW"}, []string{"op"}, nil},
 		{"write ticket bobs", http.MethodGet, "/auth/ticket?ns=bobs&verbs=write", "",
