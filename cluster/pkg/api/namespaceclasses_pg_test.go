@@ -62,7 +62,7 @@ func newClassRig(t *testing.T) *classRig {
 	ctx := context.Background()
 	store, err := postgres.New(ctx, dsn, postgres.Options{})
 	if err != nil || store.Ping(ctx) != nil {
-		t.Skip("TEST_PG_DSN not reachable")
+		t.Fatal("TEST_PG_DSN is set, but the database does not answer") // a skip here let the package pass untested
 	}
 
 	t.Cleanup(func() { _ = store.Close() })

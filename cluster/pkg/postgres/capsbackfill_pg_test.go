@@ -23,7 +23,7 @@ func capsOf(t *testing.T, s *Store, id string) string {
 }
 
 func TestSchemaReapplyKeepsANarrowKeyNarrow(t *testing.T) {
-	s := pgStore(t)
+	s := pgOwnStore(t) // it re-applies the schema: see pgOwnStore
 	ctx := context.Background()
 	run := time.Now().Format("150405.000000")
 
@@ -55,7 +55,7 @@ func TestSchemaReapplyKeepsANarrowKeyNarrow(t *testing.T) {
 }
 
 func TestOwnBackfillStillReachesOldRows(t *testing.T) {
-	s := pgStore(t)
+	s := pgOwnStore(t) // it re-applies the schema: see pgOwnStore
 	ctx := context.Background()
 	run := time.Now().Format("150405.000000")
 

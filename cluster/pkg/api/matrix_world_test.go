@@ -785,7 +785,7 @@ func newMatrixPG(t *testing.T) *mxWorld {
 
 	admin, err := sql.Open("postgres", dsn)
 	if err != nil || admin.Ping() != nil {
-		t.Skip("TEST_PG_DSN not reachable")
+		t.Fatal("TEST_PG_DSN is set, but the database does not answer") // a skip here let the package pass untested
 	}
 
 	dbName := fmt.Sprintf("statefs_matrix_%d", time.Now().UnixNano())

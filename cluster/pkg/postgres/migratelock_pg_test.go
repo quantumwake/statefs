@@ -13,7 +13,7 @@ import (
 // start for as long as that transaction lives. Runs against the compose
 // Postgres (or TEST_PG_DSN).
 func TestMigrateFailsFastWhenATableIsLocked(t *testing.T) {
-	s := pgStore(t)
+	s := pgOwnStore(t) // it re-applies the schema: see pgOwnStore
 	ctx := context.Background()
 
 	saved := migrateLockTimeout

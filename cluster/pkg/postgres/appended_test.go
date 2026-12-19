@@ -748,7 +748,7 @@ func pgStoreInZone(t *testing.T, zone string) *Store {
 
 	s, err := New(ctx, dsn+separator+"TimeZone="+zone, Options{})
 	if err != nil || s.Ping(ctx) != nil {
-		t.Skip("no test Postgres reachable (docker compose up postgres, or TEST_PG_DSN)")
+		noTestPostgres(t)
 	}
 
 	t.Cleanup(func() { _ = s.Close() })
