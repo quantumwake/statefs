@@ -265,8 +265,8 @@ function Console() {
   )
 
   let page
-  if (section.id === 'tenants') page = <div className="h-full min-h-0 overflow-auto p-3"><TenantsPanel onToast={showToast} /></div>
-  else if (section.id === 'applications') page = <div className="h-full min-h-0 overflow-auto p-3"><ApplicationsPanel onToast={showToast} /></div>
+  if (section.id === 'tenants') page = <div className="h-full min-h-0 overflow-auto p-3"><TenantsPanel onToast={showToast} link={link} /></div>
+  else if (section.id === 'applications') page = <div className="h-full min-h-0 overflow-auto p-3"><ApplicationsPanel onToast={showToast} link={link} /></div>
   // Namespaces is a fixed-height workbench that scrolls inside its own
   // panels (a table under a pinned pager, a wizard step under a pinned
   // footer), so its frame does not scroll.
