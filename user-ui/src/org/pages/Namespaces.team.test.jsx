@@ -80,7 +80,7 @@ describe('from a team to its namespaces', () => {
 })
 
 describe('the Namespaces page of a team', () => {
-  const ctx = (over) => ({ g: { namespace_count: 3, members: PEOPLE }, select: vi.fn(), openDialog: vi.fn(), sel: null, nsTick: 0, teams: [REVIEWERS], focus: { namespaces: 'reviewers', graph: '' }, clearFocus: vi.fn(), ...over })
+  const ctx = (over) => ({ g: { namespace_count: 3, members: PEOPLE }, gi: { members: PEOPLE, people: PEOPLE, authenticators: [], grants: [] }, select: vi.fn(), openDialog: vi.fn(), queryNamespace: vi.fn(), share: vi.fn(), changeGrant: vi.fn(), refresh: vi.fn(), log: vi.fn(), grantsTick: 0, routeId: '', nsTick: 0, teams: [REVIEWERS], focus: { namespaces: 'reviewers', graph: '' }, clearFocus: vi.fn(), ...over })
 
   it('lists the namespaces of the team with the access, and opens one', async () => {
     directory(); await api.login('alice', 'x', 'acme')
@@ -90,7 +90,11 @@ describe('the Namespaces page of a team', () => {
     expect(orders.textContent).toContain('Write')
     expect((await screen.findByText('trades')).closest('button').textContent).toContain('Read')
     fireEvent.click(orders)
-    expect(c.select).toHaveBeenCalledWith({ type: 'namespace', id: 'n-orders' })
+    expect(orders.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(await screen.findByRole('button', { name: 'Query' }))
+    expect(c.queryNamespace).toHaveBeenCalledWith('n-orders')
+    fireEvent.click(orders)
+    expect(orders.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('says so when the team is gone or has no grant', async () => {

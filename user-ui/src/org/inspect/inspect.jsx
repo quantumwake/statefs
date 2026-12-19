@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   TerminalButton, TerminalInput, TerminalToggle, TerminalTabViewSection, TerminalDialogConfirmation,
-  TerminalSecretReveal, TerminalPagedList, usePagedList, FilterChips,
+  TerminalSecretReveal, TerminalDialog, TerminalPagedList, usePagedList, FilterChips,
 } from '@quantumwake/terminal-ux-components'
 import { Plus, Play, Copy, MessagesSquare } from 'lucide-react'
 import { api, session } from '../../api'
@@ -14,6 +14,7 @@ import { ownershipWords } from '../../graph/ownership'
 import { Prop, Actions, Empty, Section, Hint, DialogActions, CapsPicker, NamespaceRow, Person, KindTag, CodeLine, Link, shellWord, muted, short, nsLabel, fmtDate, fmtDay } from '../../ui/bits'
 import { kindOf, canConvert, KIND_CHANNEL, KIND_LOG, KIND_DATA } from '../../lib/kinds'
 import { personName, nameFor, onBehalfOf } from '../../lib/people'
+import { rowId } from '../../lib/openRows'
 import { RefusalNotice } from '../dialogs/RefusalNotice'
 
 // everyone: the organization's people (OrgShell puts the member list on
@@ -433,7 +434,24 @@ export function useNamespaceGrants(namespace, tick) {
 // NamespaceProperties: one namespace — its record, its kind (lib/kinds.js)
 // and the one line that puts it to use: `parley join <name>` for a
 // channel, the Python write call (and, for data, a query) otherwise.
-export function NamespaceProperties({ ns, graph, grantsTick, onQuery, onSelect, onRefresh, onClear, onShare, onChangeGrant, log }) {
+// Deeper: long detail stays one click deeper. A button opens it in a window.
+function Deeper({ label, title, children }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <TerminalButton size="small" variant="secondary" onClick={() => setOpen(true)}>{label}</TerminalButton>
+      <TerminalDialog isOpen={open} onClose={() => setOpen(false)} title={title} width="min(96vw, 56rem)">
+        <div className="max-h-[70vh] overflow-y-auto">{open && children}</div>
+      </TerminalDialog>
+    </>
+  )
+}
+
+// NamespaceDetails: what a namespace shows when its row is open (the
+// Namespaces page, the overview, a team): its facts, how to use it, who it is
+// shared with, and the buttons to act. The allowed kinds, the indexes and the
+// access paths are long: each is one click deeper, in a window.
+export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onRefresh, onShare, onChangeGrant, log }) {
   const [confirm, setConfirm] = useState(false)
   const [converting, setConverting] = useState(false)
   const [tick, setTick] = useState(0)
@@ -444,52 +462,67 @@ export function NamespaceProperties({ ns, graph, grantsTick, onQuery, onSelect, 
   const scope = ns.scope || {}
   const grants = useNamespaceGrants(ns.namespace, `${tick}:${grantsTick}:${graph.grants.length}`)
   const remove = async () => {
-    try { await api.deleteNamespace(ns.namespace); log(`deleted ${nsLabel(ns)}`); onClear(); onRefresh() } catch (e) { log('delete failed: ' + (e.message || e)) }
+    try { await api.deleteNamespace(ns.namespace); log(`deleted ${nsLabel(ns)}`); onRefresh() } catch (e) { log('delete failed: ' + (e.message || e)) }
   }
   const revoke = async (g) => {
     try { await api.revokeGrant(g.username, ns.namespace); log(`${nameFor(everyone(graph), g.username)}'s ${g.access} on ${nsLabel(ns)} revoked`); setTick((t) => t + 1); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }
   }
   return (
-    <>
-      <TerminalTabViewSection look="studio" title={ns.display_name || 'namespace'} items={{
-        kind: { content: <Prop k="Kind" v={<KindTag kind={kind} />} /> },
-        id: { content: <Prop k="Id" v={<span className="flex items-center gap-1">{short(ns.namespace)}<button onClick={() => { navigator.clipboard?.writeText(ns.namespace); log('namespace id copied') }} title="copy id"><Copy className="h-4 w-4 text-studio-link" /></button></span>} /> },
-        desc: { content: kind === KIND_LOG ? null : <DescriptionRow ns={ns} onRefresh={onRefresh} log={log} /> },
-        records: { content: scope.kind === KIND_LOG ? <Prop k="Records" v={scope.records || '—'} /> : null },
-        source: { content: scope.kind === KIND_LOG ? <Prop k="Source" v={scope.source || '—'} /> : null },
-        tags: { content: <Prop k="Tags" v={(scope.tags || []).join(' · ') || '—'} /> },
-        created: { content: <Prop k="Created" v={fmtDate(ns.pinned_at)} /> },
-        owner: { content: <Prop k="Owner" v={owner ? <button className="text-studio-link" title="open the owner — what they own and are granted" onClick={() => onSelect({ type: 'member', id: owner.id })}>{personName(owner)} · {owner.kind}{mine ? ' (you)' : ''}</button> : mine ? 'you' : ns.owner_membership_id ? 'another member' : 'organization-wide'} /> },
-        dur: { content: <Prop k="Durability" v={ns.durability || 'async'} /> },
-        conv: { content: scope.converted_at ? <div className={`px-4 py-2 ${muted}`}>{convertedWords(scope)}</div> : null },
-      }} />
-      <TerminalTabViewSection look="studio" title="Use it" depth={1} items={{ use: { content: <UseIt ns={ns} kind={kind} canShare={canShare} onShare={onShare} log={log} /> } }} />
-      <TerminalTabViewSection look="studio" title="Allowed kinds" depth={1} items={{ kinds: { content: <AllowedKindsSection ns={ns} people={everyone(graph)} onRefresh={onRefresh} log={log} /> } }} />
-      <TerminalTabViewSection look="studio" title="Indexes" depth={1} items={{ idx: { content: <IndexesSection ns={ns} canManage={canShare} log={log} /> } }} />
-      {canShare && <TerminalTabViewSection look="studio" title="Shared with" depth={1} items={{
-        list: { content: <SharedWith ns={ns} grants={grants} people={everyone(graph)} manage={session.canSetKinds()} onSelect={onSelect} onChangeGrant={onChangeGrant} onRevoke={revoke} /> },
-        add: { content: <Actions><TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onShare}>Share with a member</TerminalButton></Actions> },
-      }} />}
-      {canShare && <NamespaceAccess ns={ns} onSelectMember={(username) => {
-        const m = graph.members.find((x) => x.username === username)
-        onSelect(m ? { type: 'member', id: m.id } : { type: 'person', id: username })
-      }} />}
-      <TerminalTabViewSection look="studio" title="Actions" depth={1} items={{
-        a: { content: (
-          <Actions>
-            <TerminalButton size="small" icon={<Play className="h-4 w-4" />} onClick={onQuery}>Query</TerminalButton>
-            {canShare && canConvert(ns) && <TerminalButton size="small" variant="secondary" icon={<MessagesSquare className="h-4 w-4" />} onClick={() => setConverting(true)}>Make it a channel</TerminalButton>}
-            <TerminalButton size="small" variant="ghost" onClick={() => onSelect({ type: 'namespaces' })}>All namespaces</TerminalButton>
-            {canShare && <TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Delete</TerminalButton>}
-          </Actions>
-        ) },
-      }} />
+    <div className="flex flex-col gap-4">
+      <div className="bg-studio-card">
+        <Prop k="Kind" v={<KindTag kind={kind} />} />
+        <Prop k="Id" v={<span className="flex items-center gap-1">{short(ns.namespace)}<button onClick={() => { navigator.clipboard?.writeText(ns.namespace); log('namespace id copied') }} title="copy id"><Copy className="h-4 w-4 text-studio-link" /></button></span>} />
+        {kind !== KIND_LOG && <DescriptionRow ns={ns} onRefresh={onRefresh} log={log} />}
+        {scope.kind === KIND_LOG && <Prop k="Records" v={scope.records || '—'} />}
+        {scope.kind === KIND_LOG && <Prop k="Source" v={scope.source || '—'} />}
+        <Prop k="Tags" v={(scope.tags || []).join(' · ') || '—'} />
+        <Prop k="Created" v={fmtDate(ns.pinned_at)} />
+        <Prop k="Owner" v={<OwnerLink owner={owner} ns={ns} mine={mine} onSelect={onSelect} />} />
+        <Prop k="Durability" v={ns.durability || 'async'} />
+        {scope.converted_at && <div className={`px-4 py-2 ${muted}`}>{convertedWords(scope)}</div>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <TerminalButton size="small" icon={<Play className="h-4 w-4" />} onClick={onQuery}>Query</TerminalButton>
+        {canShare && <TerminalButton size="small" variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => onShare(ns)}>Share with a member</TerminalButton>}
+        {canShare && canConvert(ns) && <TerminalButton size="small" variant="secondary" icon={<MessagesSquare className="h-4 w-4" />} onClick={() => setConverting(true)}>Make it a channel</TerminalButton>}
+        {canShare && <TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Delete</TerminalButton>}
+      </div>
+      <Section title="Use it"><div className="bg-studio-card"><UseIt ns={ns} kind={kind} canShare={false} onShare={onShare} log={log} /></div></Section>
+      {canShare && <Section title="Shared with" count={grants.length}><div className="bg-studio-card"><SharedWith ns={ns} grants={grants} people={everyone(graph)} manage={session.canSetKinds()} onSelect={onSelect} onChangeGrant={onChangeGrant} onRevoke={revoke} /></div></Section>}
+      <div className="flex flex-wrap gap-2">
+        <Deeper label="Allowed kinds" title={`Allowed kinds · ${nsLabel(ns)}`}><AllowedKindsSection ns={ns} people={everyone(graph)} onRefresh={onRefresh} log={log} /></Deeper>
+        <Deeper label="Indexes" title={`Indexes · ${nsLabel(ns)}`}><IndexesSection ns={ns} canManage={canShare} log={log} /></Deeper>
+        {canShare && (
+          <Deeper label="Who has access" title={`Who has access · ${nsLabel(ns)}`}>
+            <NamespaceAccess ns={ns} onSelectMember={(username) => {
+              const m = graph.members.find((x) => x.username === username)
+              onSelect(m ? { type: 'member', id: m.id } : { type: 'person', id: username })
+            }} />
+          </Deeper>
+        )}
+      </div>
       <ConvertDialog ns={converting ? ns : null} onClose={() => setConverting(false)} onDone={onRefresh} log={log} />
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Delete namespace"
         content={`Delete ${ns.display_name || ns.namespace}? Every member's copy of its data is removed. This cannot be undone.`}
         onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); remove() }} />
-    </>
+    </div>
   )
+}
+
+// OwnerLink: the owner of a namespace, a link to the seat when it is known.
+function OwnerLink({ owner, ns, mine, onSelect }) {
+  if (owner) return <button className="text-studio-link" title="open the owner — what they own and are granted" onClick={() => onSelect({ type: 'member', id: owner.id })}>{personName(owner)} · {owner.kind}{mine ? ' (you)' : ''}</button>
+  if (mine) return 'you'
+  return ns.owner_membership_id ? 'another member' : 'organization-wide'
+}
+
+// NamespaceDetailsOf: the details of a namespace that a list knows by its row
+// only: it reads the full record (limits, description) when the row opens.
+export function NamespaceDetailsOf({ id, ...rest }) {
+  const res = useResource('ns:' + id, () => api.namespaceMeta(id))
+  if (res.error) return <div className="text-[13px] text-studio-danger" role="alert">{String(res.error.message || res.error)}</div>
+  if (!res.data || res.data.namespace !== id) return <Hint>Loading namespace…</Hint>
+  return <NamespaceDetails ns={res.data} {...rest} />
 }
 
 // convertedWords: "Converted to a channel on <day>; it had <n> rows before."
@@ -528,7 +561,7 @@ function UseIt({ ns, kind, canShare, onShare, log }) {
 // carry. The server filters by group and counts every group over the same
 // search, so a chip's number is what that chip lists, and both are only
 // ever what this seat may see.
-export function NamespaceList({ graph, tick = 0, onSelect, onNew, active = '' }) {
+export function NamespaceList({ graph, tick = 0, onNew, open, toggle, details, hide = '' }) {
   const [q, setQ] = useState('')
   const [group, setGroup] = useState(DEFAULT_GROUP)
   const { page, counts } = useGroupPage(q, group, { tick })
@@ -538,14 +571,16 @@ export function NamespaceList({ graph, tick = 0, onSelect, onNew, active = '' })
     <TerminalPagedList look="studio" page={page} rowKey={(n) => n.namespace} moreLabel="Show more"
       header={(
         <div className="flex flex-col gap-2">
-          <span>{total.toLocaleString()} namespace{total === 1 ? '' : 's'}, newest first. Search by name, tag or id; pick one to inspect it.</span>
+          <span>{total.toLocaleString()} namespace{total === 1 ? '' : 's'}, newest first. Search by name, tag or id; click one to open it.</span>
           <FilterChips label="Group" items={chips} value={group} onChange={setGroup} />
           <span className={muted}>{GROUP_HELP}</span>
         </div>
       )}
       search={{ value: q, onChange: setQ, placeholder: 'Search by name, tag or id', trailing: <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onNew} title="New namespace" aria-label="New namespace" /> }}
       empty={(searching) => (searching ? 'Nothing matches' : groupEmpty(group))}
-      renderRow={(n) => <NamespaceRow n={n} active={n.namespace === active} onClick={() => onSelect({ type: 'namespace', id: n.namespace })} />} />
+      renderRow={(n) => (n.namespace === hide ? null : (
+        <NamespaceRow n={n} id={rowId('namespace', n.namespace)} expanded={open.has(n.namespace)} onClick={() => toggle(n.namespace)} details={details(n)} />
+      ))} />
   )
 }
 

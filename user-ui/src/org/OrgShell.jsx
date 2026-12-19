@@ -33,8 +33,7 @@ import { Hint, nsLabel } from '../ui/bits'
 import { people as mergePeople, fullName, personName, personParts, matchesMember, onBehalfOf } from '../lib/people'
 import { useTrail } from '../lib/trail'
 import {
-  TenantProperties, NamespaceProperties,
-  NamespaceList, ActivityPanel, useEnrollment,
+  TenantProperties, ActivityPanel, useEnrollment,
 } from './inspect/inspect'
 import { SeatMemberDialog, NewNamespaceDialog, CredentialDialog } from './dialogs/dialogs'
 import { GrantDialog } from './dialogs/GrantDialog'
@@ -58,7 +57,7 @@ const Graph = lazy(() => import('./pages/Graph'))
 
 // ITEM_SECTION: the page whose row opens each kind of thing.
 const NO_FOCUS = { namespaces: '', graph: '', sessions: '' }
-const ITEM_SECTION = { team: 'teams', member: 'members', person: 'members', credential: 'credentials', session: 'sessions' }
+const ITEM_SECTION = { team: 'teams', member: 'members', person: 'members', credential: 'credentials', session: 'sessions', namespace: 'namespaces' }
 
 export const EMPTY = { tenant: {}, members: [], authenticators: [], grants: [], namespace_count: 0, owned_counts: {}, granted_counts: {}, session_counts: {}, page_cap: 1000 }
 
@@ -85,7 +84,7 @@ function Search({ people, isAdmin, config, go, select }) {
           return {
             id: 'm:' + m.username, label: name,
             hint: [email, username, onBehalfOf(m, people) || m.kind, m.is_admin ? 'admin' : ''].filter(Boolean).join(' · '),
-            onSelect: () => { go('members'); select(m.id ? { type: 'member', id: m.id } : { type: 'person', id: m.username }) },
+            onSelect: () => select(m.id ? { type: 'member', id: m.id } : { type: 'person', id: m.username }),
           }
         }),
     },
@@ -94,7 +93,7 @@ function Search({ people, isAdmin, config, go, select }) {
       search: async (q, signal) => {
         const out = await api.namespaces(q, 8)
         if (signal.aborted) return []
-        return (out.namespaces || []).map((n) => ({ id: 'n:' + n.namespace, label: nsLabel(n), hint: (n.scope?.tags || []).join(' · '), onSelect: () => { go('namespaces'); select({ type: 'namespace', id: n.namespace }) } }))
+        return (out.namespaces || []).map((n) => ({ id: 'n:' + n.namespace, label: nsLabel(n), hint: (n.scope?.tags || []).join(' · '), onSelect: () => select({ type: 'namespace', id: n.namespace }) }))
       },
     },
   ], [people, go, select])
@@ -156,8 +155,8 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // The graph the inspector reads, with the people on it to name anyone.
   const gi = useMemo(() => ({ ...g, people, teams }), [g, people, teams])
 
-  // The selected namespace's record, read through the cache.
-  const ns = sel?.type === 'namespace' ? sel.id : ''
+  // The namespace that the Query page works on, and its record, read through the cache.
+  const [ns, setQueryNs] = useState('')
   const nsRes = useResource(ns ? 'ns:' + ns : null, () => api.namespaceMeta(ns))
   const nsMeta = nsRes.data && nsRes.data.namespace === ns ? nsRes.data : null
 
@@ -173,6 +172,11 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // activity) opens in the properties panel.
   const openItem = useCallback((s) => {
     if (!s) return trail.select(null)
+    if (s.type === 'namespaces') { // the list of namespaces
+      setFocus(NO_FOCUS)
+      trail.select(null)
+      return navigate(orgPath(tenant, 'namespaces'))
+    }
     if (s.type === 'sessions') { // the live sessions of one member
       setFocus({ ...NO_FOCUS, sessions: s.id })
       trail.select(null)
@@ -194,7 +198,9 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
     const m = g.members.find((x) => x.id === memberId)
     setDialog({ kind: 'grant', username: m ? m.username : '', namespace: namespace || '', label: label || '' })
   }, [g.members])
-  const share = useCallback((n) => { const t = n || nsMeta; if (t) setDialog({ kind: 'grant', username: '', namespace: t.namespace, label: nsLabel(t) }) }, [nsMeta])
+  const share = useCallback((t) => { if (t) setDialog({ kind: 'grant', username: '', namespace: t.namespace, label: nsLabel(t) }) }, [])
+  // queryNamespace opens the Query page on one namespace.
+  const queryNamespace = useCallback((id) => { setQueryNs(id); go('query') }, [go])
   // changeGrant opens the same dialog for an account that has access. It
   // takes the username: an owner's graph has no other member to look up.
   const changeGrant = useCallback((username, namespace, label) => setDialog({ kind: 'grant', username, namespace, label }), [])
@@ -209,7 +215,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
 
   // ctx: what every page may use — the graph, selection, dialogs, the log.
   const ctx = {
-    g, gi, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, teams, focus, clearFocus, openTeam, showNamespaces, showGraph, routeTeam: route.section === 'teams' ? route.id : '', routeId: route.section === section.id ? route.id : '', teamsError: teamsRes.error?.status === 404 ? null : teamsRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
+    g, gi, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, teams, focus, clearFocus, openTeam, queryNamespace, showNamespaces, showGraph, routeTeam: route.section === 'teams' ? route.id : '', routeId: route.section === section.id ? route.id : '', teamsError: teamsRes.error?.status === 404 ? null : teamsRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
     openDialog: (kind, extra = {}) => setDialog({ kind, ...extra }), credential, grant, changeGrant, share,
     activity,
   }
@@ -223,7 +229,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
     grants: () => <Grants ctx={ctx} />,
     teams: () => <Teams ctx={ctx} />,
     namespaces: () => <Namespaces ctx={ctx} />,
-    query: () => <Query ns={ns} nsMeta={nsMeta} onSelect={(id) => select(id ? { type: 'namespace', id } : null)} log={log} />,
+    query: () => <Query ns={ns} nsMeta={nsMeta} onSelect={setQueryNs} log={log} />,
     sessions: () => <Sessions ctx={ctx} />,
     plugins: () => <Plugins ctx={ctx} config={config} />,
     graph: () => <Graph ctx={ctx} sel={sel} open={open} setOpen={setOpen} />,
@@ -232,8 +238,6 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // The inspector's view of the selection.
   const found = {
     tenant: () => <TenantProperties graph={gi} onSeat={() => setDialog({ kind: 'seat' })} onNewNamespace={() => setDialog({ kind: 'namespace' })} onSelect={follow} />,
-    namespace: () => (nsMeta ? <NamespaceProperties ns={nsMeta} graph={gi} grantsTick={grantsTick} onQuery={() => go('query')} onSelect={follow} onRefresh={refresh} onClear={back} onShare={share} onChangeGrant={changeGrant} log={log} /> : <Hint>Loading namespace…</Hint>),
-    namespaces: () => <NamespaceList graph={gi} tick={nsTick} onSelect={follow} onNew={() => setDialog({ kind: 'namespace' })} />,
     activity: () => <ActivityPanel events={activity.events} />,
   }
   const inspector = sel && found[sel.type] ? found[sel.type]() : null
