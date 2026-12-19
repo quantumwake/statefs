@@ -80,7 +80,7 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await signIn(page, 'alice')
 
     await section(page, 'Overview')
-    await page.getByText('What do you want to do?').waitFor()
+    await page.getByText('Get started').waitFor()
     await page.waitForTimeout(600)
     await shot('01-overview')
     await page.getByRole('button', { name: /^release-notes/ }).first().click().catch(() => {})

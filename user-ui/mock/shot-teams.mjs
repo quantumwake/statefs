@@ -52,14 +52,17 @@ async function fresh(page) {
   await page.getByText('Connected').first().waitFor({ state: 'attached' })
 }
 
-// grantRow: the row of the Grants page for a seat and a namespace.
-const grantRow = (page, who, ns) => page.locator('tr', { hasText: who }).filter({ hasText: ns }).first()
+// grantRow: the row of the Grants page for a seat and a namespace. The row is a button;
+// a click opens it, and Change is in the open row.
+const grantRow = (page, who, ns) => page.getByRole('button', { name: new RegExp('^' + who) }).filter({ hasText: ns }).first()
 
 async function changeGrant(page, who, ns) {
+  await fresh(page) // no other row is open, so there is one Change button
   await section(page, 'Grants')
   const row = grantRow(page, who, ns)
   await row.waitFor()
-  await row.getByRole('button', { name: 'Change' }).click()
+  await row.click()
+  await button(page, 'Change').click()
   await page.getByText(/^Now:/).waitFor()
 }
 
@@ -150,7 +153,8 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await bob.getByPlaceholder('Search by name, tag or id').first().fill('bob-talk')
     await bob.getByText('bob-talk', { exact: true }).first().click()
     await button(bob, 'Share with a member').click()
-    await bob.getByRole('dialog').last().getByRole('button', { name: /^bob-talk/ }).click()
+    // opened from its row, the namespace is already chosen: the dialog starts at the seat
+    await bob.getByText('Not chosen').first().waitFor()
     await bob.getByRole('checkbox', { name: /^coder/ }).check()
     await button(bob, 'Next').click()
     await bob.getByText(/^Now:/).waitFor()

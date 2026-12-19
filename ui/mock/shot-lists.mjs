@@ -90,7 +90,7 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await shot('04-namespaces-open')
     await page.getByLabel('name contains').fill('')
     await tick(page, 900)
-    await page.locator('tbody tr[aria-expanded="false"]').nth(1).click()
+    await page.locator('tbody tr[id^="namespace-"] button[aria-expanded="false"]').nth(1).click()
     await tick(page, 700)
     await page.getByRole('button', { name: 'Delete everywhere…' }).last().scrollIntoViewIfNeeded()
     await shot('04b-namespaces-two-open')
