@@ -493,8 +493,19 @@ describe('the access views read the same data', () => {
   })
 })
 
-describe('the owner is the sponsor of the owner (ownsNamespace, sponsorOwns)', () => {
+describe('a read sponsor reads, and does not share (sponsorOwns needs own)', () => {
   const w = mock({ MOCK_SPONSORS: 'ingest=bob' })
+  beforeAll(w.up); afterAll(w.down)
+
+  it('bob sponsors ingest with read: sharing what ingest owns is refused', async () => {
+    const mine = (await w.call('alice', 'GET', '/api/v1/cluster/namespaces?q=Sensor')).body.namespaces[0].namespace
+    const no = await w.call('bob', 'POST', '/api/v1/tenant/grants', { username: 'carol', namespace: mine, access: 'read' })
+    expect([no.status, no.body.error]).toEqual([403, "only the namespace's owner, its sponsor, or a tenant admin may share it"])
+  })
+})
+
+describe('the owner is the sponsor of the owner (ownsNamespace, sponsorOwns)', () => {
+  const w = mock({ MOCK_SPONSORS: 'ingest=bob:own' })
   beforeAll(w.up); afterAll(w.down)
   const DIRECT = '/api/v1/tenant/grants'
 

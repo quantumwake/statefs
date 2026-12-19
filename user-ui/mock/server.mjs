@@ -107,8 +107,16 @@ identity('scout', 'agent', { sponsor: 'alice' })
 identity('lab-bot', 'agent')
 identity('coder', 'agent', { sponsor: 'alice' })
 identity('slack-gateway', 'service')
-// MOCK_SPONSORS=ingest=bob,... gives a seat a sponsor. The tests use it to reach a sponsor who is no administrator.
-for (const pair of (process.env.MOCK_SPONSORS || '').split(',').filter(Boolean)) { const [who, by] = pair.split('='); identities.get(who).sponsor = by }
+// MOCK_SPONSORS=ingest=bob:own,... gives a seat a sponsor, with its sponsor
+// access (read when not named). The tests use it to reach a sponsor who is
+// no administrator. A sponsor reads what the seat owns; only an `own`
+// sponsor acts as the owner (sponsorOwns: lifecycle and sharing).
+for (const pair of (process.env.MOCK_SPONSORS || '').split(',').filter(Boolean)) {
+  const [who, rest] = pair.split('=')
+  const [by, access] = rest.split(':')
+  identities.get(who).sponsor = by
+  identities.get(who).sponsor_access = access === 'own' ? 'own' : 'read'
+}
 const aAlice = seat('acme', 'alice', true)
 const aBob = seat('acme', 'bob')
 const aCarol = seat('acme', 'carol')
@@ -504,7 +512,7 @@ async function route(req, res) {
     if (m.is_admin) routes.push({ type: 'admin', access: 'write' })
     if (!n.owner_membership_id) routes.push({ type: 'operator_pin', access: 'write' })
     const owner = memberships.find((x) => x.id === n.owner_membership_id)
-    if (owner && identities.get(owner.username)?.sponsor === m.username) routes.push({ type: 'sponsor', via: owner.username, access: 'read' })
+    if (owner && identities.get(owner.username)?.sponsor === m.username) routes.push({ type: 'sponsor', via: owner.username, access: identities.get(owner.username).sponsor_access === 'own' ? 'write' : 'read' })
     const direct = grants.find((g) => g.membership_id === m.id && g.namespace === n.namespace)
     if (direct) routes.push({ type: 'direct', access: direct.access, kinds: direct.access === 'write' ? direct.kinds || [] : [] })
     // a direct grant with access none wins, whole, and gives nothing
@@ -789,7 +797,8 @@ async function route(req, res) {
     const n = nsIn(ns)
     if (!n) return [404, 'namespace not in this tenant']
     const owner = memberships.find((x) => x.id === n.owner_membership_id)
-    const sponsorOwns = !!owner && identities.get(owner.username)?.sponsor === me.username
+    // sponsorOwns (#47 invitations.go): only an `own` sponsor acts as the owner.
+    const sponsorOwns = !!owner && identities.get(owner.username)?.sponsor === me.username && identities.get(owner.username)?.sponsor_access === 'own'
     if (n.owner_membership_id !== me.id && !sponsorOwns) return [403, "only the namespace's owner, its sponsor, or a tenant admin may share it"]
     return null
   }
