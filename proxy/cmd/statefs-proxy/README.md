@@ -41,10 +41,16 @@ Environment only (`PROXY_*`, mirroring the member's `MEMBER_EVENTS_*`):
 | `PROXY_CORS_ORIGINS` | (empty) | exact browser origins that may present a ticket of **any** tenant (the operator's own), comma-separated; `*` is dropped |
 | `PROXY_CORS_ORIGINS_BY_TENANT` | (empty) | origins that may present a ticket of **one** tenant only (an application's), as `tenant=origin\|origin;tenant=origin`; a malformed value stops the start |
 | `PROXY_ROUTE_CACHE_MAX` | `4096` | namespaces whose member is remembered |
+| `PROXY_UPSTREAM_HEADER_TIMEOUT` | `30s` | how long a member may take to answer the status line of a tail or a page; a member that takes the connection and then says nothing is let go at this point |
+| `PROXY_SHUTDOWN_GRACE` | `10s` | on SIGTERM: how long open streams may take to end after their closing `expired` event |
 
 With both CORS variables empty, no CORS header is sent. Otherwise the proxy checks the browser origin twice, as a member does. The preflight passes any listed origin. After the ticket verifies, the origin must be a shared origin or one listed for the ticket's own tenant, or the answer is 403. So a page of one application cannot stream another tenant's namespace. The member learns these lists from the directory with the cluster token; the proxy has no credential of its own, so the operator sets them.
 
 Routes: `GET /api/v1/state/{ns}/events` (when `PROXY_UPSTREAM_MAX` and `PROXY_DOWNSTREAM_MAX` are both > 0; else 404, and a client goes to a member), `GET /status` (open streams and refusal counters), `GET /health` (204). Logs are JSON on stdout.
+
+## Shutdown
+
+On SIGTERM the proxy stops accepting connections and sends each open stream an `expired` event, the clean end of the member's own stream. A client then reconnects from its last id, to another replica or to a member, and misses no row. A viewer that arrives during the shutdown gets 503 `events_proxy_at_capacity` with `Retry-After`. The proxy waits up to `PROXY_SHUTDOWN_GRACE` for the streams to end, closes what is left, and exits 0.
 
 ## Examples
 

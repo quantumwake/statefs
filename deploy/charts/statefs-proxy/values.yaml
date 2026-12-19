@@ -36,6 +36,8 @@ limits:
   viewerBuffer: ""  # batches a viewer may have in flight (4)
   rotation: ""      # how long before a ticket's expiry the upstream reopens under another (30s)
   routeCacheMax: "" # namespaces whose member is remembered (4096)
+  upstreamHeaderTimeout: "" # how long a member may take to answer a status line (30s)
+  shutdownGrace: ""  # on SIGTERM, how long streams may take to end after their `expired` (10s); keep it under the pod's 30s termination grace
 
 # Stream bounds (RFC-0025 I-5 one tier out).
 events:

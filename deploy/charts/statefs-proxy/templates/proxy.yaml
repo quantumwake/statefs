@@ -66,6 +66,8 @@ spec:
                 "PROXY_VIEWER_BUFFER" .Values.limits.viewerBuffer
                 "PROXY_ROTATION" .Values.limits.rotation
                 "PROXY_ROUTE_CACHE_MAX" .Values.limits.routeCacheMax
+                "PROXY_UPSTREAM_HEADER_TIMEOUT" .Values.limits.upstreamHeaderTimeout
+                "PROXY_SHUTDOWN_GRACE" .Values.limits.shutdownGrace
                 "PROXY_EVENTS_WRITE_TIMEOUT" .Values.events.writeTimeout
                 "PROXY_EVENTS_HEARTBEAT" .Values.events.heartbeat
                 "PROXY_EVENTS_MAX_LIFE" .Values.events.maxLife
