@@ -32,6 +32,10 @@ type faultHook struct {
 	scanCol              int
 	scanVal              driver.Value
 	failCommit           bool
+	// failBegin makes BeginTx return the fault. The call starts no transaction.
+	failBegin bool
+	// forced is the error a matched exec or query returns. Nil means errFault.
+	forced error
 }
 
 func (h *faultHook) rejectExec(query string) bool {
@@ -66,6 +70,23 @@ func (h *faultHook) commitFails() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.failCommit
+}
+
+func (h *faultHook) beginFails() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.failBegin
+}
+
+// driven is the error a matched call returns.
+func (h *faultHook) driven() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.forced != nil {
+		return h.forced
+	}
+
+	return errFault
 }
 
 // faultConnector opens a pq connection and wraps it. The store uses
@@ -109,6 +130,10 @@ func (c *faultConn) PrepareContext(ctx context.Context, query string) (driver.St
 }
 
 func (c *faultConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if c.hook.beginFails() {
+		return nil, errFault
+	}
+
 	tx, err := c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -164,7 +189,7 @@ func (t *faultTx) Commit() error {
 
 func (h *faultHook) exec(ctx context.Context, execer driver.ExecerContext, query string, args []driver.NamedValue) (driver.Result, error) {
 	if h.rejectExec(query) {
-		return nil, errFault
+		return nil, h.driven()
 	}
 
 	res, err := execer.ExecContext(ctx, query, args)
@@ -181,7 +206,7 @@ func (h *faultHook) exec(ctx context.Context, execer driver.ExecerContext, query
 
 func (h *faultHook) query(ctx context.Context, queryer driver.QueryerContext, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if h.rejectQuery(query) {
-		return nil, errFault
+		return nil, h.driven()
 	}
 
 	rows, err := queryer.QueryContext(ctx, query, args)

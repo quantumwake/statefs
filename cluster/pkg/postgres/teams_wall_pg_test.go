@@ -105,4 +105,18 @@ func TestTeamWritesStayInTheTenant(t *testing.T) {
 	if err != nil || removed {
 		t.Fatalf("missing grant removed=%v %v", removed, err)
 	}
+
+	if _, err := f.store.CreateTeam(f.ctx, acme.ID, "secret", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err = f.store.DeleteTeam(f.ctx, acme.ID, "secret")
+	if err != nil || !deleted {
+		t.Fatalf("delete secret %v %v", deleted, err)
+	}
+
+	kept, err = f.store.ListTeams(f.ctx, other.ID, "")
+	if err != nil || !slices.Contains(teamNames(kept), "secret") {
+		t.Fatalf("delete of the same name crossed the tenant: %v %v", teamNames(kept), err)
+	}
 }

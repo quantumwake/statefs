@@ -72,6 +72,10 @@ type fakeIdentity struct {
 	// A route test uses it for the store-failure answer.
 	teamGrantErr error
 
+	// teamErr, when set, is the error every team store method returns
+	// before it reads a row. A route test uses it for the 500 answer.
+	teamErr error
+
 	// listMembershipsErr makes ListMemberships answer a store failure on
 	// demand (SR-17: a 500 must never echo it to the caller).
 	listMembershipsErr error
@@ -1347,6 +1351,10 @@ func (f *fakeIdentity) teamByName(tenantID, name string) *fakeTeam {
 }
 
 func (f *fakeIdentity) CreateTeam(_ context.Context, tenantID, name string, _ *string) (postgres.TeamRecord, error) {
+	if f.teamErr != nil {
+		return postgres.TeamRecord{}, f.teamErr
+	}
+
 	name, err := canonTeamName(name)
 	if err != nil {
 		return postgres.TeamRecord{}, err
@@ -1370,6 +1378,10 @@ func (f *fakeIdentity) CreateTeam(_ context.Context, tenantID, name string, _ *s
 }
 
 func (f *fakeIdentity) RenameTeam(_ context.Context, tenantID, name, newName string) error {
+	if f.teamErr != nil {
+		return f.teamErr
+	}
+
 	var err error
 	name, err = canonTeamName(name)
 	if err != nil {
@@ -1395,6 +1407,10 @@ func (f *fakeIdentity) RenameTeam(_ context.Context, tenantID, name, newName str
 }
 
 func (f *fakeIdentity) DeleteTeam(_ context.Context, tenantID, name string) (bool, error) {
+	if f.teamErr != nil {
+		return false, f.teamErr
+	}
+
 	name, err := canonTeamName(name)
 	if err != nil {
 		return false, err
@@ -1410,6 +1426,10 @@ func (f *fakeIdentity) DeleteTeam(_ context.Context, tenantID, name string) (boo
 }
 
 func (f *fakeIdentity) AddTeamSeat(_ context.Context, tenantID, name, membershipID string, _ *string) error {
+	if f.teamErr != nil {
+		return f.teamErr
+	}
+
 	name, err := canonTeamName(name)
 	if err != nil {
 		return err
@@ -1434,6 +1454,10 @@ func (f *fakeIdentity) AddTeamSeat(_ context.Context, tenantID, name, membership
 }
 
 func (f *fakeIdentity) RemoveTeamSeat(_ context.Context, tenantID, name, membershipID string) (bool, error) {
+	if f.teamErr != nil {
+		return false, f.teamErr
+	}
+
 	name, err := canonTeamName(name)
 	if err != nil {
 		return false, err
@@ -1453,6 +1477,10 @@ func (f *fakeIdentity) RemoveTeamSeat(_ context.Context, tenantID, name, members
 }
 
 func (f *fakeIdentity) UpsertTeamGrant(_ context.Context, tenantID, name, namespace, access string, kinds []string, setKinds bool, _ *string) error {
+	if f.teamErr != nil {
+		return f.teamErr
+	}
+
 	name, err := canonTeamName(name)
 	if err != nil {
 		return err
@@ -1496,6 +1524,10 @@ func (f *fakeIdentity) UpsertTeamGrant(_ context.Context, tenantID, name, namesp
 }
 
 func (f *fakeIdentity) DeleteTeamGrant(_ context.Context, tenantID, name, namespace string) (bool, error) {
+	if f.teamErr != nil {
+		return false, f.teamErr
+	}
+
 	if f.teamGrantErr != nil {
 		return false, f.teamGrantErr
 	}
@@ -1519,6 +1551,10 @@ func (f *fakeIdentity) DeleteTeamGrant(_ context.Context, tenantID, name, namesp
 }
 
 func (f *fakeIdentity) ListTeams(_ context.Context, tenantID, membershipID string) ([]postgres.TeamRecord, error) {
+	if f.teamErr != nil {
+		return nil, f.teamErr
+	}
+
 	var out []postgres.TeamRecord
 	for _, team := range f.teams {
 		if team.tenantID != tenantID || team.name == "" {
@@ -1578,6 +1614,10 @@ func (f *fakeIdentity) ListTeams(_ context.Context, tenantID, membershipID strin
 }
 
 func (f *fakeIdentity) TeamGrantNames(_ context.Context, membershipID, namespace string) ([]string, error) {
+	if f.teamErr != nil {
+		return nil, f.teamErr
+	}
+
 	var names []string
 	for _, g := range f.liveTeamGrants(membershipID, namespace) {
 		names = append(names, g.Name)
