@@ -35,7 +35,7 @@ import { grantedTotal, holdsAnything, ownershipWords } from './ownership'
 
 export const ORG_ID = 't'
 export const NS_ID = 'n:all'
-export const SIZE = { width: 228, height: 58 }
+export const SIZE = { width: 268, height: 58 }
 
 const at = { x: 0, y: 0 }
 export const teamId = (name) => `team:${name}`

@@ -48,7 +48,11 @@ import { NS_ID, ORG_ID, SIZE, buildIdentity, isDense, memberId, nodeOf, selectio
 const FRAME_HEADER = 54
 const FRAME_PADDING = 14
 const LR = 'LR'
+// The columns of the LR layouts are this far apart, so the access labels
+// ("owns 2 · granted 1 (1 read)") fit between the cards.
+const LAYER_GAP = 170
 const FIT = { maxZoom: 1 }
+const LABELS_AT = 3
 
 // The handles a grant is dragged with: out of a member on its right, into
 // the namespaces on its left. They are the sides the LR layouts join.
@@ -61,7 +65,7 @@ const noDrag = (e) => e.stopPropagation()
 
 // tints: the colour of each kind of node, from the theme's series colours
 // (state colours carry state only). The trace uses series 0 and 4.
-export const tints = (s) => ({ person: s.series[2], service: s.series[3], agent: s.series[6], credential: s.series[1], sessions: s.link, namespaces: s.accent })
+export const tints = (s) => ({ person: s.series[2], service: s.series[3], agent: s.series[6], credential: s.series[1], sessions: s.textQuiet, team: s.link, namespaces: s.accent })
 
 // ── nodes ───────────────────────────────────────────────────────────────
 
@@ -148,7 +152,7 @@ function NamespacesNode({ id, data }) {
 function FrameNode({ data, width, height }) {
   const org = data.kind === 'org'
   const Icon = org ? Building2 : Users
-  const tint = org ? data.tints.namespaces : data.tints.sessions
+  const tint = org ? data.tints.namespaces : data.tints.team
   const words = org
     ? `${data.members} member${data.members === 1 ? '' : 's'} · ${data.namespaces.toLocaleString()} namespace${data.namespaces === 1 ? '' : 's'}`
     : `${data.seats} seat${data.seats === 1 ? '' : 's'} · ${data.grants} team grant${data.grants === 1 ? '' : 's'}`
@@ -349,6 +353,13 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
     () => focusGraph(compound.nodes, painted, focusId, { mode: trace, compound: true, colors: look.trace, dim: 0.16 }),
     [compound.nodes, painted, focusId, trace, look],
   )
+  // Labels: when more than LABELS_AT edges carry one, they cover each
+  // other where the edges meet the namespaces; then only the traced
+  // edges keep theirs (hover a seat to read what it holds).
+  const edges = useMemo(() => {
+    if (traced.edges.filter((e) => e.data?.label).length <= LABELS_AT) return traced.edges
+    return traced.edges.map((e) => (e.data?.label && !e.data.focus ? { ...e, data: { ...e.data, label: undefined } } : e))
+  }, [traced.edges])
   const traceFrom = useCallback((sel) => { setTrace('downstream'); onSelect(sel) }, [onSelect])
 
   // ── layout runs ──────────────────────────────────────────────────────
@@ -359,7 +370,7 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
   const box = useRef(null)
   const extra = useCallback(() => {
     const r = box.current?.getBoundingClientRect()
-    return { direction: LR, groupPadding: FRAME_PADDING, groupHeader: FRAME_HEADER, root: ORG_ID, aspect: r && r.height > 0 ? r.width / r.height : 1.6 }
+    return { direction: LR, layerGap: LAYER_GAP, groupPadding: FRAME_PADDING, groupHeader: FRAME_HEADER, root: ORG_ID, aspect: r && r.height > 0 ? r.width / r.height : 1.6 }
   }, [])
   // tidyUp: forget the viewer's drags and edge choices, and lay out again.
   const tidyUp = useCallback(() => { setPos({}); edgeView.reset(); setTick((n) => n + 1) }, [edgeView])
@@ -392,7 +403,7 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
       </div>
       <div ref={box} className="relative min-h-0 flex-1" style={{ opacity: ready ? 1 : 0, transition: 'opacity 200ms' }}>
         <KGraphCanvas
-          nodes={traced.nodes} edges={traced.edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+          nodes={traced.nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
           onNodesChange={onNodesChange} onEdgesChange={edgeView.onEdgesChange}
           onNodeMouseEnter={(_, n) => setHovered(n.id)} onNodeMouseLeave={(_, n) => setHovered((h) => (h === n.id ? null : h))}
           onNodeClick={(_, n) => onSelect(selectionOf(n))} onPaneClick={() => onSelect(null)}
