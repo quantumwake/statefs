@@ -1,0 +1,274 @@
+// The Teams page and the windows that change a team (RFC-0039 §6.3): who sees
+// what, what each change calls, and the directory's own words when it
+// refuses. A fake directory keeps the teams, as the real one will.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
+import { api, signOut } from '../../api'
+import { clear } from '../../lib/cache'
+import { TeamDialog, TeamSeatDialog, TeamGrantDialog } from '../dialogs/TeamDialogs'
+import { TeamProperties } from '../inspect/team'
+import Teams from './Teams'
+
+const PEOPLE = [
+  { id: 'm-alice', username: 'alice', kind: 'person', is_admin: true, display_name: 'Alice Moreau' },
+  { id: 'm-bob', username: 'bob', kind: 'person', display_name: 'Bob Stone' },
+  { id: 'm-carol', username: 'carol', kind: 'person', display_name: 'Carol Diaz' },
+  { id: 'm-coder', username: 'coder', kind: 'agent', sponsor: 'alice' },
+]
+const RULES = { everyone: ['post.comment'], by_grant: ['post.decision'] }
+const SPACE = { namespace: 'n-orders', display_name: 'orders', owner_membership_id: 'm-bob', scope: { kind: 'conversation', mode: 'shared', class: ['shared'] }, allowed_kinds: RULES }
+const REVIEWERS = { name: 'reviewers', created_at: '2026-12-01T00:00:00Z', seat_count: 2, grant_count: 1, seats: ['carol', 'coder'], grants: [{ namespace: 'n-orders', access: 'write', kinds: ['post.decision'] }] }
+const WRITERS = { name: 'writers', created_at: '2026-12-02T00:00:00Z', seat_count: 0, grant_count: 0, seats: [], grants: [] }
+
+let teams, calls, refuse
+function directory(who, manage = who === 'alice') {
+  calls = []
+  global.fetch = vi.fn(async (url, init = {}) => {
+    const u = new URL(url, 'http://x')
+    const body = init.body ? JSON.parse(init.body) : undefined
+    const ok = (out) => ({ ok: true, status: 200, json: async () => out })
+    if (u.pathname === '/auth/token') return ok({ token: 't', tenant: 'acme', claims: { sub: who, tenant: 'acme', membership: 'm-' + who, is_admin: manage, caps: ['read', 'write', 'own', 'manage'] } })
+    if (u.pathname === '/api/v1/tenant/teams' && !init.method) return ok({ teams })
+    if (u.pathname.startsWith('/api/v1/tenant/teams')) {
+      calls.push([init.method, u.pathname + u.search, body])
+      if (refuse) return { ok: false, status: 403, json: async () => ({ error: refuse }) }
+      return ok({})
+    }
+    if (u.pathname === '/api/v1/cluster/namespaces/n-orders') return ok(SPACE)
+    if (u.pathname === '/api/v1/cluster/namespaces') return ok({ namespaces: [SPACE], page_cap: 1000, total: 1, counts: { all: 1, unclassified: 0, classes: [{ class: 'shared', count: 1 }] } })
+    if (u.pathname === '/api/v1/tenant/grants') return ok({ grants: [] })
+    return ok({})
+  })
+}
+const wrap = (el) => <ThemeProvider theme={defaultTheme}>{el}</ThemeProvider>
+const login = async (who, manage) => { directory(who, manage); await api.login(who, 'x', 'acme') }
+const log = vi.fn()
+
+beforeEach(() => { signOut(); clear(); log.mockClear(); teams = [REVIEWERS, WRITERS]; refuse = '' })
+afterEach(cleanup)
+
+describe('the Teams page', () => {
+  const page = (extra = {}) => {
+    const ctx = { teams, select: vi.fn(), sel: null, openDialog: vi.fn(), ...extra }
+    render(wrap(<Teams ctx={ctx} />))
+    return ctx
+  }
+
+  it('an administrator sees each team with its seats and grants, opens one, and makes a new one', async () => {
+    await login('alice')
+    const ctx = page()
+    expect(screen.getByText('reviewers').closest('tr').textContent).toMatch(/reviewers\s*2\s*1/)
+    fireEvent.click(screen.getByText('reviewers'))
+    expect(ctx.select).toHaveBeenCalledWith({ type: 'team', id: 'reviewers' })
+    fireEvent.click(screen.getByRole('button', { name: 'New team' }))
+    expect(ctx.openDialog).toHaveBeenCalledWith('team', { team: '' })
+  })
+
+  it('a seat that is not an administrator reads its teams and cannot make one', async () => {
+    await login('carol')
+    page({ teams: [REVIEWERS] })
+    expect(screen.getByText(/The teams that you are in/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'New team' })).toBeNull()
+  })
+
+  it('says so when there is no team, with the next step for an administrator only', async () => {
+    await login('alice')
+    page({ teams: [] })
+    expect(screen.getByText('No teams yet')).toBeTruthy()
+    cleanup(); signOut(); await login('carol')
+    page({ teams: [] })
+    expect(screen.getByText('You are in no team')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'New team' })).toBeNull()
+  })
+
+  it('shows why the teams could not be read', async () => {
+    await login('alice')
+    page({ teams: undefined, teamsError: new Error('boom') })
+    expect(screen.getByText('Teams could not be read')).toBeTruthy()
+    expect(screen.getByText('boom')).toBeTruthy()
+  })
+})
+
+describe('the window for a team', () => {
+  const open = (target) => {
+    const f = { onClose: vi.fn(), onDone: vi.fn() }
+    render(wrap(<TeamDialog target={target} log={log} {...f} />))
+    return f
+  }
+
+  it('makes a team', async () => {
+    await login('alice')
+    const f = open({ team: '' })
+    fireEvent.change(screen.getByPlaceholderText('reviewers'), { target: { value: ' ops ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Make the team' }))
+    await waitFor(() => expect(f.onDone).toHaveBeenCalledWith('ops'))
+    expect(calls).toEqual([['POST', '/api/v1/tenant/teams', { name: 'ops' }]])
+    expect(f.onClose).toHaveBeenCalled()
+  })
+
+  it('renames a team, and does nothing when the name is the same', async () => {
+    await login('alice')
+    const f = open({ team: 'reviewers' })
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    expect(calls).toEqual([])
+    expect(f.onClose).toHaveBeenCalled()
+    fireEvent.change(screen.getByPlaceholderText('reviewers'), { target: { value: 'checkers' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    await waitFor(() => expect(f.onDone).toHaveBeenCalledWith('checkers'))
+    expect(calls).toEqual([['PATCH', '/api/v1/tenant/teams/reviewers', { name: 'checkers' }]])
+  })
+
+  it('asks for a name, and shows the words of the directory when it refuses', async () => {
+    await login('alice')
+    const f = open({ team: '' })
+    fireEvent.click(screen.getByRole('button', { name: 'Make the team' }))
+    expect(screen.getByRole('alert').textContent).toBe('Give the team a name.')
+    expect(calls).toEqual([])
+    refuse = 'a team named "ops" exists already'
+    fireEvent.change(screen.getByPlaceholderText('reviewers'), { target: { value: 'ops' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Make the team' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('a team named "ops" exists already'))
+    expect(f.onClose).not.toHaveBeenCalled()
+  })
+})
+
+describe('the window that adds seats', () => {
+  it('lists the seats that are not in the team and not the seat itself, and adds each one', async () => {
+    await login('alice')
+    const f = { onClose: vi.fn(), onDone: vi.fn() }
+    render(wrap(<TeamSeatDialog target={{ team: 'reviewers' }} team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
+    expect(screen.queryByText('Alice Moreau')).toBeNull() // the signed-in seat
+    expect(screen.queryByText('Carol Diaz')).toBeNull() // already in
+    fireEvent.click(screen.getByRole('checkbox', { name: /^Bob Stone/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(f.onClose).toHaveBeenCalled())
+    expect(calls).toEqual([['PUT', '/api/v1/tenant/teams/reviewers/members/bob', undefined]])
+  })
+
+  it('keeps the window and says why when the directory refuses', async () => {
+    await login('alice')
+    refuse = 'a seat cannot change its own place in a team'
+    const f = { onClose: vi.fn(), onDone: vi.fn() }
+    render(wrap(<TeamSeatDialog target={{ team: 'writers' }} team={WRITERS} people={PEOPLE} log={log} {...f} />))
+    fireEvent.click(screen.getByRole('checkbox', { name: /^Bob Stone/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Bob Stone: a seat cannot change its own place in a team'))
+    expect(f.onClose).not.toHaveBeenCalled()
+  })
+})
+
+describe('the window that sets a team grant', () => {
+  const open = (target, team = REVIEWERS) => {
+    const f = { onClose: vi.fn(), onDone: vi.fn() }
+    render(wrap(<TeamGrantDialog target={target} team={team} log={log} {...f} />))
+    return f
+  }
+
+  it('starts from what the team has, and sends the types only when they changed', async () => {
+    await login('alice')
+    const f = open({ team: 'reviewers', namespace: 'n-orders', label: 'orders' })
+    expect(await screen.findByRole('checkbox', { name: /Approve requests/i, checked: true })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(f.onClose).toHaveBeenCalled())
+    expect(calls).toEqual([['PUT', '/api/v1/tenant/teams/reviewers/grants', { namespace: 'n-orders', access: 'write' }]])
+  })
+
+  it('sends the types that an administrator chose, and none for read', async () => {
+    await login('alice')
+    const f = open({ team: 'writers', namespace: 'n-orders', label: 'orders' }, WRITERS)
+    fireEvent.click(await screen.findByRole('radio', { name: 'Read and write' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Approve requests/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(f.onClose).toHaveBeenCalled())
+    expect(calls[0][2]).toEqual({ namespace: 'n-orders', access: 'write', kinds: ['post.decision'] })
+    cleanup(); calls.length = 0
+    const g = open({ team: 'writers', namespace: 'n-orders', label: 'orders' }, WRITERS)
+    await screen.findByRole('radio', { name: 'Read' })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(g.onClose).toHaveBeenCalled())
+    expect(calls[0][2]).toEqual({ namespace: 'n-orders', access: 'read' })
+  })
+
+  it('shows the words of the directory when it refuses, and keeps the window', async () => {
+    await login('alice')
+    refuse = 'only a tenant administrator or the owner of the namespace may set a team grant'
+    const f = open({ team: 'writers', namespace: 'n-orders', label: 'orders' }, WRITERS)
+    await screen.findByRole('radio', { name: 'Read' })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(refuse))
+    expect(f.onClose).not.toHaveBeenCalled()
+  })
+
+  it('an owner who is not an administrator is not offered the more types of posts', async () => {
+    await login('bob', false)
+    open({ team: 'writers', namespace: 'n-orders', label: 'orders' }, WRITERS)
+    fireEvent.click(await screen.findByRole('radio', { name: 'Read and write' }))
+    expect(await screen.findByText('Only an administrator can allow more types of posts.')).toBeTruthy()
+    expect(screen.queryByRole('checkbox', { name: /Approve requests/i })).toBeNull()
+  })
+
+  it('starts at the namespace when there is none', async () => {
+    await login('alice')
+    open({ team: 'writers' }, WRITERS)
+    expect(await screen.findByText(/Choose the namespace/)).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: /^orders/ }))
+    expect(await screen.findByText('What can the seats in writers do?')).toBeTruthy()
+  })
+})
+
+describe('a team in the inspector', () => {
+  const view = (team, who = 'alice', manage) => {
+    const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
+    return login(who, manage).then(() => {
+      render(wrap(<TeamProperties team={team} people={PEOPLE} log={log} {...f} />))
+      return f
+    })
+  }
+
+  it('an administrator changes the team through the windows', async () => {
+    const f = await view(REVIEWERS)
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    expect(f.onDialog).toHaveBeenLastCalledWith('team', { team: 'reviewers' })
+    fireEvent.click(screen.getByRole('button', { name: 'Add seats' }))
+    expect(f.onDialog).toHaveBeenLastCalledWith('teamSeat', { team: 'reviewers' })
+    fireEvent.click(screen.getByRole('button', { name: 'Set a grant' }))
+    expect(f.onDialog).toHaveBeenLastCalledWith('teamGrant', { team: 'reviewers' })
+    await waitFor(() => expect(screen.getByText('Carol Diaz')).toBeTruthy())
+    fireEvent.click(screen.getByText('Carol Diaz'))
+    expect(f.onSelect).toHaveBeenCalledWith({ type: 'member', id: 'm-carol' })
+  })
+
+  it('removes a seat, a grant and the team, each after a question', async () => {
+    const f = await view(REVIEWERS)
+    fireEvent.click(screen.getAllByRole('button', { name: 'remove' })[0])
+    expect(screen.getByText(/Remove Carol Diaz from reviewers/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers/members/carol', undefined]))
+    fireEvent.click(screen.getAllByRole('button', { name: 'remove' })[2]) // two seats, then the grant
+    expect(screen.getByText(/Remove the access of reviewers to/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers/grants?namespace=n-orders', undefined]))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(f.onClear).toHaveBeenCalled())
+    expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined])
+  })
+
+  it('a seat that is not an administrator only reads the team', async () => {
+    await view(REVIEWERS, 'carol', false)
+    expect(screen.getByText('Carol Diaz')).toBeTruthy()
+    for (const name of ['Rename', 'Delete', 'Add seats', 'Set a grant']) expect(screen.queryByRole('button', { name })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'remove' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'change' })).toBeNull()
+  })
+
+  it('logs the refusal and keeps the team when the directory refuses a removal', async () => {
+    const f = await view(REVIEWERS)
+    refuse = 'only a tenant administrator may change teams'
+    fireEvent.click(screen.getAllByRole('button', { name: 'remove' })[0])
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('failed: only a tenant administrator may change teams')))
+    expect(f.onClear).not.toHaveBeenCalled()
+  })
+})

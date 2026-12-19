@@ -51,7 +51,7 @@ function usePlace(namespace, tick) {
 
 // MoreTypes: the types that an administrator can allow for this account.
 // `idle` types are stored for the account and have no effect here now.
-function MoreTypes({ rules, kinds, stored, place, onChange }) {
+export function MoreTypes({ rules, kinds, stored, place, onChange }) {
   const { open } = Kinds.moreKinds(rules, stored)
   const { idle } = Kinds.moreKinds(rules, [...new Set([...stored, ...kinds])])
   const set = (kind, on) => onChange(on ? [...kinds, kind] : kinds.filter((k) => k !== kind))
