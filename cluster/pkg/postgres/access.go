@@ -126,9 +126,11 @@ func accessLimit(limit int) int {
 // The reach of the ticket, in SQL that the planner can answer from the
 // indexes. A seat reaches a pin when it is an administrator, the owner,
 // the sponsor of the owner (read or own), the pin has no owner and no
-// creator, it holds a direct grant that gives access, or it is in a team
-// with a live grant on the pin and holds no direct row there (a direct
-// row wins whole, rule 3). The view statefs_effective_grant is the same
+// creator, it holds a live direct grant that gives access, or it is in a
+// team with a live grant on the pin and holds no live direct row there (a
+// direct row wins whole, rule 3). Live means of the pin's incarnation: a
+// row left by an earlier pin of the same name gives nothing, as in the
+// view. The view statefs_effective_grant is the same
 // rule; it is not used here because a join on it is not pushed down, and
 // a page would compute the whole view. TestAccessViewsMatchStoreReads
 // checks that each page holds exactly the pairs this reach gives, against
@@ -150,7 +152,9 @@ const seatReach = `(
           WHERE om.sponsor_id = $2
             AND coalesce(ov.sponsor_access, 'own') IN ('read', 'own'))
     OR p.namespace IN (
-         SELECT g.namespace FROM statefs_grant g
+         SELECT g.namespace
+           FROM statefs_grant g
+           JOIN statefs_cluster_namespace_pin pg ON pg.namespace = g.namespace AND pg.incarnation = g.incarnation
           WHERE g.membership_id = $2 AND g.access IN ('read', 'write'))
     OR p.namespace IN (
          SELECT tg.namespace
@@ -160,7 +164,8 @@ const seatReach = `(
            JOIN statefs_cluster_namespace_pin p2 ON p2.namespace = tg.namespace
             AND p2.tenant_id = t.tenant_id AND p2.incarnation = tg.incarnation AND p2.deleted_at IS NULL
           WHERE tm.membership_id = $2 AND t.tenant_id = $1 AND p2.tenant_id = $1
-            AND NOT EXISTS (SELECT 1 FROM statefs_grant d WHERE d.membership_id = $2 AND d.namespace = tg.namespace))
+            AND NOT EXISTS (SELECT 1 FROM statefs_grant d
+                             WHERE d.membership_id = $2 AND d.namespace = tg.namespace AND d.incarnation = p2.incarnation))
 )`
 
 // namespaceReach is the reach of seat m on pin p, the namespace $2.
@@ -177,7 +182,7 @@ const namespaceReach = `(
             AND coalesce(ov.sponsor_access, 'own') IN ('read', 'own'))
     OR m.id IN (
          SELECT g.membership_id FROM statefs_grant g
-          WHERE g.namespace = $2 AND g.access IN ('read', 'write'))
+          WHERE g.namespace = $2 AND g.incarnation = p.incarnation AND g.access IN ('read', 'write'))
     OR m.id IN (
          SELECT tm.membership_id
            FROM statefs_team_grant tg
@@ -186,7 +191,8 @@ const namespaceReach = `(
            JOIN statefs_cluster_namespace_pin p2 ON p2.namespace = tg.namespace
             AND p2.tenant_id = t.tenant_id AND p2.incarnation = tg.incarnation AND p2.deleted_at IS NULL
           WHERE tg.namespace = $2 AND tg.access IN ('read', 'write')
-            AND NOT EXISTS (SELECT 1 FROM statefs_grant d WHERE d.membership_id = tm.membership_id AND d.namespace = $2))
+            AND NOT EXISTS (SELECT 1 FROM statefs_grant d
+                             WHERE d.membership_id = tm.membership_id AND d.namespace = $2 AND d.incarnation = p2.incarnation))
 )`
 
 // SeatAccess answers one page of the namespaces that a seat of tenantID
@@ -337,7 +343,7 @@ func accessFacts(ctx context.Context, q accessQuerier, seats, namespaces []strin
 		   LEFT JOIN statefs_membership om ON om.id = p.owner_membership_id
 		   LEFT JOIN statefs_identity oi ON oi.id = om.identity_id
 		   LEFT JOIN statefs_invitation ov ON ov.id = oi.invited_by
-		   LEFT JOIN statefs_grant g ON g.membership_id = pair.mid AND g.namespace = pair.ns
+		   LEFT JOIN statefs_grant g ON g.membership_id = pair.mid AND g.namespace = pair.ns AND g.incarnation = p.incarnation
 		   LEFT JOIN LATERAL (
 		         SELECT v.access, v.kinds, v.source FROM statefs_effective_grant v
 		          WHERE v.membership_id = pair.mid AND v.namespace = pair.ns

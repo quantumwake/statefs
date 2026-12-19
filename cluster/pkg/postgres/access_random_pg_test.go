@@ -5,7 +5,7 @@
 // views apply the shared rule (AccessFact.Access) to the facts of a page.
 // Each world mixes owners, open and application pins, sponsors with read,
 // own, no invitation and a wrong word, direct read/write/none, teams with
-// read and write, stale and foreign team grants, a seat in two tenants, a
+// read and write, stale direct grants, stale and foreign team grants, a seat in two tenants, a
 // retired seat, the trash, and names with unusual bytes.
 package postgres
 
@@ -183,12 +183,17 @@ func randomAccessWorld(t *testing.T, seed int64) {
 			}
 			acc := []string{"read", "write", "none"}[rng.Intn(3)]
 			if acc == "write" && rng.Intn(2) == 0 {
-				if _, err := f.store.db.ExecContext(f.ctx, `INSERT INTO statefs_grant (membership_id, namespace, access, kinds) VALUES ($1,$2,'write','["post.decision"]') ON CONFLICT DO NOTHING`, seat[u].ID, ns); err != nil {
+				if _, err := f.store.db.ExecContext(f.ctx, `INSERT INTO statefs_grant (membership_id, namespace, access, kinds, incarnation)
+					SELECT $1, $2, 'write', '["post.decision"]', CASE WHEN $3 THEN gen_random_uuid() ELSE p.incarnation END
+					  FROM statefs_cluster_namespace_pin p WHERE p.namespace = $2 ON CONFLICT DO NOTHING`, seat[u].ID, ns, rng.Intn(6) == 0); err != nil {
 					t.Fatal(err)
 				}
 				continue
 			}
-			if _, err := f.store.db.ExecContext(f.ctx, `INSERT INTO statefs_grant (membership_id, namespace, access) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, seat[u].ID, ns, acc); err != nil {
+			// About one row in six is stale: of an earlier pin of the name.
+			if _, err := f.store.db.ExecContext(f.ctx, `INSERT INTO statefs_grant (membership_id, namespace, access, incarnation)
+				SELECT $1, $2, $3, CASE WHEN $4 THEN gen_random_uuid() ELSE p.incarnation END
+				  FROM statefs_cluster_namespace_pin p WHERE p.namespace = $2 ON CONFLICT DO NOTHING`, seat[u].ID, ns, acc, rng.Intn(6) == 0); err != nil {
 				t.Fatal(err)
 			}
 		}

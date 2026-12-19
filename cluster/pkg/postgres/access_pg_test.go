@@ -108,6 +108,12 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 
 	f.grant(seat["fay"].ID, "gone", cluster.GrantRead)
 	f.grant(seat["nix"].ID, "orders", cluster.GrantNone) // a direct none over the reviewers' grant
+	// ben's direct read on orders is of an earlier pin of the name: it gives
+	// nothing, and it does not replace the writers' grant.
+	if _, err := f.store.db.ExecContext(f.ctx,
+		`INSERT INTO statefs_grant (membership_id, namespace, access, incarnation) VALUES ($1, 'orders', 'read', gen_random_uuid())`, seat["ben"].ID); err != nil {
+		t.Fatal(err)
+	}
 	f.grant(seat["old"].ID, "orders", cluster.GrantWrite)
 	if _, err := f.store.db.ExecContext(f.ctx, `UPDATE statefs_cluster_namespace_pin SET deleted_at = now() WHERE namespace = 'gone'`); err != nil {
 		t.Fatal(err)
@@ -363,7 +369,10 @@ func checkFact(t *testing.T, f *fixture, fact AccessFact) {
 	}
 
 	var direct sql.NullString
-	err = f.store.db.QueryRowContext(ctx, `SELECT access FROM statefs_grant WHERE membership_id = $1 AND namespace = $2`, fact.MembershipID, fact.Namespace).Scan(&direct)
+	err = f.store.db.QueryRowContext(ctx,
+		`SELECT g.access FROM statefs_grant g
+		   JOIN statefs_cluster_namespace_pin p ON p.namespace = g.namespace AND p.incarnation = g.incarnation
+		  WHERE g.membership_id = $1 AND g.namespace = $2`, fact.MembershipID, fact.Namespace).Scan(&direct)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
