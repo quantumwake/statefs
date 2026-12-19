@@ -1,20 +1,136 @@
 # RFC-0039 — Teams: one grant for a set of seats
 
-- **Decision:** All questions ruled 2026-12-17 (§12). Option C adopted. Accepted when this document merges.
-- **Build:** 🔶 in build, not merged. Step 0 is PR #31. Step 1 and the move part of step 4 are PR #32. Steps 2, 3 and the rest of step 4, and the access views (§6.3), are in build. The steps merge together, when a person can use teams end to end (§10).
+- **Decision:** Adopted 2026-12-17. Q1 to Q12 ruled 2026-12-17. Q13 (the owner path around rule 8) ruled 2026-12-19 (§12).
+- **Build:** ✅ shipped in statefs v0.7.4 (2026-12-19). ⚠️ Caveat: some parts of the spec are not built, and some parts are built in a different way. The [status note](#status-as-built-v074) lists them.
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, seats, grants, tickets)
 - **Depends on:** [RFC-0035](RFC-0035-allowed-kinds.md) (allowed kinds; its rules do not change), [RFC-0036](RFC-0036-move-and-clone-a-namespace.md) (the group in the ticket; the pin incarnation)
-- **Related:** [PERMISSIONS.md](../../cluster/PERMISSIONS.md), [RFC-0019](RFC-0019-applications-and-application-keys.md) (applications), [RFC-0034](RFC-0034-sponsored-credentials-for-identity-provider-sessions.md) (sponsored credentials). RFC-0031 (accounts, sign-up and tenancy) defines the organization. Its text is not in this repository at this commit.
-- **Verified against `main` at `e5f6398`.**
+- **Delivered by:** pull requests #31 (step 0), #32 (step 1, and the move part of step 4), #47 (steps 2 and 5, the rest of step 4), #40 (the access views), #36 (step 3), #44 (the permission matrix), #55, #56 and #57 (fixes and the upgrade notes). Released in v0.7.4.
+- **Related:** [PERMISSIONS.md](../../cluster/PERMISSIONS.md) §5.8 (the as-built rules), [RFC-0019](RFC-0019-applications-and-application-keys.md) (applications), [RFC-0034](RFC-0034-sponsored-credentials-for-identity-provider-sessions.md) (sponsored credentials). RFC-0040 (organization policy for owner powers, draft) is the way to limit owners (Q13). RFC-0031 (accounts, sign-up and tenancy) defines the organization. The text of RFC-0031 and RFC-0040 is not in this repository at this commit.
+- **Verified:** §1 against `main` at `e5f6398` (before the build). The status note against `6c1bf93` (tag v0.7.4).
 
 ## Summary
 
 **Problem.** A grant gives one seat access to one namespace. For ten seats on five namespaces, an administrator makes fifty grants. When a person joins or leaves, the administrator must find all of them. No record shows that these seats belong together.
 
-**Proposal.** A team is a named set of seats in one organization. A team has grants on namespaces, with the same two fields as a seat grant (`access` and `kinds`). Each seat in the team gets the team grant. A direct grant (this seat, this namespace) always wins over the team grants. It can give more or less. If two teams of a seat have grants on one namespace, the grants add up (union). The directory resolves one effective grant for each ticket. The ticket, the member and the append path do not change.
+**Decision.** A team is a named set of seats in one organization. A team has grants on namespaces, with the same two fields as a seat grant (`access` and `kinds`). Each seat in the team gets the team grant. A direct grant (this seat, this namespace) always wins over the team grants. It can give more or less. If two teams of a seat have grants on one namespace, the grants add up (union). The directory resolves one effective grant for each ticket. The ticket, the member and the append path do not change.
 
 **Cost.** Three new tables. One resolver that seven existing grant readers must use (§6.5). Six writers that must handle team grants. New routes and a console page. A removal from a team applies at the next ticket. A ticket that exists stays valid for up to 5 minutes 30 seconds. This is the same as for a revoked direct grant today (§7 S4).
+
+**Status.** Built and released in statefs v0.7.4 (2026-12-19). A person can make a team, add seats, give the team a grant, and see each access path in the home console. The [status note](#status-as-built-v074) lists what differs from the spec below.
+
+## Status as built (v0.7.4)
+
+Verified against `6c1bf93` (tag v0.7.4), 2026-12-19. A path that starts with `api/`, `cluster/` or `postgres/` is under `cluster/pkg/`. Other paths start at the repository root. The spec below this note is the decided design. It is not rewritten. This note says where the build differs.
+
+**Delivery by step.**
+
+| Step (§10) | Pull request | State |
+|---|---|---|
+| 0. Meta check for a `read` sponsor | #31 | ✅ built |
+| 1. Tables, view and resolver | #32 | ✅ built |
+| 2. Team routes, rules 8 and 9, CLI | #47 | ✅ built. The one-pair access route and the CLI `access` verb are not built |
+| 3. Teams page, grant dialog, operator limits dialog | #36 | ✅ built |
+| 4. Teardown, repin and move | #32 (move), #47 (teardown, repin) | ✅ built |
+| 5. Owners give a team access | #47 | ✅ built |
+| 6. Other team roles | none | ⬜ not started, by decision (Q4) |
+| Access views (§6.3) | #40, #57 | ✅ built |
+
+### Built
+
+*Data and the resolver*
+
+- **Tables.** `statefs_team`, `statefs_team_member` and `statefs_team_grant`, as in §6.2 (`postgres/schema.sql:1115-1183`). `UNIQUE (id, tenant_id)` on `statefs_membership` is added in a `DO $$` block (`schema.sql:1103-1113`). A team grant is `read` or `write` only: a `CHECK` refuses `none` (`schema.sql:1174`).
+- **Team names.** The name is trimmed and stored in NFC. The directory refuses an empty name, the name `direct` in any case, a control character and a format character. The Go check is `CanonicalTeamName` (`cluster/teamname.go:18`). The table has the same rule as a `CHECK` (`schema.sql:1123-1131`).
+- **The view is the resolver.** `statefs_effective_grant` (`schema.sql:1236`) gives one row per seat and namespace. The request path reads only the view: `EffectiveGrant` (`postgres/teams.go:21`), `GrantFor` (`postgres/identity.go:1178`) and `KindsFor` (`postgres/allowedkinds.go:63`). `ResolveGrant` (`cluster/teams.go:65`) has no I/O. It is the test oracle: `TestEffectiveGrantViewMatchesResolver` (`postgres/teams_pg_test.go:75`) runs the view and the function on the same rows.
+- **Rules 1 to 7.** `SeatAccess` (`cluster/access.go:57`) is the one access rule. `handleTicket` calls it (`api/identity.go:4255`). The access views call it through `AccessFact.Access` (`postgres/access.go:71`). Rule 2: `KindsFor` reads the kinds of the effective `write` grant for each seat, owners and administrators included.
+- **Incarnation binding.** A team grant stores the incarnation of the pin. A direct grant now stores it too (`statefs_grant.incarnation`, `schema.sql:249`, filled for old rows at `schema.sql:1212-1219`). The view reads a row only when its incarnation equals the pin's. A grant from an earlier life of the name gives nothing. A stale direct grant does not hide a team grant on the new pin (`TestStaleDirectGrantGivesNothing`, `postgres/teams_gap_pg_test.go`).
+- **Direct `none`.** `statefs_grant.access` accepts `read`, `write` or `none` (`statefs_grant_access_values`, `schema.sql:1201`). A direct `none` wins whole (rule 3). It gives no access. It does not reduce the owner, administrator, sponsor or operator-pin paths. The graph omits a direct `none` and the team edge that it hides (`api/identity.go:3180-3230`). The grant list still returns the row.
+- **Trashed pins.** The view gives nothing on a pin in the trash. The counts and the listings agree with it (`TestTrashedPinIsAbsentFromGrantAndListing`). Rule 8 still counts a team grant on a trashed pin of the same life (`TeamGrantNames`, `postgres/teams_write.go:306`).
+
+*Routes*
+
+- **Team routes** (`api/server.go:302-309`, handlers in `api/teams.go`). Each route asks `TeamManagePolicy` (`api/teams.go:35`, `:54`). The bearer must hold `read` (`teamDoor`, `api/teams.go:67`). The team routes are not in `clusterSeatRoutes` (`api/identity.go:437`). Thus an application never reaches them. Each change of a team, a team seat or a team grant writes an event with the caller (`noteTeam`, `api/teams.go:413`).
+- **Kinds on a team grant.** A body with a `kinds` field needs the action `set_grant_kinds`: an administrator with `manage` or the operator (`api/teams.go:286-303`). With no `kinds` field, a `write` keeps the stored kinds. A change to `read` clears them (`UpsertTeamGrant`, `postgres/teams_write.go:207`).
+- **Rule 8** (`refuseDirectOverTeam`, `api/teams.go:470`). The grant routes call it on `DELETE` (`api/identity.go:2801`) and on `POST` (`api/identity.go:2878`). When a team grants the namespace to that seat, only the operator or an administrator with `manage` passes (`mayChangeDirectOverTeam`, `api/teams.go:454`). An application does not pass, also when `tenantAdminPower` is true for it. The 403 text names the team or teams. Proof: `TestDirectGrantOverTeamNeedsManage` (`api/teams_test.go:302`).
+- **Rule 9** (`cluster/teampolicy.go`). The port is `TeamManagePolicy.May(caller, subject, action)` (`:75`). The actions are the eight of rule 9 (`:12-19`). The first adapter is `AdminOnly` (`:100`). The fake is `TeamPolicyFake` (`:148`). `TestTeamManagePolicyConformance` (`cluster/teampolicy_test.go:10`) runs the same table on both. No team route reads `is_admin` or `manage` by itself.
+- **Step 5, the owner path.** `AdminOnly` lets the owner seat of the namespace set or remove a team grant when the credential holds `own`, up to the other caps it holds, with no kinds (`cluster/teampolicy.go:122-132`). `manage` counts as `own`. A sponsor is not the owner. The route asks the policy first and reads the owner only after `ErrTeamManage` (`allowOwnerGrant`, `api/teams.go:323`). Thus a refused seat does not learn if the namespace exists. Proof: `TestTeamGrantOwnerNeedsOwn` (`api/teams_test.go:496`).
+- **Team list.** `GET /api/v1/tenant/teams` gives all teams to the operator and to an administrator with `manage`. Other seats get the teams they are in (`listTeams`, `api/teams.go:93`). A seat's own list omits a team grant that its direct grant of the same life hides, `none` included (`ListTeams`, `postgres/teams_write.go:343`).
+- **Grant list.** `GET /api/v1/tenant/grants` returns the direct rows and the team rows. Each row has `source`: `direct` or the team name. A direct row has `replaces_team` when it hides a live team grant (`ListGrants`, `postgres/identity.go:1108`; `Grant`, `postgres/identity.go:191-204`).
+
+*The access views (§6.3)*
+
+- `GET /api/v1/tenant/access/seat?username=` and `GET /api/v1/tenant/access/namespace?namespace=` (`api/server.go:298-299`; `handleSeatAccess`, `api/access.go:234`; `handleNamespaceAccess`, `api/access.go:287`). The namespace view also takes `username=`, to keep one seat.
+- **Readers.** An administrator with `manage` and the operator read both views for all seats. A seat reads the seat view for itself. The owner reads the namespace view of a namespace it owns. All others get 404, with the same text as a name that does not exist. An application is refused: the views are not in `clusterSeatRoutes`.
+- **Input checks.** A `username`, `namespace` or `cursor` that is not valid UTF-8, holds a NUL, or has a bad escape gets 400. This check runs before the check of the right to read. Thus each caller gets the same 400.
+- **Paging.** `cursor` and `limit`. A page holds at most 500 items (`AccessPageMax`, `postgres/access.go:116`). `next` is empty on the last page. The store reads each page in one read-only `REPEATABLE READ` transaction.
+- **Answer.** Each item has `effective` (`access`, and `kinds`: the ticket kinds after `ForWriter`, `null` for a `read` item or a namespace with no rules) and `routes`. A seat item has `namespace`, `display_name`, `kind` and `owner` (the owner's username). A namespace item has `username`, `member_kind` and `is_admin`. Route types are `owner`, `admin`, `operator_pin`, `sponsor` (with `via`, the owner's username), `direct` and `team` (with `team`), in that order (`factRoutes`, `api/access.go:87`). A route has `kinds` only for `write`. Each team route has `replaced: true` when a direct row exists, `none` included.
+- **Trash.** A namespace in the trash is in neither view. The namespace view answers 404 for it.
+- **What the views describe.** The views describe the seat, not a token. An `act_as` token, or an agent whose sponsor is away, can get a refusal at the ticket while the view lists what the seat reaches.
+- **Proof.** `TestAccessViewsMatchTicket` (`api/access_test.go:479`): for each seat and namespace, both views agree with the ticket. `TestAccessViewsMatchStoreReads` (`postgres/access_pg_test.go`) and `TestAccessViewsRandomWorlds` (`postgres/access_random_pg_test.go`) prove that the SQL that picks a page gives the same pairs as the one-pair reads.
+
+*Teardown, repin, move (step 4)*
+
+- `Unpin` deletes the pin and the team grants in one statement (`postgres/postgres.go:357-368`). The pending-delete unpin deletes them in its transaction (`postgres/pendingdelete.go:199-203`). The sweep `DeleteGrantsForNamespace` deletes the direct and the team grants (`postgres/identity.go:1494`).
+- A repin to another group gives a new incarnation. The same transaction moves the direct grants and the team grants of the old life to it (`postgres/postgres.go:563-578`). A grant of an earlier life stays inert. A repin to the same group changes nothing. Proof: `TestRepinCarriesTeamGrants`, `TestRepinCarriesDirectGrants` (`postgres/teams_life_pg_test.go`).
+- A move to another organization deletes the team grants and records them as `team_grants_before` (`deleteTeamGrants`, `postgres/namespacemove.go:782`). The reversal deletes each team grant on the namespace and restores each recorded row whose team still exists (`postgres/namespacemove.go:1236-1250`). The move result names `team_grants`, `team_grants_removed` and `dropped_teams`. Proof: `TestMoveDropsTeamGrantsAndAForwardMoveDoesNotRestoreThem`, `TestReverseMoveRestoresTeamGrants` (`postgres/teams_pg_test.go`).
+
+*Clients and tests*
+
+- Home console: a Teams page, grant sources in the grant dialog, and the access paths of a seat and of a namespace (PR #36). Operator console: the namespace limits window shows each account once, with its effective grant and its source (`ui/src/components/namespaces/NamespaceLimitsDialog.jsx`).
+- CLI: `statefs teams` with `create`, `rename`, `delete`, `members add|remove` and `grants set|remove` (`cli/internal/verbs/teams.go`). `statefs grants` shows `SOURCE` and `REPLACES` (`cli/internal/verbs/grants.go:91`). The Go client `Grant` has `Source` and `ReplacesTeam` (`client/named.go:299-307`).
+- The permission matrix runs each actor against the team routes, rule 8, and the Q13 sequence, on a fake and on PostgreSQL (`TestPermissionMatrixFull`, `TestPermissionMatrixPostgres`, `api/matrix_full_test.go`; the team cells in `api/matrix_teams_test.go`).
+
+### Not built
+
+- **A route that writes a direct `none`.** `POST /api/v1/tenant/grants` refuses each access other than `read` and `write` with 400 "access must be read or write" (`api/identity.go:2834`). The CLI refuses it too (`cli/internal/verbs/grants.go:31-32`). Thus the grant routes, the CLI and the consoles do not write `none` (Q8 asked for this). The store, the view, the listings and the move honor a stored `none`. The tests write `none` with SQL (`api/matrix_world_test.go:744`).
+- **The one-pair access route** `GET /api/v1/tenant/access?username=&namespace=&verb=&kind=` (§6.3 routes table). No such route is in `api/server.go`. The namespace view with `username=` gives the effective access and the ticket kinds of one seat on one namespace. It takes no `verb` or `kind`.
+- **The CLI `access` verb** (§6.5 C2). Not in `cli/internal/verbs`. The Go client has no call for the access views.
+- **Route type `join`.** It waits for RFC-0040 step 5, as §6.3 says.
+- **A metric of tickets by source** (§8 Operability, proposed). Not built.
+- **Mint latency measured on the kind rig** (§8, §9 Drills). The repository holds benchmarks (`BenchmarkGrantRead`, `BenchmarkNamespaceList`, `postgres/teams_bench_test.go`; `BenchmarkAccessViews`, `postgres/access_bench_test.go`; `BenchmarkResolveGrant`, `cluster/teams_bench_test.go`). The grant-read benchmark loads 1,000 teams of 100 seats. No result and no kind-rig drill report is in the repository.
+
+### Where the spec is superseded
+
+- **§6.1 C3 and C4, §6.5 R1 and R2.** The ticket does not call `ResolveGrant`. It reads the view through `GrantFor` and `KindsFor`. `ResolveGrant` is the oracle of the view. The diagram below shows the build.
+- **§6.3 rule 5, the order of kinds.** The kinds of the `write` team grants are in byte order of the team name, then in the order inside that team. Each kind is kept once. The source is the team names in byte order (`COLLATE "C"` in the view, `strings.Compare` in `ResolveGrant`).
+- **§6.4, one query.** Each read of the view reads the direct row and the team rows in one statement. The mint makes two reads, `GrantFor` for the access and then `KindsFor` for the kinds. They are not in one transaction.
+- **§6.5 R4 and R5.** The listings do not join the view. They use `seatGrantVisible` (`postgres/nsclasses.go:123`), the same rule written so that the planner starts at the seat. A join on the view read each team grant first. `TestListingMatchesTicket` (`postgres/teams_pg_test.go:229`) checks that the listings agree with the ticket.
+- **§6.2, a direct grant has no incarnation.** v0.7.4 adds `statefs_grant.incarnation`. Thus a stale direct grant of an earlier life gives nothing and hides no team grant.
+- **§6.2 Rollback, §7 S8, §11.** The spec says that a rollback past this RFC is not supported once a direct `none` exists. The release gives a rollback in two steps (below).
+- **§6.3 access views, answer shape.** `owner` is the owner's username. `display_name` is added. `via` is on the `sponsor` route only. A route has `kinds` only for `write`.
+
+### Upgrade and rollback
+
+- **Upgrade.** The schema run fills `statefs_grant.incarnation` from the pin of each grant. A grant whose pin is gone gets a new random value, so it matches no later pin. Then the column becomes `NOT NULL`. During the rolling update, a v0.7.3 pod cannot write a grant, because it does not set `incarnation`. Reads are not affected. The window ends when the last old pod stops.
+- **The access check.** `statefs_grant_access_values` is added `NOT VALID`, so a stored row with another value does not stop the directory. Validate it after the read-only count `SELECT access, count(*) FROM statefs_grant GROUP BY access`.
+- **Rollback to v0.7.3.** Do two steps in the directory database before the v0.7.3 pods start. v0.7.3 cannot write a grant on this schema, and it reads a direct `none` as `read`.
+
+  ```sql
+  DELETE FROM statefs_grant WHERE access = 'none';
+  ALTER TABLE statefs_grant ALTER COLUMN incarnation DROP NOT NULL;
+  ```
+
+  A deleted `none` row leaves the seat with no direct grant. v0.7.3 has no teams, so the seat then has no access there. v0.7.3 ignores the three team tables. A later upgrade fills the empty `incarnation` values again.
+
+**C3 — components, as built.** The request path and the listings read the database. The Go resolver is only the oracle in the tests.
+
+```mermaid
+flowchart TB
+  tk["handleTicket"] --> sa["SeatAccess<br/>(one access rule)"]
+  av["access views<br/>seat and namespace"] --> sa
+  sa --> gf["GrantFor"]
+  tk --> kf["KindsFor"]
+  gf --> v["statefs_effective_grant<br/>(SQL view)"]
+  kf --> v
+  ls["listings<br/>FindByScope, tenantNamespaceBase"] --> sv["seatGrantVisible<br/>(same rule, inline SQL)"]
+  v --> db[("statefs_grant<br/>and the three team tables")]
+  lg["ListGrants<br/>(stored rows, with source)"] --> db
+  sv --> db
+  rg["ResolveGrant<br/>(Go, test oracle only)"] -. "same answers, checked by tests" .- v
+```
+
+Not shown: the team routes, the policy port and the graph. They do not decide access.
 
 ## 1. Context
 
@@ -398,7 +514,7 @@ Example 12, a seat removed from a team while it holds a ticket, is scenario S4 (
   - `effective.kinds` are the ticket's kinds after `ForWriter`; `null` when the namespace has no rules (no limit).
   - `routes` lists every route, including those that do not count, with `replaced: true` (for example a team grant under a direct grant, rule 3). The console draws them dashed, and the grant dialog uses them to say what a seat loses.
   - `type: join` exists only after RFC-0040 step 5; its fields follow RFC-0040 §6.5.
-  - Built after step 1 (#32) merges, under the same gate.
+  - Built in v0.7.4 (#40, #57). The [status note](#status-as-built-v074) gives the routes, readers and answer shape as built.
 - `GET /api/v1/tenant/grants` (existing) also gives team grants, each with `source` (`direct` or the team name). Each direct grant shows `replaces_team: true` when a team grant exists for the pair. The CLI `grants` verb shows both. `POST` and `DELETE` follow rule 8.
 - Only the operator and administrators with `manage` can set `kinds` on a team grant, the same rule as `mayGrantKinds` (`allowedkinds.go:155`). The directory refuses an application on all team routes (Q4).
 - The directory MUST log each change of a team, a team seat or a team grant, with the caller, as for `namespace-allowed-kinds` (`allowedkinds.go:89`).
@@ -507,7 +623,7 @@ Each path that reads or writes grants. Each reader MUST use the resolver (C3). E
 
 ## 9. Test plan
 
-- **Oracles (to be written):**
+- **Oracles.** All exist at v0.7.4, with three name changes. `TestTicketWithTeams` is the ticket cells of the permission matrix (`TestPermissionMatrixFull`, `cluster/pkg/api/matrix_teams_test.go`). `TestTeamGrantUpsertClearsKinds` is part of `TestTeamStoreRoundTrip` (`cluster/pkg/postgres/teams_write_pg_test.go`). `TestMoveDropsTeamGrants` is `TestMoveDropsTeamGrantsAndAForwardMoveDoesNotRestoreThem`. The list as designed:
   - `TestResolveGrant` — the examples of §6.3 and scenarios S1 to S3, on the Go resolver (I-2, I-3).
   - `TestEffectiveGrantViewMatchesResolver` — the same table on a real PostgreSQL (`*_pg_test.go` pattern, as `cluster/pkg/postgres/allowedkinds_pg_test.go`). Thus the SQL view and the Go function cannot disagree (I-6).
   - `TestTicketWithTeams` — `handleTicket` for the examples. The ticket payload has the same fields as today (I-7).
@@ -536,7 +652,7 @@ Each step says if it is usable alone.
 5. **Owners give a team access to their namespace.** Usable alone after step 2. Optional (Q4).
 6. **Other team roles, later.** Not in the first release (Q4). A new role is a new adapter behind `TeamManagePolicy`, with a table. The routes do not change.
 
-Registration (ROADMAP, glossary) is not in this draft.
+Registration: this repository has no ROADMAP and no glossary. §1 Vocabulary holds the terms. [docs/README.md](../../README.md) points to PERMISSIONS.md §5.8 for teams.
 
 ## 11. Consequences
 
@@ -590,6 +706,10 @@ Registration (ROADMAP, glossary) is not in this draft.
 - **Q12. Ruled 2026-12-17.**
   - *Problem:* can the owner of a namespace set the allowed kinds of that namespace, and the kinds of grants on it?
   - *Decision:* no change. The RFC-0035 rule stays: only an administrator with `manage` and the operator set them. An organization policy with a per-seat override is a possible later change (RFC-0040, draft). Rule 8, the owner row of the team-grant route (no `kinds`) and security item 2 of §8 stay as written.
+- **Q13. Ruled 2026-12-19.** (The permission matrix calls this case N2.)
+  - *Problem:* rule 8 stops an owner without `manage` from changing a direct grant while a team grants the namespace. But by Q4 the owner can remove that team grant. The owner can then change the direct grant, and add the team grant again. Is this a hole in rule 8?
+  - *Decision:* no. This is by design. Rule 8 holds only while a team grants the namespace. When no team grants it, the owner has this power today. An organization that must stop owners needs an organization policy (RFC-0040). Rule 8 does not do it. The grant routes do not write a direct `none` at v0.7.4 (status note). Thus in this sequence an owner can remove a direct `none`, but not set one.
+  - *Proof:* the `lifeN2` cells of the permission matrix (`mxLifeN2`, `cluster/pkg/api/matrix_teams_test.go:539`). While the team grant stands, the owner gets 403 on the direct grant. The owner then removes the team grant, raises a direct `read` to `write`, removes a direct `none` and adds the team grant again as `write` with no kinds: each step gets 200. The next tickets follow the new rows.
 
 ## 13. Future work
 
