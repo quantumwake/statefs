@@ -1,0 +1,174 @@
+name: Auto release
+
+# A merge to main releases itself when CHANGELOG.md says so. Read
+# docs/developers/releasing.md for the whole flow.
+#
+# The top section of CHANGELOG.md decides:
+#   "## Unreleased" with entries     release the next patch
+#   "## Unreleased (minor)"          release the next minor (or "(major)")
+#   an empty "## Unreleased"         nothing
+#   a version heading at the top     nothing (already released)
+#
+# A release:
+#   1. waits until CI passed on the merge commit (a merge that changes
+#      only Markdown has no CI run: the newest green commit before it is
+#      enough);
+#   2. pushes, in one atomic push, a [skip ci] commit on main that renames
+#      "## Unreleased" to "## vX.Y.Z (date)" (with a new, empty
+#      "## Unreleased" above it) and the tag vX.Y.Z on the merge commit
+#      (never on a [skip ci] commit). If main moved, git
+#      refuses both and the run fails: the newer merge's run releases;
+#   3. creates the GitHub release with that CHANGELOG section as notes;
+#   4. starts Release (dry_run off) and Images on the tag. A tag pushed
+#      with GITHUB_TOKEN starts no workflow, but a workflow_dispatch does.
+#
+# Run it by hand (Actions → Auto release → Run workflow) to see the plan:
+# dry_run (the default) prints what it would do and changes nothing.
+on:
+  # A merge that changes Markdown. CI does not run for a Markdown-only
+  # merge, so this run is the one that releases it.
+  push:
+    branches: [ "main" ]
+    paths: [ "**.md" ]
+  # The end of CI on main: the release of a merge that changed code.
+  workflow_run:
+    workflows: [ "CI" ]
+    types: [ completed ]
+    branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print what a release would do, change nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write   # the CHANGELOG commit, the tag, the release
+  actions: write    # read CI runs, start Release and Images
+
+# One release at a time; a queued run waits and is not cancelled.
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Plan and release
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Plan
+        id: plan
+        run: |
+          set -euo pipefail
+          git fetch --force --tags origin
+          head=$(git rev-parse origin/main)
+          # The commit to tag: the newest commit on main's first-parent line
+          # that is not a [skip ci] commit (the coverage badge, the CHANGELOG
+          # stamp). A tag on a [skip ci] commit was a past release slip.
+          target=$(git log --first-parent --format='%H %s' origin/main | awk '!f && !/\[skip ci\]/{print $1; f=1}')
+          echo "main is $head; the commit to tag is $target"
+          stop() { echo "go=false" >> "$GITHUB_OUTPUT"; echo "Nothing to release: $1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+
+          # The CHANGELOG at main's head: a stamp commit after the target
+          # means its section is already released.
+          git show "$head:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.md"
+          last=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p)
+          [ -n "$last" ] || { echo "::error::no vX.Y.Z tag in this repository"; exit 1; }
+          plan=$(deploy/ci/changelog-release.sh plan "$RUNNER_TEMP/CHANGELOG.md" "$last" "$RUNNER_TEMP/notes.md")
+          echo "$plan"
+          case "$plan" in
+            "release v"*) next=${plan#release } ;;
+            *) stop "${plan#none: }" ;;
+          esac
+
+          already=$(git tag --points-at "$target" --list 'v[0-9]*' | sed -n 1p)
+          [ -z "$already" ] || stop "$target is already tagged $already"
+          if git rev-parse -q --verify "refs/tags/$next" >/dev/null; then
+            echo "::error::tag $next exists, but CHANGELOG.md still has entries under '## Unreleased'. Stamp it by hand."
+            exit 1
+          fi
+          # Only [skip ci] commits are between the target and the head. They
+          # must not change more than the badge, or the tag misses them.
+          others=$(git diff --name-only "$target" "$head" | grep -v '^badges/' || true)
+          if [ -n "$others" ]; then
+            echo "::error::[skip ci] commits after $target change: $others. Release by hand."
+            exit 1
+          fi
+
+          # CI must have passed on the target, or on an older commit with only
+          # files that CI ignores (Markdown, badges) changed since.
+          green=""
+          for sha in $(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=30" --jq '.workflow_runs[].head_sha'); do
+            if git merge-base --is-ancestor "$sha" "$target" 2>/dev/null; then green=$sha; break; fi
+          done
+          [ -n "$green" ] || stop "no CI run on main passed for $target or an ancestor"
+          code=$(git diff --name-only "$green" "$target" | grep -Ev '\.md$|^badges/' || true)
+          [ -z "$code" ] || stop "CI has not passed on $target yet (the newest green commit is $green). The end of its CI run starts this workflow again."
+
+          {
+            echo "go=true"
+            echo "next=$next"
+            echo "last=$last"
+            echo "target=$target"
+            echo "head=$head"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release $next"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| tag | \`$next\` on \`$target\` (CI green at \`$green\`) |"
+            echo "| previous | \`$last\` |"
+            echo "| CHANGELOG stamp | \`## $next ($(date -u +%Y-%m-%d))\` on top of \`$head\` |"
+            echo "| dry run | ${DRY_RUN} |"
+            echo
+            echo "#### Notes"
+            echo
+            cat "$RUNNER_TEMP/notes.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stamp CHANGELOG.md and push it with the tag
+        if: steps.plan.outputs.go == 'true' && env.DRY_RUN != 'true'
+        env:
+          NEXT: ${{ steps.plan.outputs.next }}
+          TARGET: ${{ steps.plan.outputs.target }}
+          HEAD_SHA: ${{ steps.plan.outputs.head }}
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -q --detach "$HEAD_SHA"
+          deploy/ci/changelog-release.sh stamp CHANGELOG.md "$NEXT" "$(date -u +%Y-%m-%d)"
+          git commit -q -m "changelog: $NEXT [skip ci]" -- CHANGELOG.md
+          git tag -a "$NEXT" "$TARGET" -m "$NEXT"
+          # Both or neither: a main that moved refuses the push, and the tag
+          # is not created either.
+          git push --atomic origin "HEAD:refs/heads/main" "refs/tags/$NEXT"
+
+      - name: GitHub release
+        if: steps.plan.outputs.go == 'true' && env.DRY_RUN != 'true'
+        env:
+          NEXT: ${{ steps.plan.outputs.next }}
+        run: gh release create "$NEXT" --verify-tag --title "$NEXT" --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: Start Release and Images on the tag
+        if: steps.plan.outputs.go == 'true' && env.DRY_RUN != 'true'
+        env:
+          NEXT: ${{ steps.plan.outputs.next }}
+        run: |
+          set -euo pipefail
+          gh workflow run release.yml --ref "$NEXT" -f dry_run=false
+          gh workflow run images.yml --ref "$NEXT"
+          echo "Released $NEXT: Release and Images started on the tag." >> "$GITHUB_STEP_SUMMARY"

@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## v0.7.2 (2026-12-18)
 
 ### Move a namespace to another node group (RFC-0036)

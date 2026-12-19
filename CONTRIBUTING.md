@@ -61,6 +61,10 @@ cluster ([INSTALL.md](INSTALL.md)).
   by hand for pull requests, so a maintainer may run it for you. Please
   run `gofmt`, `go vet` and the tests of every module you touched, and say
   in the pull request what you ran.
+- **Add a CHANGELOG entry** under `## Unreleased` in
+  [CHANGELOG.md](CHANGELOG.md) when the change is one a user notices. The
+  merge then releases it: see
+  [docs/developers/releasing.md](docs/developers/releasing.md).
 - **Code style:** return early with guard clauses rather than nesting
   `if`s; give every package a doc comment; write comments that say *why*,
   for a reader with no context.
