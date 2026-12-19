@@ -270,7 +270,7 @@ function Console() {
   // Namespaces is a fixed-height workbench that scrolls inside its own
   // panels (a table under a pinned pager, a wizard step under a pinned
   // footer), so its frame does not scroll.
-  else if (section.id === 'namespaces') page = <div className="h-full min-h-0 overflow-hidden"><NamespacesPanel onToast={showToast} nodes={nodes} groups={groups} initialGroup={nsGroup} /></div>
+  else if (section.id === 'namespaces') page = <div className="h-full min-h-0 overflow-hidden"><NamespacesPanel onToast={showToast} nodes={nodes} groups={groups} initialGroup={nsGroup} link={link} /></div>
   else if (section.id === 'health') page = <div className="h-full min-h-0 overflow-auto"><HealthPage nodes={nodes} perNode={perNode} nodeMetrics={nodeMetrics} groups={groups} events={events} rps={rps} p95hist={p95hist} metrics={metrics}
     linked={link.id} actions={{ onCordon: ask('cordon'), onUncordon: ask('uncordon'), onEvict: ask('evict'), onToast: showToast, onOpenNamespaces: openNamespaces }} /></div>
   else if (!loaded && !error) page = <Centered>Connecting to the directory…</Centered>
