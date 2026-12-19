@@ -88,9 +88,14 @@ func NewGrantsCmd() *cobra.Command {
 			}
 
 			w := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "NAMESPACE\tMEMBER\tACCESS")
+			fmt.Fprintln(w, "NAMESPACE\tMEMBER\tACCESS\tSOURCE\tREPLACES")
 			for _, g := range gs {
-				fmt.Fprintf(w, "%s\t%s\t%s\n", g.Namespace, g.Username, g.Access)
+				replaces := ""
+				if g.ReplacesTeam {
+					replaces = "yes"
+				}
+
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", g.Namespace, g.Username, g.Access, g.Source, replaces)
 			}
 
 			return w.Flush()

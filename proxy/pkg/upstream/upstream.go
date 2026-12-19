@@ -30,6 +30,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -194,6 +195,10 @@ func New(cfg Config, src Source) *Manager {
 	return &Manager{cfg: cfg, src: src, ups: map[key]*upstream{}, bySubject: map[string]int{}}
 }
 
+// Enabled answers whether the manager serves at all (MaxUpstreams > 0).
+// A nil manager is off.
+func (m *Manager) Enabled() bool { return m != nil && m.cfg.MaxUpstreams > 0 }
+
 // Open answers how many upstreams are live now.
 func (m *Manager) Open() int {
 	m.mu.Lock()
@@ -347,12 +352,21 @@ func (u *upstream) run(ctx context.Context, src Source, from int64) {
 
 	at := from
 	var err error
+	// tried holds the tickets (by raw value) used since the last tail that
+	// opened, and capped the subjects the member refused with events_cap
+	// since then. A clean end rules out only the ticket it ran under, so a
+	// fresher ticket of the SAME subject is still a candidate: when every
+	// viewer is one user or one application, that is the only ticket to
+	// rotate onto. An events_cap refusal is about the subject's slots at the
+	// member, so it rules out every ticket of that subject (§6.3.5 edge 1).
 	tried := map[string]bool{}
+	capped := map[string]bool{}
+	var backoff time.Duration // the pause before the next reopen; 0 after a tail that lived normally
 	for {
 		u.mu.Lock()
 		cred := u.cred
 		u.mu.Unlock()
-		tried[cred.Subject] = true
+		tried[cred.Raw] = true
 		var openedThis atomic.Bool
 		openedHere := func() { openedThis.Store(true); opened() }
 		deliverHere := func(offset int64, records []types.Record) error {
@@ -364,12 +378,26 @@ func (u *upstream) run(ctx context.Context, src Source, from int64) {
 		u.stopTail = stop
 		u.mu.Unlock()
 		timer := u.armRotation(cred)
+		started := time.Now()
 		at, err = src.Tail(tailCtx, u.key.member, u.key.namespace, at, cred, openedHere, deliverHere)
 		timer.Stop()
+		rotated := tailCtx.Err() != nil // our own rotation (or forget) ended it, not the member
 		stop()
 		u.m.charge(cred.Subject, -1)
-		if openedThis.Load() {
-			tried = map[string]bool{cred.Subject: true} // a tail that opened resets the candidates
+		if openedThis.Load() { // a tail that opened resets the candidates
+			tried = map[string]bool{cred.Raw: true}
+			capped = map[string]bool{}
+			// A member that accepts a tail and ends it at once would
+			// otherwise be reopened in a tight loop: the candidates reset on
+			// every open, so two tickets alternate forever. A short-lived
+			// tail makes the next reopen wait, longer each time up to a cap;
+			// a tail that lived normally, or that our own rotation ended,
+			// clears the wait.
+			if !rotated && time.Since(started) < shortTail {
+				backoff = nextBackoff(backoff)
+			} else {
+				backoff = 0
+			}
 		}
 
 		// What next. A clean end (the member's expiry, its max life, or our
@@ -384,13 +412,20 @@ func (u *upstream) run(ctx context.Context, src Source, from int64) {
 			err = nil // forgotten: the last viewer left
 		case err == nil:
 		case errors.As(err, &refused) && refused.Code == "events_cap":
+			capped[cred.Subject] = true
 		default:
 			goto ended
 		}
 		if ctx.Err() != nil {
 			break
 		}
-		next, ok := u.freshest(tried)
+		// No tail runs while it waits, so no ticket is used meanwhile; the
+		// next ticket is chosen after the wait, against the clock then.
+		if backoff > 0 && !pause(ctx, jitter(backoff)) {
+			err = nil // forgotten while it waited: the last viewer left
+			break
+		}
+		next, ok := u.freshest(tried, capped)
 		if !ok {
 			break // err is nil, or the member's refusal: the viewers reconnect under their own tickets
 		}
@@ -426,6 +461,45 @@ ended:
 		u.detach(v, End{Reason: reason, At: v.cursor(), Err: err})
 	}
 	u.m.forget(u)
+}
+
+// The reopen backoff. A tail that ends within shortTail of its start is
+// short; each short tail in a row doubles the pause before the next reopen,
+// from minReopenBackoff up to maxReopenBackoff, so a member that ends
+// every tail at once costs at most a few opens a second per upstream.
+const (
+	shortTail        = time.Second
+	minReopenBackoff = 100 * time.Millisecond
+	maxReopenBackoff = 5 * time.Second
+)
+
+// nextBackoff answers the pause after one more short tail.
+func nextBackoff(d time.Duration) time.Duration {
+	if d < minReopenBackoff {
+		return minReopenBackoff
+	}
+	return min(2*d, maxReopenBackoff)
+}
+
+// jitter answers a pause in [d/2, d], so the upstreams of many namespaces
+// that a member ended together do not reopen together.
+func jitter(d time.Duration) time.Duration {
+	if d <= 1 {
+		return d
+	}
+	return d/2 + rand.N(d/2+1)
+}
+
+// pause waits d, or answers false when ctx ends first.
+func pause(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // fireRotation ends the current tail so run reopens or ends — once per
@@ -477,9 +551,10 @@ func (u *upstream) armRotation(cred Credential) *time.Timer {
 
 // freshest picks the attached viewer's credential to continue under: the
 // subject fronting the fewest upstreams on this replica, then the latest
-// expiry; never one already tried in this rotation, never one inside the
-// rotation window of its own expiry.
-func (u *upstream) freshest(tried map[string]bool) (Credential, bool) {
+// expiry; never a ticket already tried in this rotation, never a subject
+// the member refused with events_cap, never a ticket inside the rotation
+// window of its own expiry (so no upstream runs under a ticket past it).
+func (u *upstream) freshest(tried, capped map[string]bool) (Credential, bool) {
 	counts := u.m.Subjects()
 	cutoff := time.Now().Add(u.m.cfg.Rotation)
 	u.mu.Lock()
@@ -488,7 +563,7 @@ func (u *upstream) freshest(tried map[string]bool) (Credential, bool) {
 	found := false
 	for v := range u.viewers {
 		c := v.cred
-		if tried[c.Subject] || !c.Exp.After(cutoff) {
+		if tried[c.Raw] || capped[c.Subject] || !c.Exp.After(cutoff) {
 			continue
 		}
 		if !found || counts[c.Subject] < counts[best.Subject] || (counts[c.Subject] == counts[best.Subject] && c.Exp.After(best.Exp)) {
@@ -601,8 +676,9 @@ func (u *upstream) detach(v *Viewer, end End) {
 	last := len(u.viewers) == 0 && u.ended == nil
 	// The tail runs under this viewer's ticket and the viewer is gone: it
 	// may go on for at most the rotation window (§6.3.1 condition 2), then
-	// it rotates onto a viewer still attached, or ends.
-	if !last && u.ended == nil && v.cred.Raw == u.cred.Raw && u.orphanedAt.IsZero() {
+	// it rotates onto a viewer still attached, or ends. A ticket that
+	// another attached viewer also presented still has a viewer behind it.
+	if !last && u.ended == nil && v.cred.Raw == u.cred.Raw && u.orphanedAt.IsZero() && !u.heldLocked(v.cred.Raw) {
 		u.orphanedAt = time.Now()
 		rotate := u.rotate
 		time.AfterFunc(u.m.cfg.Rotation, func() { u.fireRotation(rotate) })
@@ -612,6 +688,17 @@ func (u *upstream) detach(v *Viewer, end End) {
 	if last {
 		u.m.forget(u)
 	}
+}
+
+// heldLocked answers whether an attached viewer presented the ticket raw.
+// The caller holds u.mu.
+func (u *upstream) heldLocked(raw string) bool {
+	for v := range u.viewers {
+		if v.cred.Raw == raw {
+			return true
+		}
+	}
+	return false
 }
 
 // deliver hands a live batch to the viewer without ever blocking: while it

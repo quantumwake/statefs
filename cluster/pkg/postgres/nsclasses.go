@@ -106,6 +106,52 @@ const classElemOK = `jsonb_typeof(e) = 'string' AND e #>> '{}' <> ''`
 // namespace is therefore either in Data or in at least one class group.
 const unclassifiedPredicate = `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(` + classElems + `) e WHERE ` + classElemOK + `)`
 
+// seatGrantVisible is true when the viewer has read or write on
+// p.namespace. The viewer argument is "$3" or "$4". A direct row wins.
+// none is not access. With no direct row, a team grant of read or write
+// counts. A grant of another incarnation does not count, direct or
+// team. A direct grant from another life does not hide a team grant.
+// A team grant of another tenant does not count. An empty viewer
+// matches no row. The outer query already drops a trashed pin.
+//
+// The direct set and the team set are named by the seat, so each runs
+// once for the statement. seat_teams is materialized so the planner
+// starts at statefs_team_member_seat and does not read every team
+// grant first. A join of statefs_effective_grant on membership_id did
+// that. The list asks only whether the access is read or write, so
+// write and read are the same answer.
+func seatGrantVisible(viewer string) string {
+	return `p.namespace IN (
+		         SELECT g.namespace
+		           FROM statefs_grant g
+		           JOIN statefs_cluster_namespace_pin gp
+		             ON gp.namespace = g.namespace
+		            AND gp.incarnation = g.incarnation
+		            AND gp.deleted_at IS NULL
+		          WHERE g.membership_id = NULLIF(` + viewer + `, '')::uuid
+		            AND g.access IN ('read', 'write'))
+		       OR p.namespace IN (
+		         WITH seat_teams AS MATERIALIZED (
+		           SELECT tm.team_id, tm.tenant_id
+		             FROM statefs_team_member tm
+		            WHERE tm.membership_id = NULLIF(` + viewer + `, '')::uuid
+		         )
+		         SELECT tg.namespace
+		           FROM seat_teams st
+		           JOIN statefs_team t
+		             ON t.id = st.team_id AND t.tenant_id = st.tenant_id AND t.name <> ''
+		           JOIN statefs_team_grant tg
+		             ON tg.team_id = st.team_id AND tg.access IN ('read', 'write')
+		           JOIN statefs_cluster_namespace_pin tp
+		             ON tp.namespace = tg.namespace AND tp.tenant_id = t.tenant_id
+		            AND tp.incarnation = tg.incarnation AND tp.deleted_at IS NULL
+		          WHERE NOT EXISTS (
+		                  SELECT 1 FROM statefs_grant dg
+		                   WHERE dg.membership_id = NULLIF(` + viewer + `, '')::uuid
+		                     AND dg.namespace = tg.namespace
+		                     AND dg.incarnation = tp.incarnation))`
+}
+
 // tenantNamespaceBase answers the FROM (with its joins) and the WHERE of
 // the caller's narrowed set, and their arguments ($1..$4). It is THE
 // definition of what a tenant-plane search may list — FindByName, the
@@ -118,13 +164,14 @@ const unclassifiedPredicate = `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(` 
 //     owns, an unowned pin with no creator (operator-made), a pin it holds
 //     a grant on, or a pin whose owner it sponsors — handleTicket's rule.
 //
-// The two LEFT JOINs answer at most one row apiece (statefs_grant's key is
-// (membership_id, namespace); statefs_membership's is its id), so neither
-// can multiply a pin into duplicate rows or inflate a count.
+// The grant check is seatGrantVisible. It does not add a row. A pin
+// the seat reaches through two teams is still one pin, so a count stays
+// honest. statefs_membership's key is its id, so the owner join is one
+// row. A direct none is not access. With no team row and no none row,
+// the check is the same as a statefs_grant row of read or write.
 func tenantNamespaceBase(f TenantNamespaceFilter) (from, where string, args []any) {
 	from = `
 		   FROM statefs_cluster_namespace_pin p
-		   LEFT JOIN statefs_grant g ON g.membership_id::text = $4 AND g.namespace = p.namespace
 		   LEFT JOIN statefs_membership owner_m ON owner_m.id = p.owner_membership_id`
 	tags := ""
 	if f.Tags {
@@ -138,7 +185,7 @@ func tenantNamespaceBase(f TenantNamespaceFilter) (from, where string, args []an
 		    AND ($3 = '' OR p.owner_membership_id::text = $3)
 		    AND ($4 = '' OR p.owner_membership_id::text = $4
 		         OR (p.owner_membership_id IS NULL AND p.created_by_membership_id IS NULL)
-		         OR g.membership_id IS NOT NULL OR owner_m.sponsor_id::text = $4)`
+		         OR ` + seatGrantVisible("$4") + ` OR owner_m.sponsor_id::text = $4)`
 	return from, where, []any{f.TenantID, f.Query, f.Owner, f.Viewer}
 }
 

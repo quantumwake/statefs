@@ -66,13 +66,14 @@ describe('the section "Allowed kinds"', () => {
     section()
     expect(screen.getByText(/Everyone can write comments and claim work/)).toBeTruthy()
     expect(screen.getByText('Only an administrator can change this.')).toBeTruthy()
-    expect(screen.queryByRole('button')).toBeNull()
+    // The only button shows the types. Nothing opens the editor.
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Show the types (4)'])
   })
 
   it('an administrator with a narrow credential cannot change it', async () => {
     await signIn('alice', { caps: ['read'] })
     section()
-    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Show the types (4)'])
   })
 
   it('an older directory has no field: the section says "no limits"', async () => {
@@ -91,8 +92,6 @@ describe('the section "Allowed kinds"', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Ask to merge: Nobody' }))
     expect(body()).not.toMatch(JARGON)
     expect(screen.getByRole('img', { name: /What happens when somebody posts/ })).toBeTruthy()
-    expect(screen.getByText('Ask to merge → Approve requests')).toBeTruthy()
-    expect(screen.getByText('Ask to delete → Approve requests')).toBeTruthy()
     click('Continue')
     expect(screen.getByText('alice, bob')).toBeTruthy()
     expect(body()).toMatch(/coder can no longer claim work or ask to merge/)
@@ -102,6 +101,53 @@ describe('the section "Allowed kinds"', () => {
     click('Save')
     await waitFor(() => expect(onRefresh).toHaveBeenCalled())
     expect(sent(PUT)).toEqual([{ everyone: ['post.comment'], by_grant: ['post.claim', 'post.decision'] }])
+  })
+
+  it('shows the choices as one table, from top to bottom, with one header row', async () => {
+    await signIn('alice')
+    section()
+    click('Change the limits')
+    await screen.findByRole('radio', { name: 'Claim work: Only accounts that I choose' })
+    const tables = screen.getAllByRole('table')
+    expect(tables).toHaveLength(1)
+    const heads = within(tables[0]).getAllByRole('columnheader').map((h) => h.textContent)
+    expect(heads).toEqual(['Type of post', 'Everyone who can write', 'Only accounts that I choose', 'Nobody'])
+    // The groups, in order: the asks come just before their one answer.
+    const groups = within(tables[0]).getAllByRole('rowheader').filter((h) => h.getAttribute('scope') === 'rowgroup').map((h) => h.textContent)
+    expect(groups).toEqual(['Talk', 'Manage work', 'Ask for decisions', 'Decide', 'Give instructions', 'Manage goals'])
+    const rows = within(tables[0]).getAllByRole('rowheader').filter((h) => h.getAttribute('scope') === 'row').map((h) => h.textContent)
+    const at = (words) => rows.findIndex((r) => r.startsWith(words))
+    expect(at('Ask to delete')).toBe(at('Approve requests') - 1)
+    expect(rows[at('Approve requests')]).toContain('Answers every ask above.')
+    // No box of its own for the pairs, and no list that says the same again.
+    expect(screen.queryByRole('region', { name: 'Decisions' })).toBeNull()
+    expect(screen.queryByText(/→ Approve requests/)).toBeNull()
+    // Every type has its three choices, each with a name of its own.
+    for (const words of ['Write comments', 'Ask to merge', 'Approve requests', 'Set goals']) {
+      for (const c of ['Everyone who can write', 'Only accounts that I choose', 'Nobody']) expect(screen.getByRole('radio', { name: `${words}: ${c}` })).toBeTruthy()
+    }
+  })
+
+  it('has no note under the answer when the list has no asks', async () => {
+    await signIn('alice')
+    ns = { ...ns, scope: { kind: 'data' }, allowed_kinds: { everyone: [], by_grant: ['post.decision'] } }
+    section()
+    click('Change the limits')
+    await screen.findByRole('radio', { name: 'Approve requests: Nobody' })
+    expect(screen.queryByText('Answers every ask above.')).toBeNull()
+  })
+
+  it('the summary is the sentence; the types show one under the other on request', async () => {
+    await signIn('bob')
+    section()
+    expect(screen.queryByText('post.claim')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show the types (4)' }))
+    const lists = screen.getAllByRole('list')
+    expect(lists.map((l) => within(l).getAllByRole('listitem').length)).toEqual([2, 2])
+    expect(within(lists[1]).getByText('post.decision')).toBeTruthy()
+    expect(within(lists[1]).getByText('Approve requests')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide the types' }))
+    expect(screen.queryByText('post.claim')).toBeNull()
   })
 
   it('turns the limits off after it says the effect', async () => {
