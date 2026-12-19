@@ -12,7 +12,8 @@
 //	pick    true: the channels are listed, and a click opens one
 //	note    what to know before, or nothing
 //	done    true when the console can see that it is done. Absent when the
-//	        console cannot know it; then the guide does not say that it is.
+//	        console cannot know it; then the guide does not say that it is,
+//	        until the person marks it as done (withMarks).
 export const PARLEY_DOCS = 'https://github.com/quantumwake/parley#readme'
 
 // guideFor answers the jobs of one person.
@@ -64,7 +65,30 @@ export function guideFor({ admin, plugins, limits, channels }) {
 // not done, as far as the console knows.
 export const firstOpen = (jobs) => (jobs.find((j) => j.done === false) || jobs.find((j) => !j.done) || jobs[0]).id
 
+// allDone: every job is done. Then the overview hides the guide by itself.
+export const allDone = (jobs) => jobs.length > 0 && jobs.every((j) => j.done === true)
+
+// withMarks: the jobs, with the ones that the person marked as done. Only a
+// job that the console cannot see can be marked: a job that the console
+// sees as not done stays not done.
+export const withMarks = (jobs, marks) => jobs.map((j) => (j.done === undefined && marks.includes(j.id) ? { ...j, done: true, marked: true } : j))
+
 const KEY = 'statefs-home-guide'
+const MARKS = 'statefs-home-guide-done'
+
+// The marks stay in this browser, as the choice to hide the guide does. A
+// browser that stores nothing keeps them for this page only.
+export const guideMarks = () => {
+  try {
+    const v = JSON.parse(localStorage.getItem(MARKS) || '[]')
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []
+  } catch { return [] }
+}
+export const markGuide = (marks, id, done) => {
+  const next = done ? [...new Set([...marks, id])] : marks.filter((x) => x !== id)
+  try { localStorage.setItem(MARKS, JSON.stringify(next)) } catch { /* the marks hold for this page only */ }
+  return next
+}
 
 // The choice to hide the guide stays in this browser. A browser that stores
 // nothing shows the guide.
