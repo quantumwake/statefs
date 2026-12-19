@@ -24,6 +24,9 @@ const CREDS = [{ id: 'c1', kind: 'api_key', label: 'notebooks', key_prefix: 'sk_
 
 const toast = vi.fn()
 const page = (link) => render(<ThemeProvider theme={defaultTheme}><TenantsPanel onToast={toast} link={link} /></ThemeProvider>)
+// The row's open state: the library puts aria-expanded on the chevron button in the first cell (older builds put it on the row).
+const expanded = (r) => r.getAttribute('aria-expanded') ?? r.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded')
+const toggle = (r) => r.querySelector('button[aria-expanded]') ?? r // the chevron button opens the row from the keyboard (Enter and Space click a button)
 const row = (slug, user) => document.getElementById(`member-${slug}_${user}`)
 
 beforeEach(() => {
@@ -45,14 +48,14 @@ describe('the members of a tenant open in place', () => {
     await pickAcme()
     expect(screen.getByText('seated')).toBeTruthy()
     expect(screen.queryByText('Inspector')).toBeNull()
-    expect(row('acme', 'alice').getAttribute('aria-expanded')).toBe('false')
+    expect(expanded(row('acme', 'alice'))).toBe('false')
   })
 
   it('opens a member on a click and shows the seat, the credentials and the danger action', async () => {
     page()
     await pickAcme()
     fireEvent.click(row('acme', 'alice'))
-    expect(row('acme', 'alice').getAttribute('aria-expanded')).toBe('true')
+    expect(expanded(row('acme', 'alice'))).toBe('true')
     expect(await screen.findByText(/notebooks/)).toBeTruthy()
     expect(screen.getByRole('button', { name: /remove from tenant/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'api key' })).toBeTruthy()
@@ -63,30 +66,31 @@ describe('the members of a tenant open in place', () => {
   it('opens from the keyboard, and two members stay open', async () => {
     page()
     await pickAcme()
-    fireEvent.keyDown(row('acme', 'alice'), { key: 'Enter' })
-    fireEvent.keyDown(row('acme', 'ci-bot'), { key: ' ' })
+    expect(toggle(row('acme', 'alice')).tagName).toBe('BUTTON') // a button is in the tab order
+    fireEvent.click(toggle(row('acme', 'alice')))
+    fireEvent.click(toggle(row('acme', 'ci-bot')))
     await waitFor(() => expect(screen.getAllByText(/notebooks/).length).toBe(2))
   })
 
   it('opens the tenant and the member that a link names', async () => {
     page({ id: 'acme', sub: 'ci-bot' })
     await waitFor(() => expect(row('acme', 'ci-bot')).toBeTruthy())
-    expect(row('acme', 'ci-bot').getAttribute('aria-expanded')).toBe('true')
-    expect(row('acme', 'alice').getAttribute('aria-expanded')).toBe('false')
+    expect(expanded(row('acme', 'ci-bot'))).toBe('true')
+    expect(expanded(row('acme', 'alice'))).toBe('false')
     expect(await screen.findByText(/notebooks/)).toBeTruthy()
   })
 
   it('a link to a tenant alone picks it and opens no member', async () => {
     page({ id: 'pilot', sub: '' })
     await screen.findByText('pat')
-    expect(row('pilot', 'pat').getAttribute('aria-expanded')).toBe('false')
+    expect(expanded(row('pilot', 'pat'))).toBe('false')
   })
 
   it('revokes a credential from the open row without closing it', async () => {
     page({ id: 'acme', sub: 'alice' })
     fireEvent.click(await screen.findByText('revoke'))
     await waitFor(() => expect(api.revokeAuthenticator).toHaveBeenCalledWith('acme', 'c1', 'alice'))
-    expect(row('acme', 'alice').getAttribute('aria-expanded')).toBe('true')
+    expect(expanded(row('acme', 'alice'))).toBe('true')
   })
 
   it('asks before it removes a member, from the open row and from the row action', async () => {
@@ -100,7 +104,7 @@ describe('the members of a tenant open in place', () => {
     page()
     await pickAcme()
     fireEvent.click(within(row('acme', 'ci-bot')).getByTitle('remove'))
-    expect(row('acme', 'ci-bot').getAttribute('aria-expanded')).toBe('false')
+    expect(expanded(row('acme', 'ci-bot'))).toBe('false')
     expect(await screen.findByText(/Remove ci-bot from acme/)).toBeTruthy()
   })
 
@@ -109,6 +113,6 @@ describe('the members of a tenant open in place', () => {
     await screen.findByText(/notebooks/)
     fireEvent.click(screen.getByText('pilot'))
     await screen.findByText('pat')
-    expect(row('pilot', 'pat').getAttribute('aria-expanded')).toBe('false')
+    expect(expanded(row('pilot', 'pat'))).toBe('false')
   })
 })

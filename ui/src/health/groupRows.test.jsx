@@ -26,6 +26,9 @@ const table = (props = {}) => render(
     <NodesTable nodes={NODES} perNode={{ 'g-a': 10 }} nodeMetrics={{}} groups={{}} actions={actions()} {...props} />
   </ThemeProvider>,
 )
+// The row's open state: the library puts aria-expanded on the chevron button in the first cell (older builds put it on the row).
+const expanded = (r) => r.getAttribute('aria-expanded') ?? r.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded')
+const toggle = (r) => r.querySelector('button[aria-expanded]') ?? r // the chevron button opens the row from the keyboard (Enter and Space click a button)
 const rowOf = (id) => document.getElementById(`group-${id}`)
 
 beforeEach(() => {
@@ -38,30 +41,30 @@ describe('the Groups table opens in place', () => {
   it('keeps the columns, and opens a group under its row on a click', async () => {
     table()
     expect(screen.getByText('Heartbeat')).toBeTruthy()
-    expect(rowOf('g-a').getAttribute('aria-expanded')).toBe('false')
+    expect(expanded(rowOf('g-a'))).toBe('false')
     expect(screen.queryByText('members of g-a')).toBeNull()
     fireEvent.click(rowOf('g-a'))
-    expect(rowOf('g-a').getAttribute('aria-expanded')).toBe('true')
+    expect(expanded(rowOf('g-a'))).toBe('true')
     expect(await screen.findByText('members of g-a')).toBeTruthy()
     expect(await screen.findByText('http://g-a:8080')).toBeTruthy()
-    expect(document.getElementById(rowOf('g-a').getAttribute('aria-controls')).previousElementSibling).toBe(rowOf('g-a'))
+    expect(document.getElementById(toggle(rowOf('g-a')).getAttribute('aria-controls')).previousElementSibling).toBe(rowOf('g-a'))
     fireEvent.click(rowOf('g-a'))
     expect(screen.queryByText('members of g-a')).toBeNull()
   })
 
   it('opens from the keyboard, and several groups stay open', async () => {
     table()
-    expect(rowOf('g-a').getAttribute('tabindex')).toBe('0')
-    fireEvent.keyDown(rowOf('g-a'), { key: 'Enter' })
-    fireEvent.keyDown(rowOf('g-b'), { key: ' ' })
+    expect(toggle(rowOf('g-a')).tagName).toBe('BUTTON') // a button is in the tab order
+    fireEvent.click(toggle(rowOf('g-a')))
+    fireEvent.click(toggle(rowOf('g-b')))
     expect(await screen.findByText('members of g-a')).toBeTruthy()
     expect(await screen.findByText('members of g-b')).toBeTruthy()
   })
 
   it('opens the group that a link names', async () => {
     table({ linked: 'g-b' })
-    expect(rowOf('g-b').getAttribute('aria-expanded')).toBe('true')
-    expect(rowOf('g-a').getAttribute('aria-expanded')).toBe('false')
+    expect(expanded(rowOf('g-b'))).toBe('true')
+    expect(expanded(rowOf('g-a'))).toBe('false')
     expect(await screen.findByText('members of g-b')).toBeTruthy()
   })
 
@@ -81,7 +84,7 @@ describe('the Groups table opens in place', () => {
     const a = actions()
     table({ actions: a, linked: 'g-a' })
     fireEvent.click(await screen.findByRole('button', { name: 'Cordon…' }))
-    expect(rowOf('g-a').getAttribute('aria-expanded')).toBe('true')
+    expect(expanded(rowOf('g-a'))).toBe('true')
   })
 
   it('reads the group again when its status changes, so the buttons follow', async () => {

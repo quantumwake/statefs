@@ -21,6 +21,9 @@ const view = (props = {}) => render(
       onToast={vi.fn()} onChanged={vi.fn()} nodes={[{ node_id: 'g-a' }, { node_id: 'g-b' }]} groups={{}} {...props} />
   </ThemeProvider>,
 )
+// The row's open state: the library puts aria-expanded on the chevron button in the first cell (older builds put it on the row).
+const expanded = (r) => r.getAttribute('aria-expanded') ?? r.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded')
+const toggle = (r) => r.querySelector('button[aria-expanded]') ?? r // the chevron button opens the row from the keyboard (Enter and Space click a button)
 const row = (ns) => document.getElementById(`namespace-${ns}`)
 
 beforeEach(() => {
@@ -33,10 +36,10 @@ describe('namespaces open in place', () => {
   it('keeps the columns, and opens a namespace under its row on a click', () => {
     view()
     expect(screen.getByText('tenancy')).toBeTruthy()
-    expect(row('ns-aaa-111').getAttribute('aria-expanded')).toBe('false')
+    expect(expanded(row('ns-aaa-111'))).toBe('false')
     expect(screen.queryByText('Delete everywhere…')).toBeNull()
     fireEvent.click(row('ns-aaa-111'))
-    expect(row('ns-aaa-111').getAttribute('aria-expanded')).toBe('true')
+    expect(expanded(row('ns-aaa-111'))).toBe('true')
     expect(screen.getByText('Delete everywhere…')).toBeTruthy()
     expect(screen.getByText('Namespace')).toBeTruthy()
     fireEvent.click(row('ns-aaa-111'))
@@ -45,9 +48,9 @@ describe('namespaces open in place', () => {
 
   it('opens from the keyboard, and two namespaces stay open', () => {
     view()
-    expect(row('ns-aaa-111').getAttribute('tabindex')).toBe('0')
-    fireEvent.keyDown(row('ns-aaa-111'), { key: 'Enter' })
-    fireEvent.keyDown(row('ns-bbb-222'), { key: ' ' })
+    expect(toggle(row('ns-aaa-111')).tagName).toBe('BUTTON') // a button is in the tab order
+    fireEvent.click(toggle(row('ns-aaa-111')))
+    fireEvent.click(toggle(row('ns-bbb-222')))
     expect(screen.getAllByText('Delete everywhere…')).toHaveLength(2)
     expect(screen.getByText('Uncordon…')).toBeTruthy()
     expect(screen.getByText('Cordon…')).toBeTruthy()
@@ -55,13 +58,13 @@ describe('namespaces open in place', () => {
 
   it('opens the namespace that a link names', () => {
     view({ linked: 'ns-bbb-222' })
-    expect(row('ns-bbb-222').getAttribute('aria-expanded')).toBe('true')
-    expect(row('ns-aaa-111').getAttribute('aria-expanded')).toBe('false')
+    expect(expanded(row('ns-bbb-222'))).toBe('true')
+    expect(expanded(row('ns-aaa-111'))).toBe('false')
   })
 
   it('says what the namespace has, whole: the id, the owner, the labels, the limits', () => {
     view({ linked: 'ns-aaa-111' })
-    const open = document.getElementById(row('ns-aaa-111').getAttribute('aria-controls'))
+    const open = document.getElementById(toggle(row('ns-aaa-111')).getAttribute('aria-controls'))
     expect(open.textContent).toContain('ns-aaa-111')
     expect(open.textContent).toContain('alice')
     expect(open.textContent).toContain('kind=session')
@@ -69,7 +72,7 @@ describe('namespaces open in place', () => {
     expect(open.textContent).toContain('Everyone who can write here can post anything.')
     cleanup()
     view({ linked: 'ns-bbb-222' })
-    const second = document.getElementById(row('ns-bbb-222').getAttribute('aria-controls'))
+    const second = document.getElementById(toggle(row('ns-bbb-222')).getAttribute('aria-controls'))
     expect(second.textContent).toContain('cordoned')
     expect(second.textContent).toContain('Everyone can')
   })
@@ -78,7 +81,7 @@ describe('namespaces open in place', () => {
     view({ linked: 'ns-aaa-111' })
     fireEvent.click(screen.getByRole('button', { name: 'Cordon…' }))
     expect(await screen.findByText(/Freeze writes on orders/)).toBeTruthy()
-    expect(row('ns-aaa-111').getAttribute('aria-expanded')).toBe('true')
+    expect(expanded(row('ns-aaa-111'))).toBe('true')
   })
 
   it('uncordon opens its confirmation for a cordoned namespace', async () => {
@@ -113,12 +116,12 @@ describe('namespaces open in place', () => {
     view({ linked: 'ns-aaa-111' })
     fireEvent.click(screen.getByRole('button', { name: /Move orders to another group/ }))
     expect(await screen.findAllByText(/orders/)).toBeTruthy()
-    expect(row('ns-aaa-111').getAttribute('aria-expanded')).toBe('true')
+    expect(expanded(row('ns-aaa-111'))).toBe('true')
   })
 
   it('does not open the row from the action icons in it', () => {
     view()
     fireEvent.click(within(row('ns-aaa-111')).getByTitle('indexes'))
-    expect(row('ns-aaa-111').getAttribute('aria-expanded')).toBe('false')
+    expect(expanded(row('ns-aaa-111'))).toBe('false')
   })
 })

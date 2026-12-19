@@ -24,7 +24,7 @@ describe('a link to a namespace', () => {
     render(<ThemeProvider theme={defaultTheme}><NamespacesPanel onToast={vi.fn()} nodes={[{ node_id: 'g-a' }]} link={{ id: 'ns-aaa-111' }} /></ThemeProvider>)
     await waitFor(() => expect(api.namespacesFind).toHaveBeenCalledWith(expect.objectContaining({ tenant: 'acme', q: 'ns-aaa-111' }), expect.anything()))
     const row = await waitFor(() => { const r = document.getElementById('namespace-ns-aaa-111'); if (!r) throw new Error('no row'); return r })
-    expect(row.getAttribute('aria-expanded')).toBe('true')
+    expect(row.getAttribute('aria-expanded') ?? row.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded')).toBe('true') // the chevron button holds it
     expect(screen.getByText('Delete everywhere…')).toBeTruthy()
   })
 
