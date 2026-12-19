@@ -60,8 +60,10 @@ func (s *Server) allowTeam(w http.ResponseWriter, a actor, subject cluster.TeamS
 	return true
 }
 
-// teamDoor is the tenant plane with the read capability. A seat that
-// holds read reaches May. May decides the action. An application is
+// teamDoor admits a seat that holds read, and an administrator with
+// manage. manage does not imply read, so a manage-only administrator
+// key would otherwise stop here and never reach May. The member list
+// uses the same door. May decides the action. An application is
 // refused before this returns, because the route is not in
 // clusterSeatRoutes.
 func (s *Server) teamDoor(w http.ResponseWriter, r *http.Request) (actor, bool) {
@@ -69,7 +71,12 @@ func (s *Server) teamDoor(w http.ResponseWriter, r *http.Request) (actor, bool) 
 		return actor{}, false
 	}
 
-	return s.tenantActorCap(w, r, auth.CapRead, false)
+	need := auth.CapRead
+	if id, ok := auth.IdentityFromClaims(s.bearerClaims(r)); ok && id.IsAdmin && id.Can(auth.CapManage) {
+		need = auth.CapManage
+	}
+
+	return s.tenantActorCap(w, r, need, false)
 }
 
 // handleTeams: GET lists teams. POST {name} makes one.

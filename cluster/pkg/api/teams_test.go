@@ -558,7 +558,8 @@ func TestTeamGrantOwnerNeedsOwn(t *testing.T) {
 	teamGrantCheck(t, ts, admin, "admin manage put", http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", `{"namespace":"orders","access":"write"}`, teamGrantWant{code: http.StatusOK})
 	teamGrantCheck(t, ts, admin, "admin manage delete", http.MethodDelete, "/api/v1/tenant/teams/reviewers/grants?namespace=orders", "", teamGrantWant{code: http.StatusOK})
 	noRead := teamGrantToken(t, aliceSeat, true, []string{auth.CapManage})
-	teamGrantCheck(t, ts, noRead, "admin manage without read", http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", `{"namespace":"orders","access":"read"}`, teamGrantWant{code: http.StatusForbidden, text: "lacks the read capability"})
+	wantJSON(t, call(t, ts, http.MethodPost, "/api/v1/tenant/teams", noRead, `{"name":"desk"}`), http.StatusOK)
+	teamGrantCheck(t, ts, noRead, "admin manage without read", http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", `{"namespace":"orders","access":"read"}`, teamGrantWant{code: http.StatusOK})
 }
 
 // teamGrantAnswers is the owner path for one capability set. read is
