@@ -197,7 +197,7 @@ export function LinkPermissions({ d, url, conversation, label, log }) {
     })))
   }
   return (
-    <div className="grid gap-4 border-t border-studio-rule bg-studio-ground px-4 py-3">
+    <div className="grid gap-4 border border-studio-rule bg-studio-card px-4 py-3">
       <Grid d={d} perms={perms} rows={rows} onToggle={toggle} onSelectAgain={again} onRemove={remove} />
       {People.canSearch(d) && <AddPerson d={d} url={url} conversation={conversation} has={(id) => rows.some((r) => r.slack_user === id)} onAdd={(p) => { setNote(''); keep({ slack_user: p.slack_user, name: p.name, connected: p.member }) }} />}
       <ErrorLine error={err} />
