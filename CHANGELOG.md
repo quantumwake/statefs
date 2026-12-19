@@ -12,6 +12,11 @@
   grantee, the owner's `own` sponsor and the operator still get 200.
 - A member with no access to a deleted namespace no longer learns from a
   create that the name is in the trash, or its purge date. It gets 403.
+- The namespace record, its columns and its index detail now need the
+  `read` capability, as a read ticket does. A key made with only
+  `manage` or only `write` gets 403 there. Before, such a key could read
+  the record of a namespace whose data it could not read. The operator
+  is not changed.
 - The trash list no longer shows a deleted namespace to the owner's
   `read` sponsor. The deleted namespace's record was already hidden from
   that sponsor; now the list and the record agree.

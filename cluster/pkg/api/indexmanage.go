@@ -192,6 +192,22 @@ func (s *Server) namespaceReadableByBearer(r *http.Request, meta postgres.Namesp
 	return s.insideScopeWall(r, meta) && s.metaVisibleTo(r, meta)
 }
 
+// bearerMayRead refuses a bearer whose credential lacks the read
+// capability, on the routes that read one namespace's record: the record,
+// its columns and its index detail. The ticket route already refuses such
+// a credential a read ticket; without this, a key minted with manage (or
+// write) alone could read a record whose data it cannot open. The
+// operator (the cluster token, or a _cluster seat holding manage), the
+// read and service tokens, and pre-capability tokens pass, as bearerCan
+// lets them. Refusals are already written to w.
+func (s *Server) bearerMayRead(w http.ResponseWriter, r *http.Request) bool {
+	if s.isOperatorCaller(r) {
+		return true
+	}
+
+	return s.bearerCan(w, r, s.bearerClaims(r), auth.CapRead)
+}
+
 // insideScopeWall answers whether the namespace is inside the caller's
 // permitted scope (P12). The operator and the read token have no scope
 // constraint. The ordinary test: the namespace's scope blob contains the
@@ -278,7 +294,7 @@ const columnsTimeout = 5 * time.Second
 // the primary first, and the first answer wins; no live member answers
 // 503, because the columns exist but nobody can read them now.
 func (s *Server) handleNamespaceColumns(w http.ResponseWriter, r *http.Request) {
-	if !s.authorizeRead(w, r) || !s.scopesEnabled(w) {
+	if !s.authorizeRead(w, r) || !s.scopesEnabled(w) || !s.bearerMayRead(w, r) {
 		return
 	}
 

@@ -807,7 +807,7 @@ func (s *Server) declareIndexesAtBirth(
 // handleNamespaceMeta: GET /api/v1/cluster/namespaces/{ns} — the
 // directory record: placement + scope.
 func (s *Server) handleNamespaceMeta(w http.ResponseWriter, r *http.Request) {
-	if !s.authorizeRead(w, r) || !s.scopesEnabled(w) {
+	if !s.authorizeRead(w, r) || !s.scopesEnabled(w) || !s.bearerMayRead(w, r) {
 		return
 	}
 

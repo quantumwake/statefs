@@ -283,3 +283,74 @@ func TestOperatorTenantPinWithNoScope(t *testing.T) {
 		}
 	}
 }
+
+// mintKey mints an api key for username with exactly caps, minted by
+// minter, and answers its acting token.
+func (w *createWorld) mintKey(t *testing.T, minter, username string, caps ...string) string {
+	t.Helper()
+	resp := call(t, w.ts, http.MethodPost, "/api/v1/tenant/authenticators", minter,
+		`{"username":"`+username+`","kind":"api_key","label":"k","caps":[`+quoteAll(caps)+`]}`)
+	wantStatus(t, resp, http.StatusOK, "mint key "+username+" "+strings.Join(caps, ","))
+	var out struct {
+		Key string `json:"key"`
+	}
+	decode(t, resp, &out)
+	tok, _ := exchange(t, w.ts, `{"api_key":"`+out.Key+`"}`, http.StatusOK)
+	return tok
+}
+
+// TestRecordRoutesNeedTheReadCapability: the record, its columns and its
+// index detail read one namespace, so a bearer needs the read capability,
+// as for a read ticket. A key minted with manage alone (the admin's) or
+// write alone (the owner's) gets 403 on all three; a read key of the owner
+// gets the record and the index detail, as it gets a read ticket. The
+// operator is unchanged.
+func TestRecordRoutesNeedTheReadCapability(t *testing.T) {
+	w := newCreateWorld(t)
+	routes := []string{
+		"/api/v1/cluster/namespaces/bobs",
+		"/api/v1/cluster/namespaces/bobs/columns",
+		"/api/v1/cluster/namespaces/bobs/indexes",
+	}
+	ticket := func(tok string) int {
+		t.Helper()
+		return call(t, w.ts, http.MethodGet, "/auth/ticket?ns=bobs&verbs=read", tok, "").StatusCode
+	}
+
+	for _, k := range []struct{ name, tok string }{
+		{"admin key [manage]", w.mintKey(t, w.admin, "alice", "manage")},
+		{"owner key [write]", w.mintKey(t, w.owner, "bob", "write")},
+	} {
+		if got := ticket(k.tok); got != http.StatusForbidden {
+			t.Fatalf("%s: read ticket = %d, want 403", k.name, got)
+		}
+
+		for _, path := range routes {
+			resp := call(t, w.ts, http.MethodGet, path, k.tok, "")
+			body := bodyOf(t, resp)
+			if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "lacks the read capability") {
+				t.Errorf("%s: GET %s = %d %s, want 403 lacks the read capability", k.name, path, resp.StatusCode, body)
+			}
+		}
+	}
+
+	reader := w.mintKey(t, w.owner, "bob", "read")
+	if got := ticket(reader); got != http.StatusOK {
+		t.Fatalf("owner key [read]: read ticket = %d, want 200", got)
+	}
+
+	for _, path := range routes {
+		got := call(t, w.ts, http.MethodGet, path, reader, "").StatusCode
+		// The columns route asks a member, and this harness runs none
+		// (503); it must get past the capability check, not 403.
+		if got == http.StatusForbidden || (got != http.StatusOK && !strings.HasSuffix(path, "/columns")) {
+			t.Errorf("owner key [read]: GET %s = %d, want 200 (columns: past the wall)", path, got)
+		}
+	}
+
+	for _, path := range routes {
+		if got := opCall(t, w.ts, http.MethodGet, path, "").StatusCode; got == http.StatusForbidden {
+			t.Errorf("operator: GET %s = 403", path)
+		}
+	}
+}
