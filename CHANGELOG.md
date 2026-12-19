@@ -15,6 +15,21 @@
 
 ### Added
 
+- Team routes on the tenant plane. `GET /api/v1/tenant/teams` lists
+  the teams a seat may see. An administrator with `manage`, or the
+  operator, makes a team, renames it, deletes it, and adds or removes
+  a seat. The same callers set a team grant. The owner of the namespace
+  may set that grant with no kinds, up to the owner's caps. A team
+  name cannot be empty, and it cannot be `direct`.
+- When a team grants a namespace, only an administrator with `manage`,
+  or the operator, may change the direct grant. The refusal names the
+  team.
+- `statefs teams` lists teams. `statefs teams create`, `rename`,
+  `delete`, `members` and `grants` change them. `statefs grants` shows
+  `source` and whether a direct row replaces a team grant.
+- Unpin, the pending-delete unpin, and the grant sweep delete the team
+  grants with the namespace. A repin to another group keeps the live
+  team grants on the pin's new incarnation.
 - `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
   `direct` or the team name. A direct row has `replaces_team` when that
   direct row hides a live team grant.
