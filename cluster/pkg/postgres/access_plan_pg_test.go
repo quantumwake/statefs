@@ -12,13 +12,16 @@
 // test runs each page query of SeatAccess and NamespaceAccess through
 // EXPLAIN (ANALYZE, BUFFERS) and bounds the pages read: a few passes over
 // the guarded tables, plus a fixed number for each row of the page. A
-// subquery that scans once a seat reads hundreds of passes.
+// subquery that scans once a seat reads hundreds of passes. A reach query
+// also reads statefs_grant through an index only, never a whole scan
+// (idx_grant_namespace serves the namespace view).
 package postgres
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -55,6 +58,11 @@ func (q *planQuerier) QueryContext(ctx context.Context, query string, args ...an
 			q.reachSeen++
 		}
 		q.t.Logf("%s query: %d pages (bound %d)", kind, read, bound)
+		if kind == "reach" {
+			if scan := seqScanOf(d.Plan, "statefs_grant"); scan != "" {
+				q.t.Errorf("a reach query scans statefs_grant whole (%s): it must read it through an index (idx_grant_namespace or the primary key)\n%s", scan, query)
+			}
+		}
 		if read > bound {
 			q.t.Errorf("a %s query read %d pages, over the bound %d: a subquery may run once a row\n%s", kind, read, bound, query)
 		}
@@ -62,6 +70,25 @@ func (q *planQuerier) QueryContext(ctx context.Context, query string, args ...an
 	q.plans++
 
 	return q.db.QueryContext(ctx, query, args...)
+}
+
+// seqScanOf names a sequential scan of table anywhere in the plan, or "".
+func seqScanOf(node map[string]any, table string) string {
+	if t, _ := node["Node Type"].(string); t == "Seq Scan" {
+		if rel, _ := node["Relation Name"].(string); rel == table {
+			return fmt.Sprintf("Seq Scan, loops %v", node["Actual Loops"])
+		}
+	}
+	children, _ := node["Plans"].([]any)
+	for _, c := range children {
+		if child, ok := c.(map[string]any); ok {
+			if found := seqScanOf(child, table); found != "" {
+				return found
+			}
+		}
+	}
+
+	return ""
 }
 
 // pages reads a buffer count of the top plan node (it includes its

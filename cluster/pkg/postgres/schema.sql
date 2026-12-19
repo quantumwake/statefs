@@ -245,6 +245,13 @@ CREATE TABLE IF NOT EXISTS statefs_grant (
     PRIMARY KEY (membership_id, namespace)
 );
 
+-- Who holds a grant on one namespace: the namespace access view (who
+-- reaches this namespace) and a namespace's grant list. The primary key
+-- leads with membership_id, so without this index each such read scans
+-- the whole table, all tenants. The table is small: a plain CREATE INDEX
+-- holds its lock for well under a second.
+CREATE INDEX IF NOT EXISTS idx_grant_namespace ON statefs_grant(namespace);
+
 -- Fleet bootstrap: a single-use, short-lived token an admin mints so a
 -- service can register its OWN locally generated public key (§12.3).
 CREATE TABLE IF NOT EXISTS statefs_enrollment_token (
