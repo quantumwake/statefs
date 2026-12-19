@@ -10,7 +10,8 @@ export function useOpenRows(linked = '') {
   const [open, setOpen] = useState(() => new Set(linked ? [linked] : []))
   useEffect(() => { if (linked) setOpen((o) => (o.has(linked) ? o : new Set(o).add(linked))) }, [linked])
   const toggle = useCallback((key) => setOpen((o) => { const next = new Set(o); if (!next.delete(key)) next.add(key); return next }), [])
-  return { open, isOpen: (key) => open.has(key), toggle }
+  const add = useCallback((key) => setOpen((o) => (o.has(key) ? o : new Set(o).add(key))), [])
+  return { open, isOpen: (key) => open.has(key), toggle, add }
 }
 
 // The row element is named for its key, so a link to #<id> reaches it.

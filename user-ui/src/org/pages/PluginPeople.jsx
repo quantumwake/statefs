@@ -16,10 +16,11 @@
 // another host); the user id stands beside the name instead, since two
 // people can have one name.
 import { useCallback, useEffect, useState } from 'react'
-import { ContentPanel, TerminalButton, TerminalInput, TerminalToggle, TerminalDialogConfirmation } from '@quantumwake/terminal-ux-components'
+import { ContentPanel, ListRow, ListRows, TerminalButton, TerminalInput, TerminalToggle, TerminalDialogConfirmation } from '@quantumwake/terminal-ux-components'
 import { api } from '../../api'
 import * as People from '../../lib/pluginPeople'
-import { Field, Tag, ErrorLine, fmtDate, muted } from '../../ui/bits'
+import { Field, Tag, ErrorLine, Prop, fmtDate, muted } from '../../ui/bits'
+import { useOpenRows, rowId } from '../../lib/openRows'
 
 const STATUS = {
   waiting: { tone: 'faint', label: 'Waiting: not connected' },
@@ -217,7 +218,9 @@ export function LinkPermissions({ d, url, conversation, label, log }) {
   )
 }
 
-// PeoplePanel: who connected, and Remove.
+// PeoplePanel: who connected. A click on a person opens it under its row (the
+// user, the member it is connected to, since when, and Remove); a second click
+// closes it; several can be open.
 export function PeoplePanel({ d, url, log }) {
   const [rows, setRows] = useState(null)
   const [err, setErr] = useState('')
@@ -231,20 +234,32 @@ export function PeoplePanel({ d, url, log }) {
     try { await People.removePerson(d, url, p.slack_user, deps); log(`${d.title}: ${p.name} disconnected`); await read() } catch (e) { setErr(People.peopleWords(d, e)) }
   }
   const list = rows || []
+  const { open, toggle } = useOpenRows()
   return (
     <ContentPanel span={12} padding={0} title={`People · ${list.length}`} subtitle={`${d.title} users connected to a member. Each person connects their own user.`}>
-      <div className="m-3 grid gap-3 bg-studio-card px-4 py-3">
+      <div className="grid gap-3 p-3">
         {rows && list.length === 0 && <p className={`m-0 ${muted}`}>Nobody has connected yet.</p>}
         {!rows && !err && <p className={`m-0 ${muted}`}>Reading…</p>}
-        {list.map((p) => (
-          <div key={p.slack_user} className="flex flex-wrap items-center justify-between gap-3 border-b border-studio-rule pb-2 last:border-b-0">
-            <div className="grid min-w-0 gap-0.5">
-              <Who u={p} />
-              <span className={muted}>{`${p.member || '—'}${p.connected_at ? ` · since ${fmtDate(p.connected_at)}` : ''}`}</span>
-            </div>
-            {d.people.remove && <TerminalButton size="small" variant="ghost" onClick={() => setRemoving(p)}>Remove</TerminalButton>}
-          </div>
-        ))}
+        {list.length > 0 && (
+          <ListRows label="People">
+            {list.map((p) => (
+              <ListRow key={p.slack_user} id={rowId('person', p.slack_user)} title={p.name} subtitle={`${p.member || '—'}${p.connected_at ? ` · since ${fmtDate(p.connected_at)}` : ''}`}
+                meta={<span className="font-mono text-xs text-studio-quiet max-sm:hidden">{p.slack_user}</span>}
+                expanded={open.has(p.slack_user)} onClick={() => toggle(p.slack_user)}
+                details={(
+                  <div className="grid gap-3">
+                    <div className="bg-studio-card">
+                      <Prop k="Name" v={p.name} />
+                      <Prop k="User id" v={p.slack_user} mono />
+                      <Prop k="Connected to" v={p.member || '—'} />
+                      {p.connected_at && <Prop k="Since" v={fmtDate(p.connected_at)} />}
+                    </div>
+                    {d.people.remove && <div><TerminalButton size="small" variant="ghost" onClick={() => setRemoving(p)}>Remove</TerminalButton></div>}
+                  </div>
+                )} />
+            ))}
+          </ListRows>
+        )}
         <ErrorLine error={err} />
       </div>
       <TerminalDialogConfirmation isOpen={!!removing} onClose={() => setRemoving(null)} title="Remove a connection"
