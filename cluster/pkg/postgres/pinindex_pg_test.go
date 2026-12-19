@@ -15,7 +15,7 @@ func TestTenantScopedPinReadsHaveAnIndex(t *testing.T) {
 	ctx := context.Background()
 	for _, idx := range []string{"idx_pin_tenant", "idx_pin_owner"} {
 		var n int
-		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_indexes WHERE tablename = 'statefs_cluster_namespace_pin' AND indexname = $1`, idx).Scan(&n); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'statefs_cluster_namespace_pin' AND indexname = $1`, idx).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n != 1 {

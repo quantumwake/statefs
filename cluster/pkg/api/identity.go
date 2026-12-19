@@ -144,6 +144,8 @@ type IdentityStore interface {
 	// and the acting application's own _cluster membership id for one
 	// minted by act_as (RFC-0019 amendment §17).
 	RecordTokenIssue(ctx context.Context, jti, identityID, membershipID string, authenticatorID *string, kind string, expiresAt time.Time, actMembershipID, actUsername *string) error
+	// TokenCredential is the credential behind an acting token (audit.go).
+	TokenCredential(ctx context.Context, jti string) (kind, authenticatorID string, found bool, err error)
 	LiveSessions(ctx context.Context, tenantID, membershipID string, limit, offset int) ([]postgres.Session, error)
 	CountLiveSessions(ctx context.Context, tenantID string) (map[string]int, error)
 	TenantNamespaceStats(ctx context.Context, tenantID string) (total int, ownedBy map[string]int, err error)
@@ -1364,7 +1366,7 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 	// username is the FINAL name: where seating is restricted it is
 	// <tenant>.<name>, never the name asked for, and the caller must show
 	// that one (it is what the member signs in and is named by).
-	s.log.Info("member added", "tenant", a.tenant.Slug, "username", m.Username, "kind", m.Kind, "admin", m.IsAdmin)
+	s.logChange(r, "member added", seatChanger(a), "username", m.Username, "kind", m.Kind, "admin", m.IsAdmin)
 	writeJSON(w, http.StatusOK, map[string]any{"member": m, "username": m.Username, "prefixed": restricted})
 }
 
@@ -1875,6 +1877,21 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A password signs in with the seat's full power. A narrowed credential
+	// (a read,own key) must not mint one: that turns a narrow key into the
+	// full seat. So the caller needs read, write and own, and manage too
+	// when its seat is an admin.
+	need := []string{auth.CapRead, auth.CapWrite, auth.CapOwn}
+	if a.IsAdmin {
+		need = auth.AllCaps
+	}
+	for _, c := range need {
+		if !a.operator && !a.Can(c) {
+			writeError(w, http.StatusForbidden, "setting a password needs a credential that is not narrowed ("+strings.Join(need, ", ")+"); this one lacks "+c)
+			return
+		}
+	}
+
 	if refuseIdentityProviderSession(w, a) {
 		return
 	}
@@ -1928,6 +1945,7 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.logChange(r, "password set", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"username": m.Username})
 }
 
@@ -2769,6 +2787,7 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		s.logChange(r, "grant removed", seatChanger(a), "username", m.Username, "namespace", ns)
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": map[string]string{"username": m.Username, "namespace": ns}})
 
 	default:
@@ -2841,10 +2860,9 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.log.Info("grant set", "tenant", a.tenant.Slug, "username", m.Username, "namespace", req.Namespace, "access", req.Access)
+		s.logChange(r, "grant set", seatChanger(a), "username", m.Username, "namespace", req.Namespace, "access", req.Access)
 		if req.Kinds != nil {
-			s.log.Info("grant kinds set", "tenant", a.tenant.Slug, "username", m.Username, "namespace", req.Namespace,
-				"kinds", *req.Kinds, "by", callerName(a.Identity))
+			s.logChange(r, "grant kinds set", seatChanger(a), "username", m.Username, "namespace", req.Namespace, "kinds", *req.Kinds)
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{"granted": req})

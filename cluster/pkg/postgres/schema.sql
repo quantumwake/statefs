@@ -200,9 +200,14 @@ CREATE INDEX IF NOT EXISTS idx_authenticator_identity ON statefs_authenticator(i
 -- issued before this column changes behavior.
 ALTER TABLE statefs_authenticator ADD COLUMN IF NOT EXISTS caps TEXT NOT NULL DEFAULT 'read,write,own';
 -- 2026-09-07 (PERMISSIONS.md §5): the own capability — lifecycle + grants on
--- what is mine. Passwords and enrolled keys gain it (what users expected);
--- api keys keep the caps they were minted with.
-UPDATE statefs_authenticator SET caps = caps || ',own' WHERE kind IN ('password', 'public_key') AND caps NOT LIKE '%own%';
+-- what is mine. Passwords and enrolled keys made BEFORE that day gain it;
+-- api keys keep the caps they were minted with. The date bound keeps this a
+-- one-time backfill: the script runs again on each schema change, and an
+-- enrolled key minted later with narrower caps (an enrollment token with
+-- caps ["read"]) must keep them.
+UPDATE statefs_authenticator SET caps = caps || ',own'
+ WHERE kind IN ('password', 'public_key') AND caps NOT LIKE '%own%'
+   AND created_at < TIMESTAMPTZ '2026-09-08 00:00:00+00';
 -- api-key lookup is by hash; one password per identity.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_authenticator_material ON statefs_authenticator(kind, material) WHERE kind <> 'password';
 CREATE UNIQUE INDEX IF NOT EXISTS uq_authenticator_password ON statefs_authenticator(identity_id) WHERE kind = 'password';

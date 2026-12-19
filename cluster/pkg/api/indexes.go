@@ -982,7 +982,7 @@ func namespaceIndexDetailMemberFor(ns string, def cluster.IndexDefinition, m clu
 // walls as GET .../namespaces/{ns}). Its answer leaves out each member's
 // fleet-wide namespace counts, which describe other tenants' data.
 func (s *Server) handleNamespaceIndexesDetail(w http.ResponseWriter, r *http.Request) {
-	if !s.authorizeRead(w, r) || !s.scopesEnabled(w) {
+	if !s.authorizeRead(w, r) || !s.scopesEnabled(w) || !s.bearerMayRead(w, r) {
 		return
 	}
 
