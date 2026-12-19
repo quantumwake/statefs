@@ -609,7 +609,7 @@ A direct grant on that seat and namespace wins whole. The team grants are not ad
 
 With no direct grant, the team grants combine. Access is `write` if one team grants `write`. Otherwise it is `read`. Kinds come from the `write` team grants only. The order is the team name, then the kinds inside that team. A kind is kept once. A `read` team grant gives no kinds.
 
-The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
+The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Its edges omit a direct `none` and a team grant that `none` hides. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
 
 The tables and the read path are in place. No route makes a team yet. The rule for who may write a direct grant over a team grant comes with those routes. A team name cannot be empty, and it cannot be `direct`. A grant on a trashed pin is no row, so a count matches the listing. A direct grant stores the pin's incarnation. A grant from an earlier life of that name gives nothing. A stale direct grant does not hide a team grant on the new pin.
 

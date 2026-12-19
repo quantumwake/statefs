@@ -9,6 +9,8 @@
 - A direct grant stores the pin's incarnation. A grant from an earlier
   life of that name gives nothing. A failed sweep after purge does not
   hand the old grantees the new pin.
+- `GET /api/v1/tenant/graph` omits a direct `none` and a team grant
+  that `none` hides. The grant list still returns those rows.
 
 ### Added
 
