@@ -28,7 +28,7 @@ import { SeatAccess, NamespaceAccess } from './accessPaths'
 import { AllowedKindsSection, GrantKinds } from './allowedKinds'
 import * as Kinds from '../../lib/allowedKinds'
 import { rulesOf, effectiveGrants } from '../../lib/allowedKinds'
-import { sourceWords, mayChange, mayRevoke, LOCKED } from '../../lib/teamGrants'
+import { sourceWords } from '../../lib/teamGrants'
 
 // useNamespaceMetas: the records of the namespaces a list names, read
 // through the organization's cache (dropped on a switch, like all data).
@@ -171,32 +171,59 @@ export function OwnsList({ member, canShare, shared, onSelect, onShare }) {
 }
 
 // GrantedList: the namespaces other members shared with this seat — the
-// access, the owner (a link), and revoke for the owner or an admin.
+// access, the owner (a link), and the actions of the Grants page for the owner
+// or an admin (RowActions: the same rules and confirmations; the line that
+// says what is left shows above the list, and the row stays in view).
 export function GrantedList({ member, graph, onSelect, onRefresh, onChangeGrant, log }) {
-  const grants = effectiveGrants(graph.grants.filter((g) => g.membership_id === member.id))
+  // An administrator reads the seat's effective grants (the graph holds the direct ones only, so it
+  // cannot show a team grant, nor a direct grant that replaces one). Any other seat reads the graph.
+  const admin = session.isAdmin()
+  const seatGrants = useResource(`grants:seat:${member.id}`, () => (admin ? api.grants('', member.username) : Promise.resolve(null)))
+  const source = admin ? seatGrants.data?.grants : graph.grants.filter((g) => g.membership_id === member.id)
+  const grants = effectiveGrants(source)
   const metas = useNamespaceMetas(grants.map((g) => g.namespace))
   const me = session.claims().membership
   const manage = session.canSetKinds()
-  const revoke = async (g) => {
-    try { await api.revokeGrant(member.username, g.namespace); log(`${personName(member)}'s ${g.access} on ${nsLabel(metas[g.namespace])} revoked`); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }
-  }
+  const teamList = useResource('teams', api.teams).data?.teams
+  const [focus, setFocus] = useState(null)
+  const removal = useGrantRemoval({
+    who: () => personName(member), nsName: (id) => nsLabel(metas[id] || { namespace: id }), teams: teamList, log,
+    onDone: (k) => { setFocus({ key: k, before: source }); onRefresh() },
+  })
+  // After a change the row stays in view: it scrolls into place once the new list is drawn.
+  useEffect(() => {
+    if (!focus || source === focus.before) return
+    document.getElementById(rowId('granted', `${member.id}:${focus.key}`))?.scrollIntoView?.({ block: 'center' })
+    setFocus(null)
+  }, [focus, source]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!source) return <Hint>Loading…</Hint>
   if (grants.length === 0) return <Empty title="Granted nothing">Nothing is shared with this member yet.</Empty>
 
-  return grants.map((g) => {
-    const meta = metas[g.namespace] || { namespace: g.namespace }
-    const owner = graph.members.find((m) => m.id === meta.owner_membership_id)
-    const mine = session.isAdmin() || meta.owner_membership_id === me
-    return (
-      <div key={g.namespace} className="flex items-center gap-2 border-b border-studio-rule px-4 py-2 text-[13px] hover:bg-studio-selected">
-        <div role="button" tabIndex={0} onClick={() => onSelect({ type: 'namespace', id: g.namespace })} onKeyDown={(e) => e.key === 'Enter' && onSelect({ type: 'namespace', id: g.namespace })} className="min-w-0 flex-1 cursor-pointer text-left">
-          <div className="truncate text-studio-text">{nsLabel(meta)}</div>
-          <div className="truncate text-xs text-studio-faint">{g.access}{viaWords(g)} · owner {ownerLink(owner, meta, me, onSelect)}</div>
-          <GrantKinds kinds={g.kinds} rules={metas[g.namespace] && rulesOf(meta)} />
-        </div>
-        <GrantButtons g={g} show={mine} manage={manage} onChange={onChangeGrant && (() => onChangeGrant(member.username, g.namespace, nsLabel(meta)))} onRevoke={() => revoke(g)} />
-      </div>
-    )
-  })
+  return (
+    <>
+      <RemovalNotice removal={removal} />
+      {grants.map((g) => {
+        const meta = metas[g.namespace] || { namespace: g.namespace }
+        const owner = graph.members.find((m) => m.id === meta.owner_membership_id)
+        const mine = session.isAdmin() || meta.owner_membership_id === me
+        return (
+          <div key={g.namespace} id={rowId('granted', `${member.id}:${g.namespace}`)} className="flex flex-col gap-2 border-b border-studio-rule px-4 py-2 text-[13px] hover:bg-studio-selected">
+            <div role="button" tabIndex={0} onClick={() => onSelect({ type: 'namespace', id: g.namespace })} onKeyDown={(e) => e.key === 'Enter' && onSelect({ type: 'namespace', id: g.namespace })} className="min-w-0 cursor-pointer text-left">
+              <div className="truncate text-studio-text">{nsLabel(meta)}</div>
+              <div className="truncate text-xs text-studio-faint">{g.access === 'none' ? 'no access' : g.access}{viaWords(g)} · owner {ownerLink(owner, meta, me, onSelect)}</div>
+              <GrantKinds kinds={g.kinds} rules={metas[g.namespace] && rulesOf(meta)} />
+            </div>
+            {mine && (
+              <RowActions x={g} manage={manage} owner={ownsNamespace(meta)} ns={nsLabel(meta)} who={personName(member)} teams={teamsOf(g)} self={member.username === session.username()}
+                canLeave={(t) => (teamList || []).some((tm) => tm.name === t)}
+                onChange={onChangeGrant && (() => onChangeGrant(member.username, g.namespace, nsLabel(meta)))} ask={(a) => removal.ask({ ...a, rowKey: g.namespace })} />
+            )}
+          </div>
+        )
+      })}
+      {removal.dialog}
+    </>
+  )
 }
 
 // viaWords: " · team reviewers" for a grant that a team gives, or nothing for
@@ -211,20 +238,6 @@ function ownerLink(owner, meta, me, onSelect) {
   if (owner) return <button onClick={(e) => { e.stopPropagation(); onSelect({ type: 'member', id: owner.id }) }} className="text-studio-link">{personName(owner)}</button>
   if (meta.owner_membership_id === me) return 'you'
   return meta.owner_membership_id ? 'another member' : 'organization-wide'
-}
-
-// GrantButtons: change and revoke for one row of the effective list. A pair
-// that a team also reaches is changed by an administrator only (RFC-0039
-// rule 8); a team grant is revoked on the Teams page.
-export function GrantButtons({ g, show, manage, onChange, onRevoke }) {
-  if (!show) return null
-  if (!mayChange(g, manage)) return <span className="text-xs text-studio-faint">{LOCKED}</span>
-  return (
-    <>
-      {onChange && <button onClick={onChange} className="text-studio-link hover:opacity-70">change</button>}
-      {mayRevoke(g, manage) && <button onClick={onRevoke} className="text-studio-danger hover:opacity-70">revoke</button>}
-    </>
-  )
 }
 
 // SharedWith: the grants on one namespace, in the namespace inspector. `grants`

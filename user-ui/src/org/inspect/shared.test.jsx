@@ -73,8 +73,8 @@ describe('the seat inspector: Granted', () => {
     const graph = { members: PEOPLE, grants: [row('ana', 'reviewers', 'write'), row('ana', 'direct', 'read', [], { namespace: 'n-two' })] }
     render(wrap(<GrantedList member={PEOPLE[0]} graph={graph} onSelect={vi.fn()} onRefresh={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} />))
     expect(await screen.findAllByText(/write · team reviewers/)).toHaveLength(1)
-    expect(screen.getAllByText('An administrator changes this')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'revoke' })).toBeTruthy() // the direct row on n-two, no team
+    expect(screen.getAllByText(/An administrator changes this/)).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Revoke' })).toBeTruthy() // the direct row on n-two, no team
   })
 })
 
