@@ -31,7 +31,12 @@ type mxWant struct {
 	listed   int  // -1: not a listing; 0: absent; 1: listed exactly once
 	// body, when set, is text the answer must carry (a refusal's reason).
 	body string
-	rule string
+	// access, on a seat view that lists the namespace, is the effective
+	// access its item must show. seats, when not nil, is the whole
+	// answer of a namespace view: username -> effective access.
+	access string
+	seats  map[string]string
+	rule   string
 }
 
 func want(status int, rule string) mxWant { return mxWant{status: status, listed: -1, rule: rule} }
@@ -255,6 +260,8 @@ func (w *mxWorld) mxExpect(a *mxActor, n *mxNS, op string) mxWant {
 		return w.oRouting(a, n, op)
 	case "teamgrant":
 		return w.oTeamGrantOp(a, n, op)
+	case "access":
+		return w.oAccessView(a, n, op)
 	}
 
 	w.t.Fatalf("no oracle for %s", op)
@@ -785,4 +792,120 @@ func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 	// §5.3 "the three cluster doors": a credential that is not a cluster
 	// credential is 401.
 	return want(http.StatusUnauthorized, "§5.3 not a cluster credential")
+}
+
+// oSeatAccess is what a SEAT reaches on a namespace, as the access views
+// show it (RFC-0039 §6.3 "Access views"; PERMISSIONS.md §2): write for the
+// owner, an administrator seat, an operator-made pin, the sponsor of the
+// owner with own, or a write grant; read for the sponsor with read or a
+// read grant; "" otherwise. The views describe the seat, not a token, so
+// the caps of a key do not narrow it. A namespace in the trash, or of
+// another tenant, is in no view.
+func (w *mxWorld) oSeatAccess(seat string, n *mxNS) string {
+	if n.trashed || w.seatTen[seat] != n.tenant || w.seatRetired[seat] {
+		return ""
+	}
+
+	sp := ""
+	if s, ok := w.sponsors[n.owner]; ok && n.owner != "" && s.sponsor == seat {
+		sp = s.access
+	}
+
+	eff, _ := w.oEffective(seat, n)
+	if n.owner == seat || w.seatAdmin[seat] || w.oOpMade(n) || sp == "own" || eff == "write" {
+		return "write"
+	}
+
+	if sp == "read" || eff == "read" {
+		return "read"
+	}
+
+	return ""
+}
+
+// oNamespaceSeats is the whole namespace view of n: every live seat of
+// its tenant that reaches it, with its access.
+func (w *mxWorld) oNamespaceSeats(n *mxNS) map[string]string {
+	out := map[string]string{}
+	for seat, user := range w.seatUser {
+		if acc := w.oSeatAccess(seat, n); acc != "" {
+			out[user] = acc
+		}
+	}
+
+	return out
+}
+
+// oAccessView: the access views (RFC-0039 §6.3; PERMISSIONS.md §2 and
+// §5 table, ruled 2026-12-18). Both take cap read. The seat view: an
+// administrator with manage reads any live seat of its tenant, a seat
+// reads itself; anything else, a seat of another tenant and a retired
+// seat are 404 "no such seat". The namespace view: an administrator with
+// manage, or the owner of the namespace; another tenant's namespace and
+// the trash are 404.
+func (w *mxWorld) oAccessView(a *mxActor, n *mxNS, op string) mxWant {
+	if a.app {
+		// rule from code: cluster/pkg/api/identity.go clusterSeatRoutes (the access views are not in an application's closed list: 403).
+		return want(http.StatusForbidden, "§5.3 an application may not call this route")
+	}
+
+	seatView := func(seat string) mxWant {
+		acc := w.oSeatAccess(seat, n)
+		m := wantList(acc != "", "§2 access view: what the seat reaches (RFC-0039 §6.3)")
+		m.access = acc
+		return m
+	}
+
+	switch op {
+	case "access.seat":
+		if a.op {
+			// rule from code: cluster/pkg/api/access.go handleSeatAccess (the operator names username: 400 without).
+			return want(http.StatusBadRequest, "§2 the operator names username")
+		}
+
+		if !a.can("read") {
+			return want(http.StatusForbidden, "§2 access view: cap read")
+		}
+
+		if a.retired {
+			return want(http.StatusNotFound, "§2 a retired seat: 404 no such seat")
+		}
+
+		return seatView(a.seat)
+	case "access.seat.probe":
+		if a.op {
+			return seatView(w.probe)
+		}
+
+		if !a.can("read") {
+			return want(http.StatusForbidden, "§2 access view: cap read")
+		}
+
+		if !(a.admin && a.can("manage")) || a.tenant != w.seatTen[w.probe] {
+			return want(http.StatusNotFound, "§2 another seat's view: admin ∧ manage of its tenant, else 404 no such seat")
+		}
+
+		return seatView(w.probe)
+	}
+
+	// access.ns
+	if !a.op {
+		if !a.can("read") {
+			return want(http.StatusForbidden, "§2 access view: cap read")
+		}
+
+		if !w.oSameTenant(a, n) || !((a.admin && a.can("manage")) || w.oOwner(a, n)) {
+			return want(http.StatusNotFound, "§2 namespace view: admin ∧ manage, or the owner; another tenant 404")
+		}
+	}
+
+	if n.trashed {
+		return want(http.StatusNotFound, "§2 namespace view: the trash is 404")
+	}
+
+	m := wantOK("§2 namespace view: every seat that reaches it (RFC-0039 §6.3)")
+	m.status = http.StatusOK
+	m.class2xx = false
+	m.seats = w.oNamespaceSeats(n)
+	return m
 }

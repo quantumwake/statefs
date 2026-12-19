@@ -131,9 +131,13 @@ type mxWorld struct {
 	sponsors map[string]mxSponsor // child seat -> sponsor
 	seatUser map[string]string    // seat -> username
 	seatTen  map[string]string    // seat -> tenant slug
-	probe    string               // the probe seat: grant routes write ITS grant
-	appSeat  string
-	n        int
+	// seatAdmin and seatRetired are facts of the SEAT, not of a token:
+	// the access views describe the seat (RFC-0039 §6.3).
+	seatAdmin   map[string]bool
+	seatRetired map[string]bool
+	probe       string // the probe seat: grant routes write ITS grant
+	appSeat     string
+	n           int
 }
 
 // do runs one request in process and answers the status and the body.
@@ -282,7 +286,7 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 	t.Helper()
 	w := &mxWorld{t: t, backend: b, h: h, mint: mint, tenants: map[string]postgres.Tenant{}, byName: map[string]*mxActor{},
 		ns: map[string]*mxNS{}, direct: map[string]mxDirect{}, sponsors: map[string]mxSponsor{},
-		seatUser: map[string]string{}, seatTen: map[string]string{}}
+		seatUser: map[string]string{}, seatTen: map[string]string{}, seatAdmin: map[string]bool{}, seatRetired: map[string]bool{}}
 
 	// The application: tenant.read, member.create, enroll.mint,
 	// tenant.create, and the act_as grant on its seat.
@@ -313,6 +317,7 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 	seat := func(name, user, tenant string, admin bool, caps []string, kind string) *mxActor {
 		a := &mxActor{name: name, user: user, tenant: tenant, tenantID: w.tenants[tenant].ID, admin: admin, caps: caps, situation: map[string]string{}}
 		a.seat = w.seatOf(user, tenant)
+		w.seatAdmin[a.seat] = w.seatAdmin[a.seat] || admin
 		w.mintFor(a, kind)
 		w.actors = append(w.actors, a)
 		w.byName[name] = a
@@ -358,6 +363,7 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 	// The foreign seat: a plain member of tenant other.
 	mallory := &mxActor{name: "mallory", user: "mx-mallory", tenant: "other", tenantID: other.ID, admin: true, caps: full}
 	mallory.seat = w.seatOf("mx-mallory", "other")
+	w.seatAdmin[mallory.seat] = true
 	w.mintFor(mallory, "person")
 	w.as("seat fred", mallory.token, http.MethodPost, "/api/v1/tenant/members", `{"username":"mx-fred","kind":"person","password":"f"}`)
 	w.as("seat fay", mallory.token, http.MethodPost, "/api/v1/tenant/members", `{"username":"mx-fay","kind":"person","password":"f"}`)
@@ -389,6 +395,7 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 	// act_as: the real exchange, so the token is what an application gets.
 	actAdm := &mxActor{name: "actAdm", user: "mx-ada", tenant: "acme", tenantID: acme.ID, admin: true, caps: full, actAs: true, situation: map[string]string{}}
 	actAdm.seat = w.seatOf("mx-ada", "acme")
+	w.seatAdmin[actAdm.seat] = true // seated by the application with is_admin true
 	actAdm.token, actAdm.caps, actAdm.admin = w.appExchangeClaims(priv, `"tenant":"acme","act_as":"mx-ada","admin":true`)
 	actMem := &mxActor{name: "actMem", user: "mx-amy", tenant: "acme", tenantID: acme.ID, caps: rwo, actAs: true, situation: map[string]string{}}
 	actMem.seat = w.seatOf("mx-amy", "acme")
@@ -531,6 +538,7 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 	}
 
 	retired.retired = true
+	w.seatRetired[retired.seat] = true
 	return w
 }
 

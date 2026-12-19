@@ -113,6 +113,8 @@ var mxRouteClass = map[string]string{
 	"PUT /api/v1/tenant/teams/{name}/grants":                                "namespace",
 	"DELETE /api/v1/tenant/teams/{name}/grants":                             "namespace",
 	"GET /api/v1/tenant/sessions":                                           "tenant",
+	"GET /api/v1/tenant/access/seat":                                        "namespace",
+	"GET /api/v1/tenant/access/namespace":                                   "namespace",
 	"GET /api/v1/tenant/grants":                                             "namespace",
 	"POST /api/v1/tenant/grants":                                            "namespace",
 	"DELETE /api/v1/tenant/grants":                                          "namespace",
@@ -302,6 +304,8 @@ func mxOpGroup(op string) string {
 		return "routing"
 	case "teamgrant.put-read", "teamgrant.put-write", "teamgrant.put-kinds", "teamgrant.delete":
 		return "teamgrant"
+	case "access.seat", "access.seat.probe", "access.ns":
+		return "access"
 	}
 
 	return ""
@@ -437,6 +441,20 @@ var mxOps = []mxOp{
 		}
 
 		return get(tenantQ(a, "/api/v1/tenant/grants?namespace="+n.id, t))
+	}},
+	{"access.seat", "GET /api/v1/tenant/access/seat", false, false, func(a *mxActor, n *mxNS) (string, string, string) {
+		return get(tenantQ(a, "/api/v1/tenant/access/seat", "acme"))
+	}},
+	{"access.seat.probe", "GET /api/v1/tenant/access/seat", false, false, func(a *mxActor, n *mxNS) (string, string, string) {
+		return get(tenantQ(a, "/api/v1/tenant/access/seat?username=mx-probe", "acme"))
+	}},
+	{"access.ns", "GET /api/v1/tenant/access/namespace", false, true, func(a *mxActor, n *mxNS) (string, string, string) {
+		t := n.tenant
+		if a.app {
+			t = "acme"
+		}
+
+		return get(tenantQ(a, "/api/v1/tenant/access/namespace?namespace="+n.id, t))
 	}},
 	{"appns.patch", "PATCH /api/v1/tenant/namespaces/{ns}", true, true, func(a *mxActor, n *mxNS) (string, string, string) {
 		return http.MethodPatch, "/api/v1/tenant/namespaces/" + n.id + "?tenant=acme", `{"scope":{"mxq":"1"}}`
@@ -589,6 +607,10 @@ func (w *mxWorld) mxCell(t *testing.T, run *mxRun, a *mxActor, situation string,
 		}
 	}
 
+	if mxOpGroup(op.name) == "access" && status == http.StatusOK {
+		problems = append(problems, w.mxAccessBody(a, n, raw, exp)...)
+	}
+
 	// The isolation property, on top of the oracle.
 	if v := w.mxIsolation(a, n, op, status, raw); v != "" {
 		if reason, ok := mxIsolationExceptions[op.name]; ok {
@@ -657,6 +679,66 @@ func (w *mxWorld) mxScan(a *mxActor, body string, target *mxNS, status int) stri
 	}
 
 	return ""
+}
+
+// mxAccessBody checks an access view's answer: the namespace's item in a
+// seat view shows the oracle's access; a namespace view holds exactly the
+// seats the oracle names, each with its access; and no answer names a
+// seat of another tenant (the views stay inside the tenant wall).
+func (w *mxWorld) mxAccessBody(a *mxActor, n *mxNS, raw []byte, exp mxWant) []string {
+	var page struct {
+		Items []struct {
+			Namespace string `json:"namespace"`
+			Username  string `json:"username"`
+			Effective struct {
+				Access string `json:"access"`
+			} `json:"effective"`
+		} `json:"items"`
+		Next string `json:"next"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		return []string{"the access view is not a page: " + err.Error()}
+	}
+
+	var out []string
+	if page.Next != "" {
+		out = append(out, "the access view has a next page; the matrix reads one")
+	}
+
+	if exp.access != "" {
+		for _, it := range page.Items {
+			if it.Namespace == n.id && it.Effective.Access != exp.access {
+				out = append(out, fmt.Sprintf("access %s, want %s", it.Effective.Access, exp.access))
+			}
+		}
+	}
+
+	if exp.seats != nil {
+		got := map[string]string{}
+		for _, it := range page.Items {
+			got[it.Username] = it.Effective.Access
+		}
+
+		if !reflect.DeepEqual(got, exp.seats) {
+			out = append(out, fmt.Sprintf("seats %v, want %v", got, exp.seats))
+		}
+	}
+
+	home := a.tenant
+	switch {
+	case a.op && exp.seats != nil:
+		home = n.tenant // the operator's namespace view names the namespace's tenant
+	case a.op || a.app:
+		home = "acme"
+	}
+
+	for seat, user := range w.seatUser {
+		if w.seatTen[seat] != home && strings.Contains(string(raw), strconv.Quote(user)) {
+			out = append(out, fmt.Sprintf("ISOLATION: the access view names %s, a seat of tenant %s", user, w.seatTen[seat]))
+		}
+	}
+
+	return out
 }
 
 // mxListedCount counts the rows naming ns in a listing answer, whatever
@@ -776,6 +858,7 @@ var mxTenantReads = []string{
 	"/api/v1/tenant/members", "/api/v1/tenant/authenticators", "/api/v1/tenant/invitations",
 	"/api/v1/tenant/person-invitations", "/api/v1/tenant/graph", "/api/v1/tenant/sessions",
 	"/api/v1/tenant/grants", "/api/v1/tenant/settings", "/api/v1/tenant/namespaces",
+	"/api/v1/tenant/access/seat", "/api/v1/tenant/access/seat?username=mx-probe",
 	"/api/v1/cluster/namespaces?q=", "/api/v1/cluster/namespaces?q=&counts=true",
 	"/api/v1/cluster/namespaces", "/api/v1/cluster/namespaces?deleted=true",
 	"/api/v1/cluster/info", "/api/v1/cluster/nodes", "/api/v1/cluster/nodes/g", "/api/v1/cluster/stats",

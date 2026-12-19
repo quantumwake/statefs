@@ -1,18 +1,20 @@
 package api_test
 
 // TestMatrixExport writes the permission matrix for people:
-// docs/cluster/permission-matrix.json (the data) and
-// docs/cluster/permission-matrix.html (a viewer that opens from disk).
+// docs/cluster/permission-matrix.json, the one data file. The one human
+// view is the Security page of statefs.io
+// (https://statefs.io/developers/security/), which reads this file from
+// the pinned release; this repository keeps no second copy of the view.
 //
-// Both files come from the oracle (matrix_oracle_test.go,
+// The file comes from the oracle (matrix_oracle_test.go,
 // matrix_teams_test.go), never from a test run: they hold the EXPECTED
 // answer of each actor × namespace situation × operation, the rule text,
 // and the N/A cells with their reasons. The matrix tests
 // (TestPermissionMatrixFull, TestPermissionMatrixPostgres) check that the
 // code gives those answers.
 //
-//	go test ./pkg/api -run TestMatrixExport -update-matrix   writes both files
-//	go test ./pkg/api -run TestMatrixExport                  fails if a file differs
+//	go test ./pkg/api -run TestMatrixExport -update-matrix   writes the file
+//	go test ./pkg/api -run TestMatrixExport                  fails if the file differs
 //
 // The stamp (the statefs version and commit) is written only with
 // -update-matrix. Without the flag the test reuses the stamp of the
@@ -39,16 +41,13 @@ import (
 	"unicode"
 )
 
-var updateMatrix = flag.Bool("update-matrix", false, "write docs/cluster/permission-matrix.{json,html} from the matrix oracle")
+var updateMatrix = flag.Bool("update-matrix", false, "write docs/cluster/permission-matrix.json from the matrix oracle")
 
 const (
-	mxxDocsDir     = "../../../docs/cluster"
-	mxxRFCDir      = "../../../docs/rfcs/cluster"
-	mxxJSONName    = "permission-matrix.json"
-	mxxHTMLName    = "permission-matrix.html"
-	mxxTemplate    = "testdata/permission-matrix.html.tmpl"
-	mxxPlaceholder = "/*__MATRIX_DATA__*/null"
-	mxxRegen       = "cd cluster && go test ./pkg/api -run TestMatrixExport -update-matrix"
+	mxxDocsDir  = "../../../docs/cluster"
+	mxxRFCDir   = "../../../docs/rfcs/cluster"
+	mxxJSONName = "permission-matrix.json"
+	mxxRegen    = "cd cluster && go test ./pkg/api -run TestMatrixExport -update-matrix"
 )
 
 // ── the document ──
@@ -190,6 +189,7 @@ var mxxAreaOrder = []mxxDef{
 	{"grants", "Direct grants", "Grants that name one seat. The grant columns change the grant of the probe seat mx-probe."},
 	{"teamgrant", "Team grants", "Grants that name a team. The columns change the grant of team mxt, which has no seats."},
 	{"teams", "Teams and seats", "Team routes that name no namespace. One answer per actor, the same in each situation."},
+	{"access", "Access views", "Who reaches what: every namespace one seat reaches, and every seat that reaches one namespace (RFC-0039 §6.3)."},
 	{"appns", "Application routes", "The routes an application uses for the namespaces it made."},
 	{"console", "Console only", "Routes that only the operator console credential opens. No actor here holds it."},
 }
@@ -266,6 +266,9 @@ var mxxOpWords = map[string][2]string{
 	"teamgrant.put-write": {"D", "Set the access of team mxt on the namespace to write, with no kinds field."},
 	"teamgrant.put-kinds": {"E", "Set the access of team mxt to write, with the kind post.decision."},
 	"teamgrant.delete":    {"D", "Remove the grant of team mxt on the namespace."},
+	"access.seat":         {"F", "Read your own seat's access view. Is this namespace in it, with the right access?"},
+	"access.seat.probe":   {"F", "Read the access view of the probe seat mx-probe. Is this namespace in it, with the right access?"},
+	"access.ns":           {"F", "Read the access view of the namespace: each seat that reaches it, with its access."},
 	"teams.list":          {"F", "List the teams. An admin with manage sees each team; a seat sees the teams it is in."},
 	"team.create":         {"D", "Make a team."},
 	"team.rename":         {"D", "Rename a team."},
@@ -294,6 +297,7 @@ var mxxOracleOf = map[string][]string{
 	"routing":   {"oRouting", "oMeta"},
 	"teamgrant": {"oTeamGrantOp", "oTeamDoor", "oTeamManage"},
 	"teams":     {"mxTeamOps", "seatOp", "oTeamDoor", "oTeamManage", "oTeamsSeen"},
+	"access":    {"oAccessView", "oSeatAccess", "oNamespaceSeats", "oEffective"},
 }
 
 // ── the build ──
@@ -302,7 +306,6 @@ func TestMatrixExport(t *testing.T) {
 	w, _ := newMatrixFake(t)
 	doc := buildMatrixDoc(t, w)
 	jsonPath := filepath.Join(mxxDocsDir, mxxJSONName)
-	htmlPath := filepath.Join(mxxDocsDir, mxxHTMLName)
 	if *updateMatrix {
 		doc.Stamp = mxxGitStamp()
 	} else {
@@ -322,28 +325,22 @@ func TestMatrixExport(t *testing.T) {
 	}
 
 	js := renderMatrixJSON(t, doc)
-	html := renderMatrixHTML(t, js)
 	if *updateMatrix {
-		for path, data := range map[string][]byte{jsonPath: js, htmlPath: html} {
-			if err := os.WriteFile(path, data, 0o644); err != nil {
-				t.Fatal(err)
-			}
+		if err := os.WriteFile(jsonPath, js, 0o644); err != nil {
+			t.Fatal(err)
 		}
 
-		t.Logf("wrote %s (%d bytes) and %s (%d bytes): %d cells", jsonPath, len(js), htmlPath, len(html), len(doc.Cells))
+		t.Logf("wrote %s (%d bytes): %d cells", jsonPath, len(js), len(doc.Cells))
 		return
 	}
 
-	for path, want := range map[string][]byte{jsonPath: js, htmlPath: html} {
-		got, err := os.ReadFile(path)
-		if err != nil {
-			t.Errorf("%s: %v. Run: %s", path, err, mxxRegen)
-			continue
-		}
+	got, err := os.ReadFile(jsonPath)
+	if err != nil {
+		t.Fatalf("%s: %v. Run: %s", jsonPath, err, mxxRegen)
+	}
 
-		if !bytes.Equal(got, want) {
-			t.Errorf("%s does not match the oracle (%s). Run: %s, and commit both files", path, mxxFirstDiff(got, want), mxxRegen)
-		}
+	if !bytes.Equal(got, js) {
+		t.Errorf("%s does not match the oracle (%s). Run: %s, and commit the file", jsonPath, mxxFirstDiff(got, js), mxxRegen)
 	}
 }
 
@@ -857,25 +854,6 @@ func renderMatrixJSON(t *testing.T, doc *mxxDoc) []byte {
 	}
 
 	return b.Bytes()
-}
-
-// renderMatrixHTML puts the JSON into the viewer template, made safe
-// inside a script (<, > and & escaped in strings). It keeps one cell per
-// line, so a change to the page reads as a small diff too.
-func renderMatrixHTML(t *testing.T, js []byte) []byte {
-	t.Helper()
-	tmpl, err := os.ReadFile(mxxTemplate)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if bytes.Count(tmpl, []byte(mxxPlaceholder)) != 1 {
-		t.Fatalf("%s must hold %s once", mxxTemplate, mxxPlaceholder)
-	}
-
-	var safe bytes.Buffer
-	json.HTMLEscape(&safe, bytes.TrimRight(js, "\n"))
-	return bytes.Replace(tmpl, []byte(mxxPlaceholder), safe.Bytes(), 1)
 }
 
 func mxxFirstDiff(got, want []byte) string {
