@@ -7,12 +7,112 @@
 // succeed; a request with no Origin is not a browser's cross-origin call
 // and is left alone. No Access-Control-Allow-Credentials is ever set: the
 // proxy authenticates by ticket, never by cookie.
+//
+// The allowlist is the first of two checks, as at the member. A preflight
+// carries no ticket, so the middleware can only ask "is this origin on the
+// list at all". The second check runs in the handler once the ticket has
+// verified: the origin must be allowed for the ticket's own tenant
+// (Origins.AllowedForTenant, the member's D-A9 narrowing in
+// node/cmd/statefs-member/ticketgate.go). Without it, a page on
+// application B could stream tenant A's namespace with a leaked ticket of
+// A, which a member refuses (RFC-0027 I-1).
 package listener
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 )
+
+// Origins is the proxy's browser-origin policy. The member learns it from
+// the directory's settings pull, which needs the cluster token; the proxy
+// holds no credential of its own (I-6), so an operator sets it:
+//   - every (PROXY_CORS_ORIGINS): origins that may present a ticket of any
+//     tenant, as the operator's own origins are at the member;
+//   - byTenant (PROXY_CORS_ORIGINS_BY_TENANT): origins that may present a
+//     ticket of that tenant only, as an application's origins are.
+//
+// The zero value has no origins: no CORS header is sent and no origin is
+// refused, which is what a non-browser caller sees.
+type Origins struct {
+	every    []string
+	byTenant map[string][]string
+}
+
+// ParseOrigins builds the policy from PROXY_CORS_ORIGINS (comma-separated
+// origins) and PROXY_CORS_ORIGINS_BY_TENANT
+// ("tenant=origin|origin;tenant=origin", tenant slugs as tickets carry
+// them). A "*" is dropped, as ParseCORSOrigins drops it. An entry without
+// a tenant, or an origin that is not scheme://host[:port], is an error: a
+// policy that cannot be read is refused at startup, never guessed at.
+func ParseOrigins(every, byTenant string) (Origins, error) {
+	o := Origins{every: ParseCORSOrigins(every)}
+	for _, entry := range strings.Split(byTenant, ";") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		tenant, list, ok := strings.Cut(entry, "=")
+		tenant = strings.TrimSpace(tenant)
+		if !ok || tenant == "" {
+			return Origins{}, fmt.Errorf("PROXY_CORS_ORIGINS_BY_TENANT: %q is not tenant=origin|origin", entry)
+		}
+		for _, origin := range strings.Split(list, "|") {
+			origin = strings.TrimSpace(origin)
+			if origin == "" || origin == "*" {
+				continue
+			}
+			if !strings.Contains(origin, "://") || strings.Count(origin, "/") != 2 {
+				return Origins{}, fmt.Errorf("PROXY_CORS_ORIGINS_BY_TENANT: %q is not an origin (scheme://host[:port])", origin)
+			}
+			if o.byTenant == nil {
+				o.byTenant = map[string][]string{}
+			}
+			o.byTenant[tenant] = append(o.byTenant[tenant], origin)
+		}
+	}
+	return o, nil
+}
+
+// Allowlist answers every origin the policy names, for the CORS
+// middleware: a preflight has no ticket, so it is checked against the
+// union, and the handler narrows it after the ticket verifies.
+func (o Origins) Allowlist() []string {
+	out := slices.Clone(o.every)
+	for _, list := range o.byTenant {
+		for _, origin := range list {
+			if !slices.Contains(out, origin) {
+				out = append(out, origin)
+			}
+		}
+	}
+	return out
+}
+
+// Shared answers how many origins may present a ticket of any tenant.
+func (o Origins) Shared() int { return len(o.every) }
+
+// AllowedForTenant answers whether origin may present a ticket of tenant.
+// No Origin header is not a browser call and passes; a policy with no
+// origins at all passes everything (no CORS header is sent, so a browser
+// cannot read the answer anyway). Otherwise the origin must be one of the
+// shared origins or one of the tenant's own. Unlike the member, a tenant
+// the policy does not name gets only the shared origins, never the union:
+// the proxy cannot know which application created a tenant, so it does not
+// assume.
+func (o Origins) AllowedForTenant(tenant, origin string) bool {
+	if origin == "" {
+		return true
+	}
+	if len(o.every) == 0 && len(o.byTenant) == 0 {
+		return true
+	}
+	if originAllowed(o.every, origin) {
+		return true
+	}
+	return originAllowed(o.byTenant[tenant], origin)
+}
 
 // The route is a GET (plus its preflight). The allowed request headers are
 // exactly what a viewer sends: the four ticket headers, the resume position
