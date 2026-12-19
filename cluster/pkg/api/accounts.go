@@ -264,7 +264,7 @@ func (s *Server) recordAccountProfile(ctx context.Context, identityID string, cl
 // accountUsernames answers the names an account identity may take:
 // acct-<email local part or account key>-<hash of the binding>, then a
 // few random suffixes (nobody can squat them all ahead of a first
-// sign-in). Every name fits slugRe.
+// sign-in). Every name fits usernameRe.
 func accountUsernames(claims auth.OIDCIdentity, material string) []string {
 	who := claims.Account
 	if local, _, found := strings.Cut(claims.Email, "@"); found && local != "" {
@@ -272,7 +272,7 @@ func accountUsernames(claims auth.OIDCIdentity, material string) []string {
 	}
 
 	base := "acct-" + sanitiseUsername(who)
-	if limit := 63 - accountUsernameHashLen - 1; len(base) > limit {
+	if limit := derivedUsernameLen - accountUsernameHashLen - 1; len(base) > limit {
 		base = base[:limit]
 	}
 
@@ -289,7 +289,7 @@ func accountUsernames(claims auth.OIDCIdentity, material string) []string {
 
 	out := names[:0]
 	for _, n := range names {
-		if slugRe.MatchString(n) {
+		if usernameRe.MatchString(n) {
 			out = append(out, n)
 		}
 	}
