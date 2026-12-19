@@ -29,6 +29,12 @@ type fakeTrash struct {
 	deleted   map[string]postgres.TrashRecord
 	claimed   map[string]time.Time
 	retention map[string]int // tenant id -> days
+	// ignoreViewer makes ListTrash answer the tenant's whole trash for any
+	// viewer: a store that does not narrow. A test sets it to prove that
+	// the API's own filter (trashVisibleOnly) holds the wall alone.
+	ignoreViewer bool
+	// trashErr makes TrashedNamespace fail.
+	trashErr error
 }
 
 func newFakeTrash(scopes *fakeScopes, ids *fakeIdentity, dir cluster.Directory) *fakeTrash {
@@ -107,6 +113,10 @@ func (f *fakeTrash) TrashNamespace(_ context.Context, ns string, deletedBy *stri
 }
 
 func (f *fakeTrash) TrashedNamespace(_ context.Context, ns string) (postgres.TrashRecord, bool, error) {
+	if f.trashErr != nil {
+		return postgres.TrashRecord{}, false, f.trashErr
+	}
+
 	if _, ok := f.pinned(ns); !ok {
 		f.mu.Lock()
 		delete(f.deleted, ns)
@@ -166,7 +176,7 @@ func (f *fakeTrash) ListTrash(_ context.Context, tenantID, viewer string) ([]pos
 			return false
 		}
 
-		if viewer == "" {
+		if viewer == "" || f.ignoreViewer {
 			return true
 		}
 
@@ -178,8 +188,10 @@ func (f *fakeTrash) ListTrash(_ context.Context, tenantID, viewer string) ([]pos
 			return true
 		}
 
-		m, ok := f.ids.memberships[*rec.OwnerMembershipID]
-		return ok && m.SponsorID != nil && *m.SponsorID == viewer
+		// An `own` sponsor only, as the store reads SponsorOf's access: a
+		// `read` sponsor does not see the trashed record, so not the list.
+		sponsor, access, _ := f.ids.SponsorOf(context.Background(), *rec.OwnerMembershipID)
+		return sponsor == viewer && access == "own"
 	}), nil
 }
 

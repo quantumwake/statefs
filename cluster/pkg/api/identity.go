@@ -103,13 +103,18 @@ type IdentityStore interface {
 	UpsertGrant(ctx context.Context, membershipID, namespace, access string, createdBy *string) error
 	DeleteGrant(ctx context.Context, membershipID, namespace string) (bool, error)
 	ListGrants(ctx context.Context, tenantID string) ([]postgres.Grant, error)
+	// GrantFor is the effective access: read, write, or "" for no access.
+	// A direct row wins, so none is "". Team grants apply only when there
+	// is no direct row. Owner, admin, sponsor and operator-made pins do
+	// not use this for the right to open the namespace.
 	GrantFor(ctx context.Context, membershipID, namespace string) (string, error)
 	// UpsertGrant keeps the kinds of a write grant and clears them when
 	// the access is read (RFC-0035); it never adds one.
 	// UpsertGrantKinds replaces them, and only an administrator gets there.
 	UpsertGrantKinds(ctx context.Context, membershipID, namespace, access string, kinds []string, createdBy *string) error
 	// KindsFor reads the rules of a namespace (nil = none) and the kinds in
-	// this seat's WRITE grant. A failed read is an error, never "no rules".
+	// this seat's effective write grant, owners and administrators
+	// included. A failed read is an error, never "no rules".
 	KindsFor(ctx context.Context, membershipID, namespace string) (rules *cluster.AllowedKinds, granted []string, err error)
 
 	CreateEnrollmentToken(ctx context.Context, tokenHash, identityID string, mintedInTenantID, createdBy *string, caps []string, expiresAt time.Time, passphraseHash string) error
@@ -139,9 +144,13 @@ type IdentityStore interface {
 	// and the acting application's own _cluster membership id for one
 	// minted by act_as (RFC-0019 amendment §17).
 	RecordTokenIssue(ctx context.Context, jti, identityID, membershipID string, authenticatorID *string, kind string, expiresAt time.Time, actMembershipID, actUsername *string) error
+	// TokenCredential is the credential behind an acting token (audit.go).
+	TokenCredential(ctx context.Context, jti string) (kind, authenticatorID string, found bool, err error)
 	LiveSessions(ctx context.Context, tenantID, membershipID string, limit, offset int) ([]postgres.Session, error)
 	CountLiveSessions(ctx context.Context, tenantID string) (map[string]int, error)
 	TenantNamespaceStats(ctx context.Context, tenantID string) (total int, ownedBy map[string]int, err error)
+	// TenantGrantCounts is membership id → access → count, for read and
+	// write only. none is not a key. The source stays on the grant row.
 	TenantGrantCounts(ctx context.Context, tenantID string) (map[string]map[string]int, error)
 	TenantAuthenticators(ctx context.Context, tenantID string) ([]postgres.Authenticator, error)
 	TenantNamespaces(ctx context.Context, tenantID string, limit int) ([]postgres.NamespaceMeta, error)
@@ -150,6 +159,10 @@ type IdentityStore interface {
 	NamespaceOwner(ctx context.Context, namespace string) (tenantID string, ownerMembershipID *string, ok bool, err error)
 	// NamespacePin is NamespaceOwner with the node group, from one row.
 	NamespacePin(ctx context.Context, namespace string) (pin postgres.NamespacePin, ok bool, err error)
+	// SeatAccess and NamespaceAccess are the facts of the access views
+	// (access.go): one page of (seat, namespace) pairs the seat reaches.
+	SeatAccess(ctx context.Context, tenantID, membershipID, after string, limit int) (postgres.AccessPage, error)
+	NamespaceAccess(ctx context.Context, tenantID, namespace, username, after string, limit int) (postgres.AccessPage, error)
 	SetNamespaceDisplayName(ctx context.Context, namespace, displayName string) error
 	// order is delta 14 / RFC-0018 §11: "" (pinned_at desc, the historic
 	// order) or "last_append" — validated by findOrderFromQuery before
@@ -174,9 +187,9 @@ type IdentityStore interface {
 	// answers whether this call took it — the create paths' race guard,
 	// a review finding.
 	ClaimNamespace(ctx context.Context, namespace, tenantID string, ownerMembershipID, createdByMembershipID *string) (bool, error)
-	// DeleteGrantsForNamespace clears a deleted namespace's grants, so a
-	// name recreated later does not hand its old grantees their access
-	// back (finding 5).
+	// DeleteGrantsForNamespace clears a deleted namespace's direct grants.
+	// A row it leaves behind does not open a later pin of the same name:
+	// the grant stores the pin's incarnation.
 	DeleteGrantsForNamespace(ctx context.Context, namespace string) (int64, error)
 	StampNamespaceCreator(ctx context.Context, namespace, membershipID string) (bool, error)
 	NamespaceCreator(ctx context.Context, namespace string) (tenantID string, createdBy *string, ok bool, err error)
@@ -217,6 +230,22 @@ type IdentityStore interface {
 	// member-delete route runs before it removes a seat, so a pin is
 	// never left owning nothing that can reach it.
 	NamespacesOwnedByCount(ctx context.Context, membershipID string) (int, error)
+
+	// Teams (RFC-0039). A team, its seats and its grants stay in one
+	// organization. TeamGrantNames is the team grants of this life on
+	// one seat and namespace, in byte order of the team name. A trashed
+	// pin of this life counts. A grant from another life does not.
+	// Rule 8 reads it. UpsertTeamGrant with setKinds false keeps the
+	// stored kinds of a write. setKinds true replaces them.
+	CreateTeam(ctx context.Context, tenantID, name string, createdBy *string) (postgres.TeamRecord, error)
+	RenameTeam(ctx context.Context, tenantID, name, newName string) error
+	DeleteTeam(ctx context.Context, tenantID, name string) (bool, error)
+	AddTeamSeat(ctx context.Context, tenantID, name, membershipID string, addedBy *string) error
+	RemoveTeamSeat(ctx context.Context, tenantID, name, membershipID string) (bool, error)
+	UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, access string, kinds []string, setKinds bool, createdBy *string) error
+	DeleteTeamGrant(ctx context.Context, tenantID, name, namespace string) (bool, error)
+	ListTeams(ctx context.Context, tenantID, membershipID string) ([]postgres.TeamRecord, error)
+	TeamGrantNames(ctx context.Context, membershipID, namespace string) ([]string, error)
 }
 
 // Acting-token lifetime (RFC-0011 §12.2, SR-22): every exchange, including
@@ -1357,7 +1386,7 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 	// username is the FINAL name: where seating is restricted it is
 	// <tenant>.<name>, never the name asked for, and the caller must show
 	// that one (it is what the member signs in and is named by).
-	s.log.Info("member added", "tenant", a.tenant.Slug, "username", m.Username, "kind", m.Kind, "admin", m.IsAdmin)
+	s.logChange(r, "member added", seatChanger(a), "username", m.Username, "kind", m.Kind, "admin", m.IsAdmin)
 	writeJSON(w, http.StatusOK, map[string]any{"member": m, "username": m.Username, "prefixed": restricted})
 }
 
@@ -1868,6 +1897,21 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A password signs in with the seat's full power. A narrowed credential
+	// (a read,own key) must not mint one: that turns a narrow key into the
+	// full seat. So the caller needs read, write and own, and manage too
+	// when its seat is an admin.
+	need := []string{auth.CapRead, auth.CapWrite, auth.CapOwn}
+	if a.IsAdmin {
+		need = auth.AllCaps
+	}
+	for _, c := range need {
+		if !a.operator && !a.Can(c) {
+			writeError(w, http.StatusForbidden, "setting a password needs a credential that is not narrowed ("+strings.Join(need, ", ")+"); this one lacks "+c)
+			return
+		}
+	}
+
 	if refuseIdentityProviderSession(w, a) {
 		return
 	}
@@ -1921,6 +1965,7 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.logChange(r, "password set", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"username": m.Username})
 }
 
@@ -2744,10 +2789,16 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Removing a grant only narrows a seat, retired or not, so this
-		// stays the "any" lookup.
+		// A retired seat can still lose a grant. Rule 8: when a team
+		// grants this namespace, only an administrator with manage,
+		// or the operator, may delete the direct row. The text names
+		// the team.
 		m, ok := s.memberOf(w, r, a, r.URL.Query().Get("username"), anySeat)
 		if !ok {
+			return
+		}
+
+		if s.refuseDirectOverTeam(w, r, a, m.ID, ns) {
 			return
 		}
 
@@ -2762,6 +2813,7 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		s.logChange(r, "grant removed", seatChanger(a), "username", m.Username, "namespace", ns)
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": map[string]string{"username": m.Username, "namespace": ns}})
 
 	default:
@@ -2823,6 +2875,10 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if s.refuseDirectOverTeam(w, r, a, m.ID, req.Namespace) {
+			return
+		}
+
 		err = s.putGrant(r.Context(), m.ID, req.Namespace, req.Access, req.Kinds, a.createdBy())
 		if errors.Is(err, postgres.ErrNamespaceNotPinned) { // it moved or was deleted after the checks above
 			writeError(w, http.StatusNotFound, "namespace not in this tenant")
@@ -2834,10 +2890,9 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.log.Info("grant set", "tenant", a.tenant.Slug, "username", m.Username, "namespace", req.Namespace, "access", req.Access)
+		s.logChange(r, "grant set", seatChanger(a), "username", m.Username, "namespace", req.Namespace, "access", req.Access)
 		if req.Kinds != nil {
-			s.log.Info("grant kinds set", "tenant", a.tenant.Slug, "username", m.Username, "namespace", req.Namespace,
-				"kinds", *req.Kinds, "by", callerName(a.Identity))
+			s.logChange(r, "grant kinds set", seatChanger(a), "username", m.Username, "namespace", req.Namespace, "kinds", *req.Kinds)
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{"granted": req})
@@ -3122,6 +3177,17 @@ func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
 		creds = []postgres.Authenticator{}
 	}
 
+	// A direct none is not an edge. Neither is a team grant on that seat
+	// and namespace: the none is the whole access, and the edge would
+	// name a namespace the seat cannot open. This holds when the pin is
+	// in the trash, because the list still contains that none. The grant
+	// list still returns those rows. Counts keep only read and write.
+	grants = graphGrantEdges(grants)
+	for _, byAccess := range granted {
+		delete(byAccess, cluster.GrantNone)
+		delete(byAccess, "")
+	}
+
 	if grants == nil {
 		grants = []postgres.Grant{}
 	}
@@ -3139,6 +3205,34 @@ func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
 		"namespace_count": nsTotal, "owned_counts": owned, "granted_counts": granted, "session_counts": sessionCounts,
 		"page_cap": postgres.PageCap, "viewer": a.Identity,
 	})
+}
+
+// graphGrantEdges is the graph's grant edges. A direct none drops out,
+// and so does every team grant on that seat and namespace. A direct
+// read or write stays, and a team grant beside it stays: the seat can
+// open that namespace.
+func graphGrantEdges(grants []postgres.Grant) []postgres.Grant {
+	hidden := map[string]bool{}
+	for _, g := range grants {
+		if g.Source == cluster.GrantSourceDirect && (g.Access == cluster.GrantNone || g.Access == "") {
+			hidden[g.MembershipID+"\x00"+g.Namespace] = true
+		}
+	}
+
+	out := make([]postgres.Grant, 0, len(grants))
+	for _, g := range grants {
+		if g.Access == cluster.GrantNone || g.Access == "" {
+			continue
+		}
+
+		if hidden[g.MembershipID+"\x00"+g.Namespace] {
+			continue
+		}
+
+		out = append(out, g)
+	}
+
+	return out
 }
 
 // handleSessions: GET /api/v1/tenant/sessions?membership=&limit=&offset=
@@ -3982,7 +4076,7 @@ func (s *Server) verifyAssertion(ctx context.Context, raw string) (postgres.Iden
 // lookup costs one extra read, and only on the ownerless path.
 func (s *Server) namespaceNeedsGrant(ctx context.Context, ns string, owner *string, membershipID string) (bool, error) {
 	if owner != nil {
-		return *owner != membershipID, nil
+		return cluster.NeedsGrant(owner, false, membershipID), nil
 	}
 
 	_, createdBy, _, err := s.identity.NamespaceCreator(ctx, ns)
@@ -3990,7 +4084,7 @@ func (s *Server) namespaceNeedsGrant(ctx context.Context, ns string, owner *stri
 		return false, err
 	}
 
-	return createdBy != nil, nil
+	return cluster.NeedsGrant(nil, createdBy != nil, membershipID), nil
 }
 
 func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
@@ -4155,20 +4249,15 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		// grant per namespace — read always, write when the invitation
 		// gave the sponsor `own`. It has nothing to say about an
 		// application-created namespace, which has no owner to sponsor;
-		// sponsorAccess simply answers nothing there.
-		access := sponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner))
-		if access != ticket.VerbWrite {
-			// The grant can give more than a sponsorship that only reads,
-			// never less.
-			granted, err := s.identity.GrantFor(r.Context(), id.MembershipID, ns)
-			if err != nil {
-				s.writeInternal(w, r, err)
-				return
-			}
-
-			if access == "" || granted == ticket.VerbWrite {
-				access = granted
-			}
+		// sponsorAccess simply answers nothing there. The grant can give
+		// more than a sponsorship that only reads, never less. seatAccess
+		// is the one rule; the access views (access.go) apply it too.
+		access, err := cluster.SeatAccess(gated, id.IsAdmin,
+			func() string { return cluster.SponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner)) },
+			func() (string, error) { return s.identity.GrantFor(r.Context(), id.MembershipID, ns) })
+		if err != nil {
+			s.writeInternal(w, r, err)
+			return
 		}
 
 		refusal := "namespace is owned by another member"

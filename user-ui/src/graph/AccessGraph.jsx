@@ -60,7 +60,7 @@ const edgeTypes = { default: AnimatedEdge }
 // edge to a card above left from the top and curved into the next card's
 // side. A layout with no direction (radial, grid…) joins the facing sides.
 const DIRECTION = 'LR'
-const defaultEdgeOptions = { anchor: 'fixed', path: 'bezier' }
+export const defaultEdgeOptions = { anchor: 'fixed', path: 'bezier' }
 
 // paint: the ends of each edge from the layout (`choice`, default the
 // layered one) and its direction, and its colour, width and dash from its

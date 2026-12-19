@@ -13,7 +13,7 @@
 //	PROXY_LISTEN                          address (default :8090)
 //	PROXY_DIRECTORY_URL                   the directory (required)
 //	PROXY_REPLICA                         this replica's name in X-Statefs-Via (default the hostname)
-//	PROXY_UPSTREAM_MAX                    distinct upstreams; 0 = off (default 0)
+//	PROXY_UPSTREAM_MAX                    distinct upstreams; 0 = off: the route is not served (default 0)
 //	PROXY_DOWNSTREAM_MAX                  viewer connections; 0 = the route is not served (default 0)
 //	PROXY_DOWNSTREAM_MAX_PER_NAMESPACE    (default 32)
 //	PROXY_DOWNSTREAM_MAX_PER_IDENTITY     (default 64; 0 = no bound)
@@ -23,8 +23,14 @@
 //	PROXY_RATE_PER_IP                     the admission gate in front of the ticket check, requests/s per
 //	                                      forwarded client IP (0 = off); PROXY_TRUSTED_PROXIES the CIDRs
 //	                                      whose X-Forwarded-For is believed
-//	PROXY_CORS_ORIGINS                    exact browser origins, comma-separated; "" = no CORS headers; "*" is dropped
+//	PROXY_CORS_ORIGINS                    exact browser origins allowed with a ticket of ANY tenant, comma-separated;
+//	                                      "" = none; "*" is dropped
+//	PROXY_CORS_ORIGINS_BY_TENANT          origins allowed with a ticket of one tenant only:
+//	                                      "tenant=origin|origin;tenant=origin" (both empty = no CORS headers)
 //	PROXY_ROUTE_CACHE_MAX                 namespaces whose member is remembered (default 4096)
+//	PROXY_UPSTREAM_HEADER_TIMEOUT         how long a member may take to answer a status line (default 30s)
+//	PROXY_SHUTDOWN_GRACE                  on SIGTERM, how long open streams may take to end after
+//	                                      their closing `expired` (default 10s; 0 = the default); the exit is 0
 package main
 
 import (
@@ -36,6 +42,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -59,66 +66,136 @@ var ErrNoVerifyKey = errors.New("statefs-proxy: the directory advertises no tick
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
-	if err := run(logger); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, logger)
+	stop()
+	if err != nil {
 		logger.Error("statefs-proxy exited", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(logger *slog.Logger) error {
+// config is everything the binary reads from its environment.
+type config struct {
+	directory      string
+	replica        string
+	listen         string
+	inCluster      bool
+	routeCacheMax  int
+	headerTimeout  time.Duration // PROXY_UPSTREAM_HEADER_TIMEOUT
+	shutdownGrace  time.Duration // PROXY_SHUTDOWN_GRACE
+	ratePerIP      float64
+	trustedProxies []string
+	upstream       upstream.Config
+	listener       listener.Config
+}
+
+// defaultShutdownGrace is how long a SIGTERM waits for the streams to
+// drain before it closes what is left. It is under Kubernetes' own 30 s.
+const defaultShutdownGrace = 10 * time.Second
+
+// loadConfig reads the PROXY_* environment. A missing directory or a CORS
+// policy that cannot be read is an error: the proxy does not start on a
+// guess. Any other malformed number keeps its default, with a warning.
+func loadConfig(logger *slog.Logger) (config, error) {
 	directory := strings.TrimRight(os.Getenv("PROXY_DIRECTORY_URL"), "/")
 	if directory == "" {
-		return errors.New("PROXY_DIRECTORY_URL is required")
+		return config{}, errors.New("PROXY_DIRECTORY_URL is required")
 	}
-	replica := os.Getenv("PROXY_REPLICA")
-	if replica == "" {
-		replica, _ = os.Hostname()
+	origins, err := listener.ParseOrigins(os.Getenv("PROXY_CORS_ORIGINS"), os.Getenv("PROXY_CORS_ORIGINS_BY_TENANT"))
+	if err != nil {
+		return config{}, err
 	}
+	if origins.Shared() > 1 {
+		logger.Warn("PROXY_CORS_ORIGINS lists more than one origin, and each may present a ticket of ANY tenant; list an application's origins under its tenant in PROXY_CORS_ORIGINS_BY_TENANT", "shared_origins", origins.Shared())
+	}
+	cfg := config{
+		directory:      directory,
+		replica:        os.Getenv("PROXY_REPLICA"),
+		listen:         os.Getenv("PROXY_LISTEN"),
+		inCluster:      os.Getenv("PROXY_IN_CLUSTER") == "1",
+		routeCacheMax:  envInt(logger, "PROXY_ROUTE_CACHE_MAX", defaultRouteCacheMax),
+		headerTimeout:  envDuration(logger, "PROXY_UPSTREAM_HEADER_TIMEOUT", member.DefaultHeaderTimeout),
+		shutdownGrace:  envDuration(logger, "PROXY_SHUTDOWN_GRACE", defaultShutdownGrace),
+		ratePerIP:      envFloat(logger, "PROXY_RATE_PER_IP", 0),
+		trustedProxies: splitComma(os.Getenv("PROXY_TRUSTED_PROXIES")),
+		upstream: upstream.Config{
+			MaxUpstreams: envInt(logger, "PROXY_UPSTREAM_MAX", 0),
+			Window:       envInt(logger, "PROXY_WINDOW", 0),
+			ViewerBuffer: envInt(logger, "PROXY_VIEWER_BUFFER", 0),
+			Rotation:     envDuration(logger, "PROXY_ROTATION", 0),
+		},
+		listener: listener.Config{
+			MaxDownstream:   envInt(logger, "PROXY_DOWNSTREAM_MAX", 0),
+			MaxPerNamespace: envInt(logger, "PROXY_DOWNSTREAM_MAX_PER_NAMESPACE", 0),
+			MaxPerIdentity:  envInt(logger, "PROXY_DOWNSTREAM_MAX_PER_IDENTITY", listener.DefaultMaxPerIdentity),
+			WriteTimeout:    envDuration(logger, "PROXY_EVENTS_WRITE_TIMEOUT", 0),
+			Heartbeat:       envDuration(logger, "PROXY_EVENTS_HEARTBEAT", 0),
+			MaxLife:         envDuration(logger, "PROXY_EVENTS_MAX_LIFE", 0),
+			SendBuffer:      envInt(logger, "PROXY_EVENTS_SNDBUF", 0),
+			Origins:         origins,
+		},
+	}
+	if cfg.replica == "" {
+		cfg.replica, _ = os.Hostname()
+	}
+	if cfg.listen == "" {
+		cfg.listen = ":8090"
+	}
+	// A grace of 0 would close every stream before its `expired` frame is
+	// written; 0 means the default, as for the other knobs.
+	if cfg.shutdownGrace <= 0 {
+		cfg.shutdownGrace = defaultShutdownGrace
+	}
+	return cfg, nil
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	verifier, err := fetchVerifier(ctx, directory, logger)
+// run reads the environment, fetches the verify key, listens, and serves
+// until ctx ends (SIGTERM or an interrupt in main).
+func run(ctx context.Context, logger *slog.Logger) error {
+	cfg, err := loadConfig(logger)
 	if err != nil {
 		return err
 	}
-
-	ucfg := upstream.Config{
-		MaxUpstreams: envInt(logger, "PROXY_UPSTREAM_MAX", 0),
-		Window:       envInt(logger, "PROXY_WINDOW", 0),
-		ViewerBuffer: envInt(logger, "PROXY_VIEWER_BUFFER", 0),
-		Rotation:     envDuration(logger, "PROXY_ROTATION", 0),
-	}
-	lcfg := listener.Config{
-		MaxDownstream:   envInt(logger, "PROXY_DOWNSTREAM_MAX", 0),
-		MaxPerNamespace: envInt(logger, "PROXY_DOWNSTREAM_MAX_PER_NAMESPACE", 0),
-		MaxPerIdentity:  envInt(logger, "PROXY_DOWNSTREAM_MAX_PER_IDENTITY", listener.DefaultMaxPerIdentity),
-		WriteTimeout:    envDuration(logger, "PROXY_EVENTS_WRITE_TIMEOUT", 0),
-		Heartbeat:       envDuration(logger, "PROXY_EVENTS_HEARTBEAT", 0),
-		MaxLife:         envDuration(logger, "PROXY_EVENTS_MAX_LIFE", 0),
-		SendBuffer:      envInt(logger, "PROXY_EVENTS_SNDBUF", 0),
-	}
-	src := &member.Source{Replica: replica}
-	mgr := upstream.New(ucfg, src)
-	res := &resolver{directory: directory, replica: replica, inCluster: os.Getenv("PROXY_IN_CLUSTER") == "1",
-		max: envInt(logger, "PROXY_ROUTE_CACHE_MAX", defaultRouteCacheMax), routes: map[string]string{}, until: map[string]time.Time{}}
-	h, err := listener.New(lcfg, verifier, mgr, res)
+	verifier, err := fetchVerifier(ctx, cfg.directory, logger)
 	if err != nil {
 		return err
 	}
+	ln, err := net.Listen("tcp", cfg.listen)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, logger, cfg, verifier, ln)
+}
 
-	ratePerIP := envFloat(logger, "PROXY_RATE_PER_IP", 0)
-	gate, gerr := listener.NewAdmission(ratePerIP, splitComma(os.Getenv("PROXY_TRUSTED_PROXIES")))
+// serve wires the proxy over ln and serves until ctx ends. Then it stops
+// accepting, sends every open stream `expired` (listener.Handler.Drain),
+// and waits up to cfg.shutdownGrace for the streams to end. A stream that
+// is still open after the grace is a viewer that stopped reading; its
+// connection is closed, and the exit is still clean: every viewer was
+// told to reconnect, and none loses a row.
+func serve(ctx context.Context, logger *slog.Logger, cfg config, verifier *ticket.Verifier, ln net.Listener) error {
+	src := &member.Source{Replica: cfg.replica, HeaderTimeout: cfg.headerTimeout}
+	mgr := upstream.New(cfg.upstream, src)
+	res := &resolver{directory: cfg.directory, replica: cfg.replica, inCluster: cfg.inCluster,
+		max: cfg.routeCacheMax, routes: map[string]string{}, until: map[string]time.Time{}}
+	h, err := listener.New(cfg.listener, verifier, mgr, res)
+	if err != nil {
+		ln.Close()
+		return err
+	}
+
+	gate, gerr := listener.NewAdmission(cfg.ratePerIP, cfg.trustedProxies)
 	if gerr != nil {
 		logger.Warn("some PROXY_TRUSTED_PROXIES were unparseable and skipped", "error", gerr)
 	}
-	if ratePerIP == 0 {
+	if cfg.ratePerIP == 0 {
 		// The member's own default is off too; the chart is where it is
 		// turned on (a security review asked for this). Said out loud at startup so
 		// a replica running without the gate is never a surprise.
 		logger.Warn("PROXY_RATE_PER_IP is 0: the admission gate in front of the ticket check is OFF; anyone can make this replica verify signatures at line rate")
 	}
-	cors := listener.ParseCORSOrigins(os.Getenv("PROXY_CORS_ORIGINS"))
+	cors := cfg.listener.Origins.Allowlist()
 
 	mux := http.NewServeMux()
 	served := h.Register(mux)
@@ -126,38 +203,43 @@ func run(logger *slog.Logger) error {
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
 		st := h.Stats()
 		writeJSON(w, map[string]any{
-			"replica": replica, "route_served": served,
+			"replica": cfg.replica, "route_served": served,
 			"upstream_streams_open": mgr.Open(), "upstream_reconnects_total": mgr.Reopened(), "upstream_subjects": mgr.Subjects(),
 			"downstream_streams_open": st.Open, "downstream_refused_total": st.RefusedTotal, "admission_refused_total": gate.Refused(),
-			"downstream_refused_ticket": st.RefusedTicket, "downstream_refused_cap": st.RefusedCap, "downstream_refused_position": st.RefusedPosition, "downstream_refused_upstream": st.RefusedUpstream,
+			"downstream_refused_ticket": st.RefusedTicket, "downstream_refused_origin": st.RefusedOrigin, "downstream_refused_cap": st.RefusedCap, "downstream_refused_position": st.RefusedPosition, "downstream_refused_upstream": st.RefusedUpstream,
 			"downstream_slow_closes_total": st.SlowTotal, "downstream_deadline_closes_total": st.DeadlineTotal, "downstream_gap_closes_total": st.GapTotal, "downstream_expired_total": st.ExpiredTotal,
+			"downstream_drained_total": st.DrainedTotal,
 		})
 	})
 
-	addr := os.Getenv("PROXY_LISTEN")
-	if addr == "" {
-		addr = ":8090"
-	}
 	srv := &http.Server{
-		Addr:              addr,
 		Handler:           gate.Wrap(listener.CORS(cors, mux)), // the gate first, then CORS, then the route
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		ConnContext:       listener.TailConnContext, // a stream bounds its own socket send buffer
 	}
-	logger.Info("statefs-proxy listening", "addr", addr, "replica", replica, "route_served", served,
-		"upstream_max", ucfg.MaxUpstreams, "downstream_max", lcfg.MaxDownstream,
-		"rate_per_ip", envFloat(logger, "PROXY_RATE_PER_IP", 0), "cors_origins", len(cors), "route_cache_max", res.max)
+	srv.RegisterOnShutdown(h.Drain) // Shutdown does not cancel a stream's context; Drain ends each one
+	logger.Info("statefs-proxy listening", "addr", ln.Addr().String(), "replica", cfg.replica, "route_served", served,
+		"upstream_max", cfg.upstream.MaxUpstreams, "downstream_max", cfg.listener.MaxDownstream,
+		"rate_per_ip", cfg.ratePerIP, "cors_origins", len(cors), "route_cache_max", res.max)
 	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
+	go func() { errc <- srv.Serve(ln) }()
 	select {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.shutdownGrace)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	err = srv.Shutdown(shutdownCtx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		logger.Warn("some streams did not end within the shutdown grace; closing them", "grace", cfg.shutdownGrace)
+		_ = srv.Close()
+		err = nil
+	}
+	logger.Info("statefs-proxy stopped", "drained", h.Stats().DrainedTotal)
+	return err
 }
 
 // fetchVerifier asks the directory for the ticket verify key exactly as a

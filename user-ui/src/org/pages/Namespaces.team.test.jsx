@@ -29,12 +29,19 @@ global.ResizeObserver = global.ResizeObserver || class { observe() {} unobserve(
 
 const wrap = (el) => <ThemeProvider theme={defaultTheme}>{el}</ThemeProvider>
 
+let teamsNow = [REVIEWERS] // a rename changes the name the directory lists
 function directory() {
-  global.fetch = vi.fn(async (url) => {
+  teamsNow = [REVIEWERS]
+  global.fetch = vi.fn(async (url, init = {}) => {
     const u = new URL(url, 'http://x')
     const ok = (out) => ({ ok: true, status: 200, json: async () => out })
+    if (init.method === 'PATCH' && u.pathname.startsWith('/api/v1/tenant/teams/')) {
+      const name = JSON.parse(init.body).name.trim().normalize('NFC')
+      teamsNow = [{ ...REVIEWERS, name }]
+      return ok({ name })
+    }
     if (u.pathname === '/auth/token') return ok({ token: 't', tenant: 'acme', claims: { sub: 'alice', tenant: 'acme', membership: 'm-alice', is_admin: true, caps: ['read', 'write', 'own', 'manage'] } })
-    if (u.pathname === '/api/v1/tenant/teams') return ok({ teams: [REVIEWERS] })
+    if (u.pathname === '/api/v1/tenant/teams') return ok({ teams: teamsNow })
     if (u.pathname === '/api/v1/tenant/graph') return ok({ tenant: { slug: 'acme' }, members: PEOPLE, authenticators: [], grants: [], namespace_count: 2, owned_counts: {}, granted_counts: {}, session_counts: {}, page_cap: 1000 })
     if (u.pathname === '/api/v1/cluster/namespaces/n-orders') return ok(SPACE)
     if (u.pathname === '/api/v1/cluster/namespaces/n-trades') return ok(TRADES)
@@ -76,6 +83,39 @@ describe('from a team to its namespaces', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Overview/ }))
     fireEvent.click((await screen.findAllByRole('button', { name: /^Namespaces/ }))[0])
     expect(await screen.findByText(/in this organization/)).toBeTruthy()
+  })
+})
+
+describe('a rename while a team limits a page', () => {
+  const rename = async (to) => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
+    fireEvent.change(await screen.findByPlaceholderText('reviewers'), { target: { value: to } })
+    const buttons = await screen.findAllByRole('button', { name: 'Rename' })
+    fireEvent.click(buttons[buttons.length - 1])
+  }
+
+  it('the Namespaces page follows the team to its new name, with the inspector still open', async () => {
+    directory(); await api.login('alice', 'x', 'acme')
+    render(wrap(<Host />))
+    fireEvent.click(await screen.findByText('reviewers'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show namespaces' }))
+    await screen.findByText(/The namespaces that the team reviewers/)
+    await rename('Cafe\u0301')
+    expect(await screen.findByText(/The namespaces that the team Caf\u00e9 has access to/)).toBeTruthy()
+    await waitFor(() => expect(screen.queryByText('This team is gone')).toBeNull())
+    expect((await screen.findAllByText('trades')).length).toBeGreaterThan(0)
+  })
+
+  it('the graph page follows the team to its new name', async () => {
+    directory(); await api.login('alice', 'x', 'acme')
+    render(wrap(<Host />))
+    fireEvent.click(await screen.findByText('reviewers'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show in graph' }))
+    await screen.findByText(/Centred on the team/)
+    await rename('checkers')
+    await waitFor(() => expect(screen.getAllByText(/checkers/).length).toBeGreaterThan(0))
+    expect(screen.queryByText('This team is gone')).toBeNull()
+    expect(screen.getByText(/Centred on the team/)).toBeTruthy()
   })
 })
 

@@ -259,7 +259,8 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   if (limits && meta) {
     return (
       <Frame title={title} onClose={onClose} wide fit header={stepBar(false)}>
-        <section aria-label={`Limits of this ${place}`} className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden border border-studio-rule bg-studio-ground p-3">
+        {/* The editor's table is on the ground here: its header row takes this background, and its group headings one step up. */}
+        <section aria-label={`Limits of this ${place}`} style={{ '--rules-surface': 'var(--studio-ground)', '--rules-band': 'var(--studio-card)' }} className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden border border-studio-rule bg-studio-ground p-3">
           <div className="grid flex-none gap-1">
             <h3 className="m-0 text-sm font-semibold text-studio-text">Limits of this {place}</h3>
             <p className={`m-0 ${muted}`}>These limits belong to this {place}. They are not part of one account's access. They apply to everyone who can write here.</p>

@@ -33,6 +33,10 @@ function directory(who, manage = who === 'alice') {
     if (u.pathname.startsWith('/api/v1/tenant/teams')) {
       calls.push([init.method, u.pathname + u.search, body])
       if (refuse) return { ok: false, status: 403, json: async () => ({ error: refuse }) }
+      // The routes answer the stored name: trimmed, in NFC (create {team: {name}}, rename {name}).
+      const stored = typeof body?.name === 'string' ? body.name.trim().normalize('NFC') : ''
+      if (init.method === 'POST' && u.pathname === '/api/v1/tenant/teams') return ok({ team: { name: stored } })
+      if (init.method === 'PATCH') return ok({ name: stored })
       return ok({})
     }
     if (u.pathname === '/api/v1/cluster/namespaces/n-orders') return ok(SPACE)
@@ -121,16 +125,35 @@ describe('the window for a team', () => {
     expect(calls).toEqual([['PATCH', '/api/v1/tenant/teams/reviewers', { name: 'checkers' }]])
   })
 
+  it('opens what the directory stored, not what was typed: an NFD name is stored in NFC', async () => {
+    await login('alice')
+    const NFD = 'Cafe\u0301'
+    const f = open({ team: '' })
+    fireEvent.change(screen.getByPlaceholderText('reviewers'), { target: { value: `  ${NFD}  ` } })
+    fireEvent.click(screen.getByRole('button', { name: 'Make the team' }))
+    await waitFor(() => expect(f.onDone).toHaveBeenCalledWith('Caf\u00e9'))
+    expect(log).toHaveBeenCalledWith('team Caf\u00e9 made')
+  })
+
+  it('a rename opens the stored name too: spaces and NFD', async () => {
+    await login('alice')
+    const f = open({ team: 'reviewers' })
+    fireEvent.change(screen.getByPlaceholderText('reviewers'), { target: { value: ' Cafe\u0301 ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    await waitFor(() => expect(f.onDone).toHaveBeenCalledWith('Caf\u00e9'))
+    expect(log).toHaveBeenCalledWith('team reviewers is now Caf\u00e9')
+  })
+
   it('asks for a name, and shows the words of the directory when it refuses', async () => {
     await login('alice')
     const f = open({ team: '' })
     fireEvent.click(screen.getByRole('button', { name: 'Make the team' }))
     expect(screen.getByRole('alert').textContent).toBe('Give the team a name.')
     expect(calls).toEqual([])
-    refuse = 'a team named "ops" exists already'
+    refuse = 'team name already exists'
     fireEvent.change(screen.getByPlaceholderText('reviewers'), { target: { value: 'ops' } })
     fireEvent.click(screen.getByRole('button', { name: 'Make the team' }))
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('a team named "ops" exists already'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('team name already exists'))
     expect(f.onClose).not.toHaveBeenCalled()
   })
 })
@@ -150,12 +173,12 @@ describe('the window that adds seats', () => {
 
   it('keeps the window and says why when the directory refuses', async () => {
     await login('alice')
-    refuse = 'a seat cannot change its own place in a team'
+    refuse = 'a seat cannot change its own membership'
     const f = { onClose: vi.fn(), onDone: vi.fn() }
     render(wrap(<TeamSeatDialog target={{ team: 'writers' }} team={WRITERS} people={PEOPLE} log={log} {...f} />))
     fireEvent.click(screen.getByRole('checkbox', { name: /^Bob Stone/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Bob Stone: a seat cannot change its own place in a team'))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Bob Stone: a seat cannot change its own membership'))
     expect(f.onClose).not.toHaveBeenCalled()
   })
 })
@@ -194,7 +217,7 @@ describe('the window that sets a team grant', () => {
 
   it('shows the words of the directory when it refuses, and keeps the window', async () => {
     await login('alice')
-    refuse = 'only a tenant administrator or the owner of the namespace may set a team grant'
+    refuse = 'only an administrator with manage can do this'
     const f = open({ team: 'writers', namespace: 'n-orders', label: 'orders' }, WRITERS)
     await screen.findByRole('radio', { name: 'Read' })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -257,6 +280,39 @@ describe('a team in the inspector', () => {
     expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined])
   })
 
+  it('after a confirmed removal, keyboard focus is on the name of the team, not the page', async () => {
+    await view(REVIEWERS)
+    const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    const heading = screen.getByRole('heading', { name: 'reviewers' })
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove/ })[0]) // a seat
+    accept()
+    await waitFor(() => expect(document.activeElement).toBe(heading))
+    heading.blur()
+    expect(document.activeElement).toBe(document.body)
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove/ })[2]) // the grant
+    accept()
+    await waitFor(() => expect(document.activeElement).toBe(heading))
+  })
+
+  it('a refused removal does not move focus', async () => {
+    await view(REVIEWERS)
+    refuse = 'only an administrator with manage can do this'
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove/ })[0])
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('failed')))
+    expect(document.activeElement).not.toBe(screen.getByRole('heading', { name: 'reviewers' }))
+  })
+
+  it('after Delete team, focus goes to the New team button of the page', async () => {
+    await login('alice')
+    const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
+    render(wrap(<><button type="button">New team</button><TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} /></>))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(f.onClear).toHaveBeenCalled())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New team' })))
+  })
+
   it('a seat that is not an administrator only reads the team', async () => {
     await view(REVIEWERS, 'carol', false)
     expect(screen.getByText('Carol Diaz')).toBeTruthy()
@@ -267,10 +323,10 @@ describe('a team in the inspector', () => {
 
   it('logs the refusal and keeps the team when the directory refuses a removal', async () => {
     const f = await view(REVIEWERS)
-    refuse = 'only a tenant administrator may change teams'
+    refuse = 'only an administrator with manage can do this'
     fireEvent.click(screen.getAllByRole('button', { name: /^Remove/ })[0])
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
-    await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('failed: only a tenant administrator may change teams')))
+    await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('failed: only an administrator with manage can do this')))
     expect(f.onClear).not.toHaveBeenCalled()
   })
 })
@@ -334,7 +390,7 @@ describe('what the directory may leave out, and what a refusal leaves alone', ()
 
   it('a refused delete keeps the team open: onClear only after the directory accepts', async () => {
     await login('alice')
-    refuse = 'only a tenant administrator may change teams'
+    refuse = 'only an administrator with manage can do this'
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
     render(wrap(<TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))

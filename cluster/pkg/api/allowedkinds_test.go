@@ -452,6 +452,20 @@ func TestFailedReadOfTheRulesMintsNoTicket(t *testing.T) {
 	wantStatus(t, call(t, w.ts, http.MethodGet, "/auth/ticket?ns=chat&verbs=read", w.owner, ""), http.StatusOK, "read ticket")
 }
 
+// A failed grant read mints no ticket. Dave is not the owner and not an
+// administrator, so the ticket asks GrantFor. The answer is a plain 500.
+// The store's text stays in the log.
+func TestGrantForErrorMintsNoTicket(t *testing.T) {
+	w := newKindsWorld(t)
+	w.grant(t, w.admin, `{"username":"dave","namespace":"chat","access":"read"}`)
+	w.ids.grantErr = errors.New("pq: secret detail")
+	resp := call(t, w.ts, http.MethodGet, "/auth/ticket?ns=chat&verbs=read", w.grantee, "")
+	body := bodyOf(t, resp)
+	if resp.StatusCode != http.StatusInternalServerError || strings.Contains(body, "ticket") || strings.Contains(body, "secret") {
+		t.Fatalf("grantee: %d %s, want a plain 500 with no ticket", resp.StatusCode, body)
+	}
+}
+
 // The rules and the kinds stay through the trash. They go away with the
 // namespace, and a new one with the same name starts with none.
 func TestKindRulesThroughTrashAndRecreate(t *testing.T) {

@@ -72,7 +72,7 @@ const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM ? { execut
 for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
   for (const scheme of ['dark', 'light']) {
     const tag = `${size}-${scheme}`
-    const context = await browser.newContext({ viewport: { width, height: width > 800 ? 900 : 820 }, deviceScaleFactor: 2, colorScheme: scheme })
+    const context = await browser.newContext({ viewport: { width, height: width > 800 ? 900 : 820 }, deviceScaleFactor: 2, colorScheme: scheme, reducedMotion: 'reduce' })
     await context.addInitScript((t) => localStorage.setItem('statefs.console.theme', t), scheme === 'dark' ? 'graphite' : 'light')
     const page = await context.newPage()
     const shot = (name) => page.screenshot({ path: path.join(out, `${name}-${tag}.png`) })

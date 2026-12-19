@@ -51,10 +51,12 @@ export function TeamDialog({ target, onClose, onDone, log }) {
     if (next === target.team) return onClose()
     setErr(null); setBusy(true)
     try {
-      await (renaming ? api.renameTeam(target.team, next) : api.addTeam(next))
-      log(renaming ? `team ${target.team} is now ${next}` : `team ${next} made`)
+      const out = await (renaming ? api.renameTeam(target.team, next) : api.addTeam(next))
+      // The directory answers the stored name: trimmed and in NFC. It may differ from what was typed.
+      const stored = out?.team?.name ?? out?.name ?? next
+      log(renaming ? `team ${target.team} is now ${stored}` : `team ${stored} made`)
       teamsChanged()
-      onDone(next)
+      onDone(stored)
       onClose()
     } catch (e) { setErr(e); setBusy(false) }
   }

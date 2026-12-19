@@ -161,6 +161,11 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   const showNamespaces = useCallback((team) => { setFocus({ namespaces: team, graph: '' }); navigate(orgPath(tenant, 'namespaces')) }, [tenant])
   const showGraph = useCallback((team) => { setFocus({ namespaces: '', graph: team }); navigate(orgPath(tenant, 'graph')) }, [tenant])
   const clearFocus = useCallback(() => setFocus({ namespaces: '', graph: '' }), [])
+  // A rename keeps the page that a team limits: the focus moves from the old name to the stored one.
+  const followRename = useCallback((from, to) => {
+    if (!from || from === to) return
+    setFocus((f) => ({ namespaces: f.namespaces === from ? to : f.namespaces, graph: f.graph === from ? to : f.graph }))
+  }, [])
   const credential = useCallback((memberId) => {
     const m = g.members.find((x) => x.id === memberId)
     if (m) setDialog({ kind: 'credential', username: m.username, memberKind: m.kind, which: 'menu' })
@@ -288,7 +293,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
       <InviteDialog open={dialog?.kind === 'invite'} onClose={close} onDone={() => invalidate('person-invitations')} log={log} />
       <NewNamespaceDialog open={dialog?.kind === 'namespace'} onClose={close} members={people} onDone={(id) => { refresh(); setGrantsTick((t) => t + 1); select({ type: 'namespace', id }) }} log={log} />
       <GrantDialog target={dialog?.kind === 'grant' ? dialog : null} members={people} onClose={close} onDone={() => { refresh(); setGrantsTick((t) => t + 1) }} log={log} />
-      <TeamDialog target={dialog?.kind === 'team' ? dialog : null} onClose={close} onDone={(name) => select({ type: 'team', id: name })} log={log} />
+      <TeamDialog target={dialog?.kind === 'team' ? dialog : null} onClose={close} onDone={(name) => { followRename(dialog.team, name); select({ type: 'team', id: name }) }} log={log} />
       <TeamSeatDialog target={dialog?.kind === 'teamSeat' ? dialog : null} team={(teams || []).find((t) => t.name === dialog?.team)} people={people} onClose={close} onDone={() => setGrantsTick((t) => t + 1)} log={log} />
       <TeamGrantDialog target={dialog?.kind === 'teamGrant' ? dialog : null} team={(teams || []).find((t) => t.name === dialog?.team)} onClose={close} onDone={() => setGrantsTick((t) => t + 1)} log={log} />
       <CredentialDialog target={credentialTarget} onClose={close} onDone={refresh} log={log} />

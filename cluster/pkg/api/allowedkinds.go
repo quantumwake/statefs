@@ -185,8 +185,9 @@ func (s *Server) putGrant(ctx context.Context, membershipID, ns, access string, 
 
 // ticketKinds answers the kinds for a ticket: nil = no limit, because the
 // ticket does not write or the namespace has no rules. Owners and
-// administrators need no grant for access, but they get a by_grant kind
-// only from a grant of their own, so this does not look at who they are.
+// administrators need no grant for access. A by_grant kind still comes
+// from the seat's effective write grant, including a team grant, so this
+// does not look at who they are.
 //
 // An error must stop the mint: a ticket with no list allows everything.
 func (s *Server) ticketKinds(ctx context.Context, membershipID, ns string, verbs []string) ([]string, error) {

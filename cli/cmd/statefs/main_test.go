@@ -16,7 +16,7 @@ import (
 func TestTree(t *testing.T) {
 	root := newRoot()
 	for _, v := range []string{"login", "logout", "whoami", "context", "keygen", "enroll", "create", "find", "scope",
-		"durability", "delete", "restore", "trash", "route", "clone", "load", "export", "grant", "grants", "revoke", "local"} {
+		"durability", "delete", "restore", "trash", "route", "clone", "load", "export", "grant", "grants", "revoke", "teams", "local"} {
 		if cmd, _, err := root.Find([]string{v}); err != nil || cmd.Name() != v {
 			t.Errorf("verb %s missing (%v)", v, err)
 		}
