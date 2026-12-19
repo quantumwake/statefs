@@ -16,8 +16,12 @@
   (`tenant=origin|origin;tenant=origin`). A wrong origin gets 403.
 - Stream proxy: on SIGTERM each open stream gets an `expired` event, so
   its client reconnects from its last id. The proxy stops accepting,
-  waits up to `PROXY_SHUTDOWN_GRACE` (default 10s), and exits 0. Before,
-  it waited 10s, cut the streams with no event, and exited 1.
+  waits up to `PROXY_SHUTDOWN_GRACE` (default 10s; 0 means the default),
+  and exits 0. Before, it waited 10s, cut the streams with no event, and
+  exited 1.
+- Stream proxy: a member that ends each tail at once no longer makes the
+  proxy reopen it in a tight loop. A tail that ends within a second of
+  opening makes the next reopen wait, from 0.1s doubling up to 5s.
 - Stream proxy: a member that takes the connection and never answers is
   let go after `PROXY_UPSTREAM_HEADER_TIMEOUT` (default 30s). Before,
   the viewer waited until it gave up itself.

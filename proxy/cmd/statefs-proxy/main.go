@@ -30,7 +30,7 @@
 //	PROXY_ROUTE_CACHE_MAX                 namespaces whose member is remembered (default 4096)
 //	PROXY_UPSTREAM_HEADER_TIMEOUT         how long a member may take to answer a status line (default 30s)
 //	PROXY_SHUTDOWN_GRACE                  on SIGTERM, how long open streams may take to end after
-//	                                      their closing `expired` (default 10s); the exit is 0
+//	                                      their closing `expired` (default 10s; 0 = the default); the exit is 0
 package main
 
 import (
@@ -141,6 +141,11 @@ func loadConfig(logger *slog.Logger) (config, error) {
 	}
 	if cfg.listen == "" {
 		cfg.listen = ":8090"
+	}
+	// A grace of 0 would close every stream before its `expired` frame is
+	// written; 0 means the default, as for the other knobs.
+	if cfg.shutdownGrace <= 0 {
+		cfg.shutdownGrace = defaultShutdownGrace
 	}
 	return cfg, nil
 }

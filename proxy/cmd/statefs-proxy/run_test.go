@@ -609,3 +609,19 @@ func TestFetchVerifierGivesUpAfterFiveAttempts(t *testing.T) {
 		t.Fatal("an unreachable directory gave a verifier")
 	}
 }
+
+// A shutdown grace of 0 (or less) would cut every viewer before its
+// `expired` frame is written. It means the default, as an unset knob does.
+func TestAZeroShutdownGraceMeansTheDefault(t *testing.T) {
+	t.Setenv("PROXY_DIRECTORY_URL", "http://directory.example.test")
+	for _, v := range []string{"0", "0s", "-5s"} {
+		t.Setenv("PROXY_SHUTDOWN_GRACE", v)
+		cfg, err := loadConfig(quiet())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.shutdownGrace != defaultShutdownGrace {
+			t.Fatalf("PROXY_SHUTDOWN_GRACE=%s gave %v, want the default %v", v, cfg.shutdownGrace, defaultShutdownGrace)
+		}
+	}
+}

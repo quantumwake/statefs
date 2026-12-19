@@ -42,7 +42,7 @@ Environment only (`PROXY_*`, mirroring the member's `MEMBER_EVENTS_*`):
 | `PROXY_CORS_ORIGINS_BY_TENANT` | (empty) | origins that may present a ticket of **one** tenant only (an application's), as `tenant=origin\|origin;tenant=origin`; a malformed value stops the start |
 | `PROXY_ROUTE_CACHE_MAX` | `4096` | namespaces whose member is remembered |
 | `PROXY_UPSTREAM_HEADER_TIMEOUT` | `30s` | how long a member may take to answer the status line of a tail or a page; a member that takes the connection and then says nothing is let go at this point |
-| `PROXY_SHUTDOWN_GRACE` | `10s` | on SIGTERM: how long open streams may take to end after their closing `expired` event |
+| `PROXY_SHUTDOWN_GRACE` | `10s` | on SIGTERM: how long open streams may take to end after their closing `expired` event; `0` means the default |
 
 With both CORS variables empty, no CORS header is sent. Otherwise the proxy checks the browser origin twice, as a member does. The preflight passes any listed origin. After the ticket verifies, the origin must be a shared origin or one listed for the ticket's own tenant, or the answer is 403. So a page of one application cannot stream another tenant's namespace. The member learns these lists from the directory with the cluster token; the proxy has no credential of its own, so the operator sets them.
 
