@@ -421,7 +421,7 @@ describe('rule 8 on the direct grant routes, and the shapes of the grants list',
 
   it.each([
     ['a body with no username', 'alice', { namespace: 'x', access: 'read' }, 400, 'body must be {username, namespace, access, kinds?}'],
-    ['an access that is not read or write', 'alice', { username: 'carol', namespace: 'x', access: 'none' }, 400, 'access must be read or write'],
+    ['an access that is not read or write', 'alice', { username: 'carol', namespace: 'x', access: 'maybe' }, 400, 'access must be read or write'],
     ['kinds from a seat that is not an administrator', 'bob', { username: 'carol', namespace: 'x', access: 'write', kinds: [] }, 403, 'only a tenant administrator or the operator may set allowed kinds'],
     ['kinds with read', 'alice', { username: 'carol', namespace: 'x', access: 'read', kinds: ['post.close'] }, 400, 'kinds need access write: a read grant has no kinds'],
     ['a namespace that is not the caller\'s to share', 'carol', { username: 'bob', namespace: 'RN', access: 'read' }, 403, "only the namespace's owner, its sponsor, or a tenant admin may share it"],
@@ -456,6 +456,48 @@ describe('rule 8 on the direct grant routes, and the shapes of the grants list',
     expect(rows.find((g) => g.username === 'coder' && g.source === 'reviewers')).toMatchObject({ access: 'read' })
   })
 
+  it('POST access none: stored with no kinds, listed with replaces_team, seen in the access views; Revoke gives the teams back', async () => {
+    const ns = w.ns.support // writers give it to bob, carol and the admin is free to set a none
+    const post = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: ns, access: 'none' })
+    expect([post.status, post.body]).toEqual([200, { granted: { username: 'carol', namespace: ns, access: 'none' } }])
+    const rows = (await w.call('alice', 'GET', `${DIRECT}?namespace=${ns}`)).body.grants.filter((g) => g.username === 'carol')
+    expect(rows.find((g) => g.source === 'direct')).toMatchObject({ access: 'none', kinds: [], replaces_team: true })
+    const item = (await w.call('alice', 'GET', `/api/v1/tenant/access/seat?username=carol`)).body.items.find((i) => i.namespace === ns)
+    expect(item.effective.access).toBe('none')
+    expect(item.routes.filter((r) => r.type === 'team').every((r) => r.replaced)).toBe(true)
+    const del = await w.call('alice', 'DELETE', `${DIRECT}?username=carol&namespace=${ns}`)
+    expect(del.status).toBe(200)
+    const back = (await w.call('alice', 'GET', `/api/v1/tenant/access/seat?username=carol`)).body.items.find((i) => i.namespace === ns)
+    expect(back.routes.some((r) => r.type === 'team' && !r.replaced)).toBe(true)
+  })
+
+  it('POST access none over an existing write grant clears its kinds', async () => {
+    const ns = w.ns['release-notes']
+    await w.call('alice', 'POST', DIRECT, { username: 'bob', namespace: ns, access: 'write', kinds: ['post.decision'] })
+    await w.call('alice', 'POST', DIRECT, { username: 'bob', namespace: ns, access: 'none' })
+    const row = (await w.call('alice', 'GET', `${DIRECT}?namespace=${ns}`)).body.grants.find((g) => g.username === 'bob' && g.source === 'direct')
+    expect(row).toMatchObject({ access: 'none', kinds: [] })
+  })
+
+  it('POST access none with kinds is 400 (the text is the mock\'s until the real route says otherwise)', async () => {
+    const r = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: w.ns.support, access: 'none', kinds: ['post.close'] })
+    expect([r.status, r.body.error]).toEqual([400, 'kinds need access write: a read grant has no kinds'])
+  })
+
+  it('rule 8 holds for none: the owner may not set it under a team grant; the owner may where no team reaches', async () => {
+    const ns = w.ns['bob-talk'] // bob owns it; reviewers give it to carol
+    const no = await w.call('bob', 'POST', DIRECT, { username: 'carol', namespace: ns, access: 'none' })
+    expect(no.status).toBe(403)
+    expect(no.body.error).toMatch(/^only an administrator with manage can change this grant\. The teams? reviewers/)
+    const free = await w.call('bob', 'POST', DIRECT, { username: 'alice', namespace: ns, access: 'none' })
+    expect(free.status).toBe(200)
+  })
+
+  it('a seat that does not own the namespace may not set none', async () => {
+    const r = await w.call('carol', 'POST', DIRECT, { username: 'bob', namespace: w.ns['release-notes'], access: 'none' })
+    expect([r.status, r.body.error]).toEqual([403, "only the namespace's owner, its sponsor, or a tenant admin may share it"])
+  })
+
   it('the owner sees the grants on what it owns, and a seat with nothing sees none', async () => {
     const mine = (await w.call('bob', 'GET', DIRECT)).body.grants
     expect(mine.length).toBeGreaterThan(0)
@@ -477,11 +519,12 @@ describe('the access views read the same data', () => {
     expect(route).toBeTruthy()
   })
 
-  it('a seat with a direct grant with access none has no access from that pair, and the team route is replaced', async () => {
+  it('a seat with a direct grant with access none is listed with effective none, the direct route none, and the team route replaced', async () => {
+    const want = { effective: { access: 'none', kinds: null }, routes: [{ type: 'direct', access: 'none', kinds: [] }, { type: 'team', team: 'reviewers', access: 'read', kinds: [], replaced: true }] }
     const items = (await w.call('alice', 'GET', '/api/v1/tenant/access/seat?username=coder')).body.items
-    expect(items.find((i) => i.namespace === w.ns.Clickstream)).toBeUndefined()
+    expect(items.find((i) => i.namespace === w.ns.Clickstream)).toMatchObject(want)
     const ns = (await w.call('alice', 'GET', `/api/v1/tenant/access/namespace?namespace=${w.ns.Clickstream}`)).body.items
-    expect(ns.find((i) => i.username === 'coder')).toBeUndefined()
+    expect(ns.find((i) => i.username === 'coder')).toMatchObject(want)
   })
 
   it('removing a team grant takes it out of the namespace view', async () => {

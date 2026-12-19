@@ -34,6 +34,9 @@ export const routeColor = (type) => palette[ROUTES[type]?.tone] || palette['text
 // dashed edge and its legend entry.
 export const replacedColor = palette['text-subdued']
 
+// noneColor: the colour of a direct none, for its dashed edge and legend entry.
+export const noneColor = palette.danger
+
 // kindWord: "post.decision" → "decision".
 export const kindWord = (k) => String(k).replace(/^post\./, '')
 
@@ -56,8 +59,13 @@ export function replacedNote(item, r) {
   return r.type !== 'direct' && direct ? '(replaced by the direct grant)' : '(replaced)'
 }
 
+// NONE_WORDS: a direct grant of access none. It takes the seat out of what
+// its teams give (RFC-0039 §6.3 rule 3).
+export const NONE_WORDS = 'no access (overrides teams)'
+
 // routeWords: what one route gives: "write · decision", "read".
 export function routeWords(r) {
+  if (r.access === 'none') return NONE_WORDS
   const kinds = r.access === 'write' && r.kinds?.length ? ' · ' + r.kinds.map(kindWord).join(', ') : ''
   return `${r.access}${kinds}`
 }
@@ -87,7 +95,7 @@ const at = { x: 0, y: 0 }
 function edge(id, source, target, r, label) {
   return {
     id, source, target,
-    data: { route: r.type, replaced: !!r.replaced, label, animation: 'none' },
+    data: { route: r.type, replaced: !!r.replaced, ...(r.access === 'none' ? { none: true } : {}), label, animation: 'none' },
   }
 }
 
@@ -100,6 +108,7 @@ export function seatGraph(username, items = [], more = false) {
   const nodes = [{ id: seat, type: 'seat', position: at, ...NODE.seat, data: { label: username, root: true, sub: count(items.length, 'namespace', more) } }]
   const edges = []
   const cards = new Map() // route card id -> does every route behind it not count?
+  const nones = new Set() // route cards of a direct none
   for (const it of items) {
     const ns = `n:${it.namespace}`
     nodes.push({ id: ns, type: 'namespace', position: at, ...NODE.namespace, data: { label: it.display_name || it.namespace, kind: it.kind, sub: effectiveShort(it.effective), access: it.effective?.access } })
@@ -107,10 +116,11 @@ export function seatGraph(username, items = [], more = false) {
       const rid = routeKey(r)
       if (!cards.has(rid)) nodes.push({ id: rid, type: 'route', position: at, ...NODE.route, data: { route: r.type, label: routeLabel(r) } })
       cards.set(rid, (cards.get(rid) ?? true) && !!r.replaced)
+      if (r.access === 'none') nones.add(rid)
       edges.push(edge(`${rid}>${ns}`, rid, ns, r, r.replaced ? `${routeWords(r)} · replaced` : routeWords(r)))
     }
   }
-  for (const [rid, replaced] of cards) edges.push(edge(`${seat}>${rid}`, seat, rid, { type: rid.split(':')[1], replaced }))
+  for (const [rid, replaced] of cards) edges.push(edge(`${seat}>${rid}`, seat, rid, { type: rid.split(':')[1], replaced, access: nones.has(rid) ? 'none' : undefined }))
   return { nodes, edges }
 }
 

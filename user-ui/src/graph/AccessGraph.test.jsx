@@ -4,6 +4,7 @@
 import { it, expect } from 'vitest'
 import { resolveEdgeEnds } from '@quantumwake/kgraph'
 import { paint, defaultEdgeOptions } from './AccessGraph'
+import { noneColor } from '../lib/accessPaths'
 
 const edges = [
   { id: 'e1', source: 'seat', target: 'route', data: {} },
@@ -22,6 +23,18 @@ it('keeps the route colours and the dashed replaced edge', () => {
   const [plain, owner, replaced] = paint(edges)
   expect(plain.data.width).toBe(1)
   expect(owner.data.width).toBe(1.75)
+  expect(replaced.data.dash).toBe('5 5')
+})
+
+it('draws a direct none dashed in the danger colour, apart from a replaced edge', () => {
+  const [none, replaced] = paint([
+    { id: 'n', source: 'route', target: 'ns', data: { label: 'no access (overrides teams)', route: 'direct', none: true } },
+    { id: 'r', source: 'route', target: 'ns', data: { label: 'read', route: 'team', replaced: true } },
+  ])
+  expect(none.data.dash).toBe('9 4')
+  expect(none.data.width).toBe(1.75)
+  expect(none.data.color).toBe(noneColor)
+  expect(none.data.color).not.toBe(replaced.data.color)
   expect(replaced.data.dash).toBe('5 5')
 })
 

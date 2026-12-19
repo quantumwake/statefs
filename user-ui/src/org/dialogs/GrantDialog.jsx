@@ -13,6 +13,10 @@
 // field. An administrator sends them only when they changed, so a save of
 // the access alone keeps them. A read grant has no kinds: the directory
 // clears them, so the window says it.
+//
+// "No access" (a direct grant of access none) takes one seat out of what its
+// teams give here (RFC-0039 §6.3 rule 3: a direct row wins, whole). It sends
+// no kinds. See offersNone for when the window offers it.
 import { useEffect, useRef, useState } from 'react'
 import { TerminalButton, TerminalCheckbox, TerminalDialog, Notice } from '@quantumwake/terminal-ux-components'
 import { api, session } from '../../api'
@@ -62,6 +66,22 @@ function useSeatItems(namespace, usernames, on) {
     return () => { alive = false }
   }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
   return found.key === key ? found.items : null
+}
+
+// offersNone: the choice "No access" is offered only when it means something.
+//  (a) the caller may change a direct grant under a team grant: an
+//      administrator with manage (`admin`, session.canSetKinds). Anyone else
+//      is refused there (rule 8).
+//  (b) at least one chosen seat has a team grant on this namespace (a route
+//      of type team, replaced or not: a direct read over it hides it, and
+//      "No access" is then the way to keep the team out), or already has a
+//      direct none.
+// Anywhere else a none gives the same as no grant, and Revoke is the right
+// action, so the choice is hidden. `items` is the per-seat access view
+// (seatItems): null while it is read.
+export function offersNone(admin, items) {
+  if (!admin || !items) return false
+  return [...items.values()].some((it) => (it?.routes || []).some((r) => r.type === 'team' || (r.type === 'direct' && r.access === 'none')))
 }
 
 // usePlace reads the record of the namespace (its limits, its owner) and the
@@ -171,7 +191,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const settled = at.state === 'read' || at.state === 'failed'
   useEffect(() => {
     if (!settled || form.key === key) return
-    const has = at.state === 'failed' ? '' : who.length && who.every((u) => grantOf(u)?.access === 'write') ? 'write' : 'read'
+    const has = at.state === 'failed' ? '' : who.length && who.every((u) => grantOf(u)?.access === 'write') ? 'write' : admin && who.length && who.every((u) => grantOf(u)?.access === 'none') ? 'none' : 'read'
     // `f` and not `form`: a click can come between the render and this effect.
     setForm((f) => ({ key, access: f.chose ? f.access : has, kinds: stored, chose: f.chose }))
     setWarned(false)
@@ -184,8 +204,12 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const others = all.filter((m) => !m.retired_at && (admin || m.username !== session.username()))
   const nameOf = (u) => nameFor(all, u)
   const ready = settled && form.key === key
-  const { access, kinds } = form
+  const canNone = offersNone(admin, seatItems)
+  // A chosen "No access" that is not offered (other seats, or no team) is no choice.
+  const access = form.access === 'none' && seatItems && !canNone ? '' : form.access
+  const { kinds } = form
   const writes = access === 'write'
+  const none = access === 'none'
   const shown = one ? nameOf(one) : `${who.length} accounts`
   const member = memberOf(one)
   const always = !!standing(member, meta)
@@ -214,7 +238,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
       setBusy(who.length > 1 ? `Saving ${i + 1} of ${who.length}…` : 'Saving…')
       try {
         await api.addGrant(u, pick.namespace, access, admin && writes && kindsChanged ? kinds : undefined)
-        log(`${nameOf(u)} can ${writes ? 'read and write' : 'read'} ${nsLabel(pick)}`)
+        log(none ? `${nameOf(u)} has no access to ${nsLabel(pick)} (overrides team grants)` : `${nameOf(u)} can ${writes ? 'read and write' : 'read'} ${nsLabel(pick)}`)
       } catch (e) {
         failed.push([u, String(e.message || e)]); log(`sharing with ${nameOf(u)} failed: ${e.message || e}`)
       }
@@ -294,7 +318,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const changes = who.map((u) => {
     const m = memberOf(u)
     const had = grantOf(u)
-    const now = nowWords(m, meta, had, all) + (had && !Kinds.isDirect(had) ? ` (${sourceWords(had).toLowerCase()})` : '')
+    const now = nowWords(m, meta, had, all) + (had && had.access !== 'none' && !Kinds.isDirect(had) ? ` (${sourceWords(had).toLowerCase()})` : '')
     const stays = !!standing(m, meta)
     const loses = !writes && had?.access === 'write' && !stays
     const still = sponsorsOwner(m, meta, all) ? ', unless the sponsorship gives it' : ''
@@ -310,7 +334,8 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   return (
     <Frame title={title} onClose={onClose} header={stepBar()} footer={(
       <>
-        {read && one && <Result pinned>{Kinds.accountResult({ who: shown, access, rules, kinds, always, place })}</Result>}
+        {read && one && !none && <Result pinned>{Kinds.accountResult({ who: shown, access, rules, kinds, always, place })}</Result>}
+        {read && one && none && <Result pinned>{`${shown} cannot read or post here. What the teams give does not count. Revoke this grant to give it back.`}</Result>}
         <Problem>{tooMany}</Problem>
         <RefusalNotice error={refusal} />
         <Buttons>{cancel}<TerminalButton size="small" disabled={!!busy || !!tooMany || !ready || !access} onClick={save}>{busy || 'Save'}</TerminalButton></Buttons>
@@ -318,7 +343,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     )}>
       <fieldset disabled={!!busy} className="m-0 grid min-w-0 gap-4 border-0 p-0">
         <h3 className="m-0 break-words text-sm font-semibold text-studio-text">What can {one ? shown : `these ${shown}`} do in {nsLabel(pick)}?</h3>
-        <AccessChoice value={ready || form.chose ? access : ''} onChange={(v) => setForm((f) => ({ ...f, access: v, chose: true }))} />
+        <AccessChoice noneOffered={canNone} value={ready || form.chose ? access : ''} onChange={(v) => setForm((f) => ({ ...f, access: v, chose: true }))} />
         {at.state === 'reading' && <p className={`m-0 ${muted}`} role="status">Reading the access…</p>}
         {at.state === 'failed' && <Notice lead="The access and the limits could not be read.">You can still choose the access and save it. “Read and write” keeps the extra types of posts that an account has. “Read” removes them.</Notice>}
         {read && openToAll(meta) && <Notice lead="This namespace has no owner.">All members can already read and write it. A read grant does not change that.</Notice>}
@@ -337,7 +362,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
         {read && one && writes && admin && <MoreTypes rules={rules} kinds={kinds} stored={stored} place={place} onChange={(v) => setForm((f) => ({ ...f, kinds: v }))} />}
         {read && !one && rules && writes && <p className={`m-0 ${muted}`}>This {place} has limits. {admin ? 'To allow more types of posts, choose one account at a time.' : 'Only an administrator can allow more types of posts.'} Types that an account has now stay.</p>}
         {read && one && writes && !admin && rules && rules.by_grant.length > 0 && <p className={`m-0 ${muted}`}>Only an administrator can allow more types of posts.</p>}
-        {read && one && rules && <AccountPicture who={shown} place={place} rows={exampleRows(facts)} />}
+        {read && one && rules && !none && <AccountPicture who={shown} place={place} rows={exampleRows(facts)} />}
         {read && <p className={`m-0 ${muted}`}>All agents that use an account get the same access. A change can take a few minutes.</p>}
       </fieldset>
     </Frame>

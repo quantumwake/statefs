@@ -521,7 +521,8 @@ async function route(req, res) {
     }
     if (!routes.length) return null
     const counted = routes.filter((r) => !r.replaced && r.access !== 'none')
-    if (!counted.length) return null
+    // a direct none is listed, with no access in the end; no other seat without a counted route is
+    if (!counted.length) return direct?.access === 'none' ? { effective: { access: 'none', kinds: null }, routes } : null
     const access = counted.some((r) => r.access === 'write') ? 'write' : 'read'
     const granted = [...new Set(counted.filter((r) => r.kinds).flatMap((r) => r.kinds))]
     const rules = n.allowed_kinds
@@ -841,10 +842,11 @@ async function route(req, res) {
       const ok = b && typeof b === 'object' && typeof b.username === 'string' && b.username && typeof b.namespace === 'string' && b.namespace
         && (b.access === undefined || b.access === null || typeof b.access === 'string') && (b.kinds === undefined || b.kinds === null || (Array.isArray(b.kinds) && b.kinds.every((k) => typeof k === 'string')))
       if (!ok) return json(res, 400, { error: 'body must be {username, namespace, access, kinds?}' })
-      if (b.access !== 'read' && b.access !== 'write') return json(res, 400, { error: 'access must be read or write' })
+      if (b.access !== 'read' && b.access !== 'write' && b.access !== 'none') return json(res, 400, { error: 'access must be read or write' })
       const setKinds = b.kinds !== undefined && b.kinds !== null
       if (setKinds) {
         if (!manage) return json(res, 403, { error: KINDS_ADMIN_ONLY })
+        // TODO: align the text with the real route (cluster/pkg/api) when it takes access none.
         if (b.access !== 'write' && b.kinds.length > 0) return json(res, 400, { error: 'kinds need access write: a read grant has no kinds' })
         const bad = kindsError(b.kinds)
         if (bad) return json(res, 400, { error: bad })
@@ -859,7 +861,7 @@ async function route(req, res) {
       if (over) return json(res, 403, { error: over })
       // one grant for each (seat, namespace): no field keeps the stored kinds; read clears them
       const had = grants.find((x) => x.membership_id === m.id && x.namespace === b.namespace)
-      if (had) Object.assign(had, { access: b.access, kinds: b.access === 'read' ? [] : setKinds ? [...b.kinds] : had.kinds || [] })
+      if (had) Object.assign(had, { access: b.access, kinds: b.access !== 'write' ? [] : setKinds ? [...b.kinds] : had.kinds || [] })
       else grants.push({ membership_id: m.id, username: m.username, namespace: b.namespace, access: b.access, kinds: setKinds && b.access === 'write' ? [...b.kinds] : [], created_at: new Date().toISOString() })
       return json(res, 200, { granted: { username: b.username, namespace: b.namespace, access: b.access, ...(setKinds ? { kinds: b.kinds } : {}) } })
     }

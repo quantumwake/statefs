@@ -17,6 +17,31 @@ const dee = [
   { namespace: 'orders', effective: { access: 'write', kinds: ['post.comment'] }, routes: [{ type: 'direct', access: 'write', kinds: [] }, team('reviewers', 'write', ['post.decision'], true)] },
 ]
 
+// kay: a direct none hides the reviewers grant on orders.
+const kay = [
+  { namespace: 'orders', effective: { access: 'none', kinds: null }, routes: [{ type: 'direct', access: 'none', kinds: [] }, team('reviewers', 'write', ['post.decision'], true)] },
+]
+
+describe('a direct none', () => {
+  it('reads as no access that overrides the teams; the effective access is none', () => {
+    expect(routeWords(kay[0].routes[0])).toBe('no access (overrides teams)')
+    expect(effectiveWords(kay[0].effective)).toBe('none')
+    expect(effectiveShort(kay[0].effective)).toBe('none')
+  })
+
+  it('the team route it hides says it is replaced by the direct grant', () => {
+    expect(replacedNote(kay[0], kay[0].routes[1])).toBe('(replaced by the direct grant)')
+  })
+
+  it('marks the none edge on the route to the namespace and on the seat to the route, and the team edge as replaced', () => {
+    const g = seatGraph('kay', kay)
+    expect(g.edges.find((e) => e.id === 'r:direct:>n:orders').data).toMatchObject({ none: true, replaced: false, label: 'no access (overrides teams)' })
+    expect(g.edges.find((e) => e.id === 's:kay>r:direct:').data.none).toBe(true)
+    expect(g.edges.find((e) => e.id === 'r:team:reviewers>n:orders').data).toMatchObject({ replaced: true })
+    expect(g.edges.find((e) => e.id === 'r:team:reviewers>n:orders').data.none).toBeUndefined()
+  })
+})
+
 describe('words', () => {
   it('names what the seat gets in the end', () => {
     expect(effectiveWords({ access: 'write', kinds: ['post.comment', 'post.decision'] })).toBe('write · comment, decision')

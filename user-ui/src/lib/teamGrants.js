@@ -10,7 +10,7 @@ import * as Kinds from './allowedKinds'
 // teams. A direct grant over a team grant says so.
 export function sourceWords(g) {
   if (!g || Kinds.isDirect(g) || !g.teams?.length) {
-    if (!g?.replaces?.length) return 'Direct'
+    if (!g?.replaces?.length) return g?.replaces_team ? 'Direct, replaces a team' : 'Direct'
     return `Direct, replaces ${g.replaces.length === 1 ? 'team' : 'teams'} ${g.replaces.join(', ')}`
   }
   return `${g.teams.length === 1 ? 'Team' : 'Teams'} ${g.teams.join(', ')}`

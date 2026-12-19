@@ -33,9 +33,18 @@ function Source({ x, onTeam }) {
 
 const ACCESS_WORD = { write: 'Write', read: 'Read' }
 
+// AccessTag: a direct none is "No access", in the danger tone: it takes the
+// seat out of what its teams give.
+const AccessTag = ({ x }) => <Tag tone={x.access === 'write' ? 'warn' : x.access === 'none' ? 'bad' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>
+
 // revokeWords: the question of the revoke window. A direct grant that
 // replaces a team grant gives it back.
 function revokeWords(x, name) {
+  if (x?.access === 'none') {
+    const base = `Revoke the no-access grant of ${name}? The grant stops hiding what teams give.`
+    if (!x.replaces?.length) return `${base} ${x.replaces_team ? 'The teams then apply again.' : 'Nothing else changes.'}`
+    return `${base} The seat then has what ${x.replaces.length === 1 ? 'the team' : 'the teams'} ${x.replaces.join(', ')} gives.`
+  }
   const base = `Revoke ${name}'s ${x?.access} access? Tokens already issued keep it until they expire (15 minutes at most).`
   if (!x?.replaces?.length) return base
   const teams = x.replaces.length === 1 ? 'the team' : 'the teams'
@@ -77,14 +86,14 @@ export default function Grants({ ctx }) {
               <ListRow key={keyOf(x)} id={rowId('grant', keyOf(x))} leading={<Share2 className="h-4 w-4" />}
                 title={<>{who(x.username)}<span className="font-normal text-studio-faint"> · {nsLabel(meta)}</span></>}
                 subtitle={`${sourceWords(x)}${x.kinds?.length ? ` · ${x.kinds.length} more ${x.kinds.length === 1 ? 'type' : 'types'} of posts` : ''}`}
-                meta={<Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>}
+                meta={<AccessTag x={x} />}
                 expanded={open.has(keyOf(x))} onClick={() => toggle(keyOf(x))}
                 details={(
                   <div className="flex flex-col gap-3">
                     <div className="bg-studio-card">
                       <Prop k="Member" v={<Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link>} />
                       <Prop k="Namespace" v={<Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(meta)}</Link>} />
-                      <Prop k="Access" v={<Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>} />
+                      <Prop k="Access" v={<AccessTag x={x} />} />
                       <Prop k="From" v={<Source x={x} onTeam={openTeam} />} />
                       <Prop k="Owner" v={owner ? personName(owner) : '—'} />
                       {x.kinds?.length > 0 && <div className="px-4 py-2"><span className="text-[13px] text-studio-faint">More types of posts</span><GrantKinds kinds={x.kinds} rules={rules} /></div>}

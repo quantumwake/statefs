@@ -37,6 +37,20 @@ const show = (ui) => render(<ThemeProvider theme={defaultTheme}>{ui}</ThemeProvi
 beforeEach(() => { signOut(); clear() })
 afterEach(cleanup)
 
+it('view A: a direct none reads "no access (overrides teams)", the effective access is none, the team route is struck through', async () => {
+  answer('/api/v1/tenant/access/seat', 200, { items: [{
+    namespace: 'orders', display_name: 'orders', effective: { access: 'none', kinds: null },
+    routes: [{ type: 'direct', access: 'none', kinds: [] }, { type: 'team', team: 'reviewers', access: 'write', kinds: ['post.decision'], replaced: true }],
+  }], next: '' })
+  await api.login('alice', 'x', 'acme')
+  show(<SeatAccess member={{ username: 'kay' }} />)
+  expect(await screen.findByText('Access · 1')).toBeTruthy()
+  expect(screen.getByText('direct grant: no access (overrides teams)')).toBeTruthy()
+  expect(screen.getByText('none')).toBeTruthy()
+  expect(screen.getByText('team reviewers: write · decision').className).toContain('line-through')
+  expect(screen.getByText('(replaced by the direct grant)')).toBeTruthy()
+})
+
 it('view A lists what a seat gets and every route, with the replaced one marked', async () => {
   answer('/api/v1/tenant/access/seat', 200, dee)
   await api.login('alice', 'x', 'acme')
