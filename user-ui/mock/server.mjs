@@ -174,6 +174,16 @@ for (let i = 1; i <= 12; i++) {
 grants.push({ membership_id: aBob.id, username: 'bob', namespace: nTrades.namespace, access: 'read', kinds: [], created_at: ago(20) })
 grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nTrades.namespace, access: 'write', kinds: [], created_at: ago(18) })
 grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nEvents.namespace, access: 'read', kinds: [], created_at: ago(10) })
+// Teams (RFC-0039): not in the directory yet. The mock has them so the
+// access paths (GET /api/v1/tenant/access/…) show team and replaced routes.
+// carol and coder are reviewers; bob is a writer, but his direct grant on
+// support replaces the writers' grant there.
+const teams = { reviewers: [aCarol.id, aCoder.id], writers: [aBob.id] }
+const teamGrants = [
+  { team: 'reviewers', namespace: nRelease.namespace, access: 'write', kinds: ['post.decision'] },
+  { team: 'writers', namespace: nSupport.namespace, access: 'write', kinds: [] },
+  { team: 'writers', namespace: nTrades.namespace, access: 'read', kinds: [] },
+]
 personInvites.push({ id: uid(), tenant: 'acme', token: 'pi_seed1', email: 'dana@example.com', is_admin: false, uses_left: 1, uses_total: 1, expires_at: ahead(100), created_at: ago(5), revoked_at: null, created_by: 'alice' })
 personInvites.push({ id: uid(), tenant: 'acme', token: 'pi_seed2', email: '', is_admin: false, uses_left: 3, uses_total: 5, expires_at: ahead(48), created_at: ago(30), revoked_at: null, created_by: 'alice' })
 personInvites.push({ id: uid(), tenant: 'acme', token: 'pi_seed3', email: 'ed@example.com', is_admin: true, uses_left: 1, uses_total: 1, expires_at: ago(2), created_at: ago(200), revoked_at: null, created_by: 'alice' })
@@ -413,6 +423,43 @@ async function route(req, res) {
     for (const t of tokens.values()) if (t.tenant === T) sessions[t.membership.id] = (sessions[t.membership.id] || 0) + 1
     if (!admin) { members = members.filter((m) => m.id === me.id); creds = credsOf(a.identity.id); gs = gs.filter((g) => g.membership_id === me.id) }
     return json(res, 200, { tenant: tenants.get(T), members, authenticators: creds, grants: gs, namespace_count: tenantNs().length, owned_counts: owned, granted_counts: granted, session_counts: sessions, page_cap: 1000 })
+  }
+  // Access paths (RFC-0039 §6.3 Routes). The routes of one (seat,
+  // namespace) pair, by the RFC's rules: a direct grant replaces every team
+  // grant, team grants add up, a read grant gives no kinds.
+  const accessOf = (m, n) => {
+    const routes = []
+    if (n.owner_membership_id === m.id) routes.push({ type: 'owner', access: 'write' })
+    if (m.is_admin) routes.push({ type: 'admin', access: 'write' })
+    if (!n.owner_membership_id) routes.push({ type: 'operator_pin', access: 'write' })
+    const owner = memberships.find((x) => x.id === n.owner_membership_id)
+    if (owner && identities.get(owner.username)?.sponsor === m.username) routes.push({ type: 'sponsor', via: owner.username, access: 'read' })
+    const direct = grants.find((g) => g.membership_id === m.id && g.namespace === n.namespace)
+    if (direct) routes.push({ type: 'direct', access: direct.access, kinds: direct.access === 'write' ? direct.kinds || [] : [] })
+    for (const tg of teamGrants.filter((g) => g.namespace === n.namespace && teams[g.team]?.includes(m.id))) {
+      routes.push({ type: 'team', team: tg.team, access: tg.access, kinds: tg.access === 'write' ? tg.kinds : [], replaced: !!direct })
+    }
+    if (!routes.length) return null
+    const counted = routes.filter((r) => !r.replaced)
+    const access = counted.some((r) => r.access === 'write') ? 'write' : 'read'
+    const granted = [...new Set(counted.filter((r) => r.kinds).flatMap((r) => r.kinds))]
+    const rules = n.allowed_kinds
+    const kinds = rules && access === 'write' ? [...rules.everyone, ...granted.filter((k) => rules.by_grant.includes(k))] : null
+    return { effective: { access, kinds }, routes }
+  }
+  if (p === '/api/v1/tenant/access/seat') {
+    const m = inTenant(T).find((x) => x.username === url.searchParams.get('username'))
+    if (!m || (!admin && m.id !== me.id)) return json(res, 404, { error: 'no such seat' })
+    const items = tenantNs().map((n) => ({ n, a: accessOf(m, n) })).filter((x) => x.a)
+      .map(({ n, a }) => ({ namespace: n.namespace, display_name: n.display_name, kind: n.scope?.kind || 'data', owner: memberships.find((x) => x.id === n.owner_membership_id)?.username || '', ...a }))
+    return json(res, 200, { items, next: '' })
+  }
+  if (p === '/api/v1/tenant/access/namespace') {
+    const n = tenantNs().find((x) => x.namespace === url.searchParams.get('namespace'))
+    if (!n || (!admin && n.owner_membership_id !== me.id)) return json(res, 404, { error: 'namespace not pinned' })
+    const items = inTenant(T).map((m) => ({ m, a: accessOf(m, n) })).filter((x) => x.a)
+      .map(({ m, a }) => ({ username: m.username, member_kind: m.kind, is_admin: m.is_admin, ...a }))
+    return json(res, 200, { items, next: '' })
   }
   if (p === '/api/v1/tenant/sessions') {
     const want = admin ? url.searchParams.get('membership') : me.id

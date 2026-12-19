@@ -354,6 +354,16 @@ export const api = {
   sessions: (membership = '', limit = 100, offset = 0) =>
     get('/api/v1/tenant/sessions?membership=' + enc(membership) + '&limit=' + limit + '&offset=' + offset),
 
+  // ── access paths (RFC-0039 §6.3 Routes): every namespace a seat
+  // reaches, or every seat that reaches a namespace, with each route. An
+  // administrator with manage reads both; a seat reads its own; an owner
+  // reads its namespaces. Anyone else gets 404, as for a route that is not
+  // deployed: the section stays hidden either way.
+  seatAccess: (username, cursor = '') =>
+    get('/api/v1/tenant/access/seat?username=' + enc(username) + (cursor ? '&cursor=' + enc(cursor) : '')),
+  namespaceAccess: (namespace, cursor = '') =>
+    get('/api/v1/tenant/access/namespace?namespace=' + enc(namespace) + (cursor ? '&cursor=' + enc(cursor) : '')),
+
   // ── tenant plane (admins) + self-service ──
   members: () => get('/api/v1/tenant/members'),
   addMember: (body) => send('POST', '/api/v1/tenant/members', body),

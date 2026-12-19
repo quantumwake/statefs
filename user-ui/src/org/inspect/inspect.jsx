@@ -22,6 +22,7 @@ const everyone = (graph) => graph.people || graph.members
 import { nsPage, useGroupPage, NS_PAGE, ConvertDialog } from '../dialogs/dialogs'
 import { DEFAULT_GROUP, GROUP_HELP, groupChips, groupEmpty } from '../../lib/groups'
 import { IndexesSection } from './indexes'
+import { SeatAccess, NamespaceAccess } from './accessPaths'
 import { AllowedKindsSection, GrantKinds } from './allowedKinds'
 import { rulesOf } from '../../lib/allowedKinds'
 
@@ -224,6 +225,7 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onGr
         add: { content: session.isAdmin() && <Actions><TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onGrant(member.id)}>Add a grant</TerminalButton></Actions> },
         list: { content: <GrantedList member={member} graph={graph} onSelect={onSelect} onRefresh={onRefresh} onChangeGrant={onChangeGrant} log={log} /> },
       }} />
+      {(self || session.isAdmin()) && <SeatAccess member={member} onSelectNamespace={(id) => onSelect({ type: 'namespace', id })} />}
       <TerminalTabViewSection look="studio" title="Credentials" depth={1} items={{
         add: { content: (
           <Actions>
@@ -433,6 +435,10 @@ export function NamespaceProperties({ ns, graph, grantsTick, onQuery, onSelect, 
           </div>
         )) },
         add: { content: <Actions><TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onShare}>Share with a member</TerminalButton></Actions> },
+      }} />}
+      {canShare && <NamespaceAccess ns={ns} onSelectMember={(username) => {
+        const m = graph.members.find((x) => x.username === username)
+        onSelect(m ? { type: 'member', id: m.id } : { type: 'person', id: username })
       }} />}
       <TerminalTabViewSection look="studio" title="Actions" depth={1} items={{
         a: { content: (
