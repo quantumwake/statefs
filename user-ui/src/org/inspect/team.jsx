@@ -5,7 +5,7 @@
 // namespace (a direct grant replaces the team's, whole). An administrator with
 // "manage" changes a team; any other seat only reads its own teams. The
 // windows that change it are in dialogs/TeamDialogs.jsx.
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { TerminalButton, TerminalDialogConfirmation, ContentPanel, ListRow, ListRows, PersonBadge, initialsOf } from '@quantumwake/terminal-ux-components'
 import { Plus, Network, Database, Pencil, X } from 'lucide-react'
 import { api, session } from '../../api'
@@ -17,11 +17,21 @@ import { teamsChanged } from '../dialogs/TeamDialogs'
 import { GrantKinds } from './allowedKinds'
 import { useNamespaceMetas } from './inspect'
 
+// After the team is deleted, its inspector is gone. Focus goes to the New team button of the
+// page, or else to the first heading.
+function focusAfterDelete() {
+  const target = document.getElementById('new-team') || document.querySelector('h1, h2')
+  if (!target) return
+  if (!target.hasAttribute('tabindex') && !/^(BUTTON|A|INPUT)$/.test(target.tagName)) target.setAttribute('tabindex', '-1')
+  target.focus()
+}
+
 const KIND_WORD = { person: 'Person', agent: 'Agent', service: 'Service' }
 
 // TeamProperties: `team` is a row of GET /api/v1/tenant/teams.
 export function TeamProperties({ team, people, onSelect, onClear, onDialog, onShowNamespaces, onShowGraph, log }) {
   const [confirm, setConfirm] = useState(null) // { kind: 'team' | 'seat' | 'grant', ... }
+  const heading = useRef(null)
   const manage = session.canSetKinds()
   const seats = team.seats || []
   const grants = team.grants || []
@@ -33,6 +43,9 @@ export function TeamProperties({ team, people, onSelect, onClear, onDialog, onSh
     setConfirm(null)
     try { await fn(); log(done); teamsChanged(); return true } catch (e) { log(`${done} failed: ${errText(e)}`); return false }
   }
+  // The button that opened a confirmation is gone once the change is made, so keyboard focus
+  // would fall to the page. It moves to the name of the team, which stays.
+  const keepFocus = (done) => { if (done) heading.current?.focus(); return done }
   const labelOf = (ns) => nsLabel(metas[ns] || { namespace: ns })
   const words = {
     team: ['Delete the team', `Delete ${team.name}? Its ${seats.length} seat${seats.length === 1 ? '' : 's'} stay in the organization. Its grants end. A seat keeps any grant of its own. Tokens already issued keep their access until they expire (15 minutes at most).`],
@@ -41,9 +54,9 @@ export function TeamProperties({ team, people, onSelect, onClear, onDialog, onSh
   }
   const [title, content] = words[confirm?.kind || 'team']
   const run = () => ({
-    team: async () => { if (await act(() => api.removeTeam(team.name), `team ${team.name} deleted`)) onClear() },
-    seat: () => act(() => api.removeTeamSeat(team.name, confirm.username), `${nameOf(confirm.username)} left team ${team.name}`),
-    grant: () => act(() => api.removeTeamGrant(team.name, confirm.namespace), `team ${team.name} lost its access to ${labelOf(confirm.namespace)}`),
+    team: async () => { if (await act(() => api.removeTeam(team.name), `team ${team.name} deleted`)) { onClear(); focusAfterDelete() } },
+    seat: async () => keepFocus(await act(() => api.removeTeamSeat(team.name, confirm.username), `${nameOf(confirm.username)} left team ${team.name}`)),
+    grant: async () => keepFocus(await act(() => api.removeTeamGrant(team.name, confirm.namespace), `team ${team.name} lost its access to ${labelOf(confirm.namespace)}`)),
   })[confirm.kind]()
   const seatRow = (u) => {
     const m = people.find((x) => x.username === u)
@@ -75,7 +88,7 @@ export function TeamProperties({ team, people, onSelect, onClear, onDialog, onSh
     <>
       <header className="flex flex-col gap-3 bg-studio-card px-4 py-4">
         <div className="grid gap-0.5">
-          <h3 className="m-0 break-words text-base font-semibold text-studio-text">{team.name}</h3>
+          <h3 ref={heading} tabIndex={-1} className="m-0 break-words text-base font-semibold text-studio-text outline-none">{team.name}</h3>
           <p className="m-0 text-[13px] text-studio-faint">{teamHeadline(team, fmtDay(team.created_at))}</p>
         </div>
         <div className="flex flex-wrap gap-2">

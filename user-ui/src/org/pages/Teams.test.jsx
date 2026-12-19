@@ -67,6 +67,7 @@ describe('the Teams page', () => {
     expect(row.parentElement.textContent).toContain('write ×1')
     fireEvent.click(screen.getByText('reviewers'))
     expect(ctx.select).toHaveBeenCalledWith({ type: 'team', id: 'reviewers' })
+    expect(screen.getByRole('button', { name: 'New team' }).id).toBe('new-team') // where focus goes after a delete
     fireEvent.click(screen.getByRole('button', { name: 'New team' }))
     expect(ctx.openDialog).toHaveBeenCalledWith('team', { team: '' })
   })
@@ -278,6 +279,39 @@ describe('a team in the inspector', () => {
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(f.onClear).toHaveBeenCalled())
     expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined])
+  })
+
+  it('after a confirmed removal, keyboard focus is on the name of the team, not the page', async () => {
+    await view(REVIEWERS)
+    const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    const heading = screen.getByRole('heading', { name: 'reviewers' })
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove/ })[0]) // a seat
+    accept()
+    await waitFor(() => expect(document.activeElement).toBe(heading))
+    heading.blur()
+    expect(document.activeElement).toBe(document.body)
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove/ })[2]) // the grant
+    accept()
+    await waitFor(() => expect(document.activeElement).toBe(heading))
+  })
+
+  it('a refused removal does not move focus', async () => {
+    await view(REVIEWERS)
+    refuse = 'only an administrator with manage can do this'
+    fireEvent.click(screen.getAllByRole('button', { name: /^Remove/ })[0])
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('failed')))
+    expect(document.activeElement).not.toBe(screen.getByRole('heading', { name: 'reviewers' }))
+  })
+
+  it('after Delete team, focus goes to the New team button of the page', async () => {
+    await login('alice')
+    const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
+    render(wrap(<><button type="button" id="new-team">New team</button><TeamProperties team={REVIEWERS} people={PEOPLE} log={log} {...f} /></>))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(f.onClear).toHaveBeenCalled())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New team' })))
   })
 
   it('a seat that is not an administrator only reads the team', async () => {
