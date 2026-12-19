@@ -19,7 +19,7 @@ import { chromium } from 'playwright'
 if (!process.argv[2]) throw new Error('name a folder for the pictures')
 const out = path.resolve(process.argv[2])
 const HOST = '127.0.0.1'
-const PORTS = { home: 5303, dir: 9303 }
+const PORTS = { home: 5303, dir: 9303, plugin: 9304 }
 const at = (port, p = '/') => `http://${HOST}:${port}${p}`
 mkdirSync(out, { recursive: true })
 
@@ -51,9 +51,12 @@ async function fresh(page) {
   await page.getByText('Connected').first().waitFor({ state: 'attached' })
 }
 
-run(['mock/server.mjs'], { MOCK_PORT: String(PORTS.dir) })
+run(['mock/server.mjs'], { MOCK_PORT: String(PORTS.dir), MOCK_PLUGINS: at(PORTS.plugin, '') })
+run(['mock/plugin.mjs'], { MOCK_PLUGIN_PORT: String(PORTS.plugin), MOCK_PLUGIN_KIND: 'talk', MOCK_HOME_URL: at(PORTS.home, '') })
 run(['node_modules/vite/bin/vite.js', 'preview', '--host', HOST, '--port', String(PORTS.home), '--strictPort'], { CLUSTER_PROXY: at(PORTS.dir, '') })
 await wait(at(PORTS.dir, '/healthz'))
+await wait(at(PORTS.plugin, '/v1/plugin'))
+await fetch(at(PORTS.plugin, '/__state'), { method: 'POST', body: JSON.stringify({ state: 'connected', links: [{ conversation: 'support', channel: 'C4', channel_name: '#help', state: 'running', reason: '' }] }) })
 await wait(at(PORTS.home))
 
 
@@ -120,6 +123,23 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await shot('08-namespaces-open')
     await opened(page, /^support/, 'Query')
     await shot('08b-namespaces-two-open')
+
+    await fresh(page); await section(page, 'Plugins')
+    await page.getByRole('button', { name: /Open plugin|^Slack|^Talk/ }).first().waitFor().catch(() => {})
+    const plugin = page.getByRole('list', { name: 'Plugins' }).getByRole('button').first()
+    await plugin.click()
+    await page.getByRole('button', { name: 'Open plugin' }).waitFor()
+    await page.waitForTimeout(500)
+    await shot('09-plugins-open')
+    await page.getByRole('button', { name: 'Open plugin' }).click()
+    await page.getByText(/^People ·/).waitFor()
+    await page.getByRole('list', { name: 'People' }).getByRole('button').first().click()
+    await page.getByText(/^People ·/).scrollIntoViewIfNeeded()
+    await page.waitForTimeout(500)
+    await shot('09b-plugin-page-person-open')
+    await page.getByRole('list', { name: 'Links' }).getByRole('button').first().click().catch(() => {})
+    await page.waitForTimeout(700)
+    await shot('09c-plugin-page-link-open')
     await context.close()
   }
 }
