@@ -89,6 +89,17 @@ type fakeIdentity struct {
 	creatorErr     error
 	accessErr      error // SeatAccess and NamespaceAccess (access_fake_test.go)
 
+	// grantCountsErr makes TenantGrantCounts fail. The graph answers 500.
+	grantCountsErr error
+
+	// sponsorErr makes SponsorOf fail. A failed lookup gives the caller
+	// no sponsor access.
+	sponsorErr error
+
+	// deleteGrantsErr makes DeleteGrantsForNamespace fail. The teardown
+	// has already removed the namespace, so the route still answers 200.
+	deleteGrantsErr error
+
 	// teams is RFC-0039. GrantFor, KindsFor, ListGrants and
 	// TenantGrantCounts apply ResolveGrant. No team rows leaves every
 	// answer as it was.
@@ -292,6 +303,10 @@ func (f *fakeIdentity) SettleInvitationAttempt(_ context.Context, hash string, m
 }
 
 func (f *fakeIdentity) SponsorOf(_ context.Context, membershipID string) (string, string, error) {
+	if f.sponsorErr != nil {
+		return "", "", f.sponsorErr
+	}
+
 	m, ok := f.memberships[membershipID]
 	if !ok || m.SponsorID == nil {
 		return "", "", nil
@@ -1094,6 +1109,10 @@ func (f *fakeIdentity) ListGrants(_ context.Context, tenantID string) ([]postgre
 }
 
 func (f *fakeIdentity) TenantGrantCounts(_ context.Context, tenantID string) (map[string]map[string]int, error) {
+	if f.grantCountsErr != nil {
+		return nil, f.grantCountsErr
+	}
+
 	seen := map[string]map[string]struct{}{}
 	add := func(member, ns string) {
 		m, ok := f.memberships[member]
@@ -1483,6 +1502,10 @@ func (f *fakeIdentity) ClaimNamespace(_ context.Context, namespace, tenantID str
 // teardown's last step, so the fake also drops the rules here: in the store
 // they are on the pin row, which the teardown deletes.
 func (f *fakeIdentity) DeleteGrantsForNamespace(_ context.Context, namespace string) (int64, error) {
+	if f.deleteGrantsErr != nil {
+		return 0, f.deleteGrantsErr
+	}
+
 	if f.scopes != nil {
 		delete(f.scopes.allowedKinds, namespace)
 	}

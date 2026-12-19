@@ -224,9 +224,8 @@ func TestEffectiveGrantViewMatchesResolver(t *testing.T) {
 
 // TestListingMatchesTicket checks readers R1 to R7 on one fixture.
 // A seat in two teams sees the pin once. A direct none is no access.
-// A sponsor of the owner sees the listing and has no grant. A read
-// sponsor does not see the namespace record. This test does not call
-// that route.
+// A sponsor of the owner sees the listing and has no grant. This test
+// does not read the namespace record.
 func TestListingMatchesTicket(t *testing.T) {
 	f := newFixture(t)
 	tn := f.tenant("acme", "")
@@ -360,8 +359,8 @@ func TestListingMatchesTicket(t *testing.T) {
 		t.Fatalf("fay sees %v count %d", names(fay.ID), count(fay.ID))
 	}
 
-	// Sponsorship opens the listing. It is not a grant. A read sponsor
-	// does not see the record.
+	// Sponsorship opens the listing. It is not a grant. This test does
+	// not read the namespace record.
 	patNames := names(pat.ID)
 	if len(patNames) != 2 {
 		t.Fatalf("sponsor sees %v, want orders and secret", patNames)

@@ -615,7 +615,7 @@ The tables and the read path are in place. No route makes a team yet. The rule f
 
 A move to another organization removes every team grant on that namespace. The audit row keeps those rows as `team_grants_before`. A reversal of that same move restores a row whose team still exists, and it removes a team grant made in the target organization after the move. A later move back does not restore the old rows.
 
-A sponsor with `read` does not see the namespace record. The listings show the sponsored namespace.
+A sponsor with `read` sees the live namespace record. A sponsor with `own` sees it too. In the trash, a sponsor with `read` does not see the record. The listings show the sponsored namespace.
 
 Proof: `cluster/pkg/cluster/teams_test.go` and `cluster/pkg/postgres/teams_pg_test.go`.
 

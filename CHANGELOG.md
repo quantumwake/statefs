@@ -7,6 +7,18 @@
 - `GET /api/v1/cluster/namespaces/{ns}` answers 200 to a sponsor with
   `read`. It answered 404 before.
 
+### Added
+
+- `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
+  `direct` or the team name. A direct row has `replaces_team` when that
+  direct row hides a live team grant.
+- A move to another organization drops the team grants on that
+  namespace. The reversal of that move restores a grant whose team
+  still exists. The move result names `team_grants`,
+  `team_grants_removed`, and `dropped_teams`.
+- The directory refuses a grant whose access is not `read`, `write`,
+  or `none`. The check is `statefs_grant_access_values`.
+
 ## v0.7.2 (2026-12-18)
 
 ### Move a namespace to another node group (RFC-0036)

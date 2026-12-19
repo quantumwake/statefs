@@ -192,6 +192,15 @@ func TestGrantHandlerErrorPaths(t *testing.T) {
 	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/bobs", sam, ""), http.StatusOK, "bobs")
 	ids.grantErr = nil
 
+	// A seat that is not a sponsor reaches GrantFor. A failed grant
+	// read hides the record. bobs is owned by bob, so the seat needs
+	// a grant.
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", admin, `{"username":"ned","password":"ned"}`), "ned")
+	ned, _ := exchange(t, ts, `{"username":"ned","password":"ned"}`, http.StatusOK)
+	ids.grantErr = storeErr
+	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/bobs", ned, ""), http.StatusNotFound, "namespace not pinned")
+	ids.grantErr = nil
+
 	// A token with no caps claim is the pre-capability seat.
 	minter := auth.NewJWT([]byte("test-secret"), nil)
 	bare, err := minter.Mint(auth.Claims{
@@ -260,4 +269,52 @@ func TestClusterSeatSeesNoTrashedRecord(t *testing.T) {
 	priv := seatClusterService(t, ts, "w-cluster-seat", []string{"read"})
 	_, tok, _ := exchangeApplication(t, ts, "w-cluster-seat", priv, http.StatusOK)
 	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/old", tok, ""), http.StatusNotFound, "namespace not pinned")
+}
+
+// TestGrantStoreErrorsAnswerAsTheRouteSays covers the grant error
+// returns whose route answer was not already in TestGrantHandlerErrorPaths.
+// A failed count is 500. A failed sponsor lookup allows nothing. A failed
+// grant sweep does not turn a finished purge into a 500.
+func TestGrantStoreErrorsAnswerAsTheRouteSays(t *testing.T) {
+	ts, ids, _ := identityHarness(t)
+	must := func(resp *http.Response, what string) {
+		t.Helper()
+		if resp.StatusCode/100 != 2 {
+			t.Fatalf("setup %s: %d %s", what, resp.StatusCode, bodyOf(t, resp))
+		}
+	}
+
+	must(opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"acme","display_name":"Acme","admin":{"username":"alice","password":"a"}}`), "acme")
+	admin, _ := exchange(t, ts, `{"username":"alice","password":"a"}`, http.StatusOK)
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", admin, `{"username":"bob","password":"bob"}`), "bob")
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", admin, `{"username":"sam","password":"sam"}`), "sam")
+	bob, _ := exchange(t, ts, `{"username":"bob","password":"bob"}`, http.StatusOK)
+	sam, _ := exchange(t, ts, `{"username":"sam","password":"sam"}`, http.StatusOK)
+	must(call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", bob, `{"namespace":"bobs"}`), "bobs")
+
+	storeErr := errors.New("store down")
+	ids.grantCountsErr = storeErr
+	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/tenant/graph", admin, ""), http.StatusInternalServerError, "internal error")
+	ids.grantCountsErr = nil
+
+	bobSeat, ok := ids.seatByUsername("bob")
+	if !ok {
+		t.Fatal("bob has no seat")
+	}
+
+	sponsor, ok := ids.seatByUsername("sam")
+	if !ok {
+		t.Fatal("sam has no seat")
+	}
+
+	ids.sponsorSeat(bobSeat.ID, sponsor.ID, "read")
+	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/bobs", sam, ""), http.StatusOK, "bobs")
+	ids.sponsorErr = storeErr
+	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/bobs", sam, ""), http.StatusNotFound, "namespace not pinned")
+	wantStatusText(t, call(t, ts, http.MethodGet, "/auth/ticket?ns=bobs&verbs=read", sam, ""), http.StatusForbidden, "no grant covers read")
+	ids.sponsorErr = nil
+
+	must(opCall(t, ts, http.MethodDelete, "/api/v1/cluster/namespaces/bobs", ""), "trash bobs")
+	ids.deleteGrantsErr = storeErr
+	wantStatusText(t, opCall(t, ts, http.MethodPost, "/api/v1/cluster/namespaces/bobs/purge", `{"confirm":"bobs"}`), http.StatusOK, "bobs")
 }
