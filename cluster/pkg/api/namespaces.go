@@ -572,7 +572,16 @@ func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Info("namespace created", "namespace", namespace, "node_id", nodeID.ID)
+	// The log names the bearer that made it, also in dev mode, where the
+	// write plane answers no claims for everyone. With no bearer it is the
+	// operator, who names the tenant in the scope.
+	by, _ := auth.IdentityFromClaims(s.bearerClaims(r))
+	tenant := by.TenantSlug
+	if tenant == "" {
+		tenant, _ = scope["tenant"].(string)
+	}
+
+	s.logChange(r, "namespace created", by, tenant, "namespace", namespace, "node_id", nodeID.ID)
 	writeJSON(w, http.StatusOK, out)
 }
 
