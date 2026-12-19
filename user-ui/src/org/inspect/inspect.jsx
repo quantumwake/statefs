@@ -248,7 +248,11 @@ function SeatTeams({ teams, onTeam }) {
   return teams.map((t, i) => <span key={t.name}><Link onClick={() => onTeam(t.name)}>{t.name}</Link>{i < teams.length - 1 && ', '}</span>)
 }
 
-export function MemberProperties({ member, graph, grantsTick, onCredential, onGrant, onSelect, onRefresh, onClear, onShare, onChangeGrant, onTeam, log, enrollment }) {
+// MemberDetails: what a seat shows when its row is open on the Members page
+// (an administrator, or the seat itself): the facts and the buttons to act,
+// then what it owns, what it is granted, its access, its credentials. A
+// seat that is not in the graph is a PersonDetails (the directory card).
+export function MemberDetails({ member, graph, grantsTick, onCredential, onGrant, onSelect, onRefresh, onShare, onChangeGrant, onTeam, log, enrollment }) {
   const [confirm, setConfirm] = useState(false)
   const self = member.username === session.username()
   const creds = graph.authenticators.filter((a) => a.identity_id === member.identity_id)
@@ -263,33 +267,30 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onGr
   const teamList = useResource('teams', api.teams).data?.teams
   const teams = teamList && teamList.filter((t) => (t.seats || []).includes(member.username))
   return (
-    <>
-      <TerminalTabViewSection look="studio" title={personName(member)} items={{
-        who: { content: <div className="px-4 py-2"><Person m={member} note={[self ? '(you)' : '', onBehalfOf(member, everyone(graph))].filter(Boolean).join(' · ')} /></div> },
-        summary: { content: <div className="px-4 py-2 text-[13px] text-studio-text">{ownershipWords(owns, granted)}{member.is_admin ? ' · admin' : ''}</div> },
-        kind: { content: <Prop k="Kind" v={member.kind} /> },
-        seated: { content: <Prop k="Seated" v={fmtDate(member.created_at)} /> },
-        teams: { content: teams ? <Prop k="Teams" v={<SeatTeams teams={teams} onTeam={onTeam} />} /> : null },
-        live: { content: <Prop k="Live sessions" v={live ? <button className="text-studio-link" onClick={() => onSelect({ type: 'sessions', id: member.id })}>{live}</button> : 0} /> },
-        admin: { content: member.kind === 'person' && session.isAdmin() ? <div className="flex items-center justify-between px-4 py-2"><span className="text-[13px] text-studio-faint">organization admin</span><TerminalToggle size="small" checked={member.is_admin} disabled={self} onChange={(v) => act(() => api.setAdmin(member.username, v), `${personName(member)} admin=${v}`)} /></div> : null },
-        rm: { content: !self && session.isAdmin() && <Actions><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Remove from organization</TerminalButton></Actions> },
-      }} />
+    <div className="flex flex-col gap-4">
+      <div className="grid gap-1 text-[13px] text-studio-muted">
+        <span>{ownershipWords(owns, granted)}{member.is_admin ? ' · admin' : ''}</span>
+        <span>Seated {fmtDate(member.created_at)} · {live ? <Link onClick={() => onSelect({ type: 'sessions', id: member.id })}>{live} live {live === 1 ? 'session' : 'sessions'}</Link> : 'no live sessions'}</span>
+        {teams && <span>Teams: <SeatTeams teams={teams} onTeam={onTeam} /></span>}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {session.isAdmin() && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onGrant(member.id)}>Add a grant</TerminalButton>}
+        <TerminalButton size="small" variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => onCredential(member.id)}>Add a credential</TerminalButton>
+        {member.kind !== 'person' && session.isAdmin() && <TerminalButton size="small" variant="secondary" onClick={() => enrollment.begin(member)}>Enrollment URL</TerminalButton>}
+        {!self && session.isAdmin() && <TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Remove from organization</TerminalButton>}
+        {member.kind === 'person' && session.isAdmin() && (
+          <span className="ml-auto flex items-center gap-2 text-[13px] text-studio-faint">organization admin <TerminalToggle size="small" checked={member.is_admin} disabled={self} onChange={(v) => act(() => api.setAdmin(member.username, v), `${personName(member)} admin=${v}`)} /></span>
+        )}
+      </div>
+      <EnrollmentInline enrollment={enrollment} member={member} />
       <TerminalTabViewSection look="studio" title={`Owns · ${owns.toLocaleString()}`} depth={1} items={{
         list: { content: <div className="flex max-h-72 flex-col"><OwnsList member={member} canShare={canShare} shared={shared} onSelect={onSelect} onShare={onShare} /></div> },
       }} />
       <TerminalTabViewSection look="studio" title={`Granted · ${(granted.read || 0) + (granted.write || 0)}`} depth={1} items={{
-        add: { content: session.isAdmin() && <Actions><TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onGrant(member.id)}>Add a grant</TerminalButton></Actions> },
         list: { content: <GrantedList member={member} graph={graph} onSelect={onSelect} onRefresh={onRefresh} onChangeGrant={onChangeGrant} log={log} /> },
       }} />
       {(self || session.isAdmin()) && <SeatAccess member={member} onSelectNamespace={(id) => onSelect({ type: 'namespace', id })} />}
-      <TerminalTabViewSection look="studio" title="Credentials" depth={1} items={{
-        add: { content: (
-          <Actions>
-            <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onCredential(member.id)}>Add a credential</TerminalButton>
-            {member.kind !== 'person' && session.isAdmin() && <TerminalButton size="small" variant="ghost" onClick={() => enrollment.begin(member)}>Enrollment URL</TerminalButton>}
-          </Actions>
-        ) },
-        enroll: { content: <EnrollmentInline enrollment={enrollment} member={member} /> },
+      <TerminalTabViewSection look="studio" title={`Credentials · ${creds.length}`} depth={1} items={{
         list: { content: creds.length === 0 ? <Empty>No credentials yet</Empty> : creds.map((a) => (
           <button key={a.id} onClick={() => onSelect({ type: 'credential', id: a.id })} className="flex w-full items-center justify-between px-4 py-2 text-left text-[13px] hover:bg-studio-selected">
             <span className="text-studio-text">{a.kind.replace('_', ' ')}{a.label && <span className="text-studio-muted"> · {a.label}</span>}</span>
@@ -299,8 +300,8 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onGr
       }} />
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Remove member"
         content={`Remove ${personName(member)} (${member.username}) from ${session.tenant()}? Their grants here are revoked; the account survives elsewhere.`}
-        onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); act(() => api.removeMember(member.username), `${personName(member)} removed`); onClear() }} />
-    </>
+        onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); act(() => api.removeMember(member.username), `${personName(member)} removed`) }} />
+    </div>
   )
 }
 
@@ -311,7 +312,7 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onGr
 // it is already on the members listing; nothing here asks the server for
 // more (their keys, sessions and grants are an admin's to see). Anyone can
 // share with them what they own.
-export function PersonProperties({ member, graph, onGrant }) {
+export function PersonDetails({ member, graph, onGrant }) {
   const sponsor = onBehalfOf(member, everyone(graph))
   return (
     <TerminalTabViewSection look="studio" title={personName(member)} items={{

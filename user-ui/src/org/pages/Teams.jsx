@@ -4,7 +4,6 @@
 // deletes teams, in dialogs; any other seat sees the teams it is in.
 // Each team is one row: its seats and namespaces by name, and what it gives as
 // tags. A team opens in the inspector: its seats and its grants.
-import { useEffect, useState } from 'react'
 import { TerminalButton, ListRow, ListRows } from '@quantumwake/terminal-ux-components'
 import { Plus, Users } from 'lucide-react'
 import { session } from '../../api'
@@ -13,6 +12,7 @@ import { nameFor } from '../../lib/people'
 import { accessCounts, teamLine } from '../../lib/teamGrants'
 import { useNamespaceMetas } from '../inspect/inspect'
 import { TeamDetails } from '../inspect/team'
+import { useOpenRows } from '../../lib/openRows'
 
 // AccessTags: the access that a team gives, as tags in the colours of the
 // Grants page (write warm, read quiet): "write ×2", "read ×1".
@@ -58,9 +58,7 @@ export default function Teams({ ctx }) {
   const manage = session.canSetKinds()
   const make = () => openDialog('team', { team: '' })
   // The open teams stay open while the page is. A link to one opens it.
-  const [open, setOpen] = useState(() => new Set(routeTeam ? [routeTeam] : []))
-  useEffect(() => { if (routeTeam) setOpen((o) => new Set(o).add(routeTeam)) }, [routeTeam])
-  const toggle = (name) => setOpen((o) => { const next = new Set(o); if (!next.delete(name)) next.add(name); return next })
+  const { open, toggle } = useOpenRows(routeTeam)
   const details = (t) => <TeamDetails team={t} people={people} onSelect={select} onDialog={openDialog} onShowNamespaces={showNamespaces} onShowGraph={showGraph} log={log} />
   return (
     <Page title="Teams"

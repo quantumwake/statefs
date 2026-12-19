@@ -5,7 +5,7 @@ import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
-import { MemberProperties } from './inspect'
+import { MemberDetails } from './inspect'
 
 const carol = { id: 'm-carol', username: 'carol', kind: 'person', created_at: '2026-12-01T00:00:00Z' }
 const graph = { members: [carol], people: [carol], authenticators: [], grants: [] }
@@ -18,7 +18,7 @@ it.each([['alice', true], ['bob', false]])('%s, administrator %s', async (who, a
   await api.login(who, 'x', 'acme')
   const onGrant = vi.fn()
   const no = vi.fn()
-  render(<ThemeProvider theme={defaultTheme}><MemberProperties member={carol} graph={graph} grantsTick={0} onGrant={onGrant} onCredential={no} onSelect={no} onRefresh={no} onClear={no} onShare={no} onChangeGrant={no} log={no} enrollment={{ url: null }} /></ThemeProvider>)
+  render(<ThemeProvider theme={defaultTheme}><MemberDetails member={carol} graph={graph} grantsTick={0} onGrant={onGrant} onCredential={no} onSelect={no} onRefresh={no} onClear={no} onShare={no} onChangeGrant={no} log={no} enrollment={{ url: null }} /></ThemeProvider>)
   const add = screen.queryByRole('button', { name: 'Add a grant' })
   expect(!!add).toBe(admin)
   if (!admin) return
@@ -33,7 +33,7 @@ describe('the teams of the seat (RFC-0039)', () => {
     const onSelect = vi.fn()
     const onTeam = vi.fn()
     const no = vi.fn()
-    render(<ThemeProvider theme={defaultTheme}><MemberProperties member={carol} graph={graph} grantsTick={0} onGrant={no} onCredential={no} onSelect={onSelect} onTeam={onTeam} onRefresh={no} onClear={no} onShare={no} onChangeGrant={no} log={no} enrollment={{ url: null }} /></ThemeProvider>)
+    render(<ThemeProvider theme={defaultTheme}><MemberDetails member={carol} graph={graph} grantsTick={0} onGrant={no} onCredential={no} onSelect={onSelect} onTeam={onTeam} onRefresh={no} onClear={no} onShare={no} onChangeGrant={no} log={no} enrollment={{ url: null }} /></ThemeProvider>)
     return onTeam
   }
   const team = (name, seats) => ({ name, seats, seat_count: seats.length, grant_count: 0, grants: [] })
@@ -49,10 +49,10 @@ describe('the teams of the seat (RFC-0039)', () => {
 
   it('says so when the seat is in no team, and shows no row when the directory has no teams', async () => {
     await show([team('writers', ['bob'])])
-    expect(await screen.findByText('Teams')).toBeTruthy()
+    expect(await screen.findByText(/^Teams:/)).toBeTruthy()
     cleanup(); signOut(); clear()
     await show(null)
-    await screen.findByText('Kind')
-    expect(screen.queryByText('Teams')).toBeNull()
+    await screen.findByText(/^Seated /)
+    expect(screen.queryByText(/^Teams:/)).toBeNull()
   })
 })

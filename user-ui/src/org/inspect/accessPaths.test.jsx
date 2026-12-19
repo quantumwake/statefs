@@ -11,7 +11,7 @@ import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components
 import { api, signOut } from '../../api'
 import { clear, invalidate } from '../../lib/cache'
 import { SeatAccess, NamespaceAccess, rowOf } from './accessPaths'
-import { MemberProperties, NamespaceProperties } from './inspect'
+import { MemberDetails, NamespaceProperties } from './inspect'
 
 const dee = {
   items: [{
@@ -153,13 +153,13 @@ it('opens nothing for the card the graph is about, or a route card', () => {
 // seat itself or an administrator for view A; the owner or an
 // administrator for view C. The directory still answers 404 to anyone else.
 const carol = { id: 'm-carol', username: 'carol', kind: 'person', created_at: '2026-12-01T00:00:00Z' }
-const member = (m) => <MemberProperties member={m} graph={{ members: [carol], people: [carol], authenticators: [], grants: [] }} grantsTick={0} onGrant={vi.fn()} onCredential={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} enrollment={{ url: null }} />
+const member = (m) => <MemberDetails member={m} graph={{ members: [carol], people: [carol], authenticators: [], grants: [] }} grantsTick={0} onGrant={vi.fn()} onCredential={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} enrollment={{ url: null }} />
 
 it.each([['alice', true, true], ['carol', false, true], ['bob', false, false]])('view A for %s (admin %s): shown %s', async (who, admin, shown) => {
   pages(who, admin, { '': { items: [], next: '' } })
   await api.login(who, 'x', 'acme')
   show(member(carol))
-  await waitFor(() => expect(screen.getByText('Credentials')).toBeTruthy())
+  await waitFor(() => expect(screen.getByText(/^Credentials · /)).toBeTruthy())
   expect(!!screen.queryByText(/^Access/)).toBe(shown)
 })
 
