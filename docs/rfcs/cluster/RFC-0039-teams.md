@@ -383,6 +383,22 @@ Example 12, a seat removed from a team while it holds a ticket, is scenario S4 (
   - `GET /api/v1/tenant/access/namespace?namespace=` — each seat that reaches the namespace, and how. Paged.
   - Readers (ruled 2026-12-18), as for the grants list (`grantsOnMine`): an administrator with `manage` reads both for all; a seat reads the seat view for itself; an owner reads the namespace view for the namespaces it owns; others get 404.
   - Oracle `TestAccessViewsMatchTicket`: for each (seat, namespace) cell of the permission matrix, both views agree with the ticket.
+  - Answer shape (both routes; `cursor` pages, `next` is empty on the last page):
+    ```
+    { "items": [ {
+        "namespace": "orders", "kind": "conversation", "owner": "own",      // seat answer
+        "username": "ana", "member_kind": "person", "is_admin": false,      // namespace answer
+        "effective": { "access": "write", "kinds": ["post.comment", "post.decision"] },
+        "routes": [
+          { "type": "team", "team": "reviewers", "access": "write", "kinds": ["post.decision"], "replaced": false },
+          { "type": "owner | admin | sponsor | operator_pin | direct | join", "via": "ana-bot", "access": "read", "replaced": true }
+        ] } ],
+      "next": "" }
+    ```
+  - `effective.kinds` are the ticket's kinds after `ForWriter`; `null` when the namespace has no rules (no limit).
+  - `routes` lists every route, including those that do not count, with `replaced: true` (for example a team grant under a direct grant, rule 3). The console draws them dashed, and the grant dialog uses them to say what a seat loses.
+  - `type: join` exists only after RFC-0040 step 5; its fields follow RFC-0040 §6.5.
+  - Built after step 1 (#32) merges, under the same gate.
 - `GET /api/v1/tenant/grants` (existing) also gives team grants, each with `source` (`direct` or the team name). Each direct grant shows `replaces_team: true` when a team grant exists for the pair. The CLI `grants` verb shows both. `POST` and `DELETE` follow rule 8.
 - Only the operator and administrators with `manage` can set `kinds` on a team grant, the same rule as `mayGrantKinds` (`allowedkinds.go:155`). The directory refuses an application on all team routes (Q4).
 - The directory MUST log each change of a team, a team seat or a team grant, with the caller, as for `namespace-allowed-kinds` (`allowedkinds.go:89`).
