@@ -87,6 +87,13 @@ func newClassRig(t *testing.T) *classRig {
 
 	dir := inmem.NewDirectory()
 	reg := inmem.NewRegistry()
+	// The router resolves through the in-memory registry, so the store's
+	// group is registered there too: a create of an existing name answers
+	// with the namespace's placement, read through the router.
+	if err := reg.Register(ctx, cluster.Node{ID: r.group, BaseURL: "http://" + r.group}); err != nil {
+		t.Fatal(err)
+	}
+
 	router := cluster.NewRouter(dir, reg, cluster.NewConsistentHash(0), discard())
 	srv := api.New(router, reg, dir, "op-token", discard())
 	srv.Read = clustercredStatic("op-token")

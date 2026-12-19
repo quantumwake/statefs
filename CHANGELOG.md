@@ -12,6 +12,24 @@
   in with the seat's full power, so a key with caps `read,own` could set
   its seat's password and then sign in with every capability. Setting a
   password now needs read, write and own, and manage too on an admin seat.
+- A create of a namespace name that already exists now gives the
+  namespace's record only to a caller that may read that record. Before,
+  any member of the same tenant got the scope, display name and placement
+  back, also with no grant on the namespace. Now that member gets 403,
+  the same answer as a caller from another tenant. The owner, an admin, a
+  grantee, the owner's `own` sponsor and the operator still get 200. A key
+  with `write` but not `read` gets 200 with only the name and
+  `existing: true`, not the record.
+- A member with no access to a deleted namespace no longer learns from a
+  create that the name is in the trash, or its purge date. It gets 403.
+- The namespace record, its columns and its index detail now need the
+  `read` capability, as a read ticket does. A key made with only
+  `manage` or only `write` gets 403 there. Before, such a key could read
+  the record of a namespace whose data it could not read. The operator
+  is not changed.
+- The trash list no longer shows a deleted namespace to the owner's
+  `read` sponsor. The deleted namespace's record was already hidden from
+  that sponsor; now the list and the record agree.
 
 ## v0.7.2 (2026-12-18)
 
