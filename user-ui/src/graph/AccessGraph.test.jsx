@@ -3,7 +3,7 @@
 // target on the left, whatever the two cards' heights.
 import { it, expect } from 'vitest'
 import { resolveEdgeEnds } from '@quantumwake/kgraph'
-import { paint } from './AccessGraph'
+import { paint, defaultEdgeOptions } from './AccessGraph'
 
 const edges = [
   { id: 'e1', source: 'seat', target: 'route', data: {} },
@@ -44,4 +44,10 @@ it('an edge to a card far above still leaves right and enters left', () => {
   expect(ends.targetX).toBe(460)
   const floating = resolveEdgeEnds({ source, target, anchor: 'floating' })
   expect(floating.sourcePosition).toBe('top')
+})
+
+// paint names the handles. The canvas draws none, so the edge needs the fixed anchor to end there.
+// With the floating anchor the edge would take the nearest side again.
+it('the canvas uses the fixed anchor, so the ends sit where paint puts them', () => {
+  expect(defaultEdgeOptions.anchor).toBe('fixed')
 })

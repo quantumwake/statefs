@@ -58,7 +58,7 @@ const edgeTypes = { default: AnimatedEdge }
 // above left from the top and curved into the next card's side.
 const DIRECTION = 'LR'
 const ENDS = { LR: { sourceHandle: 'source-3', targetHandle: 'target-2' }, TB: { sourceHandle: 'source-4', targetHandle: 'target-1' } }
-const defaultEdgeOptions = { anchor: 'fixed', path: 'bezier' }
+export const defaultEdgeOptions = { anchor: 'fixed', path: 'bezier' }
 
 // paint: the ends of each edge from the layout direction, and its
 // colour, width and dash from its route.
