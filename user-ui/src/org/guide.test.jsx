@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
-import { guideFor, firstOpen, guideHidden, hideGuide } from '../lib/guide'
+import { guideFor, firstOpen, guideHidden, hideGuide, allDone, withMarks, guideMarks, markGuide, guideKey } from '../lib/guide'
 import { labelOf } from '../lib/allowedKinds'
 import Guide from './pages/Guide'
 
@@ -41,12 +41,43 @@ describe('the jobs', () => {
     expect(firstOpen(guideFor({ ...admin, channels: [] }))).toBe('channel')
     expect(firstOpen(guideFor(admin))).toBe('agent')
   })
+
+  it('a mark moves the guide on, but never past what the console sees as not done', () => {
+    const marked = withMarks(guideFor(admin), ['agent', 'people'])
+    expect(marked.filter((j) => j.marked).map((j) => j.id)).toEqual(['agent', 'people'])
+    expect(firstOpen(marked)).toBe('plugins')
+    // No channel yet: the console sees that, so a mark does not hide it.
+    expect(withMarks(guideFor({ ...admin, channels: [] }), ['channel'])[0].done).toBe(false)
+  })
+
+  it('is all done only when every job is done', () => {
+    expect(allDone(guideFor(admin))).toBe(false)
+    expect(allDone(withMarks(guideFor(admin), ['agent', 'people', 'plugins']))).toBe(false)
+    expect(allDone(withMarks(guideFor(admin), ['agent', 'people', 'plugins', 'limits']))).toBe(true)
+    expect(allDone([])).toBe(false)
+  })
+
+  it('keeps the marks in this browser, and nothing breaks without storage', () => {
+    const kept = new Map()
+    vi.stubGlobal('localStorage', { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) })
+    expect(guideMarks()).toEqual([])
+    const m = markGuide(markGuide([], 'agent', true), 'agent', true)
+    expect(m).toEqual(['agent'])
+    expect(guideMarks()).toEqual(['agent'])
+    expect(markGuide(m, 'agent', false)).toEqual([])
+    kept.set(guideKey('statefs-home-guide-done'), '{"not":"a list"}')
+    expect(guideMarks()).toEqual([])
+    vi.stubGlobal('localStorage', { getItem() { throw new Error('no') }, setItem() { throw new Error('no') }, removeItem() { throw new Error('no') } })
+    expect(guideMarks()).toEqual([])
+    expect(markGuide([], 'people', true)).toEqual(['people'])
+    vi.unstubAllGlobals()
+  })
 })
 
 describe('the guide on the screen', () => {
-  const show = () => {
-    const f = { openDialog: vi.fn(), go: vi.fn(), select: vi.fn(), onHide: vi.fn(), log: vi.fn() }
-    const jobs = guideFor(admin)
+  const show = (marks = []) => {
+    const f = { openDialog: vi.fn(), go: vi.fn(), select: vi.fn(), onHide: vi.fn(), onMark: vi.fn(), log: vi.fn() }
+    const jobs = withMarks(guideFor(admin), marks)
     render(<ThemeProvider theme={defaultTheme}><Guide jobs={jobs} first={firstOpen(jobs)} channels={CHANNELS} {...f} /></ThemeProvider>)
     return f
   }
@@ -61,6 +92,30 @@ describe('the guide on the screen', () => {
     expect(f.go).toHaveBeenCalledWith('plugins')
     click(/Choose who can post what/); click(/support/)
     expect(f.select).toHaveBeenCalledWith({ type: 'namespace', id: 'n1' })
+  })
+
+  it('shows the next step first, with one primary button, and the done jobs as done', () => {
+    const f = show()
+    const next = screen.getByRole('region', { name: 'Connect your agents' })
+    expect(next.textContent).toMatch(/^Step 2 of 5Connect your agents/)
+    const docs = screen.getByRole('link', { name: 'How to install parley' })
+    expect(docs.getAttribute('href')).toContain('parley')
+    expect(docs.getAttribute('target')).toBe('_blank')
+    const list = screen.getByRole('list', { name: 'All steps' })
+    expect(list.textContent).toMatch(/Make a channelDone/)
+    // The console sees the channel, so it cannot be marked. The agent it cannot see.
+    click('Mark as done')
+    expect(f.onMark).toHaveBeenCalledWith('agent', true)
+    click(/Make a channel/)
+    expect(screen.queryByRole('button', { name: 'Mark as done' })).toBeNull()
+  })
+
+  it('a job marked as done can be marked as not done', () => {
+    const f = show(['agent'])
+    expect(screen.getByRole('region', { name: 'Let others in' })).toBeTruthy()
+    click(/Connect your agents/)
+    click('Mark as not done')
+    expect(f.onMark).toHaveBeenCalledWith('agent', false)
   })
 
   it('can be hidden, and this browser keeps that', () => {

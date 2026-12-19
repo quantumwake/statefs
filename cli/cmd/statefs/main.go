@@ -127,6 +127,7 @@ func newRoot() *cobra.Command {
 		verbs.NewGrantCmd(),
 		verbs.NewRevokeCmd(),
 		verbs.NewGrantsCmd(),
+		verbs.NewTeamsCmd(),
 		verbs.NewLoadCmd(),
 		verbs.NewBenchCmd(),
 		verbs.NewExportCmd(),

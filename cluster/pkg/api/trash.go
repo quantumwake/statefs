@@ -19,7 +19,7 @@
 //   - absent from every listing (scope search, name search, the operator
 //     console's listing, the tenant graph, an application's own list),
 //     except the trash listing (?deleted=true);
-//   - readable by its owner (and the owner's sponsor), the tenant's admins
+//   - readable by its owner (and the owner's `own` sponsor), the tenant's admins
 //     and the operator — record, route and read-only tickets — and by
 //     nobody else: grantees and other members get the same 404 as for a
 //     name that does not exist (trashVisibleTo);
@@ -445,7 +445,10 @@ func purgeConfirmed(rec postgres.TrashRecord, confirm string) bool {
 // caller's tenant's namespaces in the trash, soonest purge first, each
 // with deleted_at, deleted_by, purge_after and days_left. An admin seat
 // (and the operator, naming ?tenant=) sees the tenant's whole trash; any
-// other seat sees what it owns or sponsors. Never another tenant's.
+// other seat sees what it owns, or what a seat it sponsors with `own`
+// owns. Never another tenant's. The list shows exactly the namespaces
+// whose trashed record the caller may read (trashVisibleTo): a `read`
+// sponsor gets 404 on that record, so the list does not show it either.
 func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 	if !s.identityEnabled(w) || !s.trashEnabled(w) {
 		return
@@ -467,7 +470,22 @@ func (s *Server) listTrash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.writeTrashList(w, r, a.tenant.ID, recs)
+	s.writeTrashList(w, r, a.tenant.ID, s.trashVisibleOnly(r, recs))
+}
+
+// trashVisibleOnly keeps the records the caller may see in the trash, by
+// the same rule as the trashed record itself (trashVisibleTo). The store
+// already narrows the page the same way; this keeps one rule in one
+// place, so the list and the record cannot drift apart again.
+func (s *Server) trashVisibleOnly(r *http.Request, recs []postgres.TrashRecord) []postgres.TrashRecord {
+	out := make([]postgres.TrashRecord, 0, len(recs))
+	for _, rec := range recs {
+		if s.trashVisibleTo(r, rec.TenantID, rec.OwnerMembershipID) {
+			out = append(out, rec)
+		}
+	}
+
+	return out
 }
 
 // writeTrashList renders a trash listing with the tenant's retention.

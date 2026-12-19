@@ -1485,19 +1485,22 @@ func (s *Store) ClaimNamespace(
 	return claimed == 1, nil
 }
 
-// DeleteGrantsForNamespace removes every direct grant on a namespace.
-// The teardown calls it after the pin is released. statefs_grant has
-// no foreign key to the pin, so this sweep is what removes the rows.
-// Each row stores the pin's incarnation. A row this call leaves
-// behind does not match a later pin of the same name.
+// DeleteGrantsForNamespace removes every direct grant and every team
+// grant on a namespace. The teardown calls it after the pin is released.
+// Neither table has a foreign key to the pin, so this sweep is what
+// removes a row the unpin left. Each row stores the pin's incarnation.
+// A row this call leaves behind does not match a later pin of the same
+// name.
 func (s *Store) DeleteGrantsForNamespace(ctx context.Context, namespace string) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM statefs_grant WHERE namespace = $1`, namespace)
-	if err != nil {
-		return 0, fmt.Errorf("delete grants for namespace: %w", err)
-	}
-
-	removed, err := res.RowsAffected()
+	var removed int64
+	err := s.db.QueryRowContext(ctx,
+		`WITH direct AS (
+		   DELETE FROM statefs_grant WHERE namespace = $1 RETURNING 1
+		 ), team AS (
+		   DELETE FROM statefs_team_grant WHERE namespace = $1 RETURNING 1
+		 )
+		 SELECT (SELECT count(*) FROM direct) + (SELECT count(*) FROM team)`,
+		namespace).Scan(&removed)
 	if err != nil {
 		return 0, fmt.Errorf("delete grants for namespace: %w", err)
 	}
@@ -1625,6 +1628,26 @@ func (s *Store) RecordTokenIssue(ctx context.Context, jti, identityID, membershi
 	}
 
 	return nil
+}
+
+// TokenCredential answers the credential behind an acting token: its kind
+// (password, api_key, public_key, jwt_claims) and the authenticator id ("" when
+// the authenticator was removed since). found is false for a jti with no
+// row (a swept token, or none). It is the audit chain of RFC-0019 §8: a
+// change log line names the credential, never the secret.
+func (s *Store) TokenCredential(ctx context.Context, jti string) (kind, authenticatorID string, found bool, err error) {
+	var id sql.NullString
+	err = s.db.QueryRowContext(ctx,
+		`SELECT kind, authenticator_id::text FROM statefs_token_issue WHERE jti = $1`, jti).Scan(&kind, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+
+	if err != nil {
+		return "", "", false, fmt.Errorf("token credential: %w", err)
+	}
+
+	return kind, id.String, true, nil
 }
 
 // PageCap bounds every list the consoles page through (RFC-0012 §4):

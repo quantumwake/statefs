@@ -32,6 +32,10 @@ type faultHook struct {
 	scanCol              int
 	scanVal              driver.Value
 	failCommit           bool
+	// failBegin makes BeginTx return the fault. The call starts no transaction.
+	failBegin bool
+	// forced is the error a matched exec or query returns. Nil means errFault.
+	forced error
 	// nextErrContains makes the rows of a matching query end with an
 	// error after the first row, so rows.Err() reports it.
 	nextErrContains string
@@ -92,6 +96,23 @@ func (h *faultHook) commitFails() bool {
 	return h.failCommit
 }
 
+func (h *faultHook) beginFails() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.failBegin
+}
+
+// driven is the error a matched call returns.
+func (h *faultHook) driven() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.forced != nil {
+		return h.forced
+	}
+
+	return errFault
+}
+
 // faultConnector opens a pq connection and wraps it. The store uses
 // database/sql, so the hook sits on the driver the same way a pgx hook
 // would sit on a pgx connection.
@@ -133,6 +154,10 @@ func (c *faultConn) PrepareContext(ctx context.Context, query string) (driver.St
 }
 
 func (c *faultConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if c.hook.beginFails() {
+		return nil, errFault
+	}
+
 	tx, err := c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -188,7 +213,7 @@ func (t *faultTx) Commit() error {
 
 func (h *faultHook) exec(ctx context.Context, execer driver.ExecerContext, query string, args []driver.NamedValue) (driver.Result, error) {
 	if h.rejectExec(query) {
-		return nil, errFault
+		return nil, h.driven()
 	}
 
 	res, err := execer.ExecContext(ctx, query, args)
@@ -205,7 +230,7 @@ func (h *faultHook) exec(ctx context.Context, execer driver.ExecerContext, query
 
 func (h *faultHook) query(ctx context.Context, queryer driver.QueryerContext, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if h.rejectQuery(query) {
-		return nil, errFault
+		return nil, h.driven()
 	}
 
 	rows, err := queryer.QueryContext(ctx, query, args)
@@ -367,10 +392,10 @@ func TestListGrantsScanError(t *testing.T) {
 	}
 }
 
-func TestDeleteGrantsForNamespaceExecError(t *testing.T) {
+func TestDeleteGrantsForNamespaceQueryError(t *testing.T) {
 	hook := &faultHook{}
 	f, _, m := faultWorld(t, hook)
-	hook.execContains = "DELETE FROM statefs_grant WHERE namespace"
+	hook.queryContains = "DELETE FROM statefs_grant WHERE namespace"
 	removed, err := f.store.DeleteGrantsForNamespace(f.ctx, "pins")
 	if removed != 0 || !errors.Is(err, errFault) || !strings.Contains(err.Error(), "delete grants for namespace") {
 		t.Fatalf("removed=%d err=%v", removed, err)
@@ -382,12 +407,14 @@ func TestDeleteGrantsForNamespaceExecError(t *testing.T) {
 	}
 }
 
-func TestDeleteGrantsForNamespaceRowsAffectedError(t *testing.T) {
+func TestDeleteGrantsForNamespaceScanError(t *testing.T) {
 	hook := &faultHook{}
 	f, _, m := faultWorld(t, hook)
-	hook.rowsAffectedContains = "DELETE FROM statefs_grant WHERE namespace"
+	hook.scanContains = "DELETE FROM statefs_grant WHERE namespace"
+	hook.scanCol = 0
+	hook.scanVal = "not-a-count"
 	removed, err := f.store.DeleteGrantsForNamespace(f.ctx, "pins")
-	if removed != 0 || !errors.Is(err, errFault) || !strings.Contains(err.Error(), "delete grants for namespace") {
+	if removed != 0 || err == nil || !strings.Contains(err.Error(), "delete grants for namespace") {
 		t.Fatalf("removed=%d err=%v", removed, err)
 	}
 
@@ -396,6 +423,70 @@ func TestDeleteGrantsForNamespaceRowsAffectedError(t *testing.T) {
 	access, err := f.store.GrantFor(f.ctx, m.ID, "pins")
 	if err != nil || access != "" {
 		t.Fatalf("grant after a count fault: %q %v", access, err)
+	}
+}
+
+func TestUnpinTeamGrantDeleteError(t *testing.T) {
+	hook := &faultHook{}
+	f, _, _ := faultWorld(t, hook)
+	hook.execContains = "DELETE FROM statefs_team_grant WHERE namespace IN"
+	err := f.store.Unpin(f.ctx, "pins")
+	if !errors.Is(err, errFault) || !strings.Contains(err.Error(), "unpin:") {
+		t.Fatal(err)
+	}
+
+	if _, _, ok, err := f.store.NamespaceOwner(f.ctx, "pins"); err != nil || !ok {
+		t.Fatalf("pin after a failed unpin: ok %v err %v", ok, err)
+	}
+}
+
+func TestUnpinWithPendingDeletesTeamGrantError(t *testing.T) {
+	hook := &faultHook{}
+	f, _, _ := faultWorld(t, hook)
+	hook.execContains = "DELETE FROM statefs_team_grant WHERE namespace = $1"
+	_, err := f.store.UnpinWithPendingDeletes(f.ctx, "pins", f.node, nil)
+	if !errors.Is(err, errFault) || !strings.Contains(err.Error(), "team grants") {
+		t.Fatal(err)
+	}
+
+	if _, _, ok, err := f.store.NamespaceOwner(f.ctx, "pins"); err != nil || !ok {
+		t.Fatalf("pin after a rolled-back unpin: ok %v err %v", ok, err)
+	}
+}
+
+func TestRepinTeamGrantUpdateError(t *testing.T) {
+	hook := &faultHook{}
+	f, tn, m := faultWorld(t, hook)
+	if err := f.store.Register(f.ctx, cluster.Node{ID: "group-b", BaseURL: "http://member-b"}); err != nil {
+		t.Fatal(err)
+	}
+
+	team := f.makeTeam(tn, "reviewers")
+	f.addToTeam(team, tn, m.ID)
+	f.teamGrant(team, "pins", cluster.GrantWrite, []string{"post.decision"})
+	before := pinIncarnationOf(t, f, "pins")
+	hook.execContains = "UPDATE statefs_team_grant"
+	err := f.store.Repin(f.ctx, "pins", "group-b")
+	if !errors.Is(err, errFault) || !strings.Contains(err.Error(), "repin team grants") {
+		t.Fatal(err)
+	}
+
+	if pinIncarnationOf(t, f, "pins") != before {
+		t.Fatal("a failed repin changed the incarnation")
+	}
+
+	if grantIncarnationOf(t, f, m.ID, "pins") != before {
+		t.Fatal("a failed repin moved the direct grant")
+	}
+
+	var teamInc string
+	if err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT incarnation::text FROM statefs_team_grant WHERE team_id = $1 AND namespace = 'pins'`, team).Scan(&teamInc); err != nil {
+		t.Fatal(err)
+	}
+
+	if teamInc != before {
+		t.Fatal("a failed repin moved the team grant")
 	}
 }
 

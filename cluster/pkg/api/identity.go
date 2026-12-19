@@ -144,6 +144,8 @@ type IdentityStore interface {
 	// and the acting application's own _cluster membership id for one
 	// minted by act_as (RFC-0019 amendment §17).
 	RecordTokenIssue(ctx context.Context, jti, identityID, membershipID string, authenticatorID *string, kind string, expiresAt time.Time, actMembershipID, actUsername *string) error
+	// TokenCredential is the credential behind an acting token (audit.go).
+	TokenCredential(ctx context.Context, jti string) (kind, authenticatorID string, found bool, err error)
 	LiveSessions(ctx context.Context, tenantID, membershipID string, limit, offset int) ([]postgres.Session, error)
 	CountLiveSessions(ctx context.Context, tenantID string) (map[string]int, error)
 	TenantNamespaceStats(ctx context.Context, tenantID string) (total int, ownedBy map[string]int, err error)
@@ -228,6 +230,22 @@ type IdentityStore interface {
 	// member-delete route runs before it removes a seat, so a pin is
 	// never left owning nothing that can reach it.
 	NamespacesOwnedByCount(ctx context.Context, membershipID string) (int, error)
+
+	// Teams (RFC-0039). A team, its seats and its grants stay in one
+	// organization. TeamGrantNames is the team grants of this life on
+	// one seat and namespace, in byte order of the team name. A trashed
+	// pin of this life counts. A grant from another life does not.
+	// Rule 8 reads it. UpsertTeamGrant with setKinds false keeps the
+	// stored kinds of a write. setKinds true replaces them.
+	CreateTeam(ctx context.Context, tenantID, name string, createdBy *string) (postgres.TeamRecord, error)
+	RenameTeam(ctx context.Context, tenantID, name, newName string) error
+	DeleteTeam(ctx context.Context, tenantID, name string) (bool, error)
+	AddTeamSeat(ctx context.Context, tenantID, name, membershipID string, addedBy *string) error
+	RemoveTeamSeat(ctx context.Context, tenantID, name, membershipID string) (bool, error)
+	UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, access string, kinds []string, setKinds bool, createdBy *string) error
+	DeleteTeamGrant(ctx context.Context, tenantID, name, namespace string) (bool, error)
+	ListTeams(ctx context.Context, tenantID, membershipID string) ([]postgres.TeamRecord, error)
+	TeamGrantNames(ctx context.Context, membershipID, namespace string) ([]string, error)
 }
 
 // Acting-token lifetime (RFC-0011 §12.2, SR-22): every exchange, including
@@ -1368,7 +1386,7 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 	// username is the FINAL name: where seating is restricted it is
 	// <tenant>.<name>, never the name asked for, and the caller must show
 	// that one (it is what the member signs in and is named by).
-	s.log.Info("member added", "tenant", a.tenant.Slug, "username", m.Username, "kind", m.Kind, "admin", m.IsAdmin)
+	s.logChange(r, "member added", seatChanger(a), "username", m.Username, "kind", m.Kind, "admin", m.IsAdmin)
 	writeJSON(w, http.StatusOK, map[string]any{"member": m, "username": m.Username, "prefixed": restricted})
 }
 
@@ -1879,6 +1897,21 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A password signs in with the seat's full power. A narrowed credential
+	// (a read,own key) must not mint one: that turns a narrow key into the
+	// full seat. So the caller needs read, write and own, and manage too
+	// when its seat is an admin.
+	need := []string{auth.CapRead, auth.CapWrite, auth.CapOwn}
+	if a.IsAdmin {
+		need = auth.AllCaps
+	}
+	for _, c := range need {
+		if !a.operator && !a.Can(c) {
+			writeError(w, http.StatusForbidden, "setting a password needs a credential that is not narrowed ("+strings.Join(need, ", ")+"); this one lacks "+c)
+			return
+		}
+	}
+
 	if refuseIdentityProviderSession(w, a) {
 		return
 	}
@@ -1932,6 +1965,7 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.logChange(r, "password set", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"username": m.Username})
 }
 
@@ -2755,10 +2789,16 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Removing a grant only narrows a seat, retired or not, so this
-		// stays the "any" lookup.
+		// A retired seat can still lose a grant. Rule 8: when a team
+		// grants this namespace, only an administrator with manage,
+		// or the operator, may delete the direct row. The text names
+		// the team.
 		m, ok := s.memberOf(w, r, a, r.URL.Query().Get("username"), anySeat)
 		if !ok {
+			return
+		}
+
+		if s.refuseDirectOverTeam(w, r, a, m.ID, ns) {
 			return
 		}
 
@@ -2773,6 +2813,7 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		s.logChange(r, "grant removed", seatChanger(a), "username", m.Username, "namespace", ns)
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": map[string]string{"username": m.Username, "namespace": ns}})
 
 	default:
@@ -2834,6 +2875,10 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if s.refuseDirectOverTeam(w, r, a, m.ID, req.Namespace) {
+			return
+		}
+
 		err = s.putGrant(r.Context(), m.ID, req.Namespace, req.Access, req.Kinds, a.createdBy())
 		if errors.Is(err, postgres.ErrNamespaceNotPinned) { // it moved or was deleted after the checks above
 			writeError(w, http.StatusNotFound, "namespace not in this tenant")
@@ -2845,10 +2890,9 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.log.Info("grant set", "tenant", a.tenant.Slug, "username", m.Username, "namespace", req.Namespace, "access", req.Access)
+		s.logChange(r, "grant set", seatChanger(a), "username", m.Username, "namespace", req.Namespace, "access", req.Access)
 		if req.Kinds != nil {
-			s.log.Info("grant kinds set", "tenant", a.tenant.Slug, "username", m.Username, "namespace", req.Namespace,
-				"kinds", *req.Kinds, "by", callerName(a.Identity))
+			s.logChange(r, "grant kinds set", seatChanger(a), "username", m.Username, "namespace", req.Namespace, "kinds", *req.Kinds)
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{"granted": req})

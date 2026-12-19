@@ -36,10 +36,20 @@ type fakeMember struct {
 	honourExp     bool
 	refuseSubject string
 	movedHead     *int64
+	// raws records the raw ticket of each tail; refuseRaw is the member
+	// refusing one ticket with 401 (it no longer verifies there).
+	raws      []string
+	refuseRaw string
 }
 
 func cred(subject string, ttl time.Duration) Credential {
 	return Credential{Raw: "t-" + subject, Exp: time.Now().Add(ttl), Subject: subject}
+}
+
+func (f *fakeMember) openedRaw() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.raws...)
 }
 
 func (f *fakeMember) opened() []string {
@@ -67,10 +77,14 @@ func (f *fakeMember) append(n int) {
 func (f *fakeMember) Tail(ctx context.Context, _, _ string, from int64, cred Credential, opened func(), fn func(int64, []types.Record) error) (int64, error) {
 	f.mu.Lock()
 	f.opens = append(f.opens, cred.Subject)
+	f.raws = append(f.raws, cred.Raw)
 	f.mu.Unlock()
 	f.tails.Add(1)
 	if f.refuse != nil {
 		return from, f.refuse // the member's status line was not 200
+	}
+	if f.refuseRaw != "" && cred.Raw == f.refuseRaw {
+		return from, &RefusedError{Status: 401}
 	}
 	if f.refuseSubject != "" && cred.Subject == f.refuseSubject {
 		return from, &RefusedError{Status: 503, Code: "events_cap"}
