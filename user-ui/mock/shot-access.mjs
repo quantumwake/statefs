@@ -57,7 +57,7 @@ async function openNamespace(page, name) {
 
 async function graph(page, shot, name) {
   await button(page, 'Show as a graph').first().click()
-  await page.getByText('replaced: does not count').waitFor()
+  await page.getByText('dashed: replaced, does not count').waitFor()
   await page.waitForTimeout(900)
   await shot(name)
   await page.keyboard.press('Escape')
@@ -70,7 +70,10 @@ await wait(at(PORTS.home))
 
 const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM } : {})
 for (const scheme of ['dark', 'light']) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: scheme })
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: scheme })
+  // The console's own theme switch, as shot-kinds.mjs sets it.
+  await context.addInitScript((t) => localStorage.setItem('statefs.console.theme', t), scheme === 'dark' ? 'graphite' : 'light')
+  const page = await context.newPage()
   const shot = (name) => page.screenshot({ path: path.join(out, `${name}-${scheme}.png`) })
 
   // An administrator: a seat with team and replaced routes, then a channel.

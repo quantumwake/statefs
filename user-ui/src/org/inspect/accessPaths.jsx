@@ -11,7 +11,7 @@
 // The section hides itself on 404: the caller may not read this answer,
 // or the directory has no such route yet.
 import { lazy, Suspense, useMemo, useState } from 'react'
-import { TerminalButton, TerminalTabViewSection, TerminalDialog } from '@quantumwake/terminal-ux-components'
+import { TerminalButton, TerminalTabViewSection, TerminalDialog, StatusDot } from '@quantumwake/terminal-ux-components'
 import { Waypoints } from 'lucide-react'
 import { api } from '../../api'
 import { useResource } from '../../lib/cache'
@@ -46,7 +46,7 @@ function useAccess(key, fetch) {
 function Route({ r }) {
   return (
     <div className={`text-[12px] ${r.replaced ? 'text-studio-faint' : 'text-studio-text'}`}>
-      <span aria-hidden style={{ color: routeColor(r.type) }}>●</span>{' '}
+      <span className="inline-block align-middle"><StatusDot color={routeColor(r.type)} size={7} /></span>{' '}
       <span className={r.replaced ? 'line-through' : ''}>{routeLabel(r)}: {r.type === 'team' || r.type === 'direct' ? routeWords(r) : `${r.access} access`}</span>
       {r.replaced && <span> (replaced by the direct grant)</span>}
     </div>
@@ -69,14 +69,13 @@ function PathRows({ items, name, onOpen }) {
   ))
 }
 
-// Legend: the colour of each route, in the graph window.
+// Legend: the colour of each route, in the graph window, drawn with the
+// library's StatusDot as the topology's legend is.
 function Legend() {
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-studio-line px-3 py-2 text-[12px] text-studio-faint">
-      {Object.entries(ROUTES).map(([type, r]) => (
-        <span key={type} className="inline-flex items-center gap-1.5"><span aria-hidden className="inline-block w-5 border-t-2" style={{ borderColor: routeColor(type) }} />{r.label}</span>
-      ))}
-      <span className="inline-flex items-center gap-1.5"><span aria-hidden className="inline-block w-5 border-t-2 border-dashed border-studio-faint" />replaced: does not count</span>
+      {Object.entries(ROUTES).map(([type, r]) => <StatusDot key={type} color={routeColor(type)} label={r.label} size={7} labelTone="text" />)}
+      <StatusDot color={palette['text-subdued']} label="dashed: replaced, does not count" size={7} labelTone="text" />
     </div>
   )
 }
