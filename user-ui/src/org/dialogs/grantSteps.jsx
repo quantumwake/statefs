@@ -13,6 +13,7 @@ import { KIND_LOOK, KindTag, Empty, Field, muted, short } from '../../ui/bits'
 import { kindOf } from '../../lib/kinds'
 import { DEFAULT_GROUP, GROUP_ALL, GROUP_HELP, GROUP_SHARED, classKey, classesOf, groupChips, groupEmpty } from '../../lib/groups'
 import { matchesMember, onBehalfOf, personName, personParts } from '../../lib/people'
+import { effectiveGrants } from '../../lib/allowedKinds'
 import { byNamespace, nowWords, ownerWords, sharedWords } from '../../lib/access'
 import { useGroupPage } from './dialogs'
 
@@ -94,7 +95,7 @@ export function NamespaceStep({ value, owner, members, chosen, onPick }) {
   const [grants, setGrants] = useState(null) // by namespace, or null: not read
   useEffect(() => {
     let alive = true
-    api.grants().then((out) => alive && setGrants(byNamespace(out.grants)), () => {})
+    api.grants().then((out) => alive && setGrants(byNamespace(effectiveGrants(out.grants))), () => {})
     return () => { alive = false }
   }, [])
   // Until the person chooses a group, the list starts with the shared ones

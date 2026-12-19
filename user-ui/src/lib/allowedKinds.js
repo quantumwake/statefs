@@ -205,16 +205,48 @@ export function changeOf(before, after) {
   return kinds.some((k) => RANK[choiceIn(after, k)] < RANK[choiceIn(before, k)]) ? 'less' : 'more'
 }
 
+// ── where a grant comes from (RFC-0039) ──────────────────────────────────
+
+// The list of grants has one row for each direct grant and one row for each
+// team grant of each seat. `source` is "direct" or the name of the team. A
+// list from a directory with no teams has no `source`: all rows are direct.
+export const DIRECT = 'direct'
+export const isDirect = (g) => !g.source || g.source === DIRECT
+
+// effectiveGrants: one row for each (account, namespace), by the rules of
+// the directory (RFC-0039 §6.3): a direct row wins, whole. Else the team rows
+// add up: write if one row has write, and the kinds of the write rows.
+// Each row keeps its first fields and gets `source` ("direct" or the team
+// names), `teams` (the names that give it, when it comes from teams) and
+// `replaces` (the teams that a direct row replaces).
+export function effectiveGrants(rows) {
+  const groups = new Map()
+  for (const g of rows || []) {
+    const key = `${g.username}\u0000${g.namespace}`
+    groups.set(key, [...(groups.get(key) || []), g])
+  }
+  return [...groups.values()].map((group) => {
+    const direct = group.find(isDirect)
+    const teams = group.filter((g) => !isDirect(g))
+    const names = [...new Set(teams.map((g) => g.source))].sort()
+    if (direct) return { ...direct, source: DIRECT, teams: [], replaces: names }
+    const writes = teams.filter((g) => g.access === 'write')
+    const kinds = [...new Set(writes.flatMap((g) => strings(g.kinds)))]
+    return { ...teams[0], access: writes.length ? 'write' : 'read', kinds, source: names.join(', '), teams: names, replaces: [] }
+  })
+}
+
 // writersOf: the accounts that can write, with the more kinds of each: the
 // owner and the administrators (they need no grant to write), then each
-// account with a write grant. A read grant gives no kinds.
+// account with a write grant, direct or from its teams. A read grant gives
+// no kinds.
 export function writersOf(meta, grants, people) {
   const byName = new Map()
   for (const p of people || []) {
     if (p.is_admin || (p.id && p.id === meta?.owner_membership_id)) byName.set(p.username, { username: p.username, kinds: [] })
   }
 
-  for (const g of grants || []) {
+  for (const g of effectiveGrants(grants)) {
     if (g.access === 'write') byName.set(g.username, { username: g.username, kinds: strings(g.kinds) })
   }
   return [...byName.values()]

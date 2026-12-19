@@ -354,6 +354,17 @@ export const api = {
   sessions: (membership = '', limit = 100, offset = 0) =>
     get('/api/v1/tenant/sessions?membership=' + enc(membership) + '&limit=' + limit + '&offset=' + offset),
 
+  // ── access paths (RFC-0039 §6.3 Routes): every namespace a seat
+  // reaches, or every seat that reaches a namespace, with each route. An
+  // administrator with manage reads both; a seat reads its own; an owner
+  // reads its namespaces. Anyone else gets 404, as for a route that is not
+  // deployed: the section stays hidden either way.
+  seatAccess: (username, cursor = '') =>
+    get('/api/v1/tenant/access/seat?username=' + enc(username) + (cursor ? '&cursor=' + enc(cursor) : '')),
+  // username narrows the namespace view to one seat (the grant window).
+  namespaceAccess: (namespace, cursor = '', username = '') =>
+    get('/api/v1/tenant/access/namespace?namespace=' + enc(namespace) + (cursor ? '&cursor=' + enc(cursor) : '') + (username ? '&username=' + enc(username) : '')),
+
   // ── tenant plane (admins) + self-service ──
   members: () => get('/api/v1/tenant/members'),
   addMember: (body) => send('POST', '/api/v1/tenant/members', body),
@@ -383,6 +394,21 @@ export const api = {
   addGrant: (username, namespace, access, kinds) => send('POST', '/api/v1/tenant/grants', { username, namespace, access, ...(kinds ? { kinds } : {}) }),
   revokeGrant: (username, namespace) =>
     send('DELETE', '/api/v1/tenant/grants?username=' + enc(username) + '&namespace=' + enc(namespace)),
+
+  // ── teams (RFC-0039 §6.3 Routes): a set of seats that share grants. An
+  // administrator with "manage" changes them; any other seat reads its own
+  // teams. A directory with no teams answers 404 on all of these. ──
+  teams: () => get('/api/v1/tenant/teams'),
+  addTeam: (name) => send('POST', '/api/v1/tenant/teams', { name }),
+  renameTeam: (name, to) => send('PATCH', '/api/v1/tenant/teams/' + enc(name), { name: to }),
+  removeTeam: (name) => send('DELETE', '/api/v1/tenant/teams/' + enc(name)),
+  addTeamSeat: (name, username) => send('PUT', '/api/v1/tenant/teams/' + enc(name) + '/members/' + enc(username)),
+  removeTeamSeat: (name, username) => send('DELETE', '/api/v1/tenant/teams/' + enc(name) + '/members/' + enc(username)),
+  // `kinds`: as on addGrant. The owner of a namespace sets no kinds.
+  setTeamGrant: (name, namespace, access, kinds) =>
+    send('PUT', '/api/v1/tenant/teams/' + enc(name) + '/grants', { namespace, access, ...(kinds ? { kinds } : {}) }),
+  removeTeamGrant: (name, namespace) =>
+    send('DELETE', '/api/v1/tenant/teams/' + enc(name) + '/grants?namespace=' + enc(namespace)),
 
   // ── person invitations (RFC-0031; tenant admins): a link that seats
   // whoever signs in with it. The raw token comes back ONCE. ──

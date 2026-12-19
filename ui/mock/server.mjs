@@ -215,10 +215,17 @@ for (const [id, name, rules] of [
     application_created: false, indexes: null, head: 412, last_append_at: new Date().toISOString(),
     ...(rules ? { allowed_kinds: rules } : {}),
   })
+  // Teams (RFC-0039): each row has `source`, "direct" or the team. carol is in
+  // reviewers, which gives the decisions: her own grant (write, no types)
+  // replaces it, so the team row does not count. frank gets his types from
+  // two teams, which add up.
   GRANTS.set(id, [
-    { username: 'alice', access: 'write', kinds: rules ? ['post.ask_merge', 'post.deploy'] : [] },
-    { username: 'carol', access: 'write', kinds: [] },
-    { username: 'erin', access: 'write', kinds: rules ? ['post.ask_delete'] : [] },
+    { username: 'alice', access: 'write', kinds: rules ? ['post.ask_merge', 'post.deploy'] : [], source: 'direct', replaces_team: false },
+    { username: 'carol', access: 'write', kinds: [], source: 'direct', replaces_team: true },
+    { username: 'carol', access: 'write', kinds: rules ? ['post.decision'] : [], source: 'reviewers' },
+    { username: 'erin', access: 'write', kinds: rules ? ['post.ask_delete'] : [], source: 'direct', replaces_team: false },
+    { username: 'frank', access: 'write', kinds: rules ? ['post.decision'] : [], source: 'reviewers' },
+    { username: 'frank', access: 'write', kinds: rules ? ['post.instruct'] : [], source: 'ops' },
   ])
 }
 

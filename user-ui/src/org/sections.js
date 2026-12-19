@@ -2,7 +2,7 @@
 // the side menu's entries, in order, with who sees them. An admin-only
 // section is hidden from a member (the server refuses its calls anyway —
 // hiding it is courtesy, never the guard).
-import { LayoutDashboard, Users, KeyRound, Fingerprint, MailPlus, Share2, Database, TerminalSquare, Radio, Network, Server, Plug } from 'lucide-react'
+import { LayoutDashboard, Users, KeyRound, Fingerprint, MailPlus, Share2, UsersRound, Database, TerminalSquare, Radio, Network, Server, Plug } from 'lucide-react'
 
 export const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, blurb: 'the organization at a glance' },
@@ -11,6 +11,7 @@ export const SECTIONS = [
   { id: 'credentials', label: 'Credentials', icon: KeyRound, blurb: 'API keys, public keys and passwords' },
   { id: 'enrollment', label: 'Enrollment', icon: Fingerprint, admin: true, blurb: 'enrollment URLs and agent invitations (PKI)' },
   { id: 'grants', label: 'Grants', icon: Share2, blurb: 'who may read or write which namespace' },
+  { id: 'teams', label: 'Teams', icon: UsersRound, needs: 'teams', blurb: 'sets of seats that share grants' },
   { id: 'namespaces', label: 'Namespaces', icon: Database, blurb: 'where the data lives' },
   { id: 'query', label: 'Query', icon: TerminalSquare, blurb: 'SQL over a namespace' },
   { id: 'sessions', label: 'Sessions', icon: Radio, blurb: 'live tokens' },
@@ -34,6 +35,7 @@ export function describe(id, g) {
     case 'credentials': return plural(g.authenticators?.length, 'key or password', 'keys and passwords')
     case 'enrollment': return 'Keys for machines'
     case 'grants': return 'Who may read or write'
+    case 'teams': return plural(g.teams?.length, 'team', 'teams')
     case 'namespaces': return plural(g.namespace_count, 'namespace', 'namespaces')
     case 'query': return 'SQL over a namespace'
     case 'sessions': return `${live.toLocaleString()} live`
@@ -46,6 +48,8 @@ export function describe(id, g) {
 // visibleSections: what this seat's side menu shows. A section with
 // `needs` also wants that runtime setting (lib/config.js) to hold at least
 // one entry: Plugins is hidden when no plugin service is configured.
+// Teams is hidden when the directory has no team routes: the shell asks
+// the directory and puts the answer in the same place (OrgShell).
 export const visibleSections = (isAdmin, config) =>
   SECTIONS.filter((s) => (!s.admin || isAdmin) && (!s.needs || (config?.[s.needs] || []).length > 0))
 

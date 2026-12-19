@@ -1,0 +1,156 @@
+// The words about a team grant: where a grant comes from, and what a direct
+// grant takes from an account that its team gives access to (RFC-0039
+// example 4: dee loses post.decision).
+import { describe, it, expect } from 'vitest'
+import { accessCounts, directLoss, sourceWords, teamHeadline, teamLine, underTeam } from './teamGrants'
+import { effectiveGrants } from './allowedKinds'
+
+const RULES = { everyone: ['post.comment'], by_grant: ['post.decision'] }
+const row = (username, source, access, kinds = []) => ({ username, namespace: 'orders', membership_id: 'm-' + username, source, access, kinds })
+
+describe('effectiveGrants', () => {
+  it('a direct row wins, whole, and names the teams that it replaces', () => {
+    const [g] = effectiveGrants([row('dee', 'reviewers', 'write', ['post.decision']), row('dee', 'direct', 'write', [])])
+    expect(g).toMatchObject({ access: 'write', kinds: [], source: 'direct', teams: [], replaces: ['reviewers'] })
+  })
+
+  it('team rows add up: write if one has write, the kinds of the write rows', () => {
+    const [g] = effectiveGrants([row('ana', 'readers', 'read'), row('ana', 'reviewers', 'write', ['post.decision']), row('ana', 'writers', 'write', ['post.decision', 'post.claim'])])
+    expect(g).toMatchObject({ access: 'write', kinds: ['post.decision', 'post.claim'], source: 'readers, reviewers, writers', teams: ['readers', 'reviewers', 'writers'] })
+    expect(effectiveGrants([row('ana', 'readers', 'read', ['post.claim'])])[0]).toMatchObject({ access: 'read', kinds: [] })
+  })
+
+  it('a list with no source is all direct', () => {
+    expect(effectiveGrants([{ username: 'a', namespace: 'n', access: 'read' }])).toHaveLength(1)
+    expect(effectiveGrants(undefined)).toEqual([])
+  })
+
+  it('keeps one row for each account and namespace', () => {
+    const out = effectiveGrants([row('a', 'direct', 'read'), { ...row('a', 'direct', 'read'), namespace: 'other' }, row('b', 'reviewers', 'read')])
+    expect(out.map((g) => g.username + g.namespace)).toEqual(['aorders', 'aother', 'borders'])
+  })
+})
+
+describe('sourceWords', () => {
+  it('says direct, the teams, or what a direct grant replaces', () => {
+    expect(sourceWords({ source: 'direct', replaces: [] })).toBe('Direct')
+    expect(sourceWords({ source: 'direct', replaces: ['reviewers'] })).toBe('Direct, replaces team reviewers')
+    expect(sourceWords({ source: 'direct', replaces: ['a', 'b'] })).toBe('Direct, replaces teams a, b')
+    expect(sourceWords({ source: 'reviewers', teams: ['reviewers'] })).toBe('Team reviewers')
+    expect(sourceWords({ source: 'a, b', teams: ['a', 'b'] })).toBe('Teams a, b')
+  })
+})
+
+describe('underTeam', () => {
+  it('is true when a team reaches the pair, from either side', () => {
+    expect(underTeam({ source: 'direct', replaces: ['a'] })).toBe(true)
+    expect(underTeam({ source: 'a', teams: ['a'] })).toBe(true)
+    expect(underTeam({ source: 'direct', replaces: [], replaces_team: true })).toBe(true)
+    expect(underTeam({ source: 'direct', replaces: [] })).toBe(false)
+    expect(underTeam(undefined)).toBe(false)
+  })
+})
+
+// directLoss compares what the seat has NOW (its row of the access view of the
+// namespace) with what it has AFTER the direct grant.
+describe('directLoss', () => {
+  const team = { type: 'team', team: 'reviewers', access: 'write', kinds: ['post.decision'] }
+  const item = (access, kinds, routes) => ({ effective: { access, kinds }, routes })
+  const TICKET = ['post.comment', 'post.decision']
+  const dee = item('write', TICKET, [team])
+  const say = (over) => directLoss({ who: 'dee', item: dee, access: 'write', kinds: [], rules: RULES, ...over })
+
+  it('example 4: dee has the decisions from the team; write with no kinds loses them', () => {
+    const n = say({ item: item('write', ['post.comment'], [{ type: 'direct', access: 'write', kinds: [], replaced: false }, { ...team, replaced: true }]) })
+    // the direct grant is the same as the one proposed: dee already lost the decisions
+    expect(n.text).toContain('Nothing changes for dee now.')
+    const first = say({})
+    expect(first.lead).toBe('dee is in the team reviewers, which gives access here.')
+    expect(first.text).toContain('dee can no longer approve requests.')
+    expect(first.text).not.toContain('no longer write')
+  })
+
+  it('cy has a direct read over the team: no change is no loss; raised to write is a gain', () => {
+    const cy = item('read', ['post.comment'], [{ type: 'direct', access: 'read', kinds: [], replaced: false }, { ...team, replaced: true }])
+    expect(directLoss({ who: 'cy', item: cy, access: 'read', kinds: [], rules: RULES }).text).toBe('A direct grant replaces what the team gives, all of it. Nothing changes for cy now.')
+    const up = directLoss({ who: 'cy', item: cy, access: 'write', kinds: [], rules: RULES })
+    expect(up.text).toContain('cy can then write.')
+    expect(up.text).not.toContain('no longer')
+  })
+
+  it('an administrator keeps write whatever is chosen: only the kinds are lost (rule 1 and 2)', () => {
+    const adm = item('write', TICKET, [{ type: 'admin', access: 'write' }, team])
+    const n = directLoss({ who: 'adm', item: adm, access: 'read', kinds: [], rules: RULES })
+    expect(n.text).toContain('adm can no longer approve requests.')
+    expect(n.text).not.toContain('no longer write')
+  })
+
+  it('read takes the write too, for a seat with no standing', () => {
+    expect(say({ access: 'read' }).text).toContain('dee can no longer write. dee can no longer approve requests.')
+  })
+
+  it('the same kinds change nothing', () => {
+    expect(say({ kinds: ['post.decision'] }).text).toContain('Nothing changes for dee now.')
+  })
+
+  it('a team that gives read and a write with a kind is a gain, not a loss', () => {
+    const ben = item('read', ['post.comment'], [{ type: 'team', team: 'readers', access: 'read', kinds: [] }])
+    const n = directLoss({ who: 'ben', item: ben, access: 'write', kinds: ['post.decision'], rules: RULES })
+    expect(n.text).toContain('ben can then write. ben can then approve requests.')
+  })
+
+  it('a kind that the limits do not name has no effect; no limits, no kinds', () => {
+    expect(say({ rules: { everyone: ['post.comment'], by_grant: [] } }).text).toContain('Nothing changes')
+    expect(say({ rules: null }).text).toContain('Nothing changes')
+  })
+
+  it('names several teams, and says nothing with no team, no row, or an older directory', () => {
+    const two = item('write', TICKET, [team, { ...team, team: 'ops' }])
+    expect(say({ item: two }).lead).toBe('dee is in the teams ops and reviewers, which give access here.')
+    expect(say({ item: item('write', TICKET, [{ type: 'direct', access: 'write' }]) })).toBeNull()
+    expect(say({ item: undefined })).toBeNull()
+    expect(say({ item: null })).toBeNull()
+  })
+})
+
+describe('directLoss: what a direct grant keeps and gives', () => {
+  const team = { type: 'team', team: 'reviewers', access: 'write', kinds: [] }
+  it('a sponsorship with write is kept: a direct read takes no write away', () => {
+    const item = { effective: { access: 'write', kinds: null }, routes: [{ type: 'sponsor', via: 'bot', access: 'write' }, team] }
+    expect(directLoss({ who: 'x', item, access: 'read', kinds: [], rules: null }).text).not.toMatch(/no longer write/)
+  })
+  it('a sponsorship with read keeps read: a read grant over a write team loses the write', () => {
+    const item = { effective: { access: 'write', kinds: null }, routes: [{ type: 'sponsor', via: 'bot', access: 'read' }, team] }
+    expect(directLoss({ who: 'x', item, access: 'read', kinds: [], rules: null }).text).toMatch(/x can no longer write\./)
+  })
+  it('a seat with a direct none has no access now: a read grant gives read', () => {
+    const item = { effective: { access: '', kinds: null }, routes: [{ type: 'direct', access: 'none' }, { ...team, replaced: true }] }
+    expect(directLoss({ who: 'x', item, access: 'read', kinds: [], rules: null }).text).toMatch(/x can then read\./)
+  })
+})
+
+describe('what a team shows', () => {
+  const team = { name: 'reviewers', seats: ['carol', 'coder'], grants: [{ namespace: 'n1', access: 'write' }, { namespace: 'n2', access: 'write' }, { namespace: 'n3', access: 'read' }] }
+  const nsName = (n) => ({ n1: 'release-notes', n2: 'bob-talk', n3: 'trades' })[n]
+
+  it('counts the grants by access', () => {
+    expect(accessCounts(team)).toEqual({ write: 2, read: 1 })
+    expect(accessCounts({})).toEqual({ write: 0, read: 0 })
+  })
+
+  it('says the seats and the namespaces by name, three at most, then a count', () => {
+    expect(teamLine(team, (u) => u, nsName)).toBe('2 seats: carol, coder · 3 namespaces: release-notes, bob-talk, trades')
+    const big = { seats: ['a', 'b', 'c', 'd', 'e'], grants: [{ namespace: 'n1' }] }
+    expect(teamLine(big, (u) => u, nsName)).toBe('5 seats: a, b, c +2 · 1 namespace: release-notes')
+  })
+
+  it('says so for a team with no seat or no grant, and for a team the directory sent bare', () => {
+    expect(teamLine({ seats: [], grants: [] }, (u) => u, nsName)).toBe('No seats · No namespaces')
+    expect(teamLine({}, (u) => u, nsName)).toBe('No seats · No namespaces')
+  })
+
+  it('has a headline with the day when there is one', () => {
+    expect(teamHeadline(team, '12/17/2026')).toBe('2 seats · 3 namespaces · made 12/17/2026')
+    expect(teamHeadline({ seats: ['a'], grants: [] }, '')).toBe('1 seat · 0 namespaces')
+  })
+})

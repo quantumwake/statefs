@@ -31,6 +31,34 @@ describe('the accounts with more types', () => {
     expect(out).not.toContain('bob')
   })
 
+  const row = (username, source, access, kinds = []) => ({ username, namespace: 'n1', source, access, kinds })
+
+  it('a team grant shows its team, and two teams add up in one card', () => {
+    const grants = [row('frank', 'reviewers', 'write', ['post.ask_merge']), row('frank', 'ops', 'write', ['post.ask_approval', 'post.ask_merge'])]
+    const html = renderToStaticMarkup(<MoreAccounts rules={{ everyone: [], by_grant: ['post.ask_merge', 'post.ask_approval'] }} grants={grants} />)
+    expect((html.match(/frank/g) || []).length).toBe(1)
+    expect(text(<MoreAccounts rules={{ everyone: [], by_grant: ['post.ask_merge', 'post.ask_approval'] }} grants={grants} />)).toMatch(/frank · teams ops, reviewers Ask for approval and ask to merge/)
+  })
+
+  it('a grant of the account replaces its team grant: one card for the account, and the team is named and struck', () => {
+    const grants = [row('carol', 'direct', 'write', ['post.ask_merge']), row('carol', 'reviewers', 'write', ['post.ask_approval'])]
+    const out = text(<MoreAccounts rules={{ everyone: [], by_grant: ['post.ask_merge', 'post.ask_approval'] }} grants={grants} />)
+    expect(out).toMatch(/carol Ask to merge Team reviewers: ask for approval The grant of the account replaces the team grant\./)
+    expect(renderToStaticMarkup(<MoreAccounts rules={RULES} grants={grants} />)).toContain('line-through')
+  })
+
+  it('an account that has the same name from two sources has two keys, and no key twice', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    renderToStaticMarkup(<MoreAccounts rules={RULES} grants={[row('a', 'direct', 'write', ['post.ask_merge']), row('b', 'direct', 'write', ['post.ask_merge']), row('b', 'ops', 'write', ['post.ask_merge'])]} />)
+    expect(errors).not.toHaveBeenCalled()
+    errors.mockRestore()
+  })
+
+  it('a grant of the account with no types still names the team that it replaces', () => {
+    const grants = [row('dee', 'direct', 'write'), row('dee', 'reviewers', 'write', ['post.ask_merge'])]
+    expect(text(<MoreAccounts rules={RULES} grants={grants} />)).toMatch(/dee Team reviewers: ask to merge/)
+  })
+
   it('shows nothing when the accounts could not be read, or there are no limits', () => {
     expect(text(<MoreAccounts rules={RULES} grants={null} />)).toBe('')
     expect(text(<MoreAccounts rules={null} grants={[]} />)).toBe('')
