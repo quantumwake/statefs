@@ -675,7 +675,7 @@ async function route(req, res) {
         if (canon !== team.name && teamNamed(T, canon)) return refuse(409, 'team name already exists')
         for (const g of teamGrants) if (g.team === team.name) g.team = canon
         team.name = canon
-        return json(res, 200, { name: nm }) // the answer repeats the name as it was sent
+        return json(res, 200, { name: canon }) // the stored name: trimmed, NFC (#47 46f2ae3)
       }
       if (nameC === null) return refuse(400, TEAM_NAME_TEXT)
       if (!team) return refuse(404, 'team not found')

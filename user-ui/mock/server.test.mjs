@@ -155,9 +155,9 @@ describe('make, rename and delete a team', () => {
   it('rename answers {name}; the grants and the seats follow the new name', async () => {
     const r = await w.call('alice', 'PATCH', T + '/writers', { name: 'authors' })
     expect([r.status, r.body]).toEqual([200, { name: 'authors' }])
-    // the path name is spelled as every name is: spaces at its ends find the team; the answer repeats what was sent
+    // the path name is spelled as every name is: spaces at its ends find the team; the answer is the stored name
     const sp = await w.call('alice', 'PATCH', T + '/%20authors%20', { name: ' writers ' })
-    expect([sp.status, sp.body]).toEqual([200, { name: ' writers ' }])
+    expect([sp.status, sp.body]).toEqual([200, { name: 'writers' }])
     expect((await w.call('alice', 'GET', T)).body.teams.map((t) => t.name)).toContain('writers')
     await w.call('alice', 'PATCH', T + '/writers', { name: 'authors' })
     const list = (await w.call('alice', 'GET', T)).body.teams
