@@ -13,7 +13,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/quantumwake/statefs/client"
@@ -25,15 +27,33 @@ import (
 // ViaHeader is what every upstream request carries (§6.3.1 condition 1).
 const ViaHeader = "X-Statefs-Via"
 
+// DefaultHeaderTimeout is how long a member may take to answer a request's
+// status line when Source.HeaderTimeout is 0 (PROXY_UPSTREAM_HEADER_TIMEOUT).
+// A member accepts a tail and sends its status line at once, so this only
+// ends a member that took the connection and then said nothing; without
+// it, a viewer waiting for the upstream to open held its downstream slot
+// until the viewer itself gave up.
+const DefaultHeaderTimeout = 30 * time.Second
+
+// dialTimeout bounds a TCP connect to a member.
+const dialTimeout = 30 * time.Second
+
 // Source reaches members over HTTP. Replica names this proxy replica in
 // the via header; PageSize is the rows per backfill request (0 = 1024).
 type Source struct {
 	Replica  string
 	PageSize int64
-	// HTTP is the transport used under the signing wrapper; nil = a client
-	// with a 30s dial/response-header timeout and no overall timeout (a
-	// tail is long-lived).
+	// HeaderTimeout bounds the wait for a member's status line on every
+	// tail and page (0 = DefaultHeaderTimeout). It applies only when HTTP
+	// is nil.
+	HeaderTimeout time.Duration
+	// HTTP is the transport used under the signing wrapper; nil = one
+	// shared transport with a 30 s dial timeout, HeaderTimeout for the
+	// status line, and no overall timeout (a tail is long-lived).
 	HTTP *http.Client
+
+	once sync.Once
+	rt   http.RoundTripper
 }
 
 // Tail implements upstream.Source: client.Events under the viewer's
@@ -42,7 +62,7 @@ type Source struct {
 // code. A `moved` end is an *upstream.MovedError with the head the member
 // named; expired and EOF are a clean end.
 func (s *Source) Tail(ctx context.Context, memberURL, namespace string, from int64, cred upstream.Credential, opened func(), fn func(int64, []types.Record) error) (int64, error) {
-	tr := &signing{raw: cred.Raw, via: s.via(), next: s.base().Transport, opened: opened}
+	tr := &signing{raw: cred.Raw, via: s.via(), next: s.transport(), opened: opened}
 	c := &client.Client{HTTP: &http.Client{Transport: tr}}
 	var moved *upstream.MovedError
 	at, err := c.Events(ctx, memberURL, namespace, client.EventsOptions{From: from, OnEnd: func(event string, data []byte) {
@@ -68,7 +88,7 @@ func (s *Source) Tail(ctx context.Context, memberURL, namespace string, from int
 // late joiner's own ticket, with the End pinned so the client never asks
 // the member for its head.
 func (s *Source) Page(ctx context.Context, memberURL, namespace string, from, end int64, cred upstream.Credential, fn func(int64, []types.Record) error) error {
-	tr := &signing{raw: cred.Raw, via: s.via(), next: s.base().Transport}
+	tr := &signing{raw: cred.Raw, via: s.via(), next: s.transport()}
 	c := &client.Client{HTTP: &http.Client{Transport: tr}}
 	page := s.PageSize
 	if page <= 0 {
@@ -84,14 +104,27 @@ func (s *Source) Page(ctx context.Context, memberURL, namespace string, from, en
 
 func (s *Source) via() string { return "stream-proxy/" + s.Replica }
 
-func (s *Source) base() *http.Client {
+// transport answers the round tripper under the signing wrapper: the
+// caller's own when HTTP is set, else one transport built once, so every
+// tail and page shares its connection pool.
+func (s *Source) transport() http.RoundTripper {
 	if s.HTTP != nil {
 		if s.HTTP.Transport == nil {
-			return &http.Client{Transport: http.DefaultTransport}
+			return http.DefaultTransport
 		}
-		return s.HTTP
+		return s.HTTP.Transport
 	}
-	return &http.Client{Transport: http.DefaultTransport}
+	s.once.Do(func() {
+		timeout := s.HeaderTimeout
+		if timeout <= 0 {
+			timeout = DefaultHeaderTimeout
+		}
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
+		t.ResponseHeaderTimeout = timeout
+		s.rt = t
+	})
+	return s.rt
 }
 
 // signing stamps a request with the viewer's ticket (ticket, timestamp,
