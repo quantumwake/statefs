@@ -53,6 +53,11 @@
 
 ### Fixed
 
+- The directory starts even when an old grant row holds an access value
+  other than `read`, `write` or `none`. The new check on that column is
+  added NOT VALID: new and changed rows are refused, old rows are not
+  scanned at start. An operator validates them later with
+  `ALTER TABLE statefs_grant VALIDATE CONSTRAINT statefs_grant_access_values`.
 - Stream proxy: when every viewer of a namespace uses one identity (one
   user in many tabs, or an application), the upstream now moves to a newer
   ticket of that identity before the old one expires. Before, it ended,
