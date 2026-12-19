@@ -105,6 +105,10 @@
 - A direct grant stores the pin's incarnation. A grant from an earlier
   life of that name gives nothing. A failed sweep after purge does not
   hand the old grantees the new pin.
+- The namespace access view (`GET /api/v1/tenant/access/namespace`)
+  checks a bad `cursor` before the right to read, as it checks a bad
+  `username`. A caller with no right now gets 400 for it, as for a bad
+  name, not 404.
 
 ### Upgrade and rollback
 
