@@ -167,7 +167,7 @@ test-stats:
 # is already active; CI matrixes this across the versions pyproject.toml
 # declares support for (.github/workflows/ci.yml, test-python).
 test-python:
-	cd clients/python && pip install -e ".[pandas]" pytest && pytest tests/ -v
+	cd clients/python && pip install -e ".[pandas,keypair]" pytest && pytest tests/ -v
 
 # Live replication visualization: primary + N replicas (each with its own
 # outage cadence) over real gRPC, every component serving its own /stats +
