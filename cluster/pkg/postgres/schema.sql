@@ -1142,10 +1142,13 @@ COMMENT ON COLUMN statefs_grant.access IS 'read, write, or none. none is a direc
 -- One row per (membership_id, namespace). A direct row wins, including
 -- none, which is stored with empty access so a listing can ignore it.
 -- With no direct row, the teams combine: write if any team grants write,
--- else read. Kinds are the write teams' kinds, team name order, first
--- occurrence, no repeats. Source is ["direct"] or the team names in
--- name order. A team grant whose incarnation is not the pin's gives
--- nothing. This is ResolveGrant (cluster/teams.go) in SQL.
+-- else read. Kinds are the write teams' kinds, in byte order of the
+-- team name, first occurrence, no repeats. Source is ["direct"] or the
+-- team names in that same byte order (COLLATE "C", as Go compares).
+-- A team grant whose incarnation is not the pin's gives nothing. A pin
+-- in another tenant gives nothing. This matches ResolveGrant
+-- (cluster/teams.go). That function is the test oracle. The request
+-- path reads this view.
 CREATE OR REPLACE VIEW statefs_effective_grant AS
 SELECT g.membership_id,
        g.namespace,
@@ -1165,7 +1168,7 @@ SELECT tm.membership_id,
              SELECT seq.kind, min(seq.ord) AS first_ord
                FROM (
                  SELECT ek.kind,
-                        row_number() OVER (ORDER BY t2.name, ek.n) AS ord
+                        row_number() OVER (ORDER BY t2.name COLLATE "C", ek.n) AS ord
                    FROM statefs_team_member tm2
                    JOIN statefs_team t2
                      ON t2.id = tm2.team_id
@@ -1188,7 +1191,7 @@ SELECT tm.membership_id,
            ) s
        ) AS kinds,
        (
-         SELECT COALESCE(jsonb_agg(n.name ORDER BY n.name), '[]'::jsonb)
+         SELECT COALESCE(jsonb_agg(n.name ORDER BY n.name COLLATE "C"), '[]'::jsonb)
            FROM (
              SELECT DISTINCT t2.name
                FROM statefs_team_member tm2

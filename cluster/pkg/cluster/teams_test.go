@@ -78,6 +78,27 @@ func TestResolveGrant(t *testing.T) {
 			teams: []TeamGrant{{Name: "readers", Access: GrantRead, Kinds: []string{"post.decision"}}},
 			want:  EffectiveGrant{Access: GrantRead, Source: []string{"readers"}},
 		},
+		{
+			// A write team with no kinds must not pick up a read team's
+			// kinds. Example 1 hides that, because both teams name the
+			// same kind.
+			name: "a read team's kinds do not join a write team",
+			teams: []TeamGrant{
+				{Name: "readers", Access: GrantRead, Kinds: []string{"x"}},
+				{Name: "writers", Access: GrantWrite},
+			},
+			want: EffectiveGrant{Access: GrantWrite, Source: []string{"readers", "writers"}},
+		},
+		{
+			// 'B' sorts before 'a' in byte order. A dictionary collation
+			// would put alpha first.
+			name: "team names sort by byte order",
+			teams: []TeamGrant{
+				{Name: "alpha", Access: GrantWrite, Kinds: []string{"a"}},
+				{Name: "Beta", Access: GrantWrite, Kinds: []string{"b"}},
+			},
+			want: EffectiveGrant{Access: GrantWrite, Kinds: []string{"b", "a"}, Source: []string{"Beta", "alpha"}},
+		},
 	}
 
 	for _, tc := range cases {

@@ -76,6 +76,10 @@ type fakeIdentity struct {
 	// of the rules mints no ticket (RFC-0035).
 	kindsErr error
 
+	// grantErr makes GrantFor fail, so a test can prove that a failed
+	// grant read mints no ticket.
+	grantErr error
+
 	// scopes, when wired by the harness, lets MoveNamespaces rewrite the
 	// scope blob's "tenant" key and read cordoned/scope the way the real
 	// store's single table would — RFC-0023's move touches both the pin's
@@ -1041,6 +1045,10 @@ func (f *fakeIdentity) TenantGrantCounts(ctx context.Context, tenantID string) (
 }
 
 func (f *fakeIdentity) GrantFor(_ context.Context, membershipID, namespace string) (string, error) {
+	if f.grantErr != nil {
+		return "", f.grantErr
+	}
+
 	access := f.grants[membershipID+"|"+namespace]
 	if access != cluster.GrantRead && access != cluster.GrantWrite {
 		return "", nil

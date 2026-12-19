@@ -91,6 +91,21 @@ func TestEffectiveGrantViewMatchesResolver(t *testing.T) {
 	f.teamGrant(alpha, "orders", cluster.GrantWrite, []string{"a", "c"})
 	f.teamGrant(zeta, "orders", cluster.GrantWrite, []string{"b", "a"})
 	f.teamGrant(stale, "orders", cluster.GrantWrite, []string{"post.decision"})
+	f.pin(pinSpec{
+		namespace: "mix", tenantID: tn.ID, owner: &owner.ID,
+		displayName: "mix",
+	})
+	f.pin(pinSpec{
+		namespace: "bytes", tenantID: tn.ID, owner: &owner.ID,
+		displayName: "bytes",
+	})
+	beta := f.makeTeam(tn.ID, "Beta")
+	// readers and reviewers share post.decision on orders, so a union
+	// hides kinds that leak from a read team. mix separates them.
+	f.teamGrant(readers, "mix", cluster.GrantRead, []string{"x"})
+	f.teamGrant(writers, "mix", cluster.GrantWrite, nil)
+	f.teamGrant(alpha, "bytes", cluster.GrantWrite, []string{"a"})
+	f.teamGrant(beta, "bytes", cluster.GrantWrite, []string{"b"})
 	if _, err := f.store.db.ExecContext(f.ctx,
 		`UPDATE statefs_team_grant SET incarnation = gen_random_uuid()
 		  WHERE team_id = $1 AND namespace = 'orders'`, stale); err != nil {
@@ -105,6 +120,7 @@ func TestEffectiveGrantViewMatchesResolver(t *testing.T) {
 
 	cases := []struct {
 		name   string
+		ns     string
 		seat   string
 		teams  []string
 		direct cluster.DirectGrant
@@ -135,10 +151,35 @@ func TestEffectiveGrantViewMatchesResolver(t *testing.T) {
 		},
 		{name: "kind order", seat: "ora", teams: []string{zeta, alpha}, input: []cluster.TeamGrant{zetaG, alphaG}},
 		{name: "stale incarnation gives nothing", seat: "old", teams: []string{stale}},
+		{
+			name:  "a read team's kinds do not join a write team",
+			ns:    "mix",
+			seat:  "mix",
+			teams: []string{readers, writers},
+			input: []cluster.TeamGrant{
+				{Name: "readers", Access: cluster.GrantRead, Kinds: []string{"x"}},
+				{Name: "writers", Access: cluster.GrantWrite},
+			},
+		},
+		{
+			name:  "team names sort by byte order",
+			ns:    "bytes",
+			seat:  "lex",
+			teams: []string{alpha, beta},
+			input: []cluster.TeamGrant{
+				{Name: "alpha", Access: cluster.GrantWrite, Kinds: []string{"a"}},
+				{Name: "Beta", Access: cluster.GrantWrite, Kinds: []string{"b"}},
+			},
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			ns := tc.ns
+			if ns == "" {
+				ns = "orders"
+			}
+
 			seat := f.seat(tc.seat, tn.ID)
 			for _, teamID := range tc.teams {
 				f.addToTeam(teamID, tn.ID, seat.ID)
@@ -146,16 +187,16 @@ func TestEffectiveGrantViewMatchesResolver(t *testing.T) {
 
 			if tc.direct.Exists {
 				if tc.direct.Access == cluster.GrantWrite && tc.direct.Kinds != nil {
-					if err := f.store.UpsertGrantKinds(f.ctx, seat.ID, "orders", tc.direct.Access, tc.direct.Kinds, nil); err != nil {
+					if err := f.store.UpsertGrantKinds(f.ctx, seat.ID, ns, tc.direct.Access, tc.direct.Kinds, nil); err != nil {
 						t.Fatal(err)
 					}
-				} else if err := f.store.UpsertGrant(f.ctx, seat.ID, "orders", tc.direct.Access, nil); err != nil {
+				} else if err := f.store.UpsertGrant(f.ctx, seat.ID, ns, tc.direct.Access, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
 
 			want := cluster.ResolveGrant(tc.direct, tc.input)
-			got, err := f.store.EffectiveGrant(f.ctx, seat.ID, "orders")
+			got, err := f.store.EffectiveGrant(f.ctx, seat.ID, ns)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,9 +222,9 @@ func TestEffectiveGrantViewMatchesResolver(t *testing.T) {
 
 // TestListingMatchesTicket checks readers R1 to R7 on one fixture.
 // A seat in two teams sees the pin once. A direct none is no access.
-// A sponsor of the owner sees the listing and has no grant. The
-// namespace record for a read sponsor is not this test: that check is
-// still sponsorOwns on this branch.
+// A sponsor of the owner sees the listing and has no grant. A read
+// sponsor does not see the namespace record. This test does not call
+// that route.
 func TestListingMatchesTicket(t *testing.T) {
 	f := newFixture(t)
 	tn := f.tenant("acme", "")
@@ -294,8 +335,10 @@ func TestListingMatchesTicket(t *testing.T) {
 		t.Fatalf("cy count = %d, want 0", count(cy.ID))
 	}
 
-	if counts[cy.ID][cluster.GrantRead] != 0 || counts[cy.ID][cluster.GrantWrite] != 0 {
-		t.Fatalf("cy counts %v", counts[cy.ID])
+	// A direct none is a row in the view and it is not a count. A read
+	// or write key of zero would still pass if a "none" key were counted.
+	if len(counts[cy.ID]) != 0 {
+		t.Fatalf("cy counts %v, want an empty map", counts[cy.ID])
 	}
 
 	if access, err = f.store.GrantFor(f.ctx, lee.ID, "orders"); err != nil || access != cluster.GrantRead {
@@ -315,8 +358,8 @@ func TestListingMatchesTicket(t *testing.T) {
 		t.Fatalf("fay sees %v count %d", names(fay.ID), count(fay.ID))
 	}
 
-	// Sponsorship opens the listing. It is not a grant. The record route
-	// for a read sponsor is unchanged on this branch.
+	// Sponsorship opens the listing. It is not a grant. A read sponsor
+	// does not see the record.
 	patNames := names(pat.ID)
 	if len(patNames) != 2 {
 		t.Fatalf("sponsor sees %v, want orders and secret", patNames)
@@ -381,5 +424,33 @@ func TestTeamMemberRejectsOtherTenant(t *testing.T) {
 	var pqe *pq.Error
 	if !errors.As(err, &pqe) || pqe.Code != "23503" {
 		t.Fatalf("other tenant's seat in the team: %v, want foreign_key_violation", err)
+	}
+}
+
+// TestTeamGrantIgnoresPinInAnotherTenant is the pin's tenant join.
+// The team grant stores the pin's incarnation, and the namespaces
+// match. The pin belongs to the other organization, so the view has
+// no row.
+func TestTeamGrantIgnoresPinInAnotherTenant(t *testing.T) {
+	f := newFixture(t)
+	home := f.tenant("acme", "")
+	other := f.tenant("other", "")
+	outsider := f.seat("bee", other.ID)
+	f.pin(pinSpec{
+		namespace: "foreign", tenantID: other.ID, owner: &outsider.ID,
+		displayName: "foreign",
+	})
+	team := f.makeTeam(home.ID, "reviewers")
+	homeSeat := f.seat("ana", home.ID)
+	f.addToTeam(team, home.ID, homeSeat.ID)
+	f.teamGrant(team, "foreign", cluster.GrantWrite, []string{"x"})
+
+	got, err := f.store.EffectiveGrant(f.ctx, homeSeat.ID, "foreign")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !grantSame(got, cluster.EffectiveGrant{}) {
+		t.Fatalf("pin in another tenant: access %q kinds %v source %v, want no row", got.Access, got.Kinds, got.Source)
 	}
 }

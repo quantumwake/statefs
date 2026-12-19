@@ -1,9 +1,12 @@
 // teams.go — the effective grant of one seat on one namespace (RFC-0039).
 //
-// The function has no I/O. The store reads the direct row and the team
-// rows. This function combines them. A direct row wins whole, so a direct
-// "none" removes the team grants for that seat only. With no direct row,
-// the teams combine. The order of the team rows does not change the answer.
+// ResolveGrant has no I/O. The request path does not call it. The view
+// statefs_effective_grant is the resolver, and this function is the
+// oracle the view tests compare against. A direct row wins whole, so a
+// direct "none" removes the team grants for that seat only. With no
+// direct row, the teams combine. The order of the team rows does not
+// change the answer. Team names sort by byte order, the same order as
+// COLLATE "C" in the view.
 package cluster
 
 import (
@@ -30,9 +33,9 @@ type DirectGrant struct {
 	Kinds  []string
 }
 
-// TeamGrant is one team's grant on the namespace. The store passes only
-// rows whose incarnation matches the pin and whose team is in the seat's
-// tenant.
+// TeamGrant is one team's grant on the namespace. The oracle is given
+// only rows whose incarnation matches the pin and whose team is in the
+// seat's tenant.
 type TeamGrant struct {
 	Name   string
 	Access string

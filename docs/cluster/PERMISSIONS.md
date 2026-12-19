@@ -613,7 +613,7 @@ The ticket, the namespace record, and the listings use this effective grant. Wit
 
 The tables and the read path are in place. No route makes a team yet. The rule for who may write a direct grant over a team grant comes with those routes.
 
-A sponsor with `read` still does not see the namespace record on this branch. That check is a separate change. The listings already show the sponsored namespace.
+A sponsor with `read` does not see the namespace record. The listings show the sponsored namespace.
 
 Proof: `cluster/pkg/cluster/teams_test.go` and `cluster/pkg/postgres/teams_pg_test.go`.
 
