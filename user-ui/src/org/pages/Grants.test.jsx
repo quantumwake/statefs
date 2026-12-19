@@ -35,7 +35,7 @@ const as = async (name) => { signOut(); clear(); who = name; await api.login(nam
 afterEach(cleanup)
 
 const show = () => {
-  const ctx = { g: { members: MEMBERS }, people: MEMBERS, select: vi.fn(), go: vi.fn(), grant: vi.fn(), changeGrant: vi.fn(), log: vi.fn(), grantsTick: 0 }
+  const ctx = { g: { members: MEMBERS }, people: MEMBERS, select: vi.fn(), openTeam: vi.fn(), grant: vi.fn(), changeGrant: vi.fn(), log: vi.fn(), grantsTick: 0 }
   render(<ThemeProvider theme={defaultTheme}><Grants ctx={ctx} /></ThemeProvider>)
   return ctx
 }
@@ -55,8 +55,7 @@ describe('one row for each seat and namespace', () => {
     const ana = await rowOf('ana')
     expect(ana.textContent).toContain('Write')
     fireEvent.click(within(ana).getByRole('button', { name: 'reviewers' }))
-    expect(ctx.go).toHaveBeenCalledWith('teams')
-    expect(ctx.select).toHaveBeenCalledWith({ type: 'team', id: 'reviewers' })
+    expect(ctx.openTeam).toHaveBeenCalledWith('reviewers')
     expect(within(ana).getByRole('button', { name: 'writers' })).toBeTruthy()
   })
 

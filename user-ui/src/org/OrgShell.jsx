@@ -39,7 +39,6 @@ import {
 import { SeatMemberDialog, NewNamespaceDialog, CredentialDialog } from './dialogs/dialogs'
 import { GrantDialog } from './dialogs/GrantDialog'
 import { TeamDialog, TeamSeatDialog, TeamGrantDialog } from './dialogs/TeamDialogs'
-import { TeamProperties } from './inspect/team'
 import { InviteDialog } from './dialogs/InviteDialog'
 import Members from './pages/Members'
 import Invitations from './pages/Invitations'
@@ -59,7 +58,7 @@ const Graph = lazy(() => import('./pages/Graph'))
 
 export const EMPTY = { tenant: {}, members: [], authenticators: [], grants: [], namespace_count: 0, owned_counts: {}, granted_counts: {}, session_counts: {}, page_cap: 1000 }
 
-const TITLES = { tenant: 'Organization', team: 'Team', member: 'Member', person: 'Member', credential: 'Credential', sessions: 'Sessions', session: 'Session', namespace: 'Namespace', namespaces: 'Namespaces', activity: 'Activity' }
+const TITLES = { tenant: 'Organization', member: 'Member', person: 'Member', credential: 'Credential', sessions: 'Sessions', session: 'Session', namespace: 'Namespace', namespaces: 'Namespaces', activity: 'Activity' }
 
 // Search: the library's CommandSearch — the sections as static items,
 // members from the organization's member list (found by username, name
@@ -158,6 +157,8 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   const nsMeta = nsRes.data && nsRes.data.namespace === ns ? nsRes.data : null
 
   const go = useCallback((id) => { setFocus({ namespaces: '', graph: '' }); navigate(orgPath(tenant, id)) }, [tenant])
+  // A team opens in its row on the Teams page (the link form /o/<org>/teams/<name>).
+  const openTeam = useCallback((name) => { setFocus({ namespaces: '', graph: '' }); navigate(orgPath(tenant, 'teams', name)) }, [tenant])
   const showNamespaces = useCallback((team) => { setFocus({ namespaces: team, graph: '' }); navigate(orgPath(tenant, 'namespaces')) }, [tenant])
   const showGraph = useCallback((team) => { setFocus({ namespaces: '', graph: team }); navigate(orgPath(tenant, 'graph')) }, [tenant])
   const clearFocus = useCallback(() => setFocus({ namespaces: '', graph: '' }), [])
@@ -184,7 +185,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
 
   // ctx: what every page may use — the graph, selection, dialogs, the log.
   const ctx = {
-    g, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, teams, focus, clearFocus, teamsError: teamsRes.error?.status === 404 ? null : teamsRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
+    g, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, teams, focus, clearFocus, openTeam, showNamespaces, showGraph, routeTeam: route.section === 'teams' ? route.id : '', teamsError: teamsRes.error?.status === 404 ? null : teamsRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
     openDialog: (kind, extra = {}) => setDialog({ kind, ...extra }), credential, grant, changeGrant, share,
     activity,
   }
@@ -208,8 +209,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   const found = {
     tenant: () => <TenantProperties graph={gi} onSeat={() => setDialog({ kind: 'seat' })} onNewNamespace={() => setDialog({ kind: 'namespace' })} onSelect={follow} />,
     person: () => { const m = people.find((x) => x.username === sel.id); return m && <PersonProperties member={m} graph={gi} onGrant={() => changeGrant(m.username)} /> },
-    member: () => { const m = g.members.find((x) => x.id === sel.id); return m && <MemberProperties member={m} graph={gi} grantsTick={grantsTick} onCredential={credential} onGrant={grant} onSelect={follow} onRefresh={refresh} onClear={back} onShare={share} onChangeGrant={changeGrant} log={log} enrollment={enrollment} /> },
-    team: () => { const t = (teams || []).find((x) => x.name === sel.id); return t && <TeamProperties team={t} people={people} onSelect={follow} onClear={back} onDialog={(kind, extra) => setDialog({ kind, ...extra })} onShowNamespaces={showNamespaces} onShowGraph={showGraph} log={log} /> },
+    member: () => { const m = g.members.find((x) => x.id === sel.id); return m && <MemberProperties member={m} graph={gi} grantsTick={grantsTick} onCredential={credential} onGrant={grant} onSelect={follow} onRefresh={refresh} onClear={back} onShare={share} onChangeGrant={changeGrant} onTeam={openTeam} log={log} enrollment={enrollment} /> },
     credential: () => { const a = g.authenticators.find((x) => x.id === sel.id); return a && <CredentialProperties cred={a} graph={gi} onSelect={follow} onRefresh={refresh} onClear={back} log={log} /> },
     sessions: () => <SessionList memberId={sel.id} graph={gi} onSelect={follow} />,
     session: () => sel.session && <SessionProperties s={sel.session} graph={gi} onSelect={follow} />,
@@ -288,7 +288,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
       <InviteDialog open={dialog?.kind === 'invite'} onClose={close} onDone={() => invalidate('person-invitations')} log={log} />
       <NewNamespaceDialog open={dialog?.kind === 'namespace'} onClose={close} members={people} onDone={(id) => { refresh(); setGrantsTick((t) => t + 1); select({ type: 'namespace', id }) }} log={log} />
       <GrantDialog target={dialog?.kind === 'grant' ? dialog : null} members={people} onClose={close} onDone={() => { refresh(); setGrantsTick((t) => t + 1) }} log={log} />
-      <TeamDialog target={dialog?.kind === 'team' ? dialog : null} onClose={close} onDone={(name) => select({ type: 'team', id: name })} log={log} />
+      <TeamDialog target={dialog?.kind === 'team' ? dialog : null} onClose={close} onDone={openTeam} log={log} />
       <TeamSeatDialog target={dialog?.kind === 'teamSeat' ? dialog : null} team={(teams || []).find((t) => t.name === dialog?.team)} people={people} onClose={close} onDone={() => setGrantsTick((t) => t + 1)} log={log} />
       <TeamGrantDialog target={dialog?.kind === 'teamGrant' ? dialog : null} team={(teams || []).find((t) => t.name === dialog?.team)} onClose={close} onDone={() => setGrantsTick((t) => t + 1)} log={log} />
       <CredentialDialog target={credentialTarget} onClose={close} onDone={refresh} log={log} />

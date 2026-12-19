@@ -243,12 +243,12 @@ export function SharedWith({ ns, grants, people, manage, onSelect, onChangeGrant
 }
 
 // SeatTeams: the teams of a seat, each a link, or a dash for none.
-function SeatTeams({ teams, onSelect }) {
+function SeatTeams({ teams, onTeam }) {
   if (!teams.length) return '—'
-  return teams.map((t, i) => <span key={t.name}><Link onClick={() => onSelect({ type: 'team', id: t.name })}>{t.name}</Link>{i < teams.length - 1 && ', '}</span>)
+  return teams.map((t, i) => <span key={t.name}><Link onClick={() => onTeam(t.name)}>{t.name}</Link>{i < teams.length - 1 && ', '}</span>)
 }
 
-export function MemberProperties({ member, graph, grantsTick, onCredential, onGrant, onSelect, onRefresh, onClear, onShare, onChangeGrant, log, enrollment }) {
+export function MemberProperties({ member, graph, grantsTick, onCredential, onGrant, onSelect, onRefresh, onClear, onShare, onChangeGrant, onTeam, log, enrollment }) {
   const [confirm, setConfirm] = useState(false)
   const self = member.username === session.username()
   const creds = graph.authenticators.filter((a) => a.identity_id === member.identity_id)
@@ -269,7 +269,7 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onGr
         summary: { content: <div className="px-4 py-2 text-[13px] text-studio-text">{ownershipWords(owns, granted)}{member.is_admin ? ' · admin' : ''}</div> },
         kind: { content: <Prop k="Kind" v={member.kind} /> },
         seated: { content: <Prop k="Seated" v={fmtDate(member.created_at)} /> },
-        teams: { content: teams ? <Prop k="Teams" v={<SeatTeams teams={teams} onSelect={onSelect} />} /> : null },
+        teams: { content: teams ? <Prop k="Teams" v={<SeatTeams teams={teams} onTeam={onTeam} />} /> : null },
         live: { content: <Prop k="Live sessions" v={live ? <button className="text-studio-link" onClick={() => onSelect({ type: 'sessions', id: member.id })}>{live}</button> : 0} /> },
         admin: { content: member.kind === 'person' && session.isAdmin() ? <div className="flex items-center justify-between px-4 py-2"><span className="text-[13px] text-studio-faint">organization admin</span><TerminalToggle size="small" checked={member.is_admin} disabled={self} onChange={(v) => act(() => api.setAdmin(member.username, v), `${personName(member)} admin=${v}`)} /></div> : null },
         rm: { content: !self && session.isAdmin() && <Actions><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Remove from organization</TerminalButton></Actions> },

@@ -31,19 +31,20 @@ describe('the teams of the seat (RFC-0039)', () => {
     global.fetch = vi.fn(async (url) => ({ ok: true, status: 200, json: async () => (String(url).includes('/auth/token') ? { token: 't', tenant: 'acme', claims: { sub: who, tenant: 'acme', membership: 'm-' + who, is_admin: who === 'alice', caps: ['read', 'write', 'own', 'manage'] } } : String(url).includes('/tenant/teams') ? (teams ? { teams } : { error: 'not found' }) : { namespaces: [], grants: [] }), ...(String(url).includes('/tenant/teams') && !teams ? { ok: false, status: 404 } : {}) }))
     await api.login(who, 'x', 'acme')
     const onSelect = vi.fn()
+    const onTeam = vi.fn()
     const no = vi.fn()
-    render(<ThemeProvider theme={defaultTheme}><MemberProperties member={carol} graph={graph} grantsTick={0} onGrant={no} onCredential={no} onSelect={onSelect} onRefresh={no} onClear={no} onShare={no} onChangeGrant={no} log={no} enrollment={{ url: null }} /></ThemeProvider>)
-    return onSelect
+    render(<ThemeProvider theme={defaultTheme}><MemberProperties member={carol} graph={graph} grantsTick={0} onGrant={no} onCredential={no} onSelect={onSelect} onTeam={onTeam} onRefresh={no} onClear={no} onShare={no} onChangeGrant={no} log={no} enrollment={{ url: null }} /></ThemeProvider>)
+    return onTeam
   }
   const team = (name, seats) => ({ name, seats, seat_count: seats.length, grant_count: 0, grants: [] })
 
   it('lists the teams that hold the seat, each a link to the team', async () => {
-    const onSelect = await show([team('reviewers', ['carol']), team('writers', ['bob']), team('ops', ['carol', 'bob'])])
+    const onTeam = await show([team('reviewers', ['carol']), team('writers', ['bob']), team('ops', ['carol', 'bob'])])
     const link = await screen.findByRole('button', { name: 'reviewers' })
     expect(screen.getByRole('button', { name: 'ops' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'writers' })).toBeNull()
     fireEvent.click(link)
-    expect(onSelect).toHaveBeenCalledWith({ type: 'team', id: 'reviewers' })
+    expect(onTeam).toHaveBeenCalledWith('reviewers')
   })
 
   it('says so when the seat is in no team, and shows no row when the directory has no teams', async () => {

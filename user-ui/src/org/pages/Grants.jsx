@@ -40,7 +40,7 @@ function revokeWords(x, name) {
 
 export default function Grants({ ctx }) {
   const manage = session.canSetKinds()
-  const { g, people, select, go, grant, changeGrant, log, grantsTick } = ctx
+  const { g, people, select, openTeam, grant, changeGrant, log, grantsTick } = ctx
   const who = (username) => nameFor(people || g.members, username)
   const res = useResource('grants:' + grantsTick, () => api.grants())
   const list = effectiveGrants(res.data?.grants)
@@ -66,7 +66,7 @@ export default function Grants({ ctx }) {
             { key: 'username', label: 'Member', render: (x) => <Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link> },
             { key: 'namespace', label: 'Namespace', render: (x) => <Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(metas[x.namespace] || { namespace: x.namespace })}</Link> },
             { key: 'access', label: 'Access', render: (x) => <Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag> },
-            { key: 'source', label: 'From', render: (x) => <Source x={x} onTeam={(name) => { go('teams'); select({ type: 'team', id: name }) }} /> },
+            { key: 'source', label: 'From', render: (x) => <Source x={x} onTeam={openTeam} /> },
             { key: 'kinds', label: 'More types of posts', render: (x) => (x.kinds?.length ? <GrantKinds kinds={x.kinds} rules={metas[x.namespace] && rulesOf(metas[x.namespace])} /> : '—') },
             { key: 'owner', label: 'Owner', render: (x) => { const o = g.members.find((m) => m.id === metas[x.namespace]?.owner_membership_id); return o ? personName(o) : '—' } },
             { key: 'act', label: '', align: 'right', render: (x) => {

@@ -8,7 +8,7 @@
 //   PLAYWRIGHT_CHROMIUM=<path>   a browser binary, when playwright's own is not installed
 //
 // For each of light and dark, at 1440 px and at 400 px: the Teams page, a
-// team, the window of a team, the window of a team grant, the Grants page,
+// team open under its row (then two teams open), the window of a team, the window of a team grant, the Grants page,
 // the grant window of a seat that a team gives access to (its source, and
 // what a direct grant loses), a refusal of the directory, and the member
 // with its teams.
@@ -85,6 +85,11 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await page.getByText('reviewers', { exact: true }).first().click()
     await page.getByText(/^Seats · /).first().waitFor()
     await shot('02-team-reviewers')
+    // a second team opens too: both stay open
+    await page.getByText('writers', { exact: true }).first().click()
+    await page.getByText(/^Seats · /).nth(1).waitFor()
+    await shot('02b-two-teams-open')
+    await page.getByText('writers', { exact: true }).first().click()
     await button(page, 'Show namespaces').click()
     await page.getByText(/The namespaces that the team reviewers/).waitFor()
     await shot('02c-team-namespaces')
