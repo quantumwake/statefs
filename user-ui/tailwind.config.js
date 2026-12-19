@@ -12,7 +12,6 @@ export default {
     './index.html',
     './src/**/*.{js,jsx}',
     './node_modules/@quantumwake/terminal-ux-components/dist/**/*.{js,cjs}',
-    './node_modules/@quantumwake/terminal-ux-dashboard-components/dist/**/*.{js,cjs}',
   ],
   theme: {
     extend: {

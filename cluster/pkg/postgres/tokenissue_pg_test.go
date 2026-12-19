@@ -17,7 +17,7 @@ func TestTokenIssueIndexesAndSweep(t *testing.T) {
 
 	for _, idx := range []string{"idx_token_issue_identity", "idx_token_issue_authenticator", "idx_token_issue_act_membership", "idx_token_issue_expires"} {
 		var n int
-		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_indexes WHERE tablename = 'statefs_token_issue' AND indexname = $1`, idx).Scan(&n); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'statefs_token_issue' AND indexname = $1`, idx).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n != 1 {
