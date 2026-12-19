@@ -18,21 +18,28 @@ async function readLimits(row) {
 
 // MoreAccounts: which accounts have more types of posts here, to read only.
 // An administrator of the organization changes them in the home console.
+// One card for each account and source, with the grant that the account has
+// in the end (RFC-0039): its own grant, or the grants of its teams added up.
+// A team grant under a grant of the account's own is replaced: it is named,
+// and it does not count.
 export function MoreAccounts({ rules, grants }) {
   if (!rules || !grants) return null
-  const rows = grants.filter((g) => g.kinds?.length)
+  const replacedBy = (g) => (g.replaces || []).map((team) => ({ team, kinds: grants.filter((x) => x.username === g.username && x.source === team).flatMap((x) => x.kinds || []) })).filter((r) => r.kinds.length)
+  const rows = Kinds.effectiveGrants(grants).filter((g) => g.kinds?.length || replacedBy(g).length)
   if (!rows.length) return <p className="m-0 text-[13px] text-studio-faint">No account has more types of posts here.</p>
   return (
     <div className="grid gap-1.5">
       <span className="text-xs font-medium text-studio-faint">Accounts with more types of posts (to read only)</span>
       {rows.map((g) => {
         const active = g.access === 'write' ? Kinds.activeKinds(rules, g.kinds) : []
-        const idle = g.kinds.filter((k) => !active.includes(k))
+        const idle = (g.kinds || []).filter((k) => !active.includes(k))
         return (
-          <div key={g.username} className="grid gap-0.5 bg-studio-ground px-3 py-2 text-[13px]">
-            <span className="break-all text-studio-text">{g.username}</span>
+          <div key={`${g.username}:${g.source}`} className="grid gap-0.5 bg-studio-ground px-3 py-2 text-[13px]">
+            <span className="break-all text-studio-text">{g.username}{!Kinds.isDirect(g) && <span className="text-studio-faint"> · {g.teams.length === 1 ? 'team' : 'teams'} {g.teams.join(', ')}</span>}</span>
             {active.length > 0 && <span className="text-studio-muted" title={active.join(', ')}>{Kinds.capital(Kinds.join(Kinds.phrases(active)))}</span>}
             {idle.length > 0 && <span className="text-studio-faint" title={idle.join(', ')}>Not active here: {Kinds.join(Kinds.phrases(idle))}</span>}
+            {replacedBy(g).map((r) => <span key={r.team} className="text-studio-faint line-through" title={`the team ${r.team} gives ${r.kinds.join(', ')}`}>Team {r.team}: {Kinds.join(Kinds.phrases(r.kinds))}</span>)}
+            {replacedBy(g).length > 0 && <span className="text-xs text-studio-faint">The grant of the account replaces the team grant.</span>}
           </div>
         )
       })}
