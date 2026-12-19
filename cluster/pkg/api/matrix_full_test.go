@@ -494,42 +494,10 @@ var mxIsolationExceptions = map[string]string{
 // here is removed. Any mismatch not named here fails at once. Each is a
 // mismatch between PERMISSIONS.md and the code, found by this matrix.
 func (w *mxWorld) mxKnownDefect(a *mxActor, n *mxNS, op string) string {
-	if tag := w.mxLifeKnown(a, n, op); tag != "" {
-		return tag
-	}
-
-	if tag := w.mxTeamKnown(a, n, op); tag != "" {
-		return tag
-	}
-
-	// MX-4: the trash list shows a trashed namespace to the READ sponsor
-	// of its owner, while the trashed record (§5.3.3) and the ticket
-	// answer that seat 404. The readers disagree (RFC-0039 I-6).
-	// trash.go listTrash.
-	if op == "list.trash" && n.trashed && w.oSponsor(a, n) == "read" {
-		return "MX-4, fixed by fix/create-existing-record-wall"
-	}
-
-	// MX-6: the record, the columns and the index detail answer a key
-	// without read as they answer its seat.
-	if mxOpGroup(op) == "meta" && !a.op && !a.app && !a.can("read") {
-		return "MX-6, fixed by fix/create-existing-record-wall"
-	}
-
-	if op != "create.existing" || a.op || a.app {
-		return ""
-	}
-
-	// MX-1 and MX-2: POST /api/v1/cluster/namespaces naming an existing
-	// namespace answers 200 with its record (scope, index declarations,
-	// group and member address) to ANY seat of the owner's tenant, 403
-	// outside it, 409 in the trash. The rule is the record route's
-	// answer (§5.1 aligned; §5.3.3). Every cell where the two differ is
-	// known. namespaces.go reuseExistingNamespace / mayReuseNamespace.
-	if w.oCreateExistingToday(a, n) != w.mxExpect(a, n, op).status {
-		return "MX-1, fixed by fix/create-existing-record-wall"
-	}
-
+	// None today. #45 (fix/create-existing-record-wall: MX-1, MX-4,
+	// MX-6) is on main and #47 (feat/teams-routes: B1, M1, MX-7,
+	// MINOR-K, MINOR-N, MINOR-U) is merged into this branch; their cells
+	// assert the fixed answers.
 	return ""
 }
 
@@ -605,6 +573,10 @@ func (w *mxWorld) mxCell(t *testing.T, run *mxRun, a *mxActor, situation string,
 
 	if exp.listed >= 0 && status == http.StatusOK && got.listed != exp.listed {
 		problems = append(problems, fmt.Sprintf("listed %d times, want %d", got.listed, exp.listed))
+	}
+
+	if exp.body != "" && !strings.Contains(string(raw), exp.body) {
+		problems = append(problems, fmt.Sprintf("answer lacks %q", exp.body))
 	}
 
 	if msg := w.mxPostCheck(a, n, op.name, status); msg != "" {

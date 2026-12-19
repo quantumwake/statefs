@@ -29,10 +29,16 @@ type mxWant struct {
 	kinds    []string
 	kindsSet bool // the ticket must carry a kinds field (kinds may be empty)
 	listed   int  // -1: not a listing; 0: absent; 1: listed exactly once
-	rule     string
+	// body, when set, is text the answer must carry (a refusal's reason).
+	body string
+	rule string
 }
 
 func want(status int, rule string) mxWant { return mxWant{status: status, listed: -1, rule: rule} }
+
+func wantBody(status int, body, rule string) mxWant {
+	return mxWant{status: status, listed: -1, body: body, rule: rule}
+}
 
 func wantOK(rule string) mxWant {
 	return mxWant{status: http.StatusOK, class2xx: true, listed: -1, rule: rule}
@@ -222,24 +228,6 @@ func (w *mxWorld) oLifecycle(a *mxActor, n *mxNS) bool {
 	return w.oOwner(a, n) || w.oSponsor(a, n) == "own"
 }
 
-// oCreateExistingToday is what the create route answers on the base
-// commit for a seat naming an existing namespace: 403 without write,
-// 200 with the record to any seat of the namespace's tenant, 403
-// outside it or for an application-made one, 409 in the trash. It is NOT
-// an expectation: it only marks which cells fix/create-existing-record-wall
-// changes (mxKnownDefect).
-func (w *mxWorld) oCreateExistingToday(a *mxActor, n *mxNS) int {
-	if !a.can("write") || !w.oSameTenant(a, n) || n.creator != "" {
-		return http.StatusForbidden
-	}
-
-	if n.trashed {
-		return http.StatusConflict
-	}
-
-	return http.StatusOK
-}
-
 // mxExpect is the oracle.
 func (w *mxWorld) mxExpect(a *mxActor, n *mxNS, op string) mxWant {
 	switch mxOpGroup(op) {
@@ -349,14 +337,11 @@ func (w *mxWorld) oMeta(a *mxActor, n *mxNS, op string) mxWant {
 	}
 
 	if a.app {
-		// §5.3.1: closed to a cluster seat. The record and the columns
-		// answer 404, the index detail 403.
-		// rule from code: cluster/pkg/api/namespaces.go:819 metaVisibleTo, indexmanage.go:248, indexes.go:829 requireOperatorRead.
-		if op == "index.detail" {
-			return want(http.StatusForbidden, "§5.3.1 closed to a cluster seat")
-		}
-
-		return want(http.StatusNotFound, "§5.3.1 closed to a cluster seat")
+		// §5.3.1: closed to a cluster seat. The application key holds no
+		// read and no manage, so the record, the columns and the index
+		// detail refuse it 403 before the wall (#45).
+		// rule from code: cluster/pkg/api/indexmanage.go bearerMayRead, indexes.go requireOperatorRead.
+		return want(http.StatusForbidden, "§5.3.1 closed to a cluster seat; bearerMayRead")
 	}
 
 	if !a.can("read") {
@@ -753,7 +738,11 @@ func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 			return want(http.StatusForbidden, "§2 create takes cap write")
 		}
 
-		if !w.oMeta(a, n, "record").allowed() {
+		// The record wall is the seat's (namespaceReadableByBearer reads
+		// no cap); the read cap decides only the shape of the 200 (#45).
+		seat := *a
+		seat.caps = append([]string{"read"}, a.caps...)
+		if !w.oMeta(&seat, n, "record").allowed() {
 			return want(http.StatusForbidden, "§5.1 the record is hidden from this caller")
 		}
 
@@ -763,6 +752,11 @@ func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 
 		if n.creator != "" {
 			return want(http.StatusForbidden, "§5.1 an application-made namespace is never handed back")
+		}
+
+		if !a.can("read") {
+			// rule from code: cluster/pkg/api/namespaces.go reuseExistingNamespace bearerLacksRead.
+			return wantBody(http.StatusOK, `"existing":true`, "§5.1 a key with write and no read: the name only, no record")
 		}
 
 		return wantOK("§5.1 the record, unchanged")

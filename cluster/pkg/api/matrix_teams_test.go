@@ -4,16 +4,19 @@ package api_test
 // the team-grant routes run for every actor × namespace situation (they
 // name a namespace), the team, seat and name routes for every actor, and
 // two lifecycle sequences (a cross-group repin, and a direct grant
-// changed while the namespace is in the trash). The oracle is RFC-0039
+// changed while the namespace is in the trash), and the N2 sequence (an
+// owner without manage lifts the team grant, changes the direct grant,
+// and puts the team grant back). The oracle is RFC-0039
 // §6.3 rules 8 and 9 and Q3/Q4:
 //
 //   - only the operator and an admin with manage create, rename and
 //     delete a team, add and remove its seats, set its grants and kinds;
 //   - a seat reads the teams it is in; a seat never adds or removes
 //     itself; an application never acts on a team;
-//   - the owner of a namespace may set read or write team access on its
-//     OWN namespace, up to its own caps, with no kinds, and must not
-//     clear the kinds an admin stored;
+//   - the owner of a namespace may set or remove read or write team
+//     access on its OWN namespace when the credential holds own (N1, as
+//     a direct grant does), up to its own caps, with no kinds, and must
+//     not clear the kinds an admin stored;
 //   - a retired seat, a seat of another tenant and an application are
 //     never added;
 //   - rule 8: when a team grants a namespace (live pin or trashed), only
@@ -90,6 +93,13 @@ func (w *mxWorld) oTeamGrantOp(a *mxActor, n *mxNS, op string) mxWant {
 			return want(http.StatusForbidden, "RFC-0039 §6.3 routes: the owner of the namespace, or an admin with manage")
 		}
 
+		// N1 (#47): the owner path needs own, as a direct grant does
+		// (PERMISSIONS.md §5.8; teampolicy.go AdminOnly.May ErrTeamOwn).
+		// A key with read and write and no own is refused.
+		if !a.can("own") {
+			return wantBody(http.StatusForbidden, "this credential lacks the own capability", "N1: the owner path on a team grant needs own")
+		}
+
 		access := "write"
 		if op == "teamgrant.put-read" {
 			access = "read"
@@ -112,18 +122,6 @@ func (w *mxWorld) oTeamGrantOp(a *mxActor, n *mxNS, op string) mxWant {
 	}
 
 	return wantOK("RFC-0039 §6.3 team grant")
-}
-
-// mxTeamGrantOn: a live team grant of one of the seat's teams names the
-// namespace (the team list shows only live grants).
-func (w *mxWorld) mxTeamGrantOn(seat string, n *mxNS) bool {
-	for _, tm := range w.teams {
-		if _, ok := tm.grants[n.id]; ok && tm.seats[seat] && tm.tenant == n.tenant && !n.staleTeams && !n.trashed {
-			return true
-		}
-	}
-
-	return false
 }
 
 // mxPostCheck runs after a cell. An owner's PUT with no kinds keeps the
@@ -186,46 +184,6 @@ func (w *mxWorld) reconcileTeamGrant(t *testing.T, n *mxNS) {
 	if n.trashed {
 		opdo(http.MethodDelete, nsBase+n.id, "")
 	}
-}
-
-// mxTeamKnown names a known #47 defect for a namespace cell, or "".
-func (w *mxWorld) mxTeamKnown(a *mxActor, n *mxNS, op string) string {
-	// M1 (#47): TeamGrantNames skips a trashed pin (teams_write.go:278),
-	// so rule 8 does not guard a direct grant while the namespace is in
-	// the trash. Seen here as the delete of the probe's direct grant.
-	if op == "grant.delete" && n.trashed && w.oTeamGrantsSeat(w.probe, n) &&
-		!(a.op || (!a.app && a.admin && a.can("manage"))) && w.oGrantPathBeforeRule8(a, n) {
-		return "M1, for #47"
-	}
-
-	if mxOpGroup(op) != "teamgrant" || a.op || a.app || w.oTeamDoor(a) != 0 || w.oTeamManage(a) {
-		return ""
-	}
-
-	// Minor (#47): the owner path answers 404 for a namespace of another
-	// tenant, before the policy; uniform is 403. (Kinds are refused by
-	// the policy first, so uniform.)
-	if !w.oSameTenant(a, n) && op != "teamgrant.put-kinds" {
-		return "MINOR-U (refusals not uniform), for #47"
-	}
-
-	// Minor (#47): an owner's PUT with no kinds clears the stored kinds.
-	if op == "teamgrant.put-write" && w.oOwner(a, n) && a.can("write") && n.tenant == "acme" && !n.trashed {
-		return "MINOR-K (owner clears kinds), for #47"
-	}
-
-	return ""
-}
-
-// oGrantPathBeforeRule8: the caller passes every check of the grant
-// DELETE route that runs before rule 8 (cap own, the owner or own
-// sponsor, the tenant).
-func (w *mxWorld) oGrantPathBeforeRule8(a *mxActor, n *mxNS) bool {
-	if a.app {
-		return n.tenant == "acme"
-	}
-
-	return a.can("own") && w.oSameTenant(a, n) && (w.oOwner(a, n) || w.oSponsor(a, n) == "own")
 }
 
 // ── the team, seat and name routes, for every actor ──
@@ -393,7 +351,7 @@ func (w *mxWorld) mxTeamCells(t *testing.T, run *mxRun) {
 					opDo(w, t, http.MethodDelete, teamsBase+"/mxc-"+strings.ToLower(a.name)+"?tenant=acme", "")
 				}
 
-				w.mxTeamVerdict(t, run, cell, w.mxTeamOpKnown(a, op.name, st), problems, fmt.Sprintf("%s %s → %d %.200s [rule: %s]", method, path, st, strings.Join(strings.Fields(string(raw)), " "), exp.rule))
+				w.mxTeamVerdict(t, run, cell, "", problems, fmt.Sprintf("%s %s → %d %.200s [rule: %s]", method, path, st, strings.Join(strings.Fields(string(raw)), " "), exp.rule))
 			})
 		}
 	}
@@ -416,12 +374,7 @@ func (w *mxWorld) mxTeamCells(t *testing.T, run *mxRun) {
 				opDo(w, t, http.MethodDelete, teamsBase+"/"+url.PathEscape(name)+"?tenant=acme", "")
 			}
 
-			known := ""
-			if st/100 == 2 {
-				known = "MINOR-N (look-alike team names), for #47"
-			}
-
-			w.mxTeamVerdict(t, run, cell, known, problems, fmt.Sprintf("POST %s %q → %d %s [rule: RFC-0039 §6.2 a name is not empty and not direct]", teamsBase, name, st, raw))
+			w.mxTeamVerdict(t, run, cell, "", problems, fmt.Sprintf("POST %s %q → %d %s [rule: RFC-0039 §6.2 a name is not empty and not direct]", teamsBase, name, st, raw))
 		})
 	}
 }
@@ -440,29 +393,6 @@ func (w *mxWorld) mxTeamVerdict(t *testing.T, run *mxRun, cell, known string, pr
 		run.mismatches++
 		t.Errorf("CELL %s :: %s :: %s", cell, msg, strings.Join(problems, "; "))
 	}
-}
-
-// mxTeamOpKnown: the #47 minor on refusals. A seat route resolves the
-// named seat before the policy, so a caller that may not act learns
-// "unknown" or "not a live member" (404) where uniform is 403.
-func (w *mxWorld) mxTeamOpKnown(a *mxActor, op string, status int) string {
-	switch op {
-	case "member.add-retired", "member.add-foreign", "member.add-app", "member.add", "member.remove", "member.add-self":
-		if w.oTeamDoor(a) == 0 && status == http.StatusNotFound && (!w.oTeamManage(a) || op == "member.add-self") {
-			return "MINOR-U (refusals not uniform), for #47"
-		}
-	case "teams.list":
-		// MX-7 (#47): a seat's own team list shows every grant of its
-		// team, also on a namespace its direct none hides from it (the
-		// graph hides that edge since 6a55637).
-		for _, id := range w.nsOrder {
-			if d, ok := w.direct[a.seat+"|"+id]; ok && d.access == "none" && w.mxTeamGrantOn(a.seat, w.ns[id]) && !w.oTeamManage(a) {
-				return "MX-7 (team list names a namespace a direct none hides), for #47"
-			}
-		}
-	}
-
-	return ""
 }
 
 func mxTeamNames(raw []byte) []string {
@@ -516,6 +446,9 @@ func (w *mxWorld) oTeamsSeen(a *mxActor) []string {
 //	lifeTrash: the owner (no manage) deletes the namespace, then the
 //	direct read that replaces a team write, then restores it; rule 8
 //	must refuse the grant delete, and the direct read must stand (M1).
+//	lifeN2: the owner (no manage) lifts the team grant, changes the
+//	direct grants (a read to write, a none removed), and puts the team
+//	grant back. Each step is allowed (N2, below).
 func (w *mxWorld) mxLifeCells(t *testing.T, run *mxRun) {
 	owner, adm := w.byName["owner"], w.byName["adm"]
 	dLessRead, dLessNone := w.byName["dLessRead"], w.byName["dLessNone"]
@@ -572,7 +505,7 @@ func (w *mxWorld) mxLifeCells(t *testing.T, run *mxRun) {
 			problems = append(problems, fmt.Sprintf("status %d, want %d", st, exp.status))
 		}
 
-		w.mxTeamVerdict(t, run, "owner/lifeTrash/grant.delete", w.lifeKnown(st/100 == 2, "M1, for #47"), problems,
+		w.mxTeamVerdict(t, run, "owner/lifeTrash/grant.delete", "", problems,
 			fmt.Sprintf("owner DELETE the direct read of mx-dlessread on trashed %s → %d %s [rule: %s]", trash.id, st, raw, exp.rule))
 	})
 
@@ -584,33 +517,85 @@ func (w *mxWorld) mxLifeCells(t *testing.T, run *mxRun) {
 	t.Run("dLessRead/lifeTrash/ticket.write", func(t *testing.T) {
 		w.mxCell(t, run, dLessRead, "lifeTrash", trash, ticketOps["ticket.write"])
 	})
+
+	w.mxLifeN2(t, run, setup, ticketOps)
 }
 
-// lifeKnown tags a life cell as a known defect only while it reproduces.
-func (w *mxWorld) lifeKnown(reproduces bool, tag string) string {
-	if reproduces {
-		return tag
+// mxLifeN2 is the N2 ruling as expected behaviour. PERMISSIONS.md §5.8,
+// rule 8 (RFC-0039 §6.3): "This rule holds only while a team grants the
+// namespace. An owner without `manage` can remove that team grant, then
+// change the direct grant, including a direct `none`, then add the team
+// grant again. That is the same power an owner has when no team grants
+// the namespace. An administrator who must stop an owner needs an
+// organization policy (RFC-0040). This rule does not."
+//
+// So: while the team grant stands, the owner's change of the direct
+// none is 403 (rule 8). The owner then removes the team grant (200),
+// raises the direct read to write (200), removes the direct none (200),
+// and puts the team grant back as write with no kinds (200). The
+// tickets after it follow the new rows. (The grant route sets read or
+// write only; a direct none is written by the store, so the sequence
+// removes one.)
+func (w *mxWorld) mxLifeN2(t *testing.T, run *mxRun, setup func(string) *mxNS, ticketOps map[string]mxOp) {
+	owner := w.byName["owner"]
+	dLessRead, dLessNone := w.byName["dLessRead"], w.byName["dLessNone"]
+	var reviewers *mxTeam
+	for _, tm := range w.teams {
+		if tm.name == "reviewers" {
+			reviewers = tm
+		}
 	}
 
-	return ""
-}
-
-// mxLifeKnown names the known defect of a life cell run through mxCell.
-func (w *mxWorld) mxLifeKnown(a *mxActor, n *mxNS, op string) string {
-	switch n.label {
-	case "lifeRepin":
-		// B1 (#47, Postgres): Repin carries the team grants to the new
-		// incarnation and not the direct grants (postgres.go:560).
-		if w.backend.name() == "postgres" && ((a.name == "dLessRead" && op == "ticket.write") || a.name == "dLessNone") {
-			return "B1, for #47"
-		}
-	case "lifeTrash":
-		// M1 (#47): the grant delete went through in the trash, so the
-		// team write applies after the restore.
-		if a.name == "dLessRead" && op == "ticket.write" {
-			return "M1, for #47"
-		}
+	n := setup("lifeN2")
+	q := url.QueryEscape(n.id)
+	steps := []struct {
+		name, method, path, body string
+		status                   int
+		rule                     string
+		model                    func()
+	}{
+		{"grant.delete-under-team", http.MethodDelete, "/api/v1/tenant/grants?username=" + dLessNone.user + "&namespace=" + q, "",
+			http.StatusForbidden, "rule 8: a team grants the namespace, so the owner changes no direct grant", nil},
+		{"teamgrant.delete", http.MethodDelete, teamsBase + "/reviewers/grants?namespace=" + q, "",
+			http.StatusOK, "rule 9: the owner with own removes the team grant on its own namespace",
+			func() { delete(reviewers.grants, n.id) }},
+		{"grant.set-write", http.MethodPost, "/api/v1/tenant/grants", fmt.Sprintf(`{"username":%q,"namespace":%q,"access":"write"}`, dLessRead.user, n.id),
+			http.StatusOK, "N2: no team grant, so the owner changes the direct grant",
+			func() { w.direct[dLessRead.seat+"|"+n.id] = mxDirect{access: "write"} }},
+		{"grant.delete-none", http.MethodDelete, "/api/v1/tenant/grants?username=" + dLessNone.user + "&namespace=" + q, "",
+			http.StatusOK, "N2: no team grant, so the owner removes the direct none",
+			func() { delete(w.direct, dLessNone.seat+"|"+n.id) }},
+		{"teamgrant.put-write", http.MethodPut, teamsBase + "/reviewers/grants", fmt.Sprintf(`{"namespace":%q,"access":"write"}`, n.id),
+			http.StatusOK, "N2: the owner adds the team grant again, write and no kinds",
+			func() { reviewers.grants[n.id] = mxDirect{access: "write"} }},
 	}
 
-	return ""
+	for _, sp := range steps {
+		cell := "owner/lifeN2/" + sp.name
+		t.Run(cell, func(t *testing.T) {
+			st, raw := w.do(sp.method, sp.path, owner.token, sp.body, false)
+			run.cells++
+			run.byGroup["life"]++
+			var problems []string
+			if st != sp.status {
+				problems = append(problems, fmt.Sprintf("status %d, want %d", st, sp.status))
+			}
+
+			if st/100 == 2 && sp.model != nil {
+				sp.model()
+			}
+
+			w.mxTeamVerdict(t, run, cell, "", problems, fmt.Sprintf("owner %s %s → %d %s [rule: %s]", sp.method, sp.path, st, raw, sp.rule))
+		})
+	}
+
+	// The tickets follow the rows the owner left: dLessNone has the team
+	// write, dLessRead its direct write (which replaces the team grant
+	// whole), tWriteK the team write with no kinds.
+	for _, c := range []struct {
+		a  *mxActor
+		op string
+	}{{dLessNone, "ticket.read"}, {dLessNone, "ticket.write"}, {dLessRead, "ticket.read"}, {dLessRead, "ticket.write"}, {w.byName["tWriteK"], "ticket.write"}} {
+		t.Run(c.a.name+"/lifeN2/"+c.op, func(t *testing.T) { w.mxCell(t, run, c.a, "lifeN2", n, ticketOps[c.op]) })
+	}
 }
