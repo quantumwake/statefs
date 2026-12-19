@@ -7,11 +7,13 @@ package api_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -163,5 +165,142 @@ func TestChangeLogNamesTheCaller(t *testing.T) {
 		if secret != "" && strings.Contains(all, secret) {
 			t.Fatalf("the log holds a secret: %q", secret[:min(len(secret), 12)])
 		}
+	}
+}
+
+// bothCall sends the cluster token and a bearer together.
+func bothCall(t *testing.T, ts *httptest.Server, method, path, bearer, body string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+	req.Header.Set("X-Cluster-Token", "op-token")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+// The review's cases: the exact seat, a missing token row, the operator
+// with a stray bearer, a hash, a refused removal, the operator's tenant,
+// both credentials, a namespace made by a refused request, and the text
+// handler that production uses.
+func TestChangeLogEdges(t *testing.T) {
+	logs := &logBuffer{}
+	ts, ids, _, _ := identityHarnessLogging(t, "", slog.New(slog.NewJSONHandler(logs, nil)))
+	must := func(resp *http.Response, what string) {
+		t.Helper()
+		if resp.StatusCode/100 != 2 {
+			t.Fatalf("%s: %d %s", what, resp.StatusCode, bodyOf(t, resp))
+		}
+	}
+
+	must(opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"acme","admin":{"username":"alice","password":"a-Secret-1"}}`), "acme")
+	must(opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"other","admin":{"username":"olga","password":"o-Secret-1"}}`), "other")
+	alice, _ := exchange(t, ts, `{"username":"alice","password":"a-Secret-1"}`, http.StatusOK)
+	aliceSeat := ""
+	for _, m := range ids.memberships {
+		if m.Username == "alice" {
+			aliceSeat = m.ID
+		}
+	}
+
+	// The exact seat, not only "a value".
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", alice, `{"username":"bob","password":"b-Secret-2"}`), "bob")
+	wantFields(t, logs.one(t, "member added"), map[string]string{"caller_kind": "seat", "by_seat": aliceSeat})
+
+	// A token with no issue row: the credential is unknown, and a warning says so.
+	saved := ids.sessions
+	ids.sessions = nil
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", alice, `{"username":"cy","password":"c-Secret-3"}`), "cy")
+	ids.sessions = saved
+	added := logs.lines(t, "member added")
+	wantFields(t, added[len(added)-1], map[string]string{"username": "cy", "credential_kind": "unknown", "credential_id": "unknown"})
+	if len(logs.lines(t, "change log: no credential for the token")) != 1 {
+		t.Fatal("a missing token row is not warned")
+	}
+
+	// The operator with a stray bearer on a tenant route: the operator, with no jti.
+	must(bothCall(t, ts, http.MethodPost, "/api/v1/tenant/members?tenant=acme", alice, `{"username":"dee","password":"d-Secret-4"}`), "dee")
+	added = logs.lines(t, "member added")
+	wantFields(t, added[len(added)-1], map[string]string{"username": "dee", "caller_kind": "operator", "by": "operator", "jti": "", "credential_kind": "cluster_token"})
+
+	// A seat named operator is still a seat.
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", alice, `{"username":"operator","password":"op-Secret-5","is_admin":true}`), "operator seat")
+	opSeat, _ := exchange(t, ts, `{"username":"operator","password":"op-Secret-5"}`, http.StatusOK)
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", opSeat, `{"username":"eve","password":"e-Secret-6"}`), "eve")
+	added = logs.lines(t, "member added")
+	wantFields(t, added[len(added)-1], map[string]string{"username": "eve", "caller_kind": "seat", "by": "operator", "credential_kind": "password"})
+
+	// A password set logs no hash.
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members/bob/password", alice, `{"password":"n-Secret-7"}`), "password")
+	hash, _, _, _, _ := ids.PasswordOf(context.Background(), "bob")
+	if hash == "" || strings.Contains(logs.text(), hash) {
+		t.Fatalf("the log holds the password hash (hash %d bytes)", len(hash))
+	}
+
+	// A removal that removes nothing is not logged.
+	before := len(logs.lines(t, "grant removed"))
+	if resp := call(t, ts, http.MethodDelete, "/api/v1/tenant/grants?username=bob&namespace=nothing", alice, ""); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("an unknown grant: %d", resp.StatusCode)
+	}
+
+	if len(logs.lines(t, "grant removed")) != before {
+		t.Fatal("a refused removal is logged as a removal")
+	}
+
+	// The operator's namespace: the tenant of ?tenant=, never the scope's.
+	must(opCall(t, ts, http.MethodPost, "/api/v1/cluster/namespaces?tenant=acme", `{"namespace":"a2","display_name":"a2","scope":{"tenant":"other"}}`), "a2")
+	created := logs.lines(t, "namespace created")
+	wantFields(t, created[len(created)-1], map[string]string{"namespace": "a2", "tenant": "acme", "caller_kind": "operator"})
+
+	// The cluster token and a bearer together: the bearer, authorised by the operator.
+	bob, _ := exchange(t, ts, `{"username":"bob","password":"n-Secret-7"}`, http.StatusOK)
+	must(bothCall(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", bob, `{"namespace":"c1","display_name":"c1"}`), "c1")
+	created = logs.lines(t, "namespace created")
+	wantFields(t, created[len(created)-1], map[string]string{"namespace": "c1", "by": "bob", "caller_kind": "seat", "authorized_by": "cluster_token"})
+
+	// A request refused after the claim still made the namespace: it is logged.
+	must(call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", bob, `{"namespace":"d1","display_name":"dup"}`), "d1")
+	resp := call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", bob, `{"namespace":"d2","display_name":"dup"}`)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("a second dup: %d", resp.StatusCode)
+	}
+
+	created = logs.lines(t, "namespace created")
+	wantFields(t, created[len(created)-1], map[string]string{"namespace": "d2", "by": "bob"})
+}
+
+// The text handler of production (cmd/statefs-node-cluster) writes one
+// line for each change, with each value quoted or escaped.
+func TestChangeLogTextLines(t *testing.T) {
+	var buf logBuffer
+	ts, _, _, _ := identityHarnessLogging(t, "", slog.New(slog.NewTextHandler(&buf, nil)))
+	if resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"acme","admin":{"username":"alice","password":"a-Secret-1"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatal(resp.StatusCode)
+	}
+
+	alice, _ := exchange(t, ts, `{"username":"alice","password":"a-Secret-1"}`, http.StatusOK)
+	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/members", alice, `{"username":"bob","password":"b-Secret-2"}`); resp.StatusCode != http.StatusOK {
+		t.Fatal(resp.StatusCode)
+	}
+
+	lines := 0
+	for _, line := range strings.Split(strings.TrimSpace(buf.text()), "\n") {
+		if strings.Contains(line, `msg="member added"`) {
+			lines++
+			for _, key := range []string{"caller_kind=seat", "by=alice", "credential_kind=password", "tenant=acme", "username=bob"} {
+				if !strings.Contains(line, key) {
+					t.Fatalf("no %s in %s", key, line)
+				}
+			}
+		}
+	}
+
+	if lines != 1 {
+		t.Fatalf("%d member added lines", lines)
 	}
 }

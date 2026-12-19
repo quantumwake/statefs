@@ -539,6 +539,10 @@ func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The namespace is claimed: it exists from here on, also if a later
+	// step refuses the request, so the line is written now.
+	s.logChange(r, "namespace created", s.namespaceChanger(r), "namespace", namespace, "node_id", nodeID.ID)
+
 	if req.Scope != nil {
 		if err := s.scopes.SetScope(r.Context(), namespace, req.Scope, false); err != nil {
 			s.writeInternal(w, r, err)
@@ -572,16 +576,6 @@ func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The log names the bearer that made it, also in dev mode, where the
-	// write plane answers no claims for everyone. With no bearer it is the
-	// operator, who names the tenant in the scope.
-	by, _ := auth.IdentityFromClaims(s.bearerClaims(r))
-	tenant := by.TenantSlug
-	if tenant == "" {
-		tenant, _ = scope["tenant"].(string)
-	}
-
-	s.logChange(r, "namespace created", by, tenant, "namespace", namespace, "node_id", nodeID.ID)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -1663,4 +1657,19 @@ func cordonOnMember(ctx context.Context, controlURL, namespace string, cordoned 
 	}
 
 	return nil
+}
+
+// namespaceChanger is who created a namespace, with the tenant that
+// stampOwnership gave it: a bearer's own tenant, or the operator's
+// ?tenant=. The cluster credential authorises the write when it is
+// verified; a bearer sent with it still owns the namespace, so the line
+// names the bearer and says that the operator authorised it.
+func (s *Server) namespaceChanger(r *http.Request) changer {
+	operator := s.cluster.Enabled() && clustercred.Presented(r) && s.cluster.Verify(r)
+	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
+	if ok {
+		return changer{id: id, operator: operator, tenant: id.TenantSlug}
+	}
+
+	return changer{operator: operator, tenant: r.URL.Query().Get("tenant")}
 }
