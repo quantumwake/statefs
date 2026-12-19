@@ -1,0 +1,404 @@
+// @vitest-environment node
+// The team routes of the dev mock answer as the real ones do (PR #47:
+// cluster/pkg/api/teams.go, cluster/pkg/cluster/teampolicy.go,
+// cluster/pkg/postgres/teams_write.go). Each status and each text is the
+// directory's. The mock is a child process on a free port of 127.0.0.1, one
+// for each group of tests, so the state of one group never leaks into the next.
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+
+const free = () => new Promise((ok) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)) }) })
+
+function mock() {
+  const world = { base: '', kid: null, tokens: {}, ns: {} }
+  world.up = async () => {
+    const port = await free()
+    world.base = `http://127.0.0.1:${port}`
+    world.kid = spawn('node', ['mock/server.mjs'], { env: { ...process.env, MOCK_PORT: String(port), MOCK_HOST: '127.0.0.1' }, stdio: 'ignore' })
+    for (let i = 0; i < 100; i++) {
+      try { await fetch(world.base + '/healthz'); break } catch { await new Promise((r) => setTimeout(r, 100)) }
+    }
+    for (const u of ['alice', 'bob', 'carol']) {
+      const r = await fetch(world.base + '/auth/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: 'demo', tenant: 'acme' }) })
+      world.tokens[u] = (await r.json()).token
+    }
+    const ns = async (q) => (await call('alice', 'GET', '/api/v1/cluster/namespaces?q=' + encodeURIComponent(q))).body.namespaces.find((n) => n.display_name === q).namespace
+    for (const q of ['release-notes', 'bob-talk', 'Clickstream', 'support', 'Trades 2026']) world.ns[q] = await ns(q)
+  }
+  world.down = () => world.kid?.kill()
+  const call = async (as, method, path, body, raw) => {
+    const r = await fetch(world.base + path, { method, headers: { ...(as ? { Authorization: 'Bearer ' + world.tokens[as] } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: raw ?? (body !== undefined ? JSON.stringify(body) : undefined) })
+    const text = await r.text()
+    let json = null
+    try { json = JSON.parse(text) } catch { /* plain text */ }
+    return { status: r.status, body: json, text, headers: r.headers }
+  }
+  world.call = call
+  return world
+}
+
+const MANAGE = 'only an administrator with manage can do this'
+const T = '/api/v1/tenant/teams'
+
+describe('the team list', () => {
+  const w = mock()
+  beforeAll(w.up); afterAll(w.down)
+
+  it('an administrator reads every team: the fields of the real view, sorted in byte order', async () => {
+    const r = await w.call('alice', 'GET', T)
+    expect(r.status).toBe(200)
+    expect(Object.keys(r.body)).toEqual(['teams'])
+    expect(r.body.teams.map((t) => t.name)).toEqual(['reviewers', 'writers'])
+    const t = r.body.teams[0]
+    expect(Object.keys(t)).toEqual(['name', 'created_at', 'seat_count', 'grant_count', 'seats', 'grants'])
+    expect(t.seats).toEqual(['carol', 'coder'])
+    expect(t.seat_count).toBe(2)
+    expect(t.grant_count).toBe(t.grants.length)
+    expect(Object.keys(t.grants[0])).toEqual(['namespace', 'access', 'kinds'])
+    expect(t.grants.map((g) => g.namespace)).toEqual([...t.grants.map((g) => g.namespace)].sort())
+    expect(Number.isNaN(Date.parse(t.created_at))).toBe(false)
+  })
+
+  it('a read grant has no kinds in the list; a team with nothing has empty arrays, not null', async () => {
+    const r = await w.call('alice', 'GET', T)
+    for (const g of r.body.teams.flatMap((t) => t.grants)) expect(Array.isArray(g.kinds)).toBe(true)
+    expect(r.body.teams[0].grants.find((g) => g.access === 'read').kinds).toEqual([])
+    await w.call('alice', 'POST', T, { name: 'empty' })
+    const again = await w.call('alice', 'GET', T)
+    expect(again.body.teams.find((x) => x.name === 'empty')).toMatchObject({ seats: [], grants: [], seat_count: 0, grant_count: 0 })
+  })
+
+  it('a seat that is not an administrator reads only its own teams (200, never 403)', async () => {
+    const carol = await w.call('carol', 'GET', T)
+    expect(carol.status).toBe(200)
+    expect(carol.body.teams.map((t) => t.name)).toEqual(['reviewers', 'writers'])
+    const bob = await w.call('bob', 'GET', T)
+    expect(bob.body.teams.map((t) => t.name)).toEqual(['writers'])
+  })
+
+  it("MX-7: a seat's own list omits a team grant that its direct grant hides, access none included; the administrator's list shows it", async () => {
+    const click = w.ns.Clickstream
+    const admin = (await w.call('alice', 'GET', T)).body.teams.find((t) => t.name === 'reviewers')
+    expect(admin.grants.map((g) => g.namespace)).toContain(click)
+    // carol has a direct read on Clickstream, coder (no password here) a direct none: carol's own list drops it
+    const carol = (await w.call('carol', 'GET', T)).body.teams.find((t) => t.name === 'reviewers')
+    expect(carol.grants.map((g) => g.namespace)).not.toContain(click)
+    expect(carol.grant_count).toBe(carol.grants.length)
+    // bob's direct write on support hides the writers' grant there
+    const bob = (await w.call('bob', 'GET', T)).body.teams.find((t) => t.name === 'writers')
+    expect(bob.grants.map((g) => g.namespace)).not.toContain(w.ns.support)
+  })
+
+  it('there is no GET of one team: the path has a route for other methods, so it is 405 with Allow, as the mux says', async () => {
+    const r = await w.call('alice', 'GET', T + '/reviewers')
+    expect(r.status).toBe(405)
+    expect(r.headers.get('allow')).toBe('PATCH, DELETE')
+    expect((await w.call('alice', 'PATCH', T)).status).toBe(405)
+    expect((await w.call('alice', 'POST', T + '/reviewers/grants', {})).status).toBe(405)
+    expect((await w.call('alice', 'GET', T + '/reviewers/members/carol')).status).toBe(405)
+  })
+})
+
+describe('make, rename and delete a team', () => {
+  const w = mock()
+  beforeAll(w.up); afterAll(w.down)
+
+  it('create answers {team: view}; the name is kept as sent (the Go does not trim)', async () => {
+    const r = await w.call('alice', 'POST', T, { name: ' ops ' })
+    expect(r.status).toBe(200)
+    expect(Object.keys(r.body)).toEqual(['team'])
+    expect(r.body.team).toMatchObject({ name: ' ops ', seat_count: 0, grant_count: 0, seats: [], grants: [] })
+  })
+
+  it.each([
+    ['a seat that is not an administrator', 'bob', { name: 'x' }, 403, MANAGE],
+    ['a body that is not JSON', 'alice', null, 400, 'body must be {name}'],
+    ['a name that is not a string', 'alice', { name: 7 }, 400, 'body must be {name}'],
+    ['an empty name', 'alice', { name: '' }, 400, 'team name is empty or direct'],
+    ['no name', 'alice', {}, 400, 'team name is empty or direct'],
+    ['the name direct', 'alice', { name: 'direct' }, 400, 'team name is empty or direct'],
+    ['a name that exists', 'alice', { name: 'writers' }, 409, 'team name already exists'],
+  ])('create refuses %s', async (_, who, body, status, text) => {
+    const r = await (body === null ? w.call(who, 'POST', T, undefined, '{nope') : w.call(who, 'POST', T, body))
+    expect([r.status, r.body.error]).toEqual([status, text])
+  })
+
+  it('the manage refusal comes before the body is read', async () => {
+    const r = await w.call('bob', 'POST', T, undefined, '{nope')
+    expect([r.status, r.body.error]).toEqual([403, MANAGE])
+  })
+
+  it('the Go refuses only the exact name direct: another spelling is a team (a gap the Go has)', async () => {
+    for (const name of ['Direct', 'DIRECT', '   ', 'a\u0000b', 'zero​width']) expect((await w.call('alice', 'POST', T, { name })).status).toBe(200)
+  })
+
+  it('rename answers {name}; the grants and the seats follow the new name', async () => {
+    const r = await w.call('alice', 'PATCH', T + '/writers', { name: 'authors' })
+    expect([r.status, r.body]).toEqual([200, { name: 'authors' }])
+    const list = (await w.call('alice', 'GET', T)).body.teams
+    expect(list.map((t) => t.name)).not.toContain('writers')
+    const t = list.find((x) => x.name === 'authors')
+    expect(t.seat_count).toBeGreaterThan(0)
+    expect(t.grant_count).toBeGreaterThan(0)
+  })
+
+  it('rename to its own name is fine', async () => {
+    expect((await w.call('alice', 'PATCH', T + '/authors', { name: 'authors' })).status).toBe(200)
+  })
+
+  it.each([
+    ['a seat that is not an administrator', 'bob', 'authors', { name: 'x' }, 403, MANAGE],
+    ['a bad body', 'alice', 'authors', null, 400, 'body must be {name}'],
+    ['an empty new name', 'alice', 'authors', { name: '' }, 400, 'team name is empty or direct'],
+    ['the new name direct', 'alice', 'authors', { name: 'direct' }, 400, 'team name is empty or direct'],
+    ['the old name direct, before the team is read', 'alice', 'direct', { name: 'x' }, 400, 'team name is empty or direct'],
+    ['a team that is not there', 'alice', 'nobody', { name: 'x' }, 404, 'team not found'],
+    ['a name that exists', 'alice', 'authors', { name: 'reviewers' }, 409, 'team name already exists'],
+  ])('rename refuses %s', async (_, who, name, body, status, text) => {
+    const r = await (body === null ? w.call(who, 'PATCH', `${T}/${name}`, undefined, '{nope') : w.call(who, 'PATCH', `${T}/${name}`, body))
+    expect([r.status, r.body.error]).toEqual([status, text])
+  })
+
+  it('a team that is not there is 404 only for an administrator: the others hear the manage text first', async () => {
+    expect((await w.call('bob', 'PATCH', T + '/nobody', { name: 'x' })).body.error).toBe(MANAGE)
+    expect((await w.call('bob', 'DELETE', T + '/nobody')).body.error).toBe(MANAGE)
+  })
+
+  it('delete answers {deleted}; its seats and grants go with it, a second delete is 404', async () => {
+    const r = await w.call('alice', 'DELETE', T + '/authors')
+    expect([r.status, r.body]).toEqual([200, { deleted: 'authors' }])
+    expect((await w.call('alice', 'GET', T)).body.teams.map((t) => t.name)).not.toContain('authors')
+    const again = await w.call('alice', 'DELETE', T + '/authors')
+    expect([again.status, again.body.error]).toEqual([404, 'team not found'])
+    expect((await w.call('bob', 'DELETE', T + '/reviewers')).status).toBe(403)
+  })
+})
+
+describe('the seats of a team', () => {
+  const w = mock()
+  beforeAll(w.up); afterAll(w.down)
+  const M = (name, user) => `${T}/${name}/members/${user}`
+
+  it('add answers {team, username} and is safe to repeat; remove answers the same', async () => {
+    const put = await w.call('alice', 'PUT', M('reviewers', 'bob'))
+    expect([put.status, put.body]).toEqual([200, { team: 'reviewers', username: 'bob' }])
+    expect((await w.call('alice', 'PUT', M('reviewers', 'bob'))).status).toBe(200)
+    expect((await w.call('alice', 'GET', T)).body.teams[0].seats).toEqual(['bob', 'carol', 'coder'])
+    const del = await w.call('alice', 'DELETE', M('reviewers', 'bob'))
+    expect([del.status, del.body]).toEqual([200, { team: 'reviewers', username: 'bob' }])
+  })
+
+  it.each([
+    ['a seat that is not an administrator', 'bob', 'PUT', 'reviewers', 'scout', 403, MANAGE],
+    ['an identity that does not exist', 'alice', 'PUT', 'reviewers', 'nobody', 404, 'unknown identity'],
+    ['an identity of another organization', 'alice', 'PUT', 'reviewers', 'lab-bot', 404, 'not a member of this tenant'],
+    ['the seat itself, also an administrator', 'alice', 'PUT', 'reviewers', 'alice', 403, 'a seat cannot change its own membership'],
+    ['the seat itself, before the manage text', 'bob', 'DELETE', 'writers', 'bob', 403, 'a seat cannot change its own membership'],
+    ['a team that is not there (add)', 'alice', 'PUT', 'nobody', 'bob', 404, 'team not found'],
+    ['a team that is not there (remove)', 'alice', 'DELETE', 'nobody', 'bob', 404, 'team not found'],
+    ['a seat that is not on the team', 'alice', 'DELETE', 'reviewers', 'bob', 404, 'seat is not on this team'],
+    ['the team name direct (add)', 'alice', 'PUT', 'direct', 'bob', 400, 'team name is empty or direct'],
+  ])('refuses %s', async (_, who, method, team, user, status, text) => {
+    const r = await w.call(who, method, M(team, user))
+    expect([r.status, r.body.error]).toEqual([status, text])
+  })
+
+  it('the seat is read before the policy: an unknown seat is 404 even for a seat that may not manage', async () => {
+    expect((await w.call('bob', 'PUT', M('reviewers', 'nobody'))).body.error).toBe('unknown identity')
+  })
+})
+
+describe('the grants of a team', () => {
+  const w = mock()
+  beforeAll(w.up); afterAll(w.down)
+  const G = (name) => `${T}/${name}/grants`
+  const grantsOf = async (name) => (await w.call('alice', 'GET', T)).body.teams.find((t) => t.name === name).grants
+
+  it('set answers {team, namespace, access}; the kinds rule: none keeps them, a list replaces them, read clears them', async () => {
+    const ns = w.ns.support
+    const first = await w.call('alice', 'PUT', G('reviewers'), { namespace: ns, access: 'write', kinds: ['post.decision', 'post.deploy'] })
+    expect([first.status, first.body]).toEqual([200, { team: 'reviewers', namespace: ns, access: 'write' }])
+    const find = async () => (await grantsOf('reviewers')).find((g) => g.namespace === ns)
+    expect(await find()).toEqual({ namespace: ns, access: 'write', kinds: ['post.decision', 'post.deploy'] })
+    await w.call('alice', 'PUT', G('reviewers'), { namespace: ns, access: 'write' })
+    expect((await find()).kinds).toEqual(['post.decision', 'post.deploy'])
+    await w.call('alice', 'PUT', G('reviewers'), { namespace: ns, access: 'write', kinds: ['post.close'] })
+    expect((await find()).kinds).toEqual(['post.close'])
+    await w.call('alice', 'PUT', G('reviewers'), { namespace: ns, access: 'read' })
+    expect(await find()).toEqual({ namespace: ns, access: 'read', kinds: [] })
+    await w.call('alice', 'PUT', G('reviewers'), { namespace: ns, access: 'write' })
+    expect((await find()).kinds).toEqual([]) // read cleared them: write does not bring them back
+    await w.call('alice', 'PUT', G('reviewers'), { namespace: ns, access: 'write', kinds: ['post.close'] })
+    await w.call('alice', 'PUT', G('reviewers'), { namespace: ns, access: 'write', kinds: [] })
+    expect((await find()).kinds).toEqual([]) // an explicit empty list clears them
+  })
+
+  it('a null kinds field is the same as no field', async () => {
+    const ns = w.ns.support
+    await w.call('alice', 'PUT', G('reviewers'), { namespace: ns, access: 'write', kinds: ['post.close'] })
+    await w.call('alice', 'PUT', G('reviewers'), { namespace: ns, access: 'write', kinds: null })
+    expect((await grantsOf('reviewers')).find((g) => g.namespace === ns).kinds).toEqual(['post.close'])
+  })
+
+  it.each([
+    ['a bad body', 'alice', 'reviewers', undefined, 400, 'body must be {namespace, access, kinds?}', '{nope'],
+    ['no namespace', 'alice', 'reviewers', { access: 'read' }, 400, 'body must be {namespace, access, kinds?}'],
+    ['kinds that are not a list', 'alice', 'reviewers', { namespace: 'x', access: 'write', kinds: 'a' }, 400, 'body must be {namespace, access, kinds?}'],
+    ['an access that is not read or write', 'alice', 'reviewers', { namespace: 'x', access: 'none' }, 400, 'access must be read or write'],
+    ['kinds with read', 'alice', 'reviewers', { namespace: 'x', access: 'read', kinds: ['post.close'] }, 400, 'kinds need access write: a read grant has no kinds'],
+    ['a kind with a bad character', 'alice', 'reviewers', { namespace: 'x', access: 'write', kinds: ['a b'] }, 400, 'the kind "a b" has a character that is not allowed: use letters, digits and . _ - : /'],
+    ['an empty kind', 'alice', 'reviewers', { namespace: 'x', access: 'write', kinds: [''] }, 400, 'a kind cannot be empty'],
+    ['a kind two times', 'alice', 'reviewers', { namespace: 'x', access: 'write', kinds: ['a', 'a'] }, 400, 'the kind "a" is there two times'],
+    ['too many kinds', 'alice', 'reviewers', { namespace: 'x', access: 'write', kinds: Array.from({ length: 33 }, (_, i) => 'k' + i) }, 400, '33 kinds is too many: the limit is 32'],
+    ['a kind that is too long', 'alice', 'reviewers', { namespace: 'x', access: 'write', kinds: ['k'.repeat(65)] }, 400, 'a kind has 65 bytes: the limit is 64'],
+    ['kinds from a seat that is not an administrator', 'bob', 'reviewers', { namespace: 'x', access: 'write', kinds: [] }, 403, MANAGE],
+    ['the team name direct', 'alice', 'direct', { namespace: 'x', access: 'read' }, 400, 'team name is empty or direct'],
+    ['a namespace that is not pinned (the pin is read first)', 'alice', 'nobody', { namespace: 'nope', access: 'read' }, 404, 'namespace not in this tenant'],
+  ])('set refuses %s', async (_, who, team, body, status, text, raw) => {
+    const r = await w.call(who, 'PUT', G(team), body, raw)
+    expect([r.status, r.body.error]).toEqual([status, text])
+  })
+
+  it('a team that is not there is 404 once the namespace is', async () => {
+    const r = await w.call('alice', 'PUT', G('nobody'), { namespace: w.ns.support, access: 'read' })
+    expect([r.status, r.body.error]).toEqual([404, 'team not found'])
+  })
+
+  it('the owner of a namespace sets a team grant on it with no kinds; another seat is refused; a missing namespace is 404', async () => {
+    const mine = w.ns['bob-talk']
+    const ok = await w.call('bob', 'PUT', G('writers'), { namespace: mine, access: 'write' })
+    expect([ok.status, ok.body]).toEqual([200, { team: 'writers', namespace: mine, access: 'write' }])
+    const not = await w.call('bob', 'PUT', G('writers'), { namespace: w.ns['release-notes'], access: 'read' })
+    expect([not.status, not.body.error]).toEqual([403, MANAGE])
+    const gone = await w.call('bob', 'PUT', G('writers'), { namespace: 'nope', access: 'read' })
+    expect([gone.status, gone.body.error]).toEqual([404, 'namespace not in this tenant'])
+    const kinds = await w.call('bob', 'PUT', G('writers'), { namespace: mine, access: 'write', kinds: [] })
+    expect([kinds.status, kinds.body.error]).toEqual([403, MANAGE])
+    const none = await w.call('bob', 'PUT', G('writers'), { namespace: mine, access: 'write' })
+    expect(none.status).toBe(200)
+    expect((await grantsOf('writers')).find((g) => g.namespace === mine).kinds).toEqual([])
+  })
+
+  it('remove answers {team, namespace}; the owner may remove; the refusals', async () => {
+    const mine = w.ns['bob-talk']
+    const bad = await w.call('alice', 'DELETE', G('writers'))
+    expect([bad.status, bad.body.error]).toEqual([400, 'namespace is required'])
+    const other = await w.call('bob', 'DELETE', `${G('writers')}?namespace=${w.ns['release-notes']}`)
+    expect([other.status, other.body.error]).toEqual([403, MANAGE])
+    const gone = await w.call('bob', 'DELETE', `${G('writers')}?namespace=nope`)
+    expect([gone.status, gone.body.error]).toEqual([404, 'namespace not in this tenant'])
+    const ok = await w.call('bob', 'DELETE', `${G('writers')}?namespace=${mine}`)
+    expect([ok.status, ok.body]).toEqual([200, { team: 'writers', namespace: mine }])
+    const twice = await w.call('alice', 'DELETE', `${G('writers')}?namespace=${mine}`)
+    expect([twice.status, twice.body.error]).toEqual([404, 'team grant not found'])
+    const noTeam = await w.call('alice', 'DELETE', `${G('nobody')}?namespace=${mine}`)
+    expect([noTeam.status, noTeam.body.error]).toEqual([404, 'team not found'])
+  })
+})
+
+describe('rule 8 on the direct grant routes, and the shapes of the grants list', () => {
+  const w = mock()
+  beforeAll(w.up); afterAll(w.down)
+  const DIRECT = '/api/v1/tenant/grants'
+  const text1 = 'only an administrator with manage can change this grant. The team reviewers grants this namespace.'
+
+  it('the owner of a namespace may not change or delete the direct grant of a seat that a team gives access to: the text names the team', async () => {
+    const ns = w.ns['bob-talk'] // bob owns it; reviewers give it to carol
+    const post = await w.call('bob', 'POST', DIRECT, { username: 'carol', namespace: ns, access: 'write' })
+    expect([post.status, post.body.error]).toEqual([403, text1])
+    const del = await w.call('bob', 'DELETE', `${DIRECT}?username=carol&namespace=${ns}`)
+    expect([del.status, del.body.error]).toEqual([403, text1])
+  })
+
+  it('two teams are named in byte order', async () => {
+    const ns = w.ns['bob-talk']
+    await w.call('alice', 'PUT', `${T}/writers/grants`, { namespace: ns, access: 'read' })
+    const r = await w.call('bob', 'POST', DIRECT, { username: 'carol', namespace: ns, access: 'read' })
+    expect(r.body.error).toBe('only an administrator with manage can change this grant. The teams reviewers, writers grant this namespace.')
+  })
+
+  it('an administrator may; a pair with no team is the owner\'s as before', async () => {
+    const ns = w.ns['bob-talk']
+    const admin = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: ns, access: 'read' })
+    expect([admin.status, admin.body]).toEqual([200, { granted: { username: 'carol', namespace: ns, access: 'read' } }])
+    const free = await w.call('bob', 'POST', DIRECT, { username: 'alice', namespace: ns, access: 'read', })
+    expect(free.status).toBe(200)
+    const del = await w.call('alice', 'DELETE', `${DIRECT}?username=carol&namespace=${ns}`)
+    expect([del.status, del.body]).toEqual([200, { revoked: { username: 'carol', namespace: ns } }])
+    expect((await w.call('alice', 'DELETE', `${DIRECT}?username=carol&namespace=${ns}`)).body.error).toBe('unknown grant')
+  })
+
+  it.each([
+    ['a body with no username', 'alice', { namespace: 'x', access: 'read' }, 400, 'body must be {username, namespace, access, kinds?}'],
+    ['an access that is not read or write', 'alice', { username: 'carol', namespace: 'x', access: 'none' }, 400, 'access must be read or write'],
+    ['kinds from a seat that is not an administrator', 'bob', { username: 'carol', namespace: 'x', access: 'write', kinds: [] }, 403, 'only a tenant administrator or the operator may set allowed kinds'],
+    ['kinds with read', 'alice', { username: 'carol', namespace: 'x', access: 'read', kinds: ['post.close'] }, 400, 'kinds need access write: a read grant has no kinds'],
+    ['a namespace that is not the caller\'s to share', 'carol', { username: 'bob', namespace: 'RN', access: 'read' }, 403, "only the namespace's owner, its sponsor, or a tenant admin may share it"],
+    ['an unknown seat', 'alice', { username: 'nobody', namespace: 'RN', access: 'read' }, 404, 'unknown identity'],
+    ['a seat of another organization', 'alice', { username: 'lab-bot', namespace: 'RN', access: 'read' }, 404, 'not a member of this tenant'],
+    ['a namespace that is not here', 'alice', { username: 'carol', namespace: 'nope', access: 'read' }, 404, 'namespace not in this tenant'],
+  ])('POST refuses %s', async (_, who, body, status, text) => {
+    const r = await w.call(who, 'POST', DIRECT, { ...body, namespace: body.namespace === 'RN' ? w.ns['release-notes'] : body.namespace })
+    expect([r.status, r.body.error]).toEqual([status, text])
+  })
+
+  it('the list gives source and replaces_team: a direct row, the team rows beside it, replaces_team only when true', async () => {
+    const r = await w.call('alice', 'GET', DIRECT)
+    expect(r.status).toBe(200)
+    const rows = r.body.grants
+    for (const g of rows) {
+      expect(['membership_id', 'username', 'namespace', 'access', 'kinds', 'created_at', 'source']).toEqual(expect.arrayContaining(Object.keys(g).filter((k) => k !== 'replaces_team')))
+      expect(Array.isArray(g.kinds)).toBe(true)
+      if ('replaces_team' in g) expect(g.replaces_team).toBe(true)
+    }
+    const trades = rows.filter((g) => g.username === 'carol' && g.namespace === w.ns['Trades 2026'])
+    expect(trades.map((g) => g.source).sort()).toEqual(['direct', 'writers'])
+    expect(trades.find((g) => g.source === 'direct').replaces_team).toBe(true)
+    expect(trades.find((g) => g.source === 'writers')).not.toHaveProperty('replaces_team')
+    const times = rows.map((g) => Date.parse(g.created_at))
+    expect(times).toEqual([...times].sort((a, b) => b - a))
+  })
+
+  it('a direct grant with access none is in the list, and the team rows of that seat stay', async () => {
+    const rows = (await w.call('alice', 'GET', `${DIRECT}?namespace=${w.ns.Clickstream}`)).body.grants
+    expect(rows.find((g) => g.username === 'coder' && g.source === 'direct')).toMatchObject({ access: 'none', replaces_team: true })
+    expect(rows.find((g) => g.username === 'coder' && g.source === 'reviewers')).toMatchObject({ access: 'read' })
+  })
+
+  it('the owner sees the grants on what it owns, and a seat with nothing sees none', async () => {
+    const mine = (await w.call('bob', 'GET', DIRECT)).body.grants
+    expect(mine.length).toBeGreaterThan(0)
+        const names = new Set(mine.map((g) => g.namespace))
+    expect(names.has(w.ns['release-notes'])).toBe(false)
+  })
+})
+
+describe('the access views read the same data', () => {
+  const w = mock()
+  beforeAll(w.up); afterAll(w.down)
+
+  it('a team route changes the seat view: add a seat, set a grant, and the routes follow', async () => {
+    const before = (await w.call('alice', 'GET', '/api/v1/tenant/access/seat?username=bob')).body.items
+    expect(before.find((i) => i.namespace === w.ns['bob-talk']).routes.map((r) => r.type)).toContain('owner')
+    await w.call('alice', 'PUT', `${T}/reviewers/members/bob`)
+    const after = (await w.call('alice', 'GET', '/api/v1/tenant/access/seat?username=bob')).body.items
+    const route = after.flatMap((i) => i.routes).find((r) => r.type === 'team' && r.team === 'reviewers')
+    expect(route).toBeTruthy()
+  })
+
+  it('a seat with a direct grant with access none has no access from that pair, and the team route is replaced', async () => {
+    const items = (await w.call('alice', 'GET', '/api/v1/tenant/access/seat?username=coder')).body.items
+    expect(items.find((i) => i.namespace === w.ns.Clickstream)).toBeUndefined()
+    const ns = (await w.call('alice', 'GET', `/api/v1/tenant/access/namespace?namespace=${w.ns.Clickstream}`)).body.items
+    expect(ns.find((i) => i.username === 'coder')).toBeUndefined()
+  })
+
+  it('removing a team grant takes it out of the namespace view', async () => {
+    const ns = w.ns['release-notes']
+    const has = async () => (await w.call('alice', 'GET', `/api/v1/tenant/access/namespace?namespace=${ns}`)).body.items.some((i) => i.routes.some((r) => r.type === 'team'))
+    expect(await has()).toBe(true)
+    await w.call('alice', 'DELETE', `${T}/reviewers/grants?namespace=${ns}`)
+    expect(await has()).toBe(false)
+  })
+})
