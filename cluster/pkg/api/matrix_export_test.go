@@ -642,7 +642,7 @@ var (
 	// mxxTeamRe: the RFC-0039 rulings Q3, Q4 (team seats) and N1, N2
 	// (the owner path), which PERMISSIONS.md §5.8 states.
 	mxxTeamRe = regexp.MustCompile(`^(Q\d|N\d)\b`)
-	mxxHead  = regexp.MustCompile(`^#{2,4} (\d+[a-z]?(?:\.\d+)*)\.? (.+)$`)
+	mxxHead   = regexp.MustCompile(`^#{2,4} (\d+[a-z]?(?:\.\d+)*)\.? (.+)$`)
 )
 
 // mxxCites reads the references in a rule: RFC-NNNN (with a § or a rule
