@@ -11,10 +11,18 @@
 // direct grant, a team grant. A route that does not count is listed with
 // replaced: true (a team grant under a direct row, rule 3).
 //
-// There is no second rule set. seatAccess, needsGrant and sponsorFor are
-// the ticket's own rule (handleTicket calls them too), the effective grant
-// comes from the view statefs_effective_grant, and the kinds come from the
-// namespace rules through ForWriter, as in ticketKinds.
+// One rule. The access decision is cluster.SeatAccess (with NeedsGrant
+// and SponsorFor), which handleTicket calls too; the effective grant comes
+// from the view statefs_effective_grant; the kinds come from the namespace
+// rules through ForWriter, as in ticketKinds. The store chooses a page's
+// pairs with SQL that restates the ticket's reach for speed (seatReach,
+// namespaceReach); TestAccessViewsMatchStoreReads and
+// TestAccessViewsRandomWorlds prove it equal to the rule on the one-pair
+// reads.
+//
+// The views describe the SEAT, not a token: an act_as token or a
+// sponsored agent whose sponsor is away can be refused at the ticket while
+// the view lists what the seat itself reaches.
 //
 // Readers (ruled 2026-12-18), as for the grants list: an administrator
 // with manage reads both for all; a seat reads the seat view for itself;
@@ -26,65 +34,14 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/quantumwake/statefs/cluster/pkg/auth"
+	"github.com/quantumwake/statefs/cluster/pkg/cluster"
 	"github.com/quantumwake/statefs/cluster/pkg/postgres"
 	"github.com/quantumwake/statefs/pkg/ticket"
 )
-
-// ── the one rule ────────────────────────────────────────────────────────
-
-// needsGrant answers whether a seat must hold a grant (or a sponsorship)
-// to reach a namespace: owned by another seat, or made by an application.
-// A pin with no owner and no creator is open to the organization.
-func needsGrant(owner *string, createdByApp bool, membershipID string) bool {
-	if owner != nil {
-		return *owner != membershipID
-	}
-
-	return createdByApp
-}
-
-// sponsorFor answers the sponsorship a seat holds on a namespace's owner:
-// "read", "own", or "" when it sponsors nothing there.
-func sponsorFor(owner *string, membershipID, ownerSponsor, sponsorAccess string) string {
-	if owner == nil || membershipID == "" || *owner == membershipID || ownerSponsor != membershipID {
-		return ""
-	}
-
-	if sponsorAccess != "read" && sponsorAccess != "own" {
-		return ""
-	}
-
-	return sponsorAccess
-}
-
-// seatAccess is what a seat may do on a namespace of its own tenant:
-// write, read, or "". An administrator and a seat on a pin that needs no
-// grant write. Else a sponsorship gives what it gives, and the effective
-// grant can give more, never less. sponsor and grant are reads; each runs
-// only when the answer needs it, so the ticket's hot path stays as it was.
-func seatAccess(gated, admin bool, sponsor func() string, grant func() (string, error)) (string, error) {
-	if !gated || admin {
-		return ticket.VerbWrite, nil
-	}
-
-	access := sponsor()
-	if access == ticket.VerbWrite {
-		return access, nil
-	}
-
-	granted, err := grant()
-	if err != nil {
-		return "", err
-	}
-
-	if access == "" || granted == ticket.VerbWrite {
-		return granted, nil
-	}
-
-	return access, nil
-}
 
 // ── the answer ──────────────────────────────────────────────────────────
 
@@ -140,8 +97,8 @@ func factRoutes(f postgres.AccessFact) []accessRoute {
 		out = append(out, accessRoute{Type: "operator_pin", Access: ticket.VerbWrite})
 	}
 
-	if sp := sponsorFor(f.Owner, f.MembershipID, f.OwnerSponsor, f.OwnerSponsorAccess); sp != "" {
-		out = append(out, accessRoute{Type: "sponsor", Via: f.OwnerUsername, Access: sponsorGrant(sp)})
+	if sp := cluster.SponsorFor(f.Owner, f.MembershipID, f.OwnerSponsor, f.OwnerSponsorAccess); sp != "" {
+		out = append(out, accessRoute{Type: "sponsor", Via: f.OwnerUsername, Access: cluster.SponsorGrant(sp)})
 	}
 
 	if f.Direct != nil {
@@ -155,15 +112,12 @@ func factRoutes(f postgres.AccessFact) []accessRoute {
 	return out
 }
 
-// factItem applies the ticket's rule to one fact. ok is false when the
-// seat does not reach the namespace.
+// factItem applies the rule to one fact. ok is false when the seat does
+// not reach the namespace. effective.kinds is the ticket's list for a write
+// item on a namespace with rules; it is null for a read item (a read
+// ticket has no kinds) and when the namespace has no rules (no limit).
 func factItem(f postgres.AccessFact) (accessItem, bool) {
-	gated := needsGrant(f.Owner, f.CreatedByApp, f.MembershipID)
-	access, _ := seatAccess(gated, f.IsAdmin,
-		func() string {
-			return sponsorGrant(sponsorFor(f.Owner, f.MembershipID, f.OwnerSponsor, f.OwnerSponsorAccess))
-		},
-		func() (string, error) { return grantAccess(f.Effective.Access, f.Effective.HasAccess()), nil })
+	access := f.Access()
 	if access == "" {
 		return accessItem{}, false
 	}
@@ -176,25 +130,59 @@ func factItem(f postgres.AccessFact) (accessItem, bool) {
 	return accessItem{Effective: eff, Routes: factRoutes(f)}, true
 }
 
-// grantAccess is GrantFor's answer from a view row: its access, or "".
-func grantAccess(access string, has bool) string {
-	if !has {
-		return ""
-	}
-
-	return access
-}
-
 // ── the routes ──────────────────────────────────────────────────────────
 
-// accessPaging reads ?cursor= and ?limit=. A bad limit is the default.
-func accessPaging(r *http.Request) (string, int) {
+// accessPaging reads ?cursor= and ?limit=. A bad limit is the default
+// (the store bounds it). A cursor that is not valid UTF-8, or that holds a
+// NUL, is refused with 400: no name can hold it, and the database would
+// answer it with an error.
+func accessPaging(w http.ResponseWriter, r *http.Request) (string, int, bool) {
+	cursor := r.URL.Query().Get("cursor")
+	if !utf8.ValidString(cursor) || strings.ContainsRune(cursor, 0) {
+		writeError(w, http.StatusBadRequest, "cursor is not a name")
+		return "", 0, false
+	}
+
 	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
 	if err != nil {
 		limit = 0
 	}
 
-	return r.URL.Query().Get("cursor"), limit
+	return cursor, limit, true
+}
+
+// noSuchSeat is the one answer for each seat the caller may not read or
+// that is not there, so the text tells nothing about other tenants.
+const noSuchSeat = "no such seat"
+
+// liveSeatNamed is memberOf with one 404 text: an unknown name, a seat of
+// another tenant, a name an application may not use, and a retired seat
+// all answer "no such seat" (the ruling: the same answer as a name that
+// does not exist). A store error is 500.
+func (s *Server) liveSeatNamed(w http.ResponseWriter, r *http.Request, a actor, username string) (postgres.Membership, bool) {
+	id, ok, err := s.identity.IdentityByUsername(r.Context(), username)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return postgres.Membership{}, false
+	}
+
+	if !ok || s.applicationMayNameIdentity(r.Context(), a, id) != nil {
+		writeError(w, http.StatusNotFound, noSuchSeat)
+		return postgres.Membership{}, false
+	}
+
+	m, ok, err := s.identity.MembershipOf(r.Context(), id.ID, a.tenant.ID)
+	if err != nil {
+		s.writeInternal(w, r, err)
+		return postgres.Membership{}, false
+	}
+
+	if !ok || m.RetiredAt != nil {
+		writeError(w, http.StatusNotFound, noSuchSeat)
+		return postgres.Membership{}, false
+	}
+
+	return m, true
 }
 
 // pageItems applies the rule to each fact of a page and keeps what the
@@ -231,22 +219,31 @@ func (s *Server) handleSeatAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cursor, limit, ok := accessPaging(w, r)
+	if !ok {
+		return
+	}
+
 	username := r.URL.Query().Get("username")
+	if username == "" && a.operator {
+		writeError(w, http.StatusBadRequest, "operator calls must name username")
+		return
+	}
+
 	if username == "" {
 		username = a.Username
 	}
 
 	if username != a.Username && !tenantAdminPower(a) {
-		writeError(w, http.StatusNotFound, "no such seat")
+		writeError(w, http.StatusNotFound, noSuchSeat)
 		return
 	}
 
-	m, ok := s.memberOf(w, r, a, username, liveSeatOnly)
+	m, ok := s.liveSeatNamed(w, r, a, username)
 	if !ok {
 		return
 	}
 
-	cursor, limit := accessPaging(r)
 	page, err := s.identity.SeatAccess(r.Context(), a.tenant.ID, m.ID, cursor, limit)
 	if err != nil {
 		s.writeInternal(w, r, err)
@@ -293,7 +290,11 @@ func (s *Server) handleNamespaceAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cursor, limit := accessPaging(r)
+	cursor, limit, ok := accessPaging(w, r)
+	if !ok {
+		return
+	}
+
 	page, err := s.identity.NamespaceAccess(r.Context(), a.tenant.ID, ns, cursor, limit)
 	if err != nil {
 		s.writeInternal(w, r, err)

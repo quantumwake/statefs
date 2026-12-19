@@ -33,9 +33,9 @@ import (
 	"time"
 
 	"github.com/quantumwake/statefs/cluster/pkg/auth"
+	"github.com/quantumwake/statefs/cluster/pkg/cluster"
 	"github.com/quantumwake/statefs/cluster/pkg/postgres"
 	"github.com/quantumwake/statefs/pkg/identityfile"
-	"github.com/quantumwake/statefs/pkg/ticket"
 )
 
 // invitationPrefix tells the two token kinds apart at /auth/enroll: the
@@ -679,25 +679,11 @@ func (s *Server) sponsorAccess(r *http.Request, a actor, owner *string) string {
 		return ""
 	}
 
-	return sponsorFor(owner, a.MembershipID, sponsor, access)
+	return cluster.SponsorFor(owner, a.MembershipID, sponsor, access)
 }
 
 // sponsorOwns answers whether the actor may act as the OWNER of a
 // namespace owned by a seat it sponsors (lifecycle and sharing).
 func (s *Server) sponsorOwns(r *http.Request, a actor, owner *string) bool {
 	return s.sponsorAccess(r, a, owner) == "own"
-}
-
-// sponsorGrant maps a sponsorship to the grant it stands in for at ticket
-// time: `own` reads and writes like the owner, `read` only reads.
-func sponsorGrant(access string) string {
-	if access == "own" {
-		return ticket.VerbWrite // write implies read, exactly as a grant does
-	}
-
-	if access == "read" {
-		return ticket.VerbRead
-	}
-
-	return ""
 }

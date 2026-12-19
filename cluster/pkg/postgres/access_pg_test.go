@@ -7,6 +7,8 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"slices"
 	"testing"
 
@@ -19,7 +21,7 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 	other := f.tenant("other", "")
 
 	seat := map[string]Membership{}
-	for _, u := range []string{"own", "ana", "bot", "adm", "cy", "dee", "ben", "fay", "gil", "old"} {
+	for _, u := range []string{"own", "ana", "bot", "adm", "cy", "dee", "ben", "fay", "gil", "old", "nix", "rbot", "xbot"} {
 		seat[u] = f.seat(u, acme.ID)
 	}
 
@@ -32,10 +34,38 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// rbot's invitation gives its sponsor cy read; xbot's gives dee a word
+	// that is not a sponsorship. bot has no invitation: own.
+	invite := func(bot, sponsor, access string) {
+		t.Helper()
+		var inv string
+		if err := f.store.db.QueryRowContext(f.ctx,
+			`INSERT INTO statefs_invitation (tenant_id, token_hash, sponsor_access, expires_at) VALUES ($1, $2, $3, now() + interval '1 day') RETURNING id::text`,
+			acme.ID, "h-"+bot, access).Scan(&inv); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, q := range []struct {
+			stmt string
+			args []any
+		}{
+			{`UPDATE statefs_identity SET invited_by = $1 WHERE id = $2`, []any{inv, seat[bot].IdentityID}},
+			{`UPDATE statefs_membership SET sponsor_id = $1 WHERE id = $2`, []any{seat[sponsor].ID, seat[bot].ID}},
+		} {
+			if _, err := f.store.db.ExecContext(f.ctx, q.stmt, q.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	invite("rbot", "cy", "read")
+	invite("xbot", "dee", "weird")
+
 	id := func(u string) *string { v := seat[u].ID; return &v }
 	f.pin(pinSpec{namespace: "orders", tenantID: acme.ID, owner: id("own"), displayName: "orders"})
 	f.pin(pinSpec{namespace: "support", tenantID: acme.ID, owner: id("ana"), displayName: "support"})
 	f.pin(pinSpec{namespace: "botns", tenantID: acme.ID, owner: id("bot"), displayName: "botns"})
+	f.pin(pinSpec{namespace: "rbotns", tenantID: acme.ID, owner: id("rbot"), displayName: "rbotns"})
+	f.pin(pinSpec{namespace: "xbotns", tenantID: acme.ID, owner: id("xbot"), displayName: "xbotns"})
 	f.pin(pinSpec{namespace: "ops", tenantID: acme.ID, displayName: "ops"})
 	f.pin(pinSpec{namespace: "appns", tenantID: acme.ID, createdBy: id("adm"), displayName: "appns"})
 	f.pin(pinSpec{namespace: "gone", tenantID: acme.ID, owner: id("own"), displayName: "gone"})
@@ -49,6 +79,7 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 	writers := f.makeTeam(acme.ID, "writers")
 	readers := f.makeTeam(acme.ID, "readers")
 	stale := f.makeTeam(acme.ID, "stale")
+	lively := f.makeTeam(acme.ID, "lively")
 	for _, u := range []string{"ana", "cy", "dee", "adm", "gil"} {
 		f.addToTeam(reviewers, acme.ID, seat[u].ID)
 	}
@@ -57,12 +88,15 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 	f.addToTeam(readers, acme.ID, seat["ana"].ID)
 	f.addToTeam(readers, acme.ID, seat["own"].ID)
 	f.addToTeam(stale, acme.ID, seat["fay"].ID)
+	f.addToTeam(lively, acme.ID, seat["fay"].ID)
+	f.addToTeam(reviewers, acme.ID, seat["nix"].ID)
 	f.teamGrant(reviewers, "orders", cluster.GrantWrite, []string{"post.decision"})
 	f.teamGrant(reviewers, "ops", cluster.GrantWrite, []string{"post.decision"})
 	f.teamGrant(reviewers, "appns", cluster.GrantRead, nil)
 	f.teamGrant(writers, "orders", cluster.GrantWrite, nil)
 	f.teamGrant(readers, "orders", cluster.GrantRead, nil)
 	f.teamGrant(stale, "orders", cluster.GrantWrite, nil)
+	f.teamGrant(lively, "orders", cluster.GrantRead, nil)
 	if _, err := f.store.db.ExecContext(f.ctx, `UPDATE statefs_team_grant SET incarnation = gen_random_uuid() WHERE team_id = $1`, stale); err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +107,7 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 	}
 
 	f.grant(seat["fay"].ID, "gone", cluster.GrantRead)
+	f.grant(seat["nix"].ID, "orders", cluster.GrantNone) // a direct none over the reviewers' grant
 	f.grant(seat["old"].ID, "orders", cluster.GrantWrite)
 	if _, err := f.store.db.ExecContext(f.ctx, `UPDATE statefs_cluster_namespace_pin SET deleted_at = now() WHERE namespace = 'gone'`); err != nil {
 		t.Fatal(err)
@@ -82,8 +117,8 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	namespaces := []string{"appns", "botns", "gone", "ops", "orders", "support"}
-	users := []string{"adm", "ana", "ben", "bot", "cy", "dee", "fay", "gil", "old", "own"}
+	namespaces := []string{"appns", "botns", "gone", "ops", "orders", "rbotns", "support", "xbotns"}
+	users := []string{"adm", "ana", "ben", "bot", "cy", "dee", "fay", "gil", "nix", "old", "own", "rbot", "xbot"}
 
 	// reach is the ticket's reach, from the one-pair reads.
 	reach := func(u, ns string) bool {
@@ -190,9 +225,11 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 		}
 	}
 
+	// fay reaches orders through lively only: its stale team is no fact.
 	wantTeams := map[string][]string{
 		"adm": {"reviewers:write"}, "ana": {"readers:read", "reviewers:write"}, "ben": {"writers:write"},
 		"cy": {"reviewers:write"}, "dee": {"reviewers:write"}, "gil": {"reviewers:write"}, "own": {"readers:read"},
+		"fay": {"lively:read"},
 	}
 	for u, want := range wantTeams {
 		if !slices.Equal(teams[u], want) {
@@ -200,8 +237,28 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 		}
 	}
 
-	if _, ok := teams["fay"]; ok {
-		t.Error("a stale team grant is a fact")
+	if _, ok := teams["nix"]; ok {
+		t.Error("a direct none over a team grant reaches the namespace")
+	}
+
+	// The sponsorships: cy reads rbotns (read), dee reaches nothing of
+	// xbot's (a wrong word), ana writes botns (no invitation: own).
+	for _, c := range []struct{ user, ns, access string }{{"cy", "rbotns", "read"}, {"ana", "botns", "write"}, {"dee", "xbotns", ""}} {
+		page, err := f.store.SeatAccess(f.ctx, acme.ID, seat[c.user].ID, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := ""
+		for _, fact := range page.Facts {
+			if fact.Namespace == c.ns {
+				got = fact.Access()
+			}
+		}
+
+		if got != c.access {
+			t.Errorf("%s on %s: %q, want %q", c.user, c.ns, got, c.access)
+		}
 	}
 
 	// The tenant wall: a seat or a namespace of another tenant is empty.
@@ -246,7 +303,7 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 		return f.store.SeatAccess(f.ctx, acme.ID, seat["adm"].ID, after, 2)
 	},
 		func(fact AccessFact) string { return fact.Namespace })
-	if want := []string{"appns", "botns", "ops", "orders", "support"}; !slices.Equal(gotNS, want) {
+	if want := []string{"appns", "botns", "ops", "orders", "rbotns", "support", "xbotns"}; !slices.Equal(gotNS, want) {
 		t.Errorf("paged seat view %v, want %v", gotNS, want)
 	}
 
@@ -254,22 +311,76 @@ func TestAccessViewsMatchStoreReads(t *testing.T) {
 		return f.store.NamespaceAccess(f.ctx, acme.ID, "orders", after, 2)
 	},
 		func(fact AccessFact) string { return fact.Username })
-	if want := []string{"adm", "ana", "ben", "cy", "dee", "gil", "own"}; !slices.Equal(gotUsers, want) {
+	if want := []string{"adm", "ana", "ben", "cy", "dee", "fay", "gil", "own"}; !slices.Equal(gotUsers, want) {
 		t.Errorf("paged namespace view %v, want %v", gotUsers, want)
 	}
 }
 
-// checkFact compares a fact with the one-pair reads.
+// checkFact compares each field of a fact with its one-pair read, and
+// the rule on the fact with the rule on those reads.
 func checkFact(t *testing.T, f *fixture, fact AccessFact) {
 	t.Helper()
 	ctx := context.Background()
+	where := fact.Username + " on " + fact.Namespace
+
+	var admin bool
+	if err := f.store.db.QueryRowContext(ctx, `SELECT is_admin FROM statefs_membership WHERE id = $1`, fact.MembershipID).Scan(&admin); err != nil {
+		t.Fatal(err)
+	}
+
+	pin, _, err := f.store.NamespacePin(ctx, fact.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, createdBy, _, err := f.store.NamespaceCreator(ctx, fact.Namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if fact.IsAdmin != admin || !samePtr(fact.Owner, pin.OwnerMembershipID) || fact.CreatedByApp != (createdBy != nil) {
+		t.Errorf("%s: admin %v owner %v app %v; reads give %v %v %v", where, fact.IsAdmin, fact.Owner, fact.CreatedByApp, admin, pin.OwnerMembershipID, createdBy != nil)
+	}
+
+	sponsor, access := "", "own"
+	if pin.OwnerMembershipID != nil {
+		if sponsor, access, err = f.store.SponsorOf(ctx, *pin.OwnerMembershipID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if sponsor != "" && (fact.OwnerSponsor != sponsor || fact.OwnerSponsorAccess != access) {
+		t.Errorf("%s: sponsor %q %q, SponsorOf %q %q", where, fact.OwnerSponsor, fact.OwnerSponsorAccess, sponsor, access)
+	}
+
 	g, err := f.store.EffectiveGrant(ctx, fact.MembershipID, fact.Namespace)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !grantSame(fact.Effective, g) && !(len(fact.Effective.Source) == 0 && len(g.Source) == 0 && fact.Effective.Access == g.Access) {
-		t.Errorf("%s on %s: fact grant %+v, view %+v", fact.Username, fact.Namespace, fact.Effective, g)
+	if fact.Effective.Access != g.Access || !slices.Equal(fact.Effective.Kinds, g.Kinds) || !slices.Equal(fact.Effective.Source, g.Source) {
+		t.Errorf("%s: fact grant %+v, view %+v", where, fact.Effective, g)
+	}
+
+	var direct sql.NullString
+	err = f.store.db.QueryRowContext(ctx, `SELECT access FROM statefs_grant WHERE membership_id = $1 AND namespace = $2`, fact.MembershipID, fact.Namespace).Scan(&direct)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+
+	if (fact.Direct != nil) != direct.Valid || (fact.Direct != nil && fact.Direct.Access != direct.String) {
+		t.Errorf("%s: direct %+v, row %v", where, fact.Direct, direct)
+	}
+
+	if fact.Direct == nil {
+		var names []string
+		for _, tm := range fact.Teams {
+			names = append(names, tm.Team)
+		}
+
+		if !slices.Equal(names, g.Source) {
+			t.Errorf("%s: team rows %v, the view's source %v", where, names, g.Source)
+		}
 	}
 
 	rules, granted, err := f.store.KindsFor(ctx, fact.MembershipID, fact.Namespace)
@@ -277,20 +388,29 @@ func checkFact(t *testing.T, f *fixture, fact AccessFact) {
 		t.Fatal(err)
 	}
 
-	if (rules == nil) != (fact.Rules == nil) || (rules != nil && !slices.Equal(rules.Everyone, fact.Rules.Everyone)) {
-		t.Errorf("%s on %s: rules %+v, KindsFor %+v", fact.Username, fact.Namespace, fact.Rules, rules)
+	if (rules == nil) != (fact.Rules == nil) || (rules != nil && !slices.Equal(rules.ForWriter(granted), fact.Rules.ForWriter(writeOnly(fact.Effective)))) {
+		t.Errorf("%s: rules %+v, KindsFor %+v %v", where, fact.Rules, rules, granted)
 	}
 
-	if fact.Effective.Access == cluster.GrantWrite && !slices.Equal(fact.Effective.Kinds, granted) {
-		t.Errorf("%s on %s: kinds %v, KindsFor %v", fact.Username, fact.Namespace, fact.Effective.Kinds, granted)
+	want := ticketOracle(t, f, Membership{ID: fact.MembershipID, TenantID: pin.TenantID}, admin, fact.Namespace)
+	if got := fact.Access(); got != want {
+		t.Errorf("%s: the rule on the fact gives %q, on the reads %q", where, got, want)
+	}
+}
+
+func samePtr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
 	}
 
-	direct, err := f.store.GrantFor(ctx, fact.MembershipID, fact.Namespace)
-	if err != nil {
-		t.Fatal(err)
+	return *a == *b
+}
+
+// writeOnly is the kinds of an effective write grant; a read gives none.
+func writeOnly(g cluster.EffectiveGrant) []string {
+	if g.Access != cluster.GrantWrite {
+		return nil
 	}
 
-	if fact.Direct != nil && fact.Direct.Access != cluster.GrantNone && len(fact.Effective.Source) == 1 && fact.Effective.Source[0] == "direct" && direct != fact.Direct.Access {
-		t.Errorf("%s on %s: direct %s, GrantFor %s", fact.Username, fact.Namespace, fact.Direct.Access, direct)
-	}
+	return g.Kinds
 }

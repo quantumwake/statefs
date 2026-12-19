@@ -32,6 +32,30 @@ type faultHook struct {
 	scanCol              int
 	scanVal              driver.Value
 	failCommit           bool
+	// nextErrContains makes the rows of a matching query end with an
+	// error after the first row, so rows.Err() reports it.
+	nextErrContains string
+}
+
+func (h *faultHook) failNext(query string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.nextErrContains != "" && strings.Contains(query, h.nextErrContains)
+}
+
+// errRows ends a result with errFault after its first row.
+type errRows struct {
+	driver.Rows
+	seen bool
+}
+
+func (r *errRows) Next(dest []driver.Value) error {
+	if r.seen {
+		return errFault
+	}
+
+	r.seen = true
+	return r.Rows.Next(dest)
 }
 
 func (h *faultHook) rejectExec(query string) bool {
@@ -191,6 +215,10 @@ func (h *faultHook) query(ctx context.Context, queryer driver.QueryerContext, qu
 
 	if col, val, ok := h.badColumn(query); ok {
 		return &badRows{Rows: rows, col: col, val: val}, nil
+	}
+
+	if h.failNext(query) {
+		return &errRows{Rows: rows}, nil
 	}
 
 	return rows, nil

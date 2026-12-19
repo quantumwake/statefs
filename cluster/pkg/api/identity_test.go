@@ -88,6 +88,11 @@ type fakeIdentity struct {
 	ownerErr       error
 	creatorErr     error
 	accessErr      error // SeatAccess and NamespaceAccess (access_fake_test.go)
+	// identityErr and membershipErr fail the lookup of one named seat
+	// (by username, by identity id), so a handler's store error answer
+	// can be reached without failing the rest of the request.
+	identityErr   map[string]error
+	membershipErr map[string]error
 
 	// grantCountsErr makes TenantGrantCounts fail. The graph answers 500.
 	grantCountsErr error
@@ -455,6 +460,10 @@ func (f *fakeIdentity) CreateIdentity(_ context.Context, username, kind string, 
 }
 
 func (f *fakeIdentity) IdentityByUsername(_ context.Context, username string) (postgres.Identity, bool, error) {
+	if err := f.identityErr[username]; err != nil {
+		return postgres.Identity{}, false, err
+	}
+
 	id, ok := f.identities[username]
 	return id, ok, nil
 }
@@ -518,6 +527,10 @@ func (f *fakeIdentity) MembershipByID(_ context.Context, id string) (postgres.Me
 }
 
 func (f *fakeIdentity) MembershipOf(_ context.Context, identityID, tenantID string) (postgres.Membership, bool, error) {
+	if err := f.membershipErr[identityID]; err != nil {
+		return postgres.Membership{}, false, err
+	}
+
 	for _, m := range f.memberships {
 		if m.IdentityID == identityID && m.TenantID == tenantID {
 			return m, true, nil

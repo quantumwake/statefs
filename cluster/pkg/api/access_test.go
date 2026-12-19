@@ -72,7 +72,7 @@ func newAccessRig(t *testing.T) accessRig {
 	tok := map[string]string{"alice": admin}
 	tok["mallory"], _ = exchange(t, ts, `{"username":"mallory","password":"m"}`, http.StatusOK)
 
-	people := []string{"ana", "ben", "cy", "dee", "eve", "fay", "gil", "own", "adm"}
+	people := []string{"ana", "ben", "cy", "dee", "eve", "fay", "gil", "own", "adm", "nix"}
 	for _, u := range people {
 		must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", admin, `{"username":"`+u+`","password":"`+u+`"}`), "seat "+u)
 		tok[u], _ = exchange(t, ts, `{"username":"`+u+`","password":"`+u+`"}`, http.StatusOK)
@@ -94,7 +94,7 @@ func newAccessRig(t *testing.T) accessRig {
 		return tok
 	}
 
-	for _, u := range []string{"ana-bot", "ben-bot"} {
+	for _, u := range []string{"ana-bot", "ben-bot", "cy-bot"} {
 		must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", admin, `{"username":"`+u+`","kind":"agent"}`), u)
 		tok[u] = key(u, "read", "write")
 	}
@@ -110,6 +110,8 @@ func newAccessRig(t *testing.T) accessRig {
 	pin("ana", "support")
 	pin("ana-bot", "botns")
 	pin("own", "gone")
+	pin("cy-bot", "cybotns")
+	must(opCall(t, ts, http.MethodPost, "/api/v1/cluster/namespaces?tenant=acme", `{"namespace":"appns","display_name":"appns","scope":{"tenant":"acme"}}`), "appns")
 	pin("mallory", "theirs")
 	must(opCall(t, ts, http.MethodPost, "/api/v1/cluster/namespaces?tenant=acme", `{"namespace":"ops-log","display_name":"ops-log","scope":{"tenant":"acme"}}`), "ops-log")
 
@@ -138,7 +140,7 @@ func newAccessRig(t *testing.T) accessRig {
 		return m.ID
 	}
 
-	reviewers := ids.addTeam(acme, "reviewers", idOf("ana"), idOf("cy"), idOf("dee"), idOf("adm"), idOf("gil"))
+	reviewers := ids.addTeam(acme, "reviewers", idOf("ana"), idOf("cy"), idOf("dee"), idOf("adm"), idOf("gil"), idOf("nix"))
 	ids.grantTeam(reviewers, "orders", cluster.GrantWrite, []string{"post.decision"}, 0)
 	ids.grantTeam(reviewers, "ops-log", cluster.GrantWrite, []string{"post.decision"}, 0)
 	writers := ids.addTeam(acme, "writers", idOf("ben"), idOf("ben-bot"))
@@ -146,15 +148,18 @@ func newAccessRig(t *testing.T) accessRig {
 	readers := ids.addTeam(acme, "readers", idOf("ana"), idOf("own"))
 	ids.grantTeam(readers, "orders", cluster.GrantRead, []string{"post.decision"}, 0)
 	ids.sponsorSeat(idOf("ana-bot"), idOf("ana"), "own")
+	ids.sponsorSeat(idOf("cy-bot"), idOf("cy"), "read")
+	ids.grants[idOf("nix")+"|orders"] = cluster.GrantNone // a direct none over the reviewers' grant
+	ids.createdBy["appns"] = idOf("adm")                  // an application's pin: no owner, still gated
 
 	must(opCall(t, ts, http.MethodDelete, "/api/v1/cluster/namespaces/gone", ""), "trash gone")
 
 	seats := append([]string{"alice"}, people...)
-	seats = append(seats, "ana-bot", "ben-bot")
+	seats = append(seats, "ana-bot", "ben-bot", "cy-bot")
 	// The trash is left out: the views list no namespace in the trash, by
 	// design, while the ticket still lets its owner read it. The worked
 	// examples test assert that it is absent.
-	return accessRig{ts: ts, ids: ids, tok: tok, ns: []string{"botns", "ops-log", "orders", "support"}, seat: seats}
+	return accessRig{ts: ts, ids: ids, tok: tok, ns: []string{"appns", "botns", "cybotns", "ops-log", "orders", "support"}, seat: seats}
 }
 
 func (r accessRig) get(t *testing.T, who, path string) (int, viewPage) {
@@ -245,6 +250,11 @@ func TestAccessViewsWorkedExamples(t *testing.T) {
 		}},
 		// The sponsor of the owner, with own: write, no rules, no kinds list.
 		{"ana", "botns", "write", nil, []viewRoute{{Type: "sponsor", Via: "ana-bot", Access: "write"}}},
+		// The sponsor of the owner, with read.
+		{"cy", "cybotns", "read", nil, []viewRoute{{Type: "sponsor", Via: "cy-bot", Access: "read"}}},
+		// An application's pin: the administrator reaches it as an
+		// administrator, never as a pin open to the organization.
+		{"adm", "appns", "write", nil, []viewRoute{{Type: "admin", Access: "write"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.user+" on "+c.ns, func(t *testing.T) {
@@ -261,6 +271,16 @@ func TestAccessViewsWorkedExamples(t *testing.T) {
 				t.Fatalf("routes %+v\nwant   %+v", it.Routes, c.routes)
 			}
 		})
+	}
+
+	// A direct none over a team grant: the seat does not reach orders.
+	if _, ok := itemOf(seatView("nix"), byNS, "orders"); ok {
+		t.Fatal("a direct none over a team grant is listed")
+	}
+
+	// An application's pin is not open to the organization.
+	if _, ok := itemOf(seatView("gil"), byNS, "appns"); ok {
+		t.Fatal("a plain seat reaches an application's pin")
 	}
 
 	// 6 and 7: no route, no item. fay reaches only the pin open to all.
@@ -320,6 +340,9 @@ func TestAccessViewsReaders(t *testing.T) {
 		{"an administrator without manage reads itself", "adminRO", seat, http.StatusOK},
 		{"the operator reads a seat", "OP", seat + "?tenant=acme&username=ana", http.StatusOK},
 		{"an unknown seat", "alice", seat + "?username=nobody", http.StatusNotFound},
+		{"the operator names no seat", "OP", seat + "?tenant=acme", http.StatusBadRequest},
+		{"a NUL in the cursor", "ana", seat + "?cursor=%00", http.StatusBadRequest},
+		{"a cursor that is not UTF-8", "alice", nsv + "orders&cursor=%ff", http.StatusBadRequest},
 		{"a seat of another tenant", "alice", seat + "?username=mallory", http.StatusNotFound},
 		{"another tenant reads a seat of acme", "mallory", seat + "?username=ana", http.StatusNotFound},
 		{"no credential", "none", seat, http.StatusUnauthorized},
@@ -413,6 +436,15 @@ func TestAccessViewsStoreError(t *testing.T) {
 	fails("/api/v1/tenant/access/seat?username=ana")
 	fails("/api/v1/tenant/access/namespace?namespace=orders")
 	r.ids.accessErr = nil
+
+	// The seat lookup of the seat view fails closed.
+	r.ids.identityErr = map[string]error{"ana": errors.New("boom")}
+	fails("/api/v1/tenant/access/seat?username=ana")
+	r.ids.identityErr = nil
+	ana, _ := r.ids.seatByUsername("ana")
+	r.ids.membershipErr = map[string]error{ana.IdentityID: errors.New("boom")}
+	fails("/api/v1/tenant/access/seat?username=ana")
+	r.ids.membershipErr = nil
 
 	// The pin read and the trash read of the namespace view fail closed.
 	r.ids.ownerErr = errors.New("boom")
@@ -517,6 +549,18 @@ func TestAccessViewsWithoutIdentity(t *testing.T) {
 	for _, path := range []string{"/api/v1/tenant/access/seat", "/api/v1/tenant/access/namespace?namespace=x"} {
 		if resp := call(t, ts, http.MethodGet, path, "x", ""); resp.StatusCode != http.StatusServiceUnavailable {
 			t.Fatalf("%s: %d, want 503", path, resp.StatusCode)
+		}
+	}
+}
+
+// Each seat the caller may not read answers the same text, so the answer
+// tells nothing about another tenant.
+func TestAccessViewsOneNotFoundText(t *testing.T) {
+	r := newAccessRig(t)
+	for _, u := range []string{"nobody", "mallory"} {
+		resp := call(t, r.ts, http.MethodGet, "/api/v1/tenant/access/seat?username="+u, r.tok["alice"], "")
+		if body := bodyOf(t, resp); resp.StatusCode != http.StatusNotFound || !strings.Contains(body, `"no such seat"`) {
+			t.Fatalf("%s: %d %s", u, resp.StatusCode, body)
 		}
 	}
 }

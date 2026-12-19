@@ -31,16 +31,16 @@ func TestAccessStoreErrorPaths(t *testing.T) {
 		t.Fatal("NamespaceAccess: cancelled context returned no error")
 	}
 
-	if _, err := f.store.accessFacts(f.ctx, []string{"not-a-uuid"}, []string{"orders"}); err == nil {
+	if _, err := accessFacts(f.ctx, f.store.db, []string{"not-a-uuid"}, []string{"orders"}); err == nil {
 		t.Fatal("accessFacts: a bad seat id returned no error")
 	}
 
-	if err := f.store.accessTeams(dead, []string{ada.ID}, []string{"orders"}, nil, nil); err == nil {
+	if err := accessTeams(dead, f.store.db, []string{ada.ID}, []string{"orders"}, nil, nil); err == nil {
 		t.Fatal("accessTeams: cancelled context returned no error")
 	}
 
 	// A team row whose pair is not on the page is skipped, not a panic.
-	if err := f.store.accessTeams(f.ctx, []string{ada.ID}, []string{"orders"}, nil, map[int64]int{}); err != nil {
+	if err := accessTeams(f.ctx, f.store.db, []string{ada.ID}, []string{"orders"}, nil, map[int64]int{}); err != nil {
 		t.Fatalf("accessTeams with no facts: %v", err)
 	}
 
@@ -79,8 +79,12 @@ func TestAccessStoreErrorPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := f.store.accessTeams(f.ctx, []string{ada.ID}, []string{"orders"}, []AccessFact{{}}, map[int64]int{1: 0}); err == nil {
+	if err := accessTeams(f.ctx, f.store.db, []string{ada.ID}, []string{"orders"}, []AccessFact{{}}, map[int64]int{1: 0}); err == nil {
 		t.Fatal("accessTeams: corrupt read team kinds returned no error")
+	}
+
+	if _, err := f.store.SeatAccess(f.ctx, tn.ID, ada.ID, "", 0); err == nil {
+		t.Fatal("SeatAccess: corrupt read team kinds returned no error")
 	}
 
 	if _, err := f.store.db.ExecContext(f.ctx, `DELETE FROM statefs_team_grant`); err != nil {
@@ -111,5 +115,35 @@ func TestAccessStoreErrorPaths(t *testing.T) {
 	// A bad effective kinds value reaches decodeEffective's own check.
 	if _, err := decodeEffective("write", `{"no":"list"}`, "[]"); err == nil {
 		t.Fatal("decodeEffective: kinds that are not a list returned no error")
+	}
+}
+
+// A page holds at most AccessPageMax facts, also when the caller asks for
+// more, and its cursor then names the last one.
+func TestAccessPageLimit(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	ada := f.seat("ada", tn.ID)
+	if _, err := f.store.db.ExecContext(f.ctx,
+		`INSERT INTO statefs_cluster_namespace_pin (namespace, node_id, tenant_id, owner_membership_id)
+		 SELECT 'ns-' || lpad(i::text, 4, '0'), $1, $2, $3 FROM generate_series(0, $4) AS i`,
+		f.node, tn.ID, ada.ID, AccessPageMax); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ask := range []int{0, AccessPageMax + 1, 1 << 20} {
+		page, err := f.store.SeatAccess(f.ctx, tn.ID, ada.ID, "", ask)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(page.Facts) != AccessPageMax || page.Next != page.Facts[AccessPageMax-1].Namespace {
+			t.Fatalf("asked %d: %d facts, next %q", ask, len(page.Facts), page.Next)
+		}
+	}
+
+	page, err := f.store.SeatAccess(f.ctx, tn.ID, ada.ID, "", 10)
+	if err != nil || len(page.Facts) != 10 || page.Next != "ns-0009" {
+		t.Fatalf("a page of 10: %d facts, next %q, %v", len(page.Facts), page.Next, err)
 	}
 }

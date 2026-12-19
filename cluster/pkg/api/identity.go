@@ -3993,7 +3993,7 @@ func (s *Server) verifyAssertion(ctx context.Context, raw string) (postgres.Iden
 // lookup costs one extra read, and only on the ownerless path.
 func (s *Server) namespaceNeedsGrant(ctx context.Context, ns string, owner *string, membershipID string) (bool, error) {
 	if owner != nil {
-		return needsGrant(owner, false, membershipID), nil
+		return cluster.NeedsGrant(owner, false, membershipID), nil
 	}
 
 	_, createdBy, _, err := s.identity.NamespaceCreator(ctx, ns)
@@ -4001,7 +4001,7 @@ func (s *Server) namespaceNeedsGrant(ctx context.Context, ns string, owner *stri
 		return false, err
 	}
 
-	return needsGrant(nil, createdBy != nil, membershipID), nil
+	return cluster.NeedsGrant(nil, createdBy != nil, membershipID), nil
 }
 
 func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
@@ -4169,8 +4169,8 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		// sponsorAccess simply answers nothing there. The grant can give
 		// more than a sponsorship that only reads, never less. seatAccess
 		// is the one rule; the access views (access.go) apply it too.
-		access, err := seatAccess(gated, id.IsAdmin,
-			func() string { return sponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner)) },
+		access, err := cluster.SeatAccess(gated, id.IsAdmin,
+			func() string { return cluster.SponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner)) },
 			func() (string, error) { return s.identity.GrantFor(r.Context(), id.MembershipID, ns) })
 		if err != nil {
 			s.writeInternal(w, r, err)

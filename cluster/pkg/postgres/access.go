@@ -63,18 +63,61 @@ type AccessFact struct {
 	Effective cluster.EffectiveGrant
 }
 
+// Access is the ticket's rule (cluster.SeatAccess) applied to the fact:
+// write, read, or "" when the seat does not reach the namespace. The grant
+// read here is the fact's own view row, so it cannot fail; SeatAccess's
+// error is for the ticket, whose grant read is a query.
+func (f AccessFact) Access() string {
+	gated := cluster.NeedsGrant(f.Owner, f.CreatedByApp, f.MembershipID)
+	sponsor := func() string {
+		return cluster.SponsorGrant(cluster.SponsorFor(f.Owner, f.MembershipID, f.OwnerSponsor, f.OwnerSponsorAccess))
+	}
+	grant := func() (string, error) {
+		if !f.Effective.HasAccess() {
+			return "", nil
+		}
+
+		return f.Effective.Access, nil
+	}
+	access, _ := cluster.SeatAccess(gated, f.IsAdmin, sponsor, grant)
+	return access
+}
+
 // AccessPage is one page of facts. Next is empty on the last page.
 type AccessPage struct {
 	Facts []AccessFact
 	Next  string
 }
 
-// accessPageMax bounds a page. A caller asking for more gets this many.
-const accessPageMax = 500
+// accessQuerier is a *sql.Tx: the three statements of a page read one
+// state of the database.
+type accessQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// readPage runs page in a read-only REPEATABLE READ transaction, so the
+// reach, the facts and the team rows of one page agree with each other.
+func (s *Store) readPage(ctx context.Context, page func(accessQuerier) (AccessPage, error)) (AccessPage, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return AccessPage{}, err
+	}
+
+	defer func() { _ = tx.Rollback() }()
+	out, err := page(tx)
+	if err != nil {
+		return AccessPage{}, err
+	}
+
+	return out, tx.Commit()
+}
+
+// AccessPageMax bounds a page. A caller asking for more gets this many.
+const AccessPageMax = 500
 
 func accessLimit(limit int) int {
-	if limit <= 0 || limit > accessPageMax {
-		return accessPageMax
+	if limit <= 0 || limit > AccessPageMax {
+		return AccessPageMax
 	}
 
 	return limit
@@ -116,7 +159,7 @@ const seatReach = `(
            JOIN statefs_team_grant tg ON tg.team_id = t.id AND tg.access IN ('read', 'write')
            JOIN statefs_cluster_namespace_pin p2 ON p2.namespace = tg.namespace
             AND p2.tenant_id = t.tenant_id AND p2.incarnation = tg.incarnation AND p2.deleted_at IS NULL
-          WHERE tm.membership_id = $2
+          WHERE tm.membership_id = $2 AND t.tenant_id = $1 AND p2.tenant_id = $1
             AND NOT EXISTS (SELECT 1 FROM statefs_grant d WHERE d.membership_id = $2 AND d.namespace = tg.namespace))
 )`
 
@@ -150,8 +193,18 @@ const namespaceReach = `(
 // reaches, in namespace order after the cursor. An unknown or retired seat,
 // or a seat of another tenant, answers an empty page.
 func (s *Store) SeatAccess(ctx context.Context, tenantID, membershipID, after string, limit int) (AccessPage, error) {
-	limit = accessLimit(limit)
-	rows, err := s.db.QueryContext(ctx,
+	page, err := s.readPage(ctx, func(q accessQuerier) (AccessPage, error) {
+		return seatPage(ctx, q, tenantID, membershipID, after, accessLimit(limit))
+	})
+	if err != nil {
+		return AccessPage{}, fmt.Errorf("seat access: %w", err)
+	}
+
+	return page, nil
+}
+
+func seatPage(ctx context.Context, q accessQuerier, tenantID, membershipID, after string, limit int) (AccessPage, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT p.namespace
 		   FROM statefs_membership m
 		   JOIN statefs_cluster_namespace_pin p ON p.tenant_id = m.tenant_id
@@ -162,12 +215,12 @@ func (s *Store) SeatAccess(ctx context.Context, tenantID, membershipID, after st
 		  LIMIT $4`,
 		tenantID, membershipID, after, limit+1)
 	if err != nil {
-		return AccessPage{}, fmt.Errorf("seat access: %w", err)
+		return AccessPage{}, err
 	}
 
 	namespaces, err := scanStrings(rows)
 	if err != nil {
-		return AccessPage{}, fmt.Errorf("seat access: %w", err)
+		return AccessPage{}, err
 	}
 
 	next := ""
@@ -181,9 +234,9 @@ func (s *Store) SeatAccess(ctx context.Context, tenantID, membershipID, after st
 		seats[i] = membershipID
 	}
 
-	facts, err := s.accessFacts(ctx, seats, namespaces)
+	facts, err := accessFacts(ctx, q, seats, namespaces)
 	if err != nil {
-		return AccessPage{}, fmt.Errorf("seat access: %w", err)
+		return AccessPage{}, err
 	}
 
 	return AccessPage{Facts: facts, Next: next}, nil
@@ -193,8 +246,18 @@ func (s *Store) SeatAccess(ctx context.Context, tenantID, membershipID, after st
 // reach a namespace, in username order after the cursor. A namespace of
 // another tenant, or in the trash, answers an empty page.
 func (s *Store) NamespaceAccess(ctx context.Context, tenantID, namespace, after string, limit int) (AccessPage, error) {
-	limit = accessLimit(limit)
-	rows, err := s.db.QueryContext(ctx,
+	page, err := s.readPage(ctx, func(q accessQuerier) (AccessPage, error) {
+		return namespacePage(ctx, q, tenantID, namespace, after, accessLimit(limit))
+	})
+	if err != nil {
+		return AccessPage{}, fmt.Errorf("namespace access: %w", err)
+	}
+
+	return page, nil
+}
+
+func namespacePage(ctx context.Context, q accessQuerier, tenantID, namespace, after string, limit int) (AccessPage, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT m.id::text, i.username
 		   FROM statefs_cluster_namespace_pin p
 		   JOIN statefs_membership m ON m.tenant_id = p.tenant_id AND m.retired_at IS NULL
@@ -206,7 +269,7 @@ func (s *Store) NamespaceAccess(ctx context.Context, tenantID, namespace, after 
 		  LIMIT $4`,
 		tenantID, namespace, after, limit+1)
 	if err != nil {
-		return AccessPage{}, fmt.Errorf("namespace access: %w", err)
+		return AccessPage{}, err
 	}
 
 	defer rows.Close()
@@ -214,7 +277,7 @@ func (s *Store) NamespaceAccess(ctx context.Context, tenantID, namespace, after 
 	for rows.Next() {
 		var id, name string
 		if err := rows.Scan(&id, &name); err != nil {
-			return AccessPage{}, fmt.Errorf("namespace access: %w", err)
+			return AccessPage{}, err
 		}
 
 		seats = append(seats, id)
@@ -222,7 +285,7 @@ func (s *Store) NamespaceAccess(ctx context.Context, tenantID, namespace, after 
 	}
 
 	if err := rows.Err(); err != nil {
-		return AccessPage{}, fmt.Errorf("namespace access: %w", err)
+		return AccessPage{}, err
 	}
 
 	next := ""
@@ -236,9 +299,9 @@ func (s *Store) NamespaceAccess(ctx context.Context, tenantID, namespace, after 
 		namespaces[i] = namespace
 	}
 
-	facts, err := s.accessFacts(ctx, seats, namespaces)
+	facts, err := accessFacts(ctx, q, seats, namespaces)
 	if err != nil {
-		return AccessPage{}, fmt.Errorf("namespace access: %w", err)
+		return AccessPage{}, err
 	}
 
 	return AccessPage{Facts: facts, Next: next}, nil
@@ -252,12 +315,12 @@ func (s *Store) NamespaceAccess(ctx context.Context, tenantID, namespace, after 
 // flattened, a page of 100 pairs on 1,000 teams of 100 seats computed a
 // million view rows (about 20 s); kept apart, each pair uses the indexes
 // (about 6 ms for the page). BenchmarkAccessViews measures it.
-func (s *Store) accessFacts(ctx context.Context, seats, namespaces []string) ([]AccessFact, error) {
+func accessFacts(ctx context.Context, q accessQuerier, seats, namespaces []string) ([]AccessFact, error) {
 	if len(seats) == 0 {
 		return []AccessFact{}, nil
 	}
 
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := q.QueryContext(ctx,
 		`SELECT pair.ord, m.id::text, i.username, i.kind, m.is_admin,
 		        p.namespace, p.display_name, coalesce(p.scope->>'kind', ''),
 		        p.owner_membership_id::text, coalesce(oi.username, ''),
@@ -303,7 +366,7 @@ func (s *Store) accessFacts(ctx context.Context, seats, namespaces []string) ([]
 		return nil, fmt.Errorf("access facts: %w", err)
 	}
 
-	if err := s.accessTeams(ctx, seats, namespaces, facts, byOrd); err != nil {
+	if err := accessTeams(ctx, q, seats, namespaces, facts, byOrd); err != nil {
 		return nil, err
 	}
 
@@ -373,8 +436,8 @@ func decodeEffective(access, kindsJSON, sourceJSON string) (cluster.EffectiveGra
 // accessTeams adds the live team grant rows of each pair: the same rows
 // the view reads (the team in the pin's tenant, the incarnation of the
 // pin), also when a direct row replaces them.
-func (s *Store) accessTeams(ctx context.Context, seats, namespaces []string, facts []AccessFact, byOrd map[int64]int) error {
-	rows, err := s.db.QueryContext(ctx,
+func accessTeams(ctx context.Context, q accessQuerier, seats, namespaces []string, facts []AccessFact, byOrd map[int64]int) error {
+	rows, err := q.QueryContext(ctx,
 		`SELECT pair.ord, t.name, tg.access, tg.kinds::text
 		   FROM unnest($1::uuid[], $2::text[]) WITH ORDINALITY AS pair(mid, ns, ord)
 		   JOIN statefs_team_member tm ON tm.membership_id = pair.mid

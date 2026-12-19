@@ -70,8 +70,8 @@ func (f *fakeIdentity) NamespaceAccess(ctx context.Context, tenantID, namespace,
 // fakePage cuts a sorted list as the store does: the cursor is the last
 // key of a full page that has more after it.
 func fakePage(keys []string, limit int) ([]string, string) {
-	if limit <= 0 || limit > 500 {
-		limit = 500
+	if limit <= 0 || limit > postgres.AccessPageMax {
+		limit = postgres.AccessPageMax
 	}
 
 	if len(keys) <= limit {
