@@ -1,8 +1,9 @@
 // Guide.jsx: the guide at the top of the overview (lib/guide.js has the
-// jobs). Each job is a row: its number (a check when it is done) and its name.
-// A click opens the job under its row: what it gives, its steps, and one
-// primary button. A second click closes it, and several can be open. The first
-// job that is not done starts open.
+// jobs). The screen has one focal point: the next job that is not done,
+// drawn large and open, with its steps and its one primary button. The other
+// jobs are short rows under it, each a number (a check when done) and a
+// name; a click opens one in place under its row, a second click closes it.
+// Marking the focal job done makes the next one the focal point.
 //
 // The console cannot see some jobs (an agent on another computer). The
 // person marks those as done here, so the guide moves on to the next one.
@@ -46,25 +47,37 @@ function Steps({ job, n, total, channels, openDialog, go, select, onMark, log })
   )
 }
 
+// Focal: the next job, large. Its left edge is the accent; its title is the
+// largest text of the guide.
+function Focal({ job, n, total, ...rest }) {
+  return (
+    <section aria-label={`Next: ${job.title}`} className="grid gap-3 bg-studio-card p-4"
+      style={{ boxShadow: `inset 3px 0 0 ${studio.accent}, inset 0 0 0 1px ${studio.line}` }}>
+      <h3 className="m-0 text-[17px] font-semibold text-studio-text">{job.title}</h3>
+      <Steps job={job} n={n} total={total} {...rest} />
+    </section>
+  )
+}
+
 export default function Guide({ jobs, first, channels, openDialog, go, select, onHide, onMark = () => {}, log }) {
-  const { open, toggle, move } = useOpenRows(first)
-  // A job marked as done moves the guide on: the next job that is not done opens.
-  const mark = (id, done) => {
-    onMark(id, done)
-    if (!done) return
-    const next = jobs.find((j) => j.id !== id && !j.done)
-    if (next) move(id, next.id)
-  }
+  const { open, toggle } = useOpenRows()
+  // The focal job: the one the page names first, else the first not done.
+  // It follows the jobs, so marking it done moves the focus on by itself.
+  const focal = jobs.find((j) => j.id === first && !j.done) || jobs.find((j) => !j.done)
+  const shared = { total: jobs.length, channels, openDialog, go, select, onMark, log }
   return (
     <ContentPanel span={12} title="Get started" actions={<Link onClick={onHide}>Hide the guide</Link>}>
-      <ListRows label="All steps">
-        {jobs.map((j, i) => (
-          <ListRow key={j.id} dense title={j.title} expanded={open.has(j.id)} onClick={() => toggle(j.id)}
-            leading={j.done ? <Check className="h-4 w-4" color={studio.success} aria-hidden /> : <span className="text-xs text-studio-faint" aria-hidden>{i + 1}</span>}
-            meta={j.done ? 'Done' : ''}
-            details={<Steps job={j} n={i + 1} total={jobs.length} channels={channels} openDialog={openDialog} go={go} select={select} onMark={mark} log={log} />} />
-        ))}
-      </ListRows>
+      <div className="grid gap-3">
+        {focal ? <Focal job={focal} n={jobs.indexOf(focal) + 1} {...shared} /> : <p className={`m-0 ${muted}`}>Every step is done.</p>}
+        <ListRows label="All steps">
+          {jobs.map((j, i) => (j === focal ? null : (
+            <ListRow key={j.id} dense title={j.title} expanded={open.has(j.id)} onClick={() => toggle(j.id)}
+              leading={j.done ? <Check className="h-4 w-4" color={studio.success} aria-hidden /> : <span className="text-xs text-studio-faint" aria-hidden>{i + 1}</span>}
+              meta={j.done ? 'Done' : ''}
+              details={<Steps job={j} n={i + 1} {...shared} />} />
+          )))}
+        </ListRows>
+      </div>
     </ContentPanel>
   )
 }

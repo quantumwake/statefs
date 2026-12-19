@@ -120,17 +120,26 @@ describe('the guide on the screen', () => {
     expect(f.onMark).toHaveBeenCalledWith('agent', false)
   })
 
-  it('a job opens in its row and closes with a second click; several are open; the first that is not done starts open', () => {
+  it('the next job is the focal point, large and open; the others are rows that open in place, several at once', () => {
     show()
-    const job = (name) => screen.getByRole('button', { name })
     const first = jobs().find((j) => j.id === firstOpen(jobs()))
-    expect(job(new RegExp(first.title)).tagName).toBe('BUTTON')
-    expect(job(new RegExp(first.title)).getAttribute('aria-expanded')).toBe('true')
-    fireEvent.click(job(/Make a channel/))
-    expect(job(/Make a channel/).getAttribute('aria-expanded')).toBe('true')
-    expect(job(new RegExp(first.title)).getAttribute('aria-expanded')).toBe('true')
-    fireEvent.click(job(/Make a channel/))
-    expect(job(/Make a channel/).getAttribute('aria-expanded')).toBe('false')
+    // The focal job: a region named for it, with its title as a heading and its steps; no row toggles it.
+    const focal = screen.getByRole('region', { name: `Next: ${first.title}` })
+    expect(within(focal).getByRole('heading', { name: first.title })).toBeTruthy()
+    expect(within(focal).getByText(/Step \d+ of \d+/)).toBeTruthy()
+    const rows = screen.getByRole('list', { name: 'All steps' })
+    expect(within(rows).queryByRole('button', { name: new RegExp(first.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) })).toBeNull()
+    // The other jobs: rows, closed at first; a click opens one, a second closes it; two can be open.
+    const others = jobs().filter((j) => j.id !== first.id)
+    const lit = (t) => new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    const row = (j) => within(rows).getByRole('button', { name: lit(j.title) })
+    for (const j of others) expect(row(j).getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(row(others[0]))
+    fireEvent.click(row(others[1]))
+    expect(row(others[0]).getAttribute('aria-expanded')).toBe('true')
+    expect(row(others[1]).getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(row(others[0]))
+    expect(row(others[0]).getAttribute('aria-expanded')).toBe('false')
   })
 
   it('can be hidden, and this browser keeps that', () => {

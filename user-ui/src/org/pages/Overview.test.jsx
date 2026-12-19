@@ -73,8 +73,10 @@ describe('the overview', () => {
   it('a member has no step that only an administrator can do', async () => {
     await show('bob')
     const steps = await screen.findByRole('list', { name: 'All steps' })
-    // Each step is a row button; what an open step shows is not a row of this list.
-    expect(within(steps).getAllByRole('button').filter((b) => b.hasAttribute('aria-expanded')).map((b) => b.textContent.replace(/^\d/, ''))).toEqual(['Make a channelDone', 'Connect your agents', 'Let others in'])
+    // The next step is the focal block; the others are row buttons. Together they are every step a member has.
+    const focal = screen.getByRole('region', { name: /^Next: / })
+    expect(within(focal).getByRole('heading').textContent).toBe('Connect your agents')
+    expect(within(steps).getAllByRole('button').filter((b) => b.hasAttribute('aria-expanded')).map((b) => b.textContent.replace(/^\d/, ''))).toEqual(['Make a channelDone', 'Let others in'])
   })
 
   it('hides the guide, and "Show the guide" brings it back', async () => {
