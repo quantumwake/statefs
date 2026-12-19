@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { NodesTable } from './HealthPage'
+import { GroupDetails } from '../inspect/Inspectors'
 import { api } from '../api'
 
 // The dashboard library pulls in a browser-only pivot table; the members
@@ -103,5 +104,20 @@ describe('the Groups table opens in place', () => {
     api.nodeDetail.mockRejectedValue(new Error('gone'))
     table({ linked: 'g-a' })
     expect(await screen.findByText('gone')).toBeTruthy()
+  })
+})
+
+describe('an open group reads its own record', () => {
+  it('an answer that comes late for a group that is no longer shown is not drawn', async () => {
+    let late
+    api.nodeDetail.mockImplementation((id) => (id === 'g-a' ? new Promise((resolve) => { late = () => resolve(DETAIL('g-a', 'ACTIVE')) }) : Promise.resolve(DETAIL(id, 'ACTIVE'))))
+    const el = (id) => <ThemeProvider theme={defaultTheme}><GroupDetails id={id} status="ACTIVE" instances={[]} {...actions()} /></ThemeProvider>
+    const view = render(el('g-a'))
+    view.rerender(el('g-b'))
+    expect(await screen.findByText('http://g-b:8080')).toBeTruthy()
+    late()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(screen.queryByText('http://g-a:8080')).toBeNull()
+    expect(screen.getByText('http://g-b:8080')).toBeTruthy()
   })
 })
