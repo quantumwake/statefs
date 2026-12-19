@@ -8,7 +8,6 @@ package postgres
 
 import (
 	"context"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -53,10 +52,10 @@ func TestMigrateTakesNoLocksWhenTheSchemaIsCurrent(t *testing.T) {
 // makes this true when the schema really does change; the SHA fast path
 // is what makes it cheap when it does not.
 func TestMigrateIsSafeAgainstAConcurrentMigrator(t *testing.T) {
-	dsn := os.Getenv("TEST_PG_DSN")
-	if dsn == "" {
-		dsn = "postgres://postgres:postgres@127.0.0.1:5566/statefs_cluster?sslmode=disable"
-	}
+	// An empty database of its own: every migrator then races to apply the
+	// whole script, which is the case under test, and no other package's
+	// tests share its tables (see pgOwnStore).
+	dsn := pgOwnDSN(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()

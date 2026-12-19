@@ -397,7 +397,7 @@ func TestAuthenticatorMintedInTenantRoundTrips(t *testing.T) {
 // "still _cluster", since the backfill and a fresh application both land
 // on the same value).
 func TestBackfillStampsApplicationKeys(t *testing.T) {
-	s := pgStore(t)
+	s := pgOwnStore(t) // it re-applies the schema: see pgOwnStore
 	ctx := context.Background()
 	run := time.Now().Format("150405.000000")
 

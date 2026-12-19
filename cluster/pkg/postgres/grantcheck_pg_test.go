@@ -10,7 +10,7 @@ import (
 )
 
 func TestGrantAccessCheckDoesNotBlockStartAndRefusesNewRows(t *testing.T) {
-	s := pgStore(t)
+	s := pgOwnStore(t) // it drops a check and re-applies the schema: see pgOwnStore
 	ctx := context.Background()
 
 	// An old row with a value the check refuses, as a database from before
@@ -19,10 +19,20 @@ func TestGrantAccessCheckDoesNotBlockStartAndRefusesNewRows(t *testing.T) {
 	if _, err := s.db.ExecContext(ctx, `ALTER TABLE statefs_grant DROP CONSTRAINT IF EXISTS statefs_grant_access_values`); err != nil {
 		t.Fatalf("drop check: %v", err)
 	}
-	var mid string
-	if err := s.db.QueryRowContext(ctx, `SELECT id FROM statefs_membership LIMIT 1`).Scan(&mid); err != nil {
-		t.Skipf("no membership row to hang a grant on: %v", err)
+	// A seat of its own to hang the old row on: the database is new.
+	tn, err := s.CreateTenant(ctx, "grantcheck", "grantcheck", nil)
+	if err != nil {
+		t.Fatalf("create tenant: %v", err)
 	}
+	who, err := s.CreateIdentity(ctx, "grantcheck-seat", "person", nil)
+	if err != nil {
+		t.Fatalf("create identity: %v", err)
+	}
+	m, err := s.AddMembership(ctx, who.ID, tn.ID, false, nil)
+	if err != nil {
+		t.Fatalf("add membership: %v", err)
+	}
+	mid := m.ID
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO statefs_grant (membership_id, namespace, access, incarnation) VALUES ($1, 'grantcheck-old-row', 'admin', gen_random_uuid()) ON CONFLICT DO NOTHING`, mid); err != nil {
 		t.Fatalf("plant an old row: %v", err)
 	}
