@@ -8,6 +8,10 @@ Please report security problems **privately**, through GitHub:
 2. Choose **Report a vulnerability**.
 3. Describe the problem and how to reproduce it.
 
+If the **Security** tab shows no **Report a vulnerability** button, or you
+cannot use GitHub, email **support@quantumwake.io** with "security" in
+the subject.
+
 Do not open a public issue, pull request or discussion for a vulnerability.
 A private report reaches the maintainers only, and we can work on a fix
 with you in the same place before anything is public.
