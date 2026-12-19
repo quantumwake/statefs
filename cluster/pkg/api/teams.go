@@ -46,6 +46,7 @@ func teamCaller(a actor) cluster.TeamCaller {
 		Username:     a.Username,
 		Read:         a.Can(auth.CapRead),
 		Write:        a.Can(auth.CapWrite),
+		Own:          a.Can(auth.CapOwn),
 	}
 }
 

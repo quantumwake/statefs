@@ -10,7 +10,7 @@ import (
 // accesses a team grant stores.
 func TestOwnerGrantOfAnUnknownAccessIsRefused(t *testing.T) {
 	err := (AdminOnly{}).May(
-		TeamCaller{MembershipID: "own", Read: true, Write: true},
+		TeamCaller{MembershipID: "own", Read: true, Write: true, Own: true},
 		TeamSubject{NamespaceOwner: true, GrantAccess: "none"},
 		TeamSetGrant,
 	)

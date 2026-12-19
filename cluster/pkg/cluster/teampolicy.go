@@ -20,8 +20,9 @@ const (
 )
 
 // TeamCaller is the seat that asks. The route fills it from the token.
-// Read and Write are the caps a set_grant checks for the owner. Manage
-// stays its own field: rule 9 names it.
+// Read, Write and Own are the caps a set_grant checks for the owner.
+// Own is Can(own), so a manage cap counts as own. Manage stays its own
+// field: rule 9 names it.
 type TeamCaller struct {
 	Operator     bool
 	Admin        bool
@@ -31,6 +32,7 @@ type TeamCaller struct {
 	Username     string
 	Read         bool
 	Write        bool
+	Own          bool
 }
 
 // TeamSubject is the team the action names. Seat is the membership an
@@ -54,6 +56,7 @@ var (
 	ErrTeamSelfMembership = errors.New("a seat cannot change its own membership")
 	ErrTeamManage         = errors.New("only an administrator with manage can do this")
 	ErrTeamRead           = errors.New("a seat can read only its own teams")
+	ErrTeamOwn            = errors.New("this credential lacks the own capability")
 )
 
 // TeamGrantCapError is a set_grant the owner may not write. The
@@ -75,9 +78,10 @@ type TeamManagePolicy interface {
 
 // AdminOnly is the first adapter. The operator and an administrator
 // with manage may do each action. The owner of a namespace may set or
-// remove a team grant on that namespace, up to the caps the caller
-// holds, and may not set kinds. A seat may read a team it is in. An
-// application may not. A seat may not add or remove itself.
+// remove a team grant on that namespace when the credential holds own,
+// up to the other caps the caller holds, and may not set kinds. A seat
+// may read a team it is in. An application may not. A seat may not add
+// or remove itself.
 type AdminOnly struct{}
 
 // holds reports whether the credential carries access.
@@ -112,9 +116,14 @@ func (AdminOnly) May(caller TeamCaller, subject TeamSubject, action string) erro
 		return nil
 	}
 
-	// The owner row of rule 9. Kinds stay with set_grant_kinds, which
-	// this branch does not allow. A delete has no access to hold.
+	// The owner row of rule 9. It needs own, as a direct grant does.
+	// Kinds stay with set_grant_kinds, which this branch does not
+	// allow. A delete has no access to hold.
 	if action == TeamSetGrant && subject.NamespaceOwner {
+		if !caller.Own {
+			return ErrTeamOwn
+		}
+
 		if subject.GrantAccess == "" || caller.holds(subject.GrantAccess) {
 			return nil
 		}

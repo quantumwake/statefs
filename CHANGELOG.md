@@ -27,6 +27,9 @@
 - A team name is trimmed and stored in NFC. `direct` is refused in
   any case. A control character or a format character is refused.
 - `PATCH` of a team answers the stored name, trimmed and in NFC.
+- The owner path of a team grant needs the `own` capability, as a
+  direct grant does. A key with `read` and `write` and no `own` is
+  refused. An administrator with `manage` does not need `own`.
 
 ### Added
 
@@ -34,7 +37,9 @@
   the teams a seat may see. An administrator with `manage`, or the
   operator, makes a team, renames it, deletes it, and adds or removes
   a seat. The same callers set a team grant. The owner of the namespace
-  may set that grant with no kinds, up to the owner's caps. A team
+  may set that grant when the credential holds `own`, with no kinds,
+  up to the owner's other caps. An administrator with `manage` does
+  not need `own`. A team
   name is trimmed, stored in NFC, and cannot be empty or `direct`
   in any case. A control character or a format character is refused.
 - When a team grants a namespace, only an administrator with `manage`,

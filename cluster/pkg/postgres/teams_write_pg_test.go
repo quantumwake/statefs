@@ -131,6 +131,23 @@ func TestTeamStoreRoundTrip(t *testing.T) {
 		t.Fatalf("lee teams %+v %v", none, err)
 	}
 
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantRead, nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var stored string
+	if err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT kinds::text FROM statefs_team_grant g
+		   JOIN statefs_team t ON t.id = g.team_id
+		  WHERE t.tenant_id = $1 AND t.name = 'reviewers' AND g.namespace = 'orders'`,
+		tn.ID).Scan(&stored); err != nil || stored != "[]" {
+		t.Fatalf("a read keeps the write kinds: %s %v", stored, err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantRead, []string{"post.decision"}, true, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -5,8 +5,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/quantumwake/statefs/cluster/pkg/auth"
+	"github.com/quantumwake/statefs/cluster/pkg/postgres"
 )
 
 func teamCode(t *testing.T, resp *http.Response, code int) string {
@@ -417,11 +422,26 @@ func TestTeamSeatRefusalIsThePolicy(t *testing.T) {
 	}
 	decode(t, resp, &ro)
 	carolRead, _ := exchange(t, ts, `{"api_key":"`+ro.Key+`","tenant":"acme"}`, http.StatusOK)
-	if text := teamCode(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", carolRead, `{"namespace":"orders","access":"write"}`), http.StatusForbidden); !strings.Contains(text, "lacks the write capability") {
+	if text := teamCode(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", carolRead, `{"namespace":"orders","access":"write"}`), http.StatusForbidden); !strings.Contains(text, "lacks the own capability") {
+		t.Fatalf("owner without own: %s", text)
+	}
+
+	if text := teamCode(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", carolRead, `{"namespace":"orders","access":"read"}`), http.StatusForbidden); !strings.Contains(text, "lacks the own capability") {
+		t.Fatalf("owner without own, read: %s", text)
+	}
+
+	resp = call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators", carol, `{"kind":"api_key","label":"read-own","caps":["read","own"]}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("read and own key: %d", resp.StatusCode)
+	}
+
+	decode(t, resp, &ro)
+	carolReadOwn, _ := exchange(t, ts, `{"api_key":"`+ro.Key+`","tenant":"acme"}`, http.StatusOK)
+	if text := teamCode(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", carolReadOwn, `{"namespace":"orders","access":"write"}`), http.StatusForbidden); !strings.Contains(text, "lacks the write capability") {
 		t.Fatalf("owner without write: %s", text)
 	}
 
-	wantJSON(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", carolRead, `{"namespace":"orders","access":"read"}`), http.StatusOK)
+	wantJSON(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", carolReadOwn, `{"namespace":"orders","access":"read"}`), http.StatusOK)
 	carolSeat, ok := ids.seatByUsername("carol")
 	samSeat, samOK := ids.seatByUsername("sam")
 	if !ok || !samOK {
@@ -468,4 +488,130 @@ func TestTeamSeatRefusalIsThePolicy(t *testing.T) {
 	if text := teamCode(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/members/dave", alice, ""), http.StatusNotFound); !strings.Contains(text, "not a live member") {
 		t.Fatalf("retired seat: %s", text)
 	}
+}
+
+// TestTeamGrantOwnerNeedsOwn is each capability set on the owner path.
+// A direct grant already needs own. A team grant on the owner's own
+// namespace needs it too. An administrator with manage does not.
+func TestTeamGrantOwnerNeedsOwn(t *testing.T) {
+	ts, ids, _ := identityHarness(t)
+	opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"acme","display_name":"Acme","admin":{"username":"alice","password":"a"}}`)
+	alice, _ := exchange(t, ts, `{"username":"alice","password":"a"}`, http.StatusOK)
+	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/members", alice, `{"username":"carol","password":"hunter2"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("carol: %d", resp.StatusCode)
+	}
+
+	carol, _ := exchange(t, ts, `{"username":"carol","password":"hunter2"}`, http.StatusOK)
+	if resp := call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", carol, `{"namespace":"orders"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("orders: %d", resp.StatusCode)
+	}
+
+	wantJSON(t, call(t, ts, http.MethodPost, "/api/v1/tenant/teams", alice, `{"name":"reviewers"}`), http.StatusOK)
+	seat, ok := ids.seatByUsername("carol")
+	if !ok {
+		t.Fatal("carol has no seat")
+	}
+
+	narrow := teamGrantToken(t, seat, false, []string{auth.CapRead, auth.CapWrite})
+	if text := teamCode(t, call(t, ts, http.MethodPost, "/api/v1/tenant/grants", narrow, `{"username":"carol","namespace":"orders","access":"read"}`), http.StatusForbidden); !strings.Contains(text, "lacks the own capability") {
+		t.Fatalf("direct grant: %s", text)
+	}
+
+	words := []string{auth.CapRead, auth.CapWrite, auth.CapOwn, auth.CapManage}
+	for mask := 0; mask < 16; mask++ {
+		var set []string
+		for i, word := range words {
+			if mask&(1<<i) != 0 {
+				set = append(set, word)
+			}
+		}
+
+		tok := teamGrantToken(t, seat, false, set)
+		has := func(word string) bool {
+			for _, c := range set {
+				if c == word {
+					return true
+				}
+			}
+
+			return false
+		}
+
+		label := strings.Join(set, ",")
+		if label == "" {
+			label = "none"
+		}
+
+		putRead, putWrite, del := teamGrantAnswers(has(auth.CapRead), has(auth.CapWrite), has(auth.CapOwn) || has(auth.CapManage))
+		teamGrantCheck(t, ts, tok, label+" put read", http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", `{"namespace":"orders","access":"read"}`, putRead)
+		teamGrantCheck(t, ts, tok, label+" put write", http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", `{"namespace":"orders","access":"write"}`, putWrite)
+		wantJSON(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", alice, `{"namespace":"orders","access":"read"}`), http.StatusOK)
+		teamGrantCheck(t, ts, tok, label+" delete", http.MethodDelete, "/api/v1/tenant/teams/reviewers/grants?namespace=orders", "", del)
+	}
+
+	aliceSeat, ok := ids.seatByUsername("alice")
+	if !ok {
+		t.Fatal("alice has no seat")
+	}
+
+	admin := teamGrantToken(t, aliceSeat, true, []string{auth.CapRead, auth.CapManage})
+	teamGrantCheck(t, ts, admin, "admin manage put", http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", `{"namespace":"orders","access":"write"}`, teamGrantWant{code: http.StatusOK})
+	teamGrantCheck(t, ts, admin, "admin manage delete", http.MethodDelete, "/api/v1/tenant/teams/reviewers/grants?namespace=orders", "", teamGrantWant{code: http.StatusOK})
+	noRead := teamGrantToken(t, aliceSeat, true, []string{auth.CapManage})
+	teamGrantCheck(t, ts, noRead, "admin manage without read", http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", `{"namespace":"orders","access":"read"}`, teamGrantWant{code: http.StatusForbidden, text: "lacks the read capability"})
+}
+
+// teamGrantAnswers is the owner path for one capability set. read is
+// the door. own is Can(own), so manage counts. write is the access cap.
+func teamGrantAnswers(read, write, own bool) (putRead, putWrite, del teamGrantWant) {
+	if !read {
+		door := teamGrantWant{code: http.StatusForbidden, text: "lacks the read capability"}
+		return door, door, door
+	}
+
+	if !own {
+		no := teamGrantWant{code: http.StatusForbidden, text: "lacks the own capability"}
+		return no, no, no
+	}
+
+	putRead = teamGrantWant{code: http.StatusOK}
+	del = teamGrantWant{code: http.StatusOK}
+	if write {
+		putWrite = teamGrantWant{code: http.StatusOK}
+	} else {
+		putWrite = teamGrantWant{code: http.StatusForbidden, text: "lacks the write capability"}
+	}
+
+	return putRead, putWrite, del
+}
+
+type teamGrantWant struct {
+	code int
+	text string
+}
+
+func teamGrantCheck(t *testing.T, ts *httptest.Server, tok, label, method, path, body string, want teamGrantWant) {
+	t.Helper()
+	text := teamCode(t, call(t, ts, method, path, tok, body), want.code)
+	if want.text != "" && !strings.Contains(text, want.text) {
+		t.Fatalf("%s: %s", label, text)
+	}
+}
+
+func teamGrantToken(t *testing.T, seat postgres.Membership, admin bool, caps []string) string {
+	t.Helper()
+	tok, err := auth.NewJWT([]byte("test-secret"), nil).Mint(auth.Identity{
+		IdentityID:   seat.IdentityID,
+		Username:     seat.Username,
+		TenantID:     seat.TenantID,
+		TenantSlug:   seat.TenantSlug,
+		MembershipID: seat.ID,
+		IsAdmin:      admin,
+		Caps:         caps,
+	}.Claims(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return tok
 }
