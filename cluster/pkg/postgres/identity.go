@@ -1021,14 +1021,17 @@ func (s *Store) TouchAuthenticator(ctx context.Context, id string) {
 // an administrator took away. It is one statement, so it cannot undo a
 // change that an administrator makes at the same time.
 //
-// ErrNamespaceNotPinned: see grantPin.
+// ErrNamespaceNotPinned: see grantPin. The row stores that pin's
+// incarnation. A later grant on a new pin of the same name stores the
+// new pin's incarnation.
 func (s *Store) UpsertGrant(ctx context.Context, membershipID, namespace, access string, createdBy *string) error {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO statefs_grant (membership_id, namespace, access, created_by)
-		 SELECT $1::uuid, $2, $3, $4::uuid FROM `+grantPin+`
+		`INSERT INTO statefs_grant (membership_id, namespace, access, created_by, incarnation)
+		 SELECT $1::uuid, $2, $3, $4::uuid, pin.incarnation FROM `+grantPin+`
 		 ON CONFLICT (membership_id, namespace) DO UPDATE
 		    SET access = EXCLUDED.access,
-		        kinds = CASE WHEN EXCLUDED.access = 'write' THEN statefs_grant.kinds ELSE '[]'::jsonb END`,
+		        kinds = CASE WHEN EXCLUDED.access = 'write' THEN statefs_grant.kinds ELSE '[]'::jsonb END,
+		        incarnation = EXCLUDED.incarnation`,
 		membershipID, namespace, access, createdBy)
 	if err != nil {
 		return fmt.Errorf("upsert grant: %w", err)
@@ -1044,7 +1047,7 @@ func (s *Store) UpsertGrant(ctx context.Context, membershipID, namespace, access
 // pin FOR UPDATE, and the pin is then judged again as the move left it. So
 // a grant that the API checked before a move cannot land after it, and a
 // move cannot overwrite a grant that it did not read.
-const grantPin = `(SELECT 1 FROM statefs_cluster_namespace_pin p
+const grantPin = `(SELECT p.incarnation FROM statefs_cluster_namespace_pin p
 		         JOIN statefs_membership m ON m.tenant_id = p.tenant_id
 		        WHERE p.namespace = $2 AND m.id = $1::uuid AND p.deleted_at IS NULL
 		          FOR SHARE OF p) AS pin`
@@ -1094,11 +1097,14 @@ func (s *Store) DeleteGrant(ctx context.Context, membershipID, namespace string)
 	return n > 0, nil
 }
 
-// ListGrants answers a tenant's grants: each direct row, then each live
-// team grant. source is direct or the team name. replaces_team is set on
-// a direct row when a team grant for that seat and namespace is hidden
-// by it. A team grant whose incarnation is not the pin's is absent.
-// With no team rows the direct rows are the same as before, plus source.
+// ListGrants answers a tenant's grants: each direct row on the live
+// pin, then each team grant whose incarnation is that pin's. A direct
+// none on a trashed pin of that same incarnation is included. The graph
+// reads this list and drops the team edge that the none hides. A direct
+// read or write on a trashed pin is absent. source is direct or the
+// team name. replaces_team is set on a direct row when a team grant for
+// that seat and namespace is hidden by it. A grant whose incarnation is
+// not that pin's is absent.
 func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT membership_id, username, namespace, access, kinds, created_at, source, replaces_team
@@ -1121,6 +1127,9 @@ func (s *Store) ListGrants(ctx context.Context, tenantID string) ([]Grant, error
 		   FROM statefs_grant g
 		   JOIN statefs_membership m ON m.id = g.membership_id
 		   JOIN statefs_identity i ON i.id = m.identity_id
+		   JOIN statefs_cluster_namespace_pin gp
+		     ON gp.namespace = g.namespace AND gp.incarnation = g.incarnation
+		    AND (gp.deleted_at IS NULL OR g.access = 'none')
 		  WHERE m.tenant_id = $1
 		 UNION ALL
 		 SELECT tm.membership_id, i.username, tg.namespace, tg.access,
@@ -1476,13 +1485,11 @@ func (s *Store) ClaimNamespace(
 	return claimed == 1, nil
 }
 
-// DeleteGrantsForNamespace removes every grant on a namespace — the
-// teardown's last step. statefs_grant carries
-// no foreign key to the pin row, so unpinning alone left the grants
-// behind, and an application deleting a namespace and recreating the same
-// explicit name handed its old grantees their access back. Deletion is
-// now a lifecycle an application performs routinely, which turns that
-// from a corner into a normal path.
+// DeleteGrantsForNamespace removes every direct grant on a namespace.
+// The teardown calls it after the pin is released. statefs_grant has
+// no foreign key to the pin, so this sweep is what removes the rows.
+// Each row stores the pin's incarnation. A row this call leaves
+// behind does not match a later pin of the same name.
 func (s *Store) DeleteGrantsForNamespace(ctx context.Context, namespace string) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
 		`DELETE FROM statefs_grant WHERE namespace = $1`, namespace)

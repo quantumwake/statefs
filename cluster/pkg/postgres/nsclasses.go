@@ -109,9 +109,10 @@ const unclassifiedPredicate = `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(` 
 // seatGrantVisible is true when the viewer has read or write on
 // p.namespace. The viewer argument is "$3" or "$4". A direct row wins.
 // none is not access. With no direct row, a team grant of read or write
-// counts. A team grant of another tenant or another incarnation does not
-// count. An empty viewer matches no row. The outer query already drops
-// a trashed pin.
+// counts. A grant of another incarnation does not count, direct or
+// team. A direct grant from another life does not hide a team grant.
+// A team grant of another tenant does not count. An empty viewer
+// matches no row. The outer query already drops a trashed pin.
 //
 // The direct set and the team set are named by the seat, so each runs
 // once for the statement. seat_teams is materialized so the planner
@@ -121,7 +122,12 @@ const unclassifiedPredicate = `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(` 
 // write and read are the same answer.
 func seatGrantVisible(viewer string) string {
 	return `p.namespace IN (
-		         SELECT g.namespace FROM statefs_grant g
+		         SELECT g.namespace
+		           FROM statefs_grant g
+		           JOIN statefs_cluster_namespace_pin gp
+		             ON gp.namespace = g.namespace
+		            AND gp.incarnation = g.incarnation
+		            AND gp.deleted_at IS NULL
 		          WHERE g.membership_id = NULLIF(` + viewer + `, '')::uuid
 		            AND g.access IN ('read', 'write'))
 		       OR p.namespace IN (
@@ -142,7 +148,8 @@ func seatGrantVisible(viewer string) string {
 		          WHERE NOT EXISTS (
 		                  SELECT 1 FROM statefs_grant dg
 		                   WHERE dg.membership_id = NULLIF(` + viewer + `, '')::uuid
-		                     AND dg.namespace = tg.namespace))`
+		                     AND dg.namespace = tg.namespace
+		                     AND dg.incarnation = tp.incarnation))`
 }
 
 // tenantNamespaceBase answers the FROM (with its joins) and the WHERE of

@@ -74,7 +74,7 @@ flowchart LR
 | caps | `statefs_authenticator.caps` → copied into the acting token | subset of `read, write, own, manage`; default `read,write,own` | the person who mints the key or enrollment token; a password login carries all four |
 | scope | `namespace.scope` (JSON), always containing `tenant` | the tenant wall, plus tags and any keys the creator set | stamped at create (`tenant`), enriched by owner/admin |
 | ownership | `namespace.owner` (a membership id) | the creator, or none (operator-created) | stamped at create |
-| grant | `statefs_grant(membership, namespace, access)`, or a team grant (§5.8) | read · write, or `none` on a direct grant | the namespace's owner (cap `own`, ≤ own caps) or a tenant admin (cap `manage`). No route makes a team yet |
+| grant | `statefs_grant(membership, namespace, access, incarnation)`, or a team grant (§5.8) | read · write, or `none` on a direct grant | the namespace's owner (cap `own`, ≤ own caps) or a tenant admin (cap `manage`). No route makes a team yet |
 
 ### 1a. A credential alone reads nothing
 
@@ -444,7 +444,7 @@ Four more rows in the closed `clusterSeatRoutes` table, and one new column on th
 | `GET /api/v1/cluster/namespaces/{ns}` (the record) | same rule, through the third door — and a narrowing beyond applications: a seat with no grant on a namespace another member owns no longer reads its display name, scope and placement either. Ownership is read from the identity store, the same source `handleTicket` reads. A sponsor with `sponsor_access` `read` or `own` sees the record, not while the namespace is in the trash. In the trash a read sponsor gets 404. A sponsor with `own` still sees it. A seat that does not own it, does not sponsor the owner, and holds no grant gets 404. The columns route and the index detail route use the same check | `metaVisibleTo`, `namespaceNeedsGrant`, `namespaceReadableByBearer` |
 | `scope.tenant` on the application routes | a scope may not name another tenant (400); the server stamps this tenant's slug on create and PATCH. `bearerOwnsNamespace`, the record route AND the `?scope=` search read the pin's `tenant_id` column, never the scope blob — otherwise a namespace whose scope merely SAID another tenant was listed to, and lifecycle-managed by, that tenant's admin | `scopeTenantMatches`, `scopeWithTenant`, `bearerOwnsNamespace`, `searchViewer` |
 | a create that loses the ownership claim | leaves the winner's record entirely alone, scope included: the claim runs BEFORE the scope is written, so a losing create cannot replace the scope of a pin it does not own (which would drop the namespace out of its own tenant's `?scope=` discovery). A claim that fails to RUN unpins and answers 500 rather than 200 | `handleNamespaceCreate`, `stampOwnership` |
-| deleting a namespace | takes its grants with it, so a name recreated later never reopens to the old grantees | `tearDownNamespace`, `DeleteGrantsForNamespace` |
+| deleting a namespace | the sweep removes that namespace's direct grants. A direct grant also stores the pin's incarnation. A grant from an earlier life gives nothing, including when the sweep did not run. A name created later does not reopen to the old grantees | `tearDownNamespace`, `DeleteGrantsForNamespace`, `statefs_grant.incarnation` |
 
 Proof: `cluster/pkg/api/appnamespaces_test.go` (driven through the real mux) and an app-namespaces smoke test that is not in this repository.
 
@@ -612,15 +612,15 @@ A direct grant on that seat and namespace wins whole. The team grants are not ad
 
 With no direct grant, the team grants combine. Access is `write` if one team grants `write`. Otherwise it is `read`. Kinds come from the `write` team grants only. The order is the team name, then the kinds inside that team. A kind is kept once. A `read` team grant gives no kinds.
 
-The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
+The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Its edges omit a direct `none` and a team grant that `none` hides. That is also true when the pin is in the trash. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
 
-The tables and the read path are in place. No route makes a team yet. The rule for who may write a direct grant over a team grant comes with those routes. A team name cannot be empty, and it cannot be `direct`. A grant on a trashed pin is no row, so a count matches the listing.
+The tables and the read path are in place. No route makes a team yet. The rule for who may write a direct grant over a team grant comes with those routes. A team name cannot be empty, and it cannot be `direct`. A trashed pin is absent from the effective grant, the count, and the listing. A count matches the listing. The grant list still returns a direct `none` on that pin, and the team row beside it. A direct `read` or `write` on a trashed pin is not a grant-list row. A direct grant stores the pin's incarnation. A grant from an earlier life of that name gives nothing. A stale direct grant does not hide a team grant on the new pin.
 
 A move to another organization removes every team grant on that namespace. The audit row keeps those rows as `team_grants_before`. A reversal of that same move restores a row whose team still exists, and it removes a team grant made in the target organization after the move. A later move back does not restore the old rows.
 
 A sponsor with `read` sees the live namespace record. A sponsor with `own` sees it too. In the trash, a sponsor with `read` does not see the record. The listings show the sponsored namespace.
 
-Proof: `cluster/pkg/cluster/teams_test.go` and `cluster/pkg/postgres/teams_pg_test.go`.
+Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/postgres/teams_pg_test.go` (`TestTrashedDirectNoneStaysVisibleToTheGraph`), `cluster/pkg/postgres/teams_gap_pg_test.go` (`TestStaleDirectGrantGivesNothing`), and `cluster/pkg/api/graph_trash_pg_test.go`.
 
 ## 6. Where it lives (as built)
 

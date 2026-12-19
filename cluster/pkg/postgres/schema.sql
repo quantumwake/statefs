@@ -233,13 +233,15 @@ CREATE INDEX IF NOT EXISTS idx_membership_tenant ON statefs_membership(tenant_id
 
 -- Grants widen a MEMBERSHIP beyond its owned namespaces (write implies
 -- read). Rotating a key never touches these; removing the membership
--- cascades them away.
+-- cascades them away. incarnation is the pin's life. A later pin of
+-- the same name has another value, so a row left behind gives nothing.
 CREATE TABLE IF NOT EXISTS statefs_grant (
     membership_id UUID NOT NULL REFERENCES statefs_membership(id) ON DELETE CASCADE,
     namespace     TEXT NOT NULL,
     access        TEXT NOT NULL DEFAULT 'read',  -- read | write | none
     created_by    UUID REFERENCES statefs_identity(id) ON DELETE SET NULL,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    incarnation   UUID NOT NULL,
     PRIMARY KEY (membership_id, namespace)
 );
 
@@ -1168,13 +1170,30 @@ END $$;
 
 COMMENT ON COLUMN statefs_grant.access IS 'read, write, or none. none is a direct grant and it gives no access.';
 
+-- incarnation is the pin's life. A grant written before this column
+-- takes the pin that has this name now, including a trashed pin.
+-- A grant whose pin is already gone takes a new value, so it matches
+-- no later pin. New writes store the pin's value themselves.
+ALTER TABLE statefs_grant ADD COLUMN IF NOT EXISTS incarnation UUID;
+UPDATE statefs_grant g
+   SET incarnation = p.incarnation
+  FROM statefs_cluster_namespace_pin p
+ WHERE g.namespace = p.namespace
+   AND g.incarnation IS NULL;
+UPDATE statefs_grant SET incarnation = gen_random_uuid() WHERE incarnation IS NULL;
+ALTER TABLE statefs_grant ALTER COLUMN incarnation SET NOT NULL;
+
+COMMENT ON COLUMN statefs_grant.incarnation IS 'The pin life this grant belongs to. A later pin of the same name has another value, so this row gives nothing there.';
+
 -- One row per (membership_id, namespace). A direct row wins, including
 -- none, which is stored with empty access so a listing can ignore it.
 -- With no direct row, the teams combine: write if any team grants write,
 -- else read. Kinds are the write teams' kinds, in byte order of the
 -- team name, first occurrence, no repeats. Source is ["direct"] or the
 -- team names in that same byte order (COLLATE "C", as Go compares).
--- A team grant whose incarnation is not the pin's gives nothing. A pin
+-- A team grant whose incarnation is not the pin's gives nothing. A
+-- direct grant whose incarnation is not the pin's gives nothing. A
+-- direct grant from another life does not hide a team grant. A pin
 -- in another tenant gives nothing. A trashed pin gives nothing, so a
 -- grant count matches the listing. This matches ResolveGrant
 -- (cluster/teams.go). That function is the test oracle. The request
@@ -1190,6 +1209,7 @@ SELECT g.membership_id,
   FROM statefs_grant g
   JOIN statefs_cluster_namespace_pin p
     ON p.namespace = g.namespace
+   AND p.incarnation = g.incarnation
    AND p.deleted_at IS NULL
 UNION ALL
 SELECT tm.membership_id,
@@ -1263,5 +1283,6 @@ SELECT tm.membership_id,
          FROM statefs_grant dg
         WHERE dg.membership_id = tm.membership_id
           AND dg.namespace = tg.namespace
+          AND dg.incarnation = p.incarnation
  )
  GROUP BY tm.membership_id, tg.namespace;

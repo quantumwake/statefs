@@ -537,6 +537,106 @@ func TestTrashedPinIsAbsentFromGrantAndListing(t *testing.T) {
 	}
 }
 
+// TestTrashedDirectNoneStaysVisibleToTheGraph is the trashed-pin path
+// of the grant list. The graph drops a team edge only when that list
+// contains the direct none. A direct read or write on a trashed pin
+// stays out of the list. The ticket, the count, and the namespace
+// listing still omit the trashed pin.
+func TestTrashedDirectNoneStaysVisibleToTheGraph(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	ana := f.seat("ana", tn.ID)
+	f.pin(pinSpec{namespace: "hidden", tenantID: tn.ID, owner: &ana.ID, displayName: "hidden"})
+	f.pin(pinSpec{namespace: "live", tenantID: tn.ID, owner: &ana.ID, displayName: "live"})
+	f.pin(pinSpec{namespace: "oldwrite", tenantID: tn.ID, owner: &ana.ID, displayName: "oldwrite"})
+	f.grant(ana.ID, "hidden", cluster.GrantNone)
+	f.grant(ana.ID, "live", cluster.GrantRead)
+	f.grant(ana.ID, "oldwrite", cluster.GrantWrite)
+	team := f.makeTeam(tn.ID, "writers")
+	f.addToTeam(team, tn.ID, ana.ID)
+	f.teamGrant(team, "hidden", cluster.GrantWrite, nil)
+	f.teamGrant(team, "live", cluster.GrantRead, nil)
+	if _, err := f.store.db.ExecContext(f.ctx,
+		`UPDATE statefs_cluster_namespace_pin SET deleted_at = now() WHERE namespace IN ('hidden', 'oldwrite')`); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.store.EffectiveGrant(f.ctx, ana.ID, "hidden")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !grantSame(got, cluster.EffectiveGrant{}) {
+		t.Fatalf("hidden ticket: %+v, want no row", got)
+	}
+
+	access, err := f.store.GrantFor(f.ctx, ana.ID, "hidden")
+	if err != nil || access != "" {
+		t.Fatalf("hidden GrantFor = %q, %v", access, err)
+	}
+
+	live, err := f.store.EffectiveGrant(f.ctx, ana.ID, "live")
+	if err != nil || live.Access != cluster.GrantRead || !slices.Equal(live.Source, []string{cluster.GrantSourceDirect}) {
+		t.Fatalf("live grant: %+v %v", live, err)
+	}
+
+	counts, err := f.store.TenantGrantCounts(f.ctx, tn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if counts[ana.ID][cluster.GrantRead] != 1 || len(counts[ana.ID]) != 1 {
+		t.Fatalf("counts %v, want one read", counts[ana.ID])
+	}
+
+	if names := namespaceNames(t, f, tn.ID, ana.ID); !slices.Equal(names, []string{"live"}) {
+		t.Fatalf("listing %v, want live only", names)
+	}
+
+	listed, err := f.store.ListGrants(f.ctx, tn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var hiddenNone, hiddenTeam, liveDirect, liveTeam bool
+	for _, g := range listed {
+		if g.Namespace == "oldwrite" {
+			t.Fatalf("trashed write is listed: %+v", g)
+		}
+
+		switch {
+		case g.MembershipID == ana.ID && g.Namespace == "hidden" && g.Source == cluster.GrantSourceDirect:
+			if g.Access != cluster.GrantNone || !g.ReplacesTeam {
+				t.Fatalf("hidden direct: %+v", g)
+			}
+
+			hiddenNone = true
+		case g.MembershipID == ana.ID && g.Namespace == "hidden" && g.Source == "writers":
+			if g.Access != cluster.GrantWrite {
+				t.Fatalf("hidden team: %+v", g)
+			}
+
+			hiddenTeam = true
+		case g.MembershipID == ana.ID && g.Namespace == "live" && g.Source == cluster.GrantSourceDirect:
+			if g.Access != cluster.GrantRead {
+				t.Fatalf("live direct: %+v", g)
+			}
+
+			liveDirect = true
+		case g.MembershipID == ana.ID && g.Namespace == "live" && g.Source == "writers":
+			if g.Access != cluster.GrantRead || len(g.Kinds) != 0 {
+				t.Fatalf("live team: %+v", g)
+			}
+
+			liveTeam = true
+		}
+	}
+
+	if !hiddenNone || !hiddenTeam || !liveDirect || !liveTeam {
+		t.Fatalf("list none=%v team=%v live=%v liveTeam=%v rows=%+v", hiddenNone, hiddenTeam, liveDirect, liveTeam, listed)
+	}
+}
+
 // TestMoveMergeKeepsNoneOverRead is the move's grant write. none and
 // read, in either order, store none. write still wins over none.
 func TestMoveMergeKeepsNoneOverRead(t *testing.T) {

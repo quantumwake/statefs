@@ -6,6 +6,12 @@
 
 - `GET /api/v1/cluster/namespaces/{ns}` answers 200 to a sponsor with
   `read`. It answered 404 before.
+- A direct grant stores the pin's incarnation. A grant from an earlier
+  life of that name gives nothing. A failed sweep after purge does not
+  hand the old grantees the new pin.
+- `GET /api/v1/tenant/graph` omits a direct `none` and a team grant
+  that `none` hides, including when the namespace is in the trash.
+  The grant list still returns those rows.
 
 ### Added
 

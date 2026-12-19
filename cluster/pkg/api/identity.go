@@ -185,9 +185,9 @@ type IdentityStore interface {
 	// answers whether this call took it — the create paths' race guard,
 	// a review finding.
 	ClaimNamespace(ctx context.Context, namespace, tenantID string, ownerMembershipID, createdByMembershipID *string) (bool, error)
-	// DeleteGrantsForNamespace clears a deleted namespace's grants, so a
-	// name recreated later does not hand its old grantees their access
-	// back (finding 5).
+	// DeleteGrantsForNamespace clears a deleted namespace's direct grants.
+	// A row it leaves behind does not open a later pin of the same name:
+	// the grant stores the pin's incarnation.
 	DeleteGrantsForNamespace(ctx context.Context, namespace string) (int64, error)
 	StampNamespaceCreator(ctx context.Context, namespace, membershipID string) (bool, error)
 	NamespaceCreator(ctx context.Context, namespace string) (tenantID string, createdBy *string, ok bool, err error)
@@ -3133,6 +3133,17 @@ func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
 		creds = []postgres.Authenticator{}
 	}
 
+	// A direct none is not an edge. Neither is a team grant on that seat
+	// and namespace: the none is the whole access, and the edge would
+	// name a namespace the seat cannot open. This holds when the pin is
+	// in the trash, because the list still contains that none. The grant
+	// list still returns those rows. Counts keep only read and write.
+	grants = graphGrantEdges(grants)
+	for _, byAccess := range granted {
+		delete(byAccess, cluster.GrantNone)
+		delete(byAccess, "")
+	}
+
 	if grants == nil {
 		grants = []postgres.Grant{}
 	}
@@ -3150,6 +3161,34 @@ func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
 		"namespace_count": nsTotal, "owned_counts": owned, "granted_counts": granted, "session_counts": sessionCounts,
 		"page_cap": postgres.PageCap, "viewer": a.Identity,
 	})
+}
+
+// graphGrantEdges is the graph's grant edges. A direct none drops out,
+// and so does every team grant on that seat and namespace. A direct
+// read or write stays, and a team grant beside it stays: the seat can
+// open that namespace.
+func graphGrantEdges(grants []postgres.Grant) []postgres.Grant {
+	hidden := map[string]bool{}
+	for _, g := range grants {
+		if g.Source == cluster.GrantSourceDirect && (g.Access == cluster.GrantNone || g.Access == "") {
+			hidden[g.MembershipID+"\x00"+g.Namespace] = true
+		}
+	}
+
+	out := make([]postgres.Grant, 0, len(grants))
+	for _, g := range grants {
+		if g.Access == cluster.GrantNone || g.Access == "" {
+			continue
+		}
+
+		if hidden[g.MembershipID+"\x00"+g.Namespace] {
+			continue
+		}
+
+		out = append(out, g)
+	}
+
+	return out
 }
 
 // handleSessions: GET /api/v1/tenant/sessions?membership=&limit=&offset=
