@@ -195,6 +195,14 @@ const teamGrants = [
 // access none: it hides the team grant, and it is no access (MX-7).
 teamGrants.push({ team: 'reviewers', namespace: nEvents.namespace, access: 'read', kinds: [], created_at: ago(7) })
 grants.push({ membership_id: aCoder.id, username: 'coder', namespace: nEvents.namespace, access: 'none', kinds: [], created_at: ago(6) })
+// oldbot is a retired seat. It still has a direct grant on bob-talk, and the team legacy
+// gives that namespace: rule 8 holds for a retired seat too (the owner may not delete it).
+identity('oldbot', 'agent')
+const aOld = seat('acme', 'oldbot')
+aOld.retired_at = ago(5)
+teamList.push({ tenant: 'acme', name: 'legacy', created_at: ago(60), members: [aOld.id] })
+teamGrants.push({ team: 'legacy', namespace: nBobTalk.namespace, access: 'read', kinds: [], created_at: ago(5) })
+grants.push({ membership_id: aOld.id, username: 'oldbot', namespace: nBobTalk.namespace, access: 'write', kinds: [], created_at: ago(5) })
 const teamsOf = (T) => teamList.filter((t) => t.tenant === T)
 const teamNamed = (T, name) => teamsOf(T).find((t) => t.name === name)
 // teamGrantsFor: the team grants that reach this seat on this namespace.
@@ -267,10 +275,19 @@ const TEAM_MANAGE_ONLY = 'only an administrator with manage can do this'
 const TEAM_SELF = 'a seat cannot change its own membership'
 const TEAM_NAME_TEXT = 'team name is empty or direct'
 const KINDS_ADMIN_ONLY = 'only a tenant administrator or the operator may set allowed kinds'
-// validTeamName: the store's rule, and the table's CHECK: not empty, not
-// exactly "direct". The Go does not trim, and does not refuse other
-// spellings, control characters or zero-width ones.
-const validTeamName = (name) => name !== '' && name !== 'direct'
+// canonTeamName: cluster.CanonicalTeamName. The stored form of a name: trimmed
+// (Go's strings.TrimSpace, which is the White_Space set: it is not JS trim(),
+// which also strips U+FEFF), then NFC. null means the name is refused: empty,
+// `direct` in any case, a control character (Cc) or a format character (Cf:
+// zero-width, soft hyphen, direction marks). The no-break space is trimmed at
+// the ends, as Go does, and stays inside a name.
+const GO_SPACE = '\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000'
+const GO_TRIM = new RegExp(`^[${GO_SPACE}]+|[${GO_SPACE}]+$`, 'g')
+function canonTeamName(name) {
+  const canon = name.replace(GO_TRIM, '').normalize('NFC')
+  if (canon === '' || canon.toLowerCase() === 'direct') return null
+  return /[\p{Cc}\p{Cf}]/u.test(canon) ? null : canon
+}
 let kindsFail = Number(process.env.MOCK_KINDS_FAIL || 0)
 // kindsError: cluster.ValidateKinds, word for word. '' means valid.
 function kindsError(kinds) {
@@ -634,65 +651,74 @@ async function route(req, res) {
       const b = await body()
       const nm = b && text(b.name)
       if (nm === null || nm === undefined || !b) return refuse(400, 'body must be {name}')
-      if (!validTeamName(nm)) return refuse(400, TEAM_NAME_TEXT)
-      if (teamNamed(T, nm)) return refuse(409, 'team name already exists')
-      const t = { tenant: T, name: nm, created_at: new Date().toISOString(), members: [] }
+      const canon = canonTeamName(nm)
+      if (canon === null) return refuse(400, TEAM_NAME_TEXT)
+      if (teamNamed(T, canon)) return refuse(409, 'team name already exists')
+      const t = { tenant: T, name: canon, created_at: new Date().toISOString(), members: [] }
       teamList.push(t)
       return json(res, 200, { team: { name: t.name, created_at: t.created_at, seat_count: 0, grant_count: 0, seats: [], grants: [] } })
     }
 
-    const team = teamNamed(T, name)
+    // The store spells the path name as it spells every name (canonTeamName), so a name
+    // with spaces at the ends finds its team, and a name it refuses is a 400.
+    const nameC = canonTeamName(name)
+    const team = nameC === null ? null : teamNamed(T, nameC)
     if (!tail) {
       if (!manage) return refuse(403, TEAM_MANAGE_ONLY)
       if (M === 'PATCH') {
         const b = await body()
         const nm = b && text(b.name)
         if (nm === null || nm === undefined || !b) return refuse(400, 'body must be {name}')
-        if (!validTeamName(name) || !validTeamName(nm)) return refuse(400, TEAM_NAME_TEXT)
+        const canon = canonTeamName(nm)
+        if (nameC === null || canon === null) return refuse(400, TEAM_NAME_TEXT)
         if (!team) return refuse(404, 'team not found')
-        if (nm !== name && teamNamed(T, nm)) return refuse(409, 'team name already exists')
-        for (const g of teamGrants) if (g.team === name) g.team = nm
-        team.name = nm
-        return json(res, 200, { name: nm })
+        if (canon !== team.name && teamNamed(T, canon)) return refuse(409, 'team name already exists')
+        for (const g of teamGrants) if (g.team === team.name) g.team = canon
+        team.name = canon
+        return json(res, 200, { name: nm }) // the answer repeats the name as it was sent
       }
+      if (nameC === null) return refuse(400, TEAM_NAME_TEXT)
       if (!team) return refuse(404, 'team not found')
       teamList.splice(teamList.indexOf(team), 1)
-      for (let i = teamGrants.length - 1; i >= 0; i--) if (teamGrants[i].team === name) teamGrants.splice(i, 1)
+      for (let i = teamGrants.length - 1; i >= 0; i--) if (teamGrants[i].team === team.name) teamGrants.splice(i, 1)
       return json(res, 200, { deleted: name })
     }
 
     if (rawUser) {
-      // memberOf first (404 unknown identity, not a member, not live for a PUT), then the policy
+      // The policy is asked before the seat is looked up: a seat that it refuses learns nothing
+      // about the named seat (the self refusal is by name, then manage). Then memberOf, then the
+      // store.
       const username = decodeURIComponent(rawUser)
+      if (username === me.username) return refuse(403, TEAM_SELF)
+      if (!manage) return refuse(403, TEAM_MANAGE_ONLY)
       if (!identities.has(username)) return refuse(404, 'unknown identity')
       const seat = inTenant(T).find((m) => m.username === username)
       if (!seat) return refuse(404, 'not a member of this tenant')
       if (M === 'PUT' && seat.retired_at) return refuse(404, 'not a live member')
-      if (seat.id === me.id) return refuse(403, TEAM_SELF) // before the manage check, as AdminOnly does
-      if (!manage) return refuse(403, TEAM_MANAGE_ONLY)
+      if (seat.id === me.id) return refuse(403, TEAM_SELF)
+      if (nameC === null) return refuse(400, TEAM_NAME_TEXT)
+      if (!team) return refuse(404, 'team not found')
       if (M === 'PUT') {
-        if (!validTeamName(name)) return refuse(400, TEAM_NAME_TEXT)
-        if (!team) return refuse(404, 'team not found')
         if (!team.members.includes(seat.id)) team.members.push(seat.id) // safe to repeat
         return json(res, 200, { team: name, username })
       }
-      if (!team) return refuse(404, 'team not found')
       if (!team.members.includes(seat.id)) return refuse(404, 'seat is not on this team')
       team.members = team.members.filter((id) => id !== seat.id)
       return json(res, 200, { team: name, username })
     }
 
-    // /grants
+    // /grants. set_grant: an administrator with manage; else the owner of the namespace, up to
+    // the caps the caller holds (the mock's tokens hold all four, so the "lacks the write
+    // capability" refusal cannot be reached here), and never kinds. A namespace that is not the
+    // caller's, missing or not, is the manage refusal, not a 404 (allowOwnerGrant).
+    const mayGrant = (ns) => manage || ownerOf(ns).owns
     if (M === 'DELETE') {
       const ns = url.searchParams.get('namespace') || ''
       if (!ns) return refuse(400, 'namespace is required')
-      if (!manage) {
-        const o = ownerOf(ns)
-        if (!o.found) return refuse(404, 'namespace not in this tenant')
-        if (!o.owns) return refuse(403, TEAM_MANAGE_ONLY)
-      }
+      if (!mayGrant(ns)) return refuse(403, TEAM_MANAGE_ONLY)
+      if (nameC === null) return refuse(400, TEAM_NAME_TEXT)
       if (!team) return refuse(404, 'team not found')
-      const k = teamGrants.findIndex((g) => g.team === name && g.namespace === ns)
+      const k = teamGrants.findIndex((g) => g.team === team.name && g.namespace === ns)
       if (k < 0) return refuse(404, 'team grant not found')
       teamGrants.splice(k, 1)
       return json(res, 200, { team: name, namespace: ns })
@@ -710,20 +736,17 @@ async function route(req, res) {
       if (access !== 'write' && b.kinds.length > 0) return refuse(400, 'kinds need access write: a read grant has no kinds')
       const bad = kindsError(b.kinds)
       if (bad) return refuse(400, bad)
-    } else if (!manage) {
-      // set_grant, then the owner of the namespace
-      const o = ownerOf(ns)
-      if (!o.found) return refuse(404, 'namespace not in this tenant')
-      if (!o.owns) return refuse(403, TEAM_MANAGE_ONLY)
+    } else if (!mayGrant(ns)) {
+      return refuse(403, TEAM_MANAGE_ONLY)
     }
-    if (!validTeamName(name)) return refuse(400, TEAM_NAME_TEXT)
+    if (nameC === null) return refuse(400, TEAM_NAME_TEXT)
     if (!nsIn(ns)) return refuse(404, 'namespace not in this tenant') // the store reads the pin first
     if (!team) return refuse(404, 'team not found')
-    const had = teamGrants.find((g) => g.team === name && g.namespace === ns)
+    const had = teamGrants.find((g) => g.team === team.name && g.namespace === ns)
     // the upsert rule: read stores no kinds; write with a list replaces them; write with none keeps them
     const kinds = access !== 'write' ? [] : setKinds ? [...b.kinds] : (had?.kinds || [])
     if (had) Object.assign(had, { access, kinds })
-    else teamGrants.push({ team: name, namespace: ns, access, kinds, created_at: new Date().toISOString() })
+    else teamGrants.push({ team: team.name, namespace: ns, access, kinds, created_at: new Date().toISOString() })
     return json(res, 200, { team: name, namespace: ns, access })
   }
 
