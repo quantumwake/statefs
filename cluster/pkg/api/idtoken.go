@@ -489,7 +489,7 @@ func (s *Server) seatOnFirstSight(ctx context.Context, claims auth.OIDCIdentity,
 //   - <tenant>.<seat>, only when it can name nothing else: the tenant
 //     holds no '.' (so the first '.' splits it), the seat needed no
 //     sanitising (lower case [a-z0-9_.@-] already), the whole fits the
-//     63-character rule, and the seat does not itself end like a hash
+//     derivedUsernameLen, and the seat does not itself end like a hash
 //     suffix;
 //   - <tenant>.<sanitised seat, truncated>-<12 hex of SHA-256(material)>,
 //     which is distinct per binding. It is the only candidate when the
@@ -505,12 +505,12 @@ func jwtSeatUsernames(tenant, seat, material string) []string {
 	base := suffixedBase(tenant, seat)
 
 	var out []string
-	clean := !strings.Contains(tenant, ".") && sanitised == seat && len(plain) <= 63 && !looksHashed(seat)
-	if clean && slugRe.MatchString(plain) {
+	clean := !strings.Contains(tenant, ".") && sanitised == seat && len(plain) <= derivedUsernameLen && !looksHashed(seat)
+	if clean && usernameRe.MatchString(plain) {
 		out = append(out, plain)
 	}
 
-	if hashed := base + suffix; slugRe.MatchString(hashed) {
+	if hashed := base + suffix; usernameRe.MatchString(hashed) {
 		out = append(out, hashed)
 	}
 
@@ -529,7 +529,7 @@ func randomSeatUsernames(tenant, seat string, n int) []string {
 			return out
 		}
 
-		if name := base + "-" + hex.EncodeToString(b); slugRe.MatchString(name) {
+		if name := base + "-" + hex.EncodeToString(b); usernameRe.MatchString(name) {
 			out = append(out, name)
 		}
 	}
@@ -538,10 +538,10 @@ func randomSeatUsernames(tenant, seat string, n int) []string {
 }
 
 // suffixedBase is <tenant>.<sanitised seat>, cut so that a "-" and
-// jwtSeatHashLen hex characters still fit the 63-character rule.
+// jwtSeatHashLen hex characters still fit derivedUsernameLen.
 func suffixedBase(tenant, seat string) string {
 	base := tenant + "." + sanitiseUsername(seat)
-	if limit := 63 - jwtSeatHashLen - 1; len(base) > limit {
+	if limit := derivedUsernameLen - jwtSeatHashLen - 1; len(base) > limit {
 		base = base[:limit]
 	}
 

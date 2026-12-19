@@ -2,6 +2,74 @@
 
 ## Unreleased
 
+### Fixed
+
+- `GET /api/v1/cluster/namespaces/{ns}` answers 200 to a sponsor with
+  `read`. It answered 404 before.
+
+## v0.7.2 (2026-12-18)
+
+### Move a namespace to another node group (RFC-0036)
+
+- An operator can move a namespace from one node group to another, in the
+  operator console: Namespaces, the row action "move to another group".
+  The check shows the size, the space that the move needs and the free
+  space in the target group. Then the move runs: check, copy, compare,
+  switch. It can be cancelled, and each move is kept in the history.
+- Writes to the namespace stop during the move. Reads work until the
+  switch. The old copy stays in the old group and uses its disk; removing
+  it is a later step.
+- A ticket names the node group that owns the namespace, and a member
+  refuses a ticket for another group. So a late write to the old group is
+  refused, not lost.
+- The member has three new routes for a transfer: prepare, import and
+  release. The directory's transfer worker calls them.
+- After a move, the Go and Python clients follow the namespace to its new
+  group. The stream proxy tells a viewer that its ticket names the old
+  group.
+
+### Plugins in home
+
+- home, the user console, has a **Plugins** section. A plugin is a
+  separate service that connects another tool to an organization. The
+  operator lists it in home's configuration, and the plugin describes its
+  own screen. home loads no code from a plugin.
+- A plugin that cannot be read shows as **Unavailable**, with the reason
+  and **Retry**.
+- A person in a chat tool can connect their chat user to their statefs
+  account. On each linked channel, an admin chooses who may talk to
+  agents, approve, and instruct, in one grid: people in rows,
+  permissions in columns.
+- For each linked channel, an admin chooses which types of posts go out
+  to the chat tool.
+
+### Consoles
+
+- Giving access has three clear steps: a namespace, one or more accounts,
+  then the access. Namespaces can be found by name, tag or id. The grant
+  window shows the channel limits, and the asks beside the one decision.
+- Operator console: a node group opens its namespaces as a paged,
+  filtered list, not the whole list.
+- Operator console: an index that a member is building shows as in
+  progress, with the member's last build error, not as a fault.
+- home: the blocks of the overview line up, one height for each row.
+
+### Permissions
+
+- A sponsor that also holds a write grant on a namespace can write to it.
+  Before, the directory ignored that grant.
+
+### Longer usernames
+
+- A username can have up to 192 characters. Before, the limit was 63.
+  The directory refused long names, for example the member of the Slack
+  gateway in an organization with a long slug
+  (`<slug>.slack-gateway-<slug>`, up to 141 characters).
+- 192 holds an organization slug (63), a dot and the 128 characters that
+  home lets a plugin choose for its member.
+- A tenant slug stays at 63 characters. The names that the directory makes
+  for a new seat or an account keep their 63-character form.
+
 ### Allowed kinds (RFC-0035)
 
 - An administrator can limit which kinds of rows a namespace accepts:
@@ -28,8 +96,12 @@
 
 ### Fixed
 
-- `GET /api/v1/cluster/namespaces/{ns}` answers 200 to a sponsor with
-  `read`. It answered 404 before.
+- Engine: a forced seal right after a rotation dropped the empty active
+  segment but kept its WAL file, so the next append failed with "file
+  exists".
+- Query: JSON strings in the tail of a namespace are read as strings, not
+  guessed as UUID, DATE or TIMESTAMP. A query of such a namespace failed
+  before.
 
 - The read-only cluster token (`CLUSTER_READ_TOKEN`) no longer opens the
   routes that change a namespace. This concerns only a deployment that sets

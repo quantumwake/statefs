@@ -271,8 +271,25 @@ func (s *Server) identityEnabled(w http.ResponseWriter) bool {
 	return true
 }
 
-// slugRe bounds tenant slugs and usernames (claim values, path segments).
+// slugRe bounds tenant slugs (claim values, path segments).
 var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.@-]{0,62}$`)
+
+// maxUsernameLen is the longest username. A username can be the name an
+// identity chose, or, in an organization that an account made, the
+// organization's slug, a dot, and that name. So it must hold a slug (63),
+// a dot, and the 128 characters that the home console lets a plugin choose
+// for its member: the Slack gateway's <slug>.slack-gateway-<slug> is up to
+// 141 characters.
+const maxUsernameLen = 192
+
+// derivedUsernameLen bounds the names the directory makes up itself (a
+// seat on first sight, an account's identity). They keep the length they
+// had before usernames could be longer, so a new seat gets the same kind
+// of name as the seats made before it.
+const derivedUsernameLen = 63
+
+// usernameRe bounds usernames: the slug alphabet, at most maxUsernameLen.
+var usernameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.@-]{0,` + strconv.Itoa(maxUsernameLen-1) + `}$`)
 
 // actor is the resolved administrative caller.
 type actor struct {
@@ -879,7 +896,7 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !slugRe.MatchString(req.Slug) || !slugRe.MatchString(req.Admin.Username) {
+	if !slugRe.MatchString(req.Slug) || !usernameRe.MatchString(req.Admin.Username) {
 		writeError(w, http.StatusBadRequest, "slug and admin.username must be lowercase slugs")
 		return
 	}
@@ -1257,7 +1274,7 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 		// identity anywhere — see ensureIdentity's doc comment.
 		CreateOnly bool `json:"create_only"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.bodyLimit())).Decode(&req); err != nil || !slugRe.MatchString(req.Username) {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, s.bodyLimit())).Decode(&req); err != nil || !usernameRe.MatchString(req.Username) {
 		writeError(w, http.StatusBadRequest, "body must be {username, kind?, password?, is_admin?, create_only?}")
 		return
 	}
@@ -1310,8 +1327,8 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 
 	if restricted {
 		req.Username, req.CreateOnly = a.tenant.Slug+"."+req.Username, true
-		if !slugRe.MatchString(req.Username) {
-			writeError(w, http.StatusBadRequest, "username too long: <tenant>.<username> must fit 63 characters")
+		if !usernameRe.MatchString(req.Username) {
+			writeError(w, http.StatusBadRequest, "username too long: <tenant>.<username> must fit "+strconv.Itoa(maxUsernameLen)+" characters")
 			return
 		}
 	}
