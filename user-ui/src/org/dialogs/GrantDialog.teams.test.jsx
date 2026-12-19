@@ -41,7 +41,7 @@ const ROWS0 = {
   fay: [row('fay', 'direct', 'read')],
 }
 
-let who, view, saved, refuse, VIEW, ROWS
+let who, view, saved, refuse, VIEW, ROWS, viewStatus
 function directory(by) {
   global.fetch = vi.fn(async (url, init = {}) => {
     const u = new URL(url, 'http://x')
@@ -55,6 +55,7 @@ function directory(by) {
     if (u.pathname === '/api/v1/tenant/grants') return ok({ grants: ROWS[who] })
     if (u.pathname === '/api/v1/tenant/access/namespace') {
       if (!view) return { ok: false, status: 404, json: async () => ({ error: 'not found' }) }
+      if (viewStatus) return { ok: false, status: viewStatus, json: async () => ({ error: 'boom' }) }
       return ok({ items: VIEW[who] ? [{ username: who, ...VIEW[who] }] : [], next: '' })
     }
     if (u.pathname === '/api/v1/cluster/namespaces/n-orders') return ok(SPACE)
@@ -73,7 +74,7 @@ const open = async (by, username) => {
 const notice = () => document.body.textContent
 const radio = (name) => screen.getByRole('radio', { name })
 
-beforeEach(() => { VIEW = structuredClone(VIEW0); ROWS = structuredClone(ROWS0); signOut(); clear(); saved = []; refuse = ''; view = true })
+beforeEach(() => { VIEW = structuredClone(VIEW0); ROWS = structuredClone(ROWS0); signOut(); clear(); saved = []; refuse = ''; view = true; viewStatus = 0 })
 afterEach(cleanup)
 
 describe('an administrator changes the grant of a seat that a team gives access to', () => {
@@ -156,5 +157,28 @@ describe('the form starts from the grant of the seat, not from its teams', () =>
     await open('alice', 'dee')
     expect(await screen.findByRole('checkbox', { name: /Approve requests/i, checked: true })).toBeTruthy()
     expect(notice()).toContain('Nothing changes for Dee Park now.')
+  })
+})
+
+describe('the window reads the access view for the chosen seat only', () => {
+  const viewCalls = () => global.fetch.mock.calls.map(([u]) => String(u)).filter((u) => u.includes('/api/v1/tenant/access/namespace'))
+
+  it('an administrator: one call, filtered by the seat', async () => {
+    await open('alice', 'ana')
+    await waitFor(() => expect(viewCalls()).toHaveLength(1))
+    expect(viewCalls()[0]).toContain('username=ana')
+  })
+
+  it('an owner who is not an administrator: no call, the notice is not shown to it', async () => {
+    await open('bob', 'ana')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(viewCalls()).toHaveLength(0)
+  })
+
+  it('an error says it could not check, and guesses nothing', async () => {
+    viewStatus = 500
+    await open('alice', 'ana')
+    expect(await screen.findByText(/Could not check the teams of Ana Silva/)).toBeTruthy()
+    expect(notice()).not.toMatch(/can no longer/)
   })
 })

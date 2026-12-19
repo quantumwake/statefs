@@ -471,7 +471,8 @@ async function route(req, res) {
   if (p === '/api/v1/tenant/access/namespace') {
     const n = tenantNs().find((x) => x.namespace === url.searchParams.get('namespace'))
     if (!n || (!admin && n.owner_membership_id !== me.id)) return json(res, 404, { error: 'namespace not pinned' })
-    const items = inTenant(T).map((m) => ({ m, a: accessOf(m, n) })).filter((x) => x.a)
+    const only = url.searchParams.get('username')
+    const items = inTenant(T).filter((m) => !only || m.username === only).map((m) => ({ m, a: accessOf(m, n) })).filter((x) => x.a)
       .map(({ m, a }) => ({ username: m.username, member_kind: m.kind, is_admin: m.is_admin, ...a }))
     return json(res, 200, { items, next: '' })
   }

@@ -112,3 +112,19 @@ describe('directLoss', () => {
     expect(say({ item: null })).toBeNull()
   })
 })
+
+describe('directLoss: what a direct grant keeps and gives', () => {
+  const team = { type: 'team', team: 'reviewers', access: 'write', kinds: [] }
+  it('a sponsorship with write is kept: a direct read takes no write away', () => {
+    const item = { effective: { access: 'write', kinds: null }, routes: [{ type: 'sponsor', via: 'bot', access: 'write' }, team] }
+    expect(directLoss({ who: 'x', item, access: 'read', kinds: [], rules: null }).text).not.toMatch(/no longer write/)
+  })
+  it('a sponsorship with read keeps read: a read grant over a write team loses the write', () => {
+    const item = { effective: { access: 'write', kinds: null }, routes: [{ type: 'sponsor', via: 'bot', access: 'read' }, team] }
+    expect(directLoss({ who: 'x', item, access: 'read', kinds: [], rules: null }).text).toMatch(/x can no longer write\./)
+  })
+  it('a seat with a direct none has no access now: a read grant gives read', () => {
+    const item = { effective: { access: '', kinds: null }, routes: [{ type: 'direct', access: 'none' }, { ...team, replaced: true }] }
+    expect(directLoss({ who: 'x', item, access: 'read', kinds: [], rules: null }).text).toMatch(/x can then read\./)
+  })
+})

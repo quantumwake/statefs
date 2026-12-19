@@ -27,26 +27,41 @@ import { LimitsButton, LimitsDialog } from '../inspect/allowedKinds'
 import { RefusalNotice } from './RefusalNotice'
 import { AccessChoice, ChangeList, NamespaceStep, PeopleStep, Steps } from './grantSteps'
 
-const UNREAD = { state: 'none', rules: null, rows: [], grants: [], seats: null, place: 'channel' }
+const UNREAD = { state: 'none', rules: null, rows: [], grants: [], place: 'channel' }
 const WIDTH = '50rem'
 
-// readSeats reads the access view of the namespace (RFC-0039 §6.3: each seat
-// that reaches it, its effective grant and its routes), all pages, as a map
-// by username. The view is for an administrator with "manage" and the owner,
-// the people who open this window. A directory that has no such route, or
-// refuses it, gives null: the window then says nothing about teams, and
-// never guesses.
-const SEAT_PAGES = 50
-async function readSeats(namespace) {
-  const seats = new Map()
-  let cursor = ''
-  for (let i = 0; i < SEAT_PAGES; i++) {
-    const out = await api.namespaceAccess(namespace, cursor)
-    for (const it of out.items || []) seats.set(it.username, it)
-    cursor = out.next || ''
-    if (!cursor) return seats
+// seatItem reads one seat's row of the access view of the namespace
+// (RFC-0039 §6.3, filtered by username): its effective grant and its routes.
+// null: nothing to say (the seat does not reach the namespace, or the
+// directory has no access view, 404: then it has no teams either).
+// undefined: the answer could not say (an error, or an older directory that
+// ignores the filter and has more pages): the window says it could not check,
+// and never guesses.
+async function seatItem(namespace, username) {
+  try {
+    const out = await api.namespaceAccess(namespace, '', username)
+    const item = (out.items || []).find((it) => it.username === username)
+    if (item) return item
+    return out.next ? undefined : null
+  } catch (e) {
+    return e?.status === 404 ? null : undefined
   }
-  return seats
+}
+
+// useSeatItems reads seatItem for each chosen seat, only when `on` (an
+// administrator with manage, the one reader who gets the notice).
+function useSeatItems(namespace, usernames, on) {
+  const key = on && namespace ? `${namespace}\u0000${usernames.join('\u0000')}` : ''
+  const [found, setFound] = useState({ key: '', items: new Map() })
+  useEffect(() => {
+    if (!key) return undefined
+    let alive = true
+    Promise.all(usernames.map((u) => seatItem(namespace, u))).then((list) => {
+      if (alive) setFound({ key, items: new Map(usernames.map((u, i) => [u, list[i]])) })
+    })
+    return () => { alive = false }
+  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
+  return found.key === key ? found.items : null
 }
 
 // usePlace reads the record of the namespace (its limits, its owner) and the
@@ -59,10 +74,10 @@ function usePlace(namespace, tick) {
   useEffect(() => {
     if (!namespace) return undefined
     let alive = true
-    Promise.all([api.namespaceMeta(namespace), api.grants(namespace), readSeats(namespace).catch(() => null)]).then(([meta, out, seats]) => {
+    Promise.all([api.namespaceMeta(namespace), api.grants(namespace)]).then(([meta, out]) => {
       if (!alive) return
       const rows = (out.grants || []).filter((g) => g.namespace === namespace)
-      setFound({ asked, state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), rows, grants: Kinds.effectiveGrants(rows), seats })
+      setFound({ asked, state: 'read', meta, rules: Kinds.rulesOf(meta), place: Kinds.placeWord(meta.scope), rows, grants: Kinds.effectiveGrants(rows) })
     }, () => alive && setFound({ ...UNREAD, asked, state: 'failed' }))
     return () => { alive = false }
   }, [namespace, asked])
@@ -135,6 +150,8 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   }, [target])
 
   const at = usePlace(target ? pick?.namespace : '', tick)
+  const admin = session.canSetKinds()
+  const seatItems = useSeatItems(target ? pick?.namespace : '', who, admin)
   const { rules, place, meta } = at
   const all = members || []
   const memberOf = (u) => all.find((m) => m.username === u)
@@ -161,7 +178,6 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   }, [settled, key]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!target) return null
 
-  const admin = session.canSetKinds()
   // An owner needs nothing for their own namespace. An administrator does:
   // more types come only from here, also for the administrators.
   // A seat that was retired takes no grant.
@@ -285,9 +301,11 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   })
   // What a direct grant takes from an account that its teams give access to,
   // for an administrator, before the save (RFC-0039 §6.3: the dialog MUST say it).
-  const teamNotes = !admin || !read || !access ? [] : who.map((u) => directLoss({
-    who: nameOf(u), item: at.seats?.get(u), access, kinds: u === one ? kinds : ownOf(u)?.kinds || [], rules,
-  })).filter(Boolean)
+  const teamNotes = !admin || !read || !access || !seatItems ? [] : who.map((u) => {
+    const item = seatItems.get(u)
+    if (item === undefined) return { lead: `Could not check the teams of ${nameOf(u)}.`, text: 'A direct grant replaces what a team gives, all of it.' }
+    return directLoss({ who: nameOf(u), item, access, kinds: u === one ? kinds : ownOf(u)?.kinds || [], rules })
+  }).filter(Boolean)
   return (
     <Frame title={title} onClose={onClose} header={stepBar()} footer={(
       <>

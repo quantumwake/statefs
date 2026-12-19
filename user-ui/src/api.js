@@ -361,8 +361,9 @@ export const api = {
   // deployed: the section stays hidden either way.
   seatAccess: (username, cursor = '') =>
     get('/api/v1/tenant/access/seat?username=' + enc(username) + (cursor ? '&cursor=' + enc(cursor) : '')),
-  namespaceAccess: (namespace, cursor = '') =>
-    get('/api/v1/tenant/access/namespace?namespace=' + enc(namespace) + (cursor ? '&cursor=' + enc(cursor) : '')),
+  // username narrows the namespace view to one seat (the grant window).
+  namespaceAccess: (namespace, cursor = '', username = '') =>
+    get('/api/v1/tenant/access/namespace?namespace=' + enc(namespace) + (cursor ? '&cursor=' + enc(cursor) : '') + (username ? '&username=' + enc(username) : '')),
 
   // ── tenant plane (admins) + self-service ──
   members: () => get('/api/v1/tenant/members'),

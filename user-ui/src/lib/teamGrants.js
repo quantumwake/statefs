@@ -32,10 +32,6 @@ export const LOCKED = 'An administrator changes this'
 
 const teamWords = (names) => `${names.length === 1 ? 'the team' : 'the teams'} ${Kinds.join(names)}`
 
-// STANDING: the routes that give write with no grant (RFC-0039 §6.3 rule 1).
-// A direct grant never takes them away.
-const STANDING = ['owner', 'admin', 'operator_pin']
-
 // directLoss: what a direct grant of `access` and `kinds` changes for a seat
 // that a team gives access to. `item` is the seat's row of the access view
 // of the namespace (GET /api/v1/tenant/access/namespace): its effective grant
@@ -51,21 +47,38 @@ export function directLoss({ who, item, access, kinds, rules }) {
   const names = [...new Set(routes.filter((r) => r.type === 'team').map((r) => r.team))].sort()
   if (!names.length) return null
   const active = (list) => (rules ? Kinds.activeKinds(rules, list) : [])
-  const now = item.effective?.access === 'write' ? 'write' : 'read'
+  const now = levelOf(item.effective?.access)
   const nowKinds = active(now === 'write' && Array.isArray(item.effective?.kinds) ? item.effective.kinds : [])
-  const stands = routes.some((r) => STANDING.includes(r.type) && !r.replaced)
-  const after = stands || access === 'write' ? 'write' : 'read'
+  const after = highest([access, ...routes.filter((r) => !r.replaced && KEPT.includes(r.type)).map(keptAccess)])
   const afterKinds = active(access === 'write' ? kinds : [])
   const lost = nowKinds.filter((k) => !afterKinds.includes(k))
   const gained = afterKinds.filter((k) => !nowKinds.includes(k))
   const changes = [
-    now === 'write' && after !== 'write' && `${who} can no longer write.`,
+    ...accessChange(who, now, after),
     lost.length > 0 && `${who} can no longer ${Kinds.join(Kinds.phrases(lost))}.`,
-    now !== 'write' && after === 'write' && `${who} can then write.`,
     gained.length > 0 && `${who} can then ${Kinds.join(Kinds.phrases(gained))}.`,
   ].filter(Boolean)
   return {
     lead: `${who} is in ${teamWords(names)}, which ${names.length === 1 ? 'gives' : 'give'} access here.`,
     text: `A direct grant replaces what the team gives, all of it. ${changes.length ? changes.join(' ') : `Nothing changes for ${who} now.`}`,
   }
+}
+
+// KEPT: the routes that a direct grant never replaces (RFC-0039 §6.3 rules 1
+// and 7): standing writes, and a sponsorship, which gives its own access.
+const KEPT = ['owner', 'admin', 'operator_pin', 'sponsor']
+const keptAccess = (r) => (r.type === 'sponsor' ? r.access : 'write')
+
+// levelOf: read or write, or '' for no access (no grant, or a direct none).
+const levelOf = (a) => (a === 'write' || a === 'read' ? a : '')
+const RANK = { '': 0, read: 1, write: 2 }
+const highest = (list) => list.map(levelOf).reduce((a, b) => (RANK[b] > RANK[a] ? b : a), '')
+
+// accessChange: the sentence for a change of access, now → after.
+function accessChange(who, now, after) {
+  if (RANK[after] === RANK[now]) return []
+  if (after === 'write') return [`${who} can then write.`]
+  if (after === 'read' && now === '') return [`${who} can then read.`]
+  if (after === 'read') return [`${who} can no longer write.`]
+  return [`${who} can no longer read or write.`]
 }
