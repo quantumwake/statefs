@@ -121,6 +121,16 @@
 - Unpin, the pending-delete unpin, and the grant sweep delete the team
   grants with the namespace. A repin to another group keeps the direct
   grants and the team grants of that life on the pin's new incarnation.
+- The access views (RFC-0039 §6.3): `GET /api/v1/tenant/access/seat?username=`
+  lists each namespace a seat reaches, and
+  `GET /api/v1/tenant/access/namespace?namespace=` lists each seat that
+  reaches a namespace. Each item has the effective access, the ticket's
+  kinds and every route (owner, administrator, sponsor, a pin open to the
+  organization, a direct grant, a team grant), with `replaced: true` on a
+  team grant that a direct grant replaces. An administrator with `manage`
+  reads both; a seat reads its own; an owner reads the namespace view of
+  what it owns. Paged, at most 500 a page. `username=` keeps one seat of
+  the namespace view.
 - `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
   `direct` or the team name. A direct row has `replaces_team` when that
   direct row hides a live team grant.

@@ -250,6 +250,13 @@ CREATE TABLE IF NOT EXISTS statefs_grant (
     PRIMARY KEY (membership_id, namespace)
 );
 
+-- Who holds a grant on one namespace: the namespace access view (who
+-- reaches this namespace) and a namespace's grant list. The primary key
+-- leads with membership_id, so without this index each such read scans
+-- the whole table, all tenants. The table is small: a plain CREATE INDEX
+-- holds its lock for well under a second.
+CREATE INDEX IF NOT EXISTS idx_grant_namespace ON statefs_grant(namespace);
+
 -- Fleet bootstrap: a single-use, short-lived token an admin mints so a
 -- service can register its OWN locally generated public key (§12.3).
 CREATE TABLE IF NOT EXISTS statefs_enrollment_token (
@@ -940,6 +947,11 @@ ALTER TABLE statefs_identity ADD COLUMN IF NOT EXISTS provider_username TEXT NOT
 -- directory replicas) and its point of no return: once set, a restore is
 -- refused, because the member-side delete may already have started.
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+-- The access views (RFC-0039 §6.3) page a tenant's live pins in namespace
+-- order. Without this index the page walks the pin primary key over every
+-- tenant and filters (310,000 rows removed for one page in the review of
+-- the routes, statefs #40).
+CREATE INDEX IF NOT EXISTS idx_pin_tenant_live_ns ON statefs_cluster_namespace_pin(tenant_id, namespace) WHERE deleted_at IS NULL;
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS deleted_by_membership_id TEXT;
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS purge_after TIMESTAMPTZ;
 ALTER TABLE statefs_cluster_namespace_pin ADD COLUMN IF NOT EXISTS cordoned_before_delete BOOLEAN NOT NULL DEFAULT false;
