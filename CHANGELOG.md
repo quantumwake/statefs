@@ -141,6 +141,52 @@
 - The directory refuses a grant whose access is not `read`, `write`,
   or `none`. The check is `statefs_grant_access_values`.
 
+## v0.7.3 (2026-12-19)
+
+### Changed
+
+- Directory: the change log names who made each change. "grant set",
+  "grant kinds set", "member added" and "namespace created" carry the
+  caller (seat, or operator), the credential kind and id, the token id and
+  the tenant. A grant removal and a password set are logged too. No
+  password, hash or token is ever written.
+- home: the overview shows the guide's next step and the newest
+  namespaces only; the counts stay in the side menu. The allowed kinds of
+  a channel are one table again, top to bottom, with one header row.
+
+### Fixed
+
+- Directory: an enrolled key keeps the capabilities it was enrolled with.
+  Before, each release that changed the schema gave `own` to every
+  enrolled key without it. Now only rows made before 2026-09-08 (when
+  `own` was added) get it.
+- Directory: a narrowed credential cannot set a password. A password signs
+  in with the seat's full power, so a key with caps `read,own` could set
+  its seat's password and then sign in with every capability. Setting a
+  password now needs read, write and own, and manage too on an admin seat.
+- A create of a namespace name that already exists now gives the
+  namespace's record only to a caller that may read that record. Before,
+  any member of the same tenant got the scope, display name and placement
+  back, also with no grant on the namespace. Now that member gets 403,
+  the same answer as a caller from another tenant. The owner, an admin, a
+  grantee, the owner's `own` sponsor and the operator still get 200. A key
+  with `write` but not `read` gets 200 with only the name and
+  `existing: true`, not the record.
+- A member with no access to a deleted namespace no longer learns from a
+  create that the name is in the trash, or its purge date. It gets 403.
+- The namespace record, its columns and its index detail now need the
+  `read` capability, as a read ticket does. A key made with only
+  `manage` or only `write` gets 403 there. Before, such a key could read
+  the record of a namespace whose data it could not read. The operator
+  is not changed.
+- The trash list no longer shows a deleted namespace to the owner's
+  `read` sponsor. The deleted namespace's record was already hidden from
+  that sponsor; now the list and the record agree.
+- Python client: a client that holds a cluster token no longer signs in
+  with the default identity file, `~/.statefs/identity`. An operator script
+  on a person's computer signed a sign-in with that person's key before.
+  The environment variables still apply.
+
 ## v0.7.2 (2026-12-18)
 
 ### Move a namespace to another node group (RFC-0036)
