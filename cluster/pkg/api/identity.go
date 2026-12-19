@@ -1870,6 +1870,21 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A password signs in with the seat's full power. A narrowed credential
+	// (a read,own key) must not mint one: that turns a narrow key into the
+	// full seat. So the caller needs read, write and own, and manage too
+	// when its seat is an admin.
+	need := []string{auth.CapRead, auth.CapWrite, auth.CapOwn}
+	if a.IsAdmin {
+		need = auth.AllCaps
+	}
+	for _, c := range need {
+		if !a.operator && !a.Can(c) {
+			writeError(w, http.StatusForbidden, "setting a password needs a credential that is not narrowed ("+strings.Join(need, ", ")+"); this one lacks "+c)
+			return
+		}
+	}
+
 	if refuseIdentityProviderSession(w, a) {
 		return
 	}
