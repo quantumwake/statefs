@@ -649,3 +649,12 @@ Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/postgres/teams_pg_test.
   `removeOrdinaryMember` / store `NamespacesOwnedByCount`; combined
   listing `namespaces.go` `findNamespacesOperator` / store
   `FindNamespaces`.
+
+## 7. How the rules are tested
+
+- `TestMatrixRouteInventory` (`cluster/pkg/api/matrix_full_test.go`) reads every route in `Handler()`. A route with no class fails, so a new route must join the matrix.
+- `TestPermissionMatrixFull` runs 24 actors × 8 namespace situations × 37 namespace operations on the in-memory fake. Each case is a subtest `actor/situation/op`. An N/A case is in a table with its reason.
+- The expected answers come from an oracle (`matrix_oracle_test.go`) written from this document and RFC-0039 §6.3. It calls no production decision function. A line marked `rule from code` records the code where this document is silent.
+- On top of the oracle, each case checks isolation: a caller with no path to a namespace gets no 2xx on it, and no answer names it.
+- `TestPermissionMatrixPostgres` runs the same cases on Postgres, in a database of its own, and asserts that the fake and Postgres agree.
+- Run: `cd cluster && go test -race -count=1 -run 'TestMatrix|TestPermissionMatrix(Full|Postgres)' ./pkg/api/`. Set `TEST_PG_DSN` for the Postgres part (see CONTRIBUTING.md).
