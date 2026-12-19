@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DIRECTORY_ID, buildTopology, flowRates, lagOf, lagTone, memberSizes, namespaceLayer, particleSpeed, attentionRank, defaultLayout, primaryOf, statusTone, structureKey,
+  DIRECTORY_ID, buildTopology, topologyEnds, flowRates, lagOf, lagTone, memberSizes, namespaceLayer, particleSpeed, attentionRank, defaultLayout, primaryOf, statusTone, structureKey,
 } from './model'
 
 const inst = (id, role, written, extra = {}) => ({
@@ -123,5 +123,14 @@ describe('layout choice', () => {
     const g = buildTopology({ nodes: [...nodes, { node_id: 'g-0', status: 'ACTIVE' }], groups })
     const order = g.nodes.filter((n) => !n.parentId).map((n) => ({ id: n.id })).sort(attentionRank(g.nodes)).map((n) => n.id)
     expect(order).toEqual([DIRECTORY_ID, 'g-b', 'g-a', 'g-0'])
+  })
+})
+
+describe('topologyEnds', () => {
+  it('joins an edge bottom to top in the layered and tree layouts', () => {
+    for (const choice of ['layered', 'tree']) {
+      const [e] = topologyEnds([{ id: 'e', source: 'a', target: 'b' }], choice)
+      expect(e).toMatchObject({ anchor: 'fixed', sourceHandle: 'source-4', targetHandle: 'target-1' })
+    }
   })
 })
