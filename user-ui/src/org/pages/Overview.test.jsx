@@ -50,6 +50,9 @@ describe('the overview', () => {
     expect(screen.getByRole('heading', { name: 'Acme Research' })).toBeTruthy()
     expect(await screen.findByRole('region', { name: 'Connect your agents' })).toBeTruthy()
     expect(within(screen.getByRole('list', { name: 'Newest namespaces' })).getAllByRole('listitem')).toHaveLength(5)
+    const asked = global.fetch.mock.calls.map(([u]) => String(u)).filter((u) => u.includes('/api/v1/cluster/namespaces') && !u.includes('class='))
+    expect(asked.length).toBeGreaterThan(0)
+    expect(asked.every((u) => /[?&]limit=5(&|$)/.test(u))).toBe(true)
     for (const gone of [/This session/, /Members by kind/, /Credentials by kind/, /You here/, /Live sessions/, /Invite a person/]) expect(document.body.textContent).not.toMatch(gone)
     // One button in the header: New namespace. Show the guide is not there while the guide shows.
     expect(buttons().filter((b) => b === 'New namespace')).toHaveLength(1)
@@ -89,7 +92,7 @@ describe('the overview', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mark as done' }))
     expect(screen.queryByRole('list', { name: 'All steps' })).toBeNull()
     expect(screen.getByText('space-1')).toBeTruthy()
-    expect(JSON.parse(kept.get('statefs-home-guide-done'))).toEqual(['agent', 'people'])
+    expect(JSON.parse(kept.get([...kept.keys()].find((k) => k.startsWith('statefs-home-guide-done:'))))).toEqual(['agent', 'people'])
     fireEvent.click(screen.getByRole('button', { name: 'Show the guide' }))
     expect(screen.getByRole('list', { name: 'All steps' })).toBeTruthy()
   })

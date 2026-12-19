@@ -15,7 +15,7 @@ import { CodeLine, Link, NamespaceRow, muted } from '../../ui/bits'
 // it; the job that happens on the person's computer opens its instructions.
 function Primary({ job, openDialog, go }) {
   if (job.go) return <TerminalButton onClick={() => (job.go.dialog ? openDialog(job.go.dialog) : go(job.go.section))}>{job.go.label}</TerminalButton>
-  if (job.docs) return <TerminalButton onClick={() => window.open(job.docs, '_blank', 'noopener,noreferrer')}>How to install parley</TerminalButton>
+  if (job.docs) return <a className="text-[13px] text-studio-link underline-offset-2 hover:underline" href={job.docs} target="_blank" rel="noreferrer">How to install parley</a>
   return null
 }
 

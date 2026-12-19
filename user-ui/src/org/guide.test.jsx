@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
-import { guideFor, firstOpen, guideHidden, hideGuide, allDone, withMarks, guideMarks, markGuide } from '../lib/guide'
+import { guideFor, firstOpen, guideHidden, hideGuide, allDone, withMarks, guideMarks, markGuide, guideKey } from '../lib/guide'
 import { labelOf } from '../lib/allowedKinds'
 import Guide from './pages/Guide'
 
@@ -65,7 +65,7 @@ describe('the jobs', () => {
     expect(m).toEqual(['agent'])
     expect(guideMarks()).toEqual(['agent'])
     expect(markGuide(m, 'agent', false)).toEqual([])
-    kept.set('statefs-home-guide-done', '{"not":"a list"}')
+    kept.set(guideKey('statefs-home-guide-done'), '{"not":"a list"}')
     expect(guideMarks()).toEqual([])
     vi.stubGlobal('localStorage', { getItem() { throw new Error('no') }, setItem() { throw new Error('no') }, removeItem() { throw new Error('no') } })
     expect(guideMarks()).toEqual([])
@@ -95,12 +95,12 @@ describe('the guide on the screen', () => {
   })
 
   it('shows the next step first, with one primary button, and the done jobs as done', () => {
-    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     const f = show()
     const next = screen.getByRole('region', { name: 'Connect your agents' })
     expect(next.textContent).toMatch(/^Step 2 of 5Connect your agents/)
-    fireEvent.click(screen.getByRole('button', { name: 'How to install parley' }))
-    expect(open).toHaveBeenCalledWith(expect.stringContaining('parley'), '_blank', 'noopener,noreferrer')
+    const docs = screen.getByRole('link', { name: 'How to install parley' })
+    expect(docs.getAttribute('href')).toContain('parley')
+    expect(docs.getAttribute('target')).toBe('_blank')
     const list = screen.getByRole('list', { name: 'All steps' })
     expect(list.textContent).toMatch(/Make a channelDone/)
     // The console sees the channel, so it cannot be marked. The agent it cannot see.
@@ -108,7 +108,6 @@ describe('the guide on the screen', () => {
     expect(f.onMark).toHaveBeenCalledWith('agent', true)
     click(/Make a channel/)
     expect(screen.queryByRole('button', { name: 'Mark as done' })).toBeNull()
-    open.mockRestore()
   })
 
   it('a job marked as done can be marked as not done', () => {
