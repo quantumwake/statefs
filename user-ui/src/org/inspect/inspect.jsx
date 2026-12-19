@@ -11,7 +11,7 @@ import { Plus, Play, Copy, MessagesSquare } from 'lucide-react'
 import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
 import { ownershipWords } from '../../graph/ownership'
-import { Prop, Actions, Empty, Hint, DialogActions, CapsPicker, NamespaceRow, Person, KindTag, CodeLine, Link, shellWord, muted, short, nsLabel, fmtDate, fmtDay } from '../../ui/bits'
+import { Prop, Actions, Empty, Section, Hint, DialogActions, CapsPicker, NamespaceRow, Person, KindTag, CodeLine, Link, shellWord, muted, short, nsLabel, fmtDate, fmtDay } from '../../ui/bits'
 import { kindOf, canConvert, KIND_CHANNEL, KIND_LOG, KIND_DATA } from '../../lib/kinds'
 import { personName, nameFor, onBehalfOf } from '../../lib/people'
 import { RefusalNotice } from '../dialogs/RefusalNotice'
@@ -335,36 +335,39 @@ export const sessionPage = (memberId, keep = () => true) => async (limit, offset
   return { items: (out.sessions || []).filter(keep), pageCap: out.page_cap }
 }
 
-export function CredentialProperties({ cred, graph, onSelect, onRefresh, onClear, log }) {
+// CredentialDetails: what a credential shows when its row is open on the
+// Credentials page: its facts, the live sessions that it minted (a link to
+// each session), and revoke.
+export function CredentialDetails({ cred, graph, onSelect, onRefresh, log }) {
   const [confirm, setConfirm] = useState(false)
   const self = cred.username === session.username()
   const member = graph.members.find((m) => m.identity_id === cred.identity_id)
   const fetchPage = useMemo(() => sessionPage(member?.id || '', (x) => x.authenticator_id === cred.id), [member?.id, cred.id])
   const page = usePagedList(fetchPage, cred.id)
   const revoke = async () => {
-    try { await api.revokeAuthenticator(cred.id, self ? '' : cred.username); log('credential revoked'); onClear(); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }
+    try { await api.revokeAuthenticator(cred.id, self ? '' : cred.username); log('credential revoked'); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }
   }
   return (
-    <>
-      <TerminalTabViewSection look="studio" title={`${cred.kind.replace('_', ' ')} · ${cred.label || '—'}`} items={{
-        who: { content: <Prop k="Member" v={nameFor(everyone(graph), cred.username)} /> },
-        prefix: { content: cred.key_prefix ? <Prop k="Prefix" v={cred.key_prefix + '…'} /> : null },
-        alg: { content: cred.alg ? <Prop k="Algorithm" v={cred.alg} /> : null },
-        caps: { content: <Prop k="Capabilities" v={cred.kind === 'password' ? 'full' : (cred.caps || []).join(' · ') || '—'} /> },
-        created: { content: <Prop k="Created" v={fmtDate(cred.created_at)} /> },
-        expires: { content: <Prop k="Expires" v={cred.expires_at ? fmtDate(cred.expires_at) : 'never'} /> },
-        used: { content: <Prop k="Last used" v={fmtDate(cred.last_used_at)} /> },
-      }} />
-      <TerminalTabViewSection look="studio" title="Sessions minted by this credential" depth={1} items={{ s: { content: (
-        <div className="flex max-h-64 flex-col"><TerminalPagedList page={page} rowKey={(x) => x.jti} empty="none live" renderRow={(x) => (
+    <div className="flex flex-col gap-4">
+      <div className="bg-studio-card">
+        <Prop k="Member" v={nameFor(everyone(graph), cred.username)} />
+        {cred.key_prefix && <Prop k="Prefix" v={cred.key_prefix + '…'} />}
+        {cred.alg && <Prop k="Algorithm" v={cred.alg} />}
+        <Prop k="Capabilities" v={cred.kind === 'password' ? 'full' : (cred.caps || []).join(' · ') || '—'} />
+        <Prop k="Created" v={fmtDate(cred.created_at)} />
+        <Prop k="Expires" v={cred.expires_at ? fmtDate(cred.expires_at) : 'never'} />
+        <Prop k="Last used" v={fmtDate(cred.last_used_at)} />
+      </div>
+      <Section title="Live sessions it minted">
+        <div className="flex max-h-64 flex-col bg-studio-card"><TerminalPagedList page={page} rowKey={(x) => x.jti} empty="none live" renderRow={(x) => (
           <button onClick={() => onSelect({ type: 'session', id: x.jti, session: x })} className="flex w-full justify-between px-4 py-2 text-left text-[13px] hover:bg-studio-selected"><span className="text-studio-text">{short(x.jti)}</span><span className="text-studio-faint">until {fmtDate(x.expires_at)}</span></button>
         )} /></div>
-      ) } }} />
-      {cred.kind !== 'password' && <TerminalTabViewSection look="studio" title="Actions" depth={1} items={{ a: { content: <Actions><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Revoke</TerminalButton></Actions> } }} />}
+      </Section>
+      {cred.kind !== 'password' && <div><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Revoke</TerminalButton></div>}
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Revoke credential"
         content={`Revoke this ${cred.kind.replace('_', ' ')}? Anything using it stops exchanging for tokens; tokens already issued run to their expiry.`}
         onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); revoke() }} />
-    </>
+    </div>
   )
 }
 

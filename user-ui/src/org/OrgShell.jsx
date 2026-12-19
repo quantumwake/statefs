@@ -33,7 +33,7 @@ import { Hint, nsLabel } from '../ui/bits'
 import { people as mergePeople, fullName, personName, personParts, matchesMember, onBehalfOf } from '../lib/people'
 import { useTrail } from '../lib/trail'
 import {
-  TenantProperties, CredentialProperties, SessionList, SessionProperties, NamespaceProperties,
+  TenantProperties, SessionList, SessionProperties, NamespaceProperties,
   NamespaceList, ActivityPanel, useEnrollment,
 } from './inspect/inspect'
 import { SeatMemberDialog, NewNamespaceDialog, CredentialDialog } from './dialogs/dialogs'
@@ -57,7 +57,7 @@ const Query = lazy(() => import('./pages/Query'))
 const Graph = lazy(() => import('./pages/Graph'))
 
 // ITEM_SECTION: the page whose row opens each kind of thing.
-const ITEM_SECTION = { team: 'teams', member: 'members', person: 'members' }
+const ITEM_SECTION = { team: 'teams', member: 'members', person: 'members', credential: 'credentials' }
 
 export const EMPTY = { tenant: {}, members: [], authenticators: [], grants: [], namespace_count: 0, owned_counts: {}, granted_counts: {}, session_counts: {}, page_cap: 1000 }
 
@@ -226,7 +226,6 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // The inspector's view of the selection.
   const found = {
     tenant: () => <TenantProperties graph={gi} onSeat={() => setDialog({ kind: 'seat' })} onNewNamespace={() => setDialog({ kind: 'namespace' })} onSelect={follow} />,
-    credential: () => { const a = g.authenticators.find((x) => x.id === sel.id); return a && <CredentialProperties cred={a} graph={gi} onSelect={follow} onRefresh={refresh} onClear={back} log={log} /> },
     sessions: () => <SessionList memberId={sel.id} graph={gi} onSelect={follow} />,
     session: () => sel.session && <SessionProperties s={sel.session} graph={gi} onSelect={follow} />,
     namespace: () => (nsMeta ? <NamespaceProperties ns={nsMeta} graph={gi} grantsTick={grantsTick} onQuery={() => go('query')} onSelect={follow} onRefresh={refresh} onClear={back} onShare={share} onChangeGrant={changeGrant} log={log} /> : <Hint>Loading namespace…</Hint>),
