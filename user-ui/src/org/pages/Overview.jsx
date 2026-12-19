@@ -1,5 +1,6 @@
 // Overview — the first page of an organization. First what to do next (the
-// guide), then the newest namespaces and what happened in this session, and
+// guide), then the newest namespaces (a click opens one under its row) and what
+// happened in this session, and
 // last the numbers: members, namespaces, credentials, live sessions, how the
 // seats and keys break down, and who you are here.
 import { useState } from 'react'
@@ -16,6 +17,8 @@ import { GROUP_SHARED, groupParams } from '../../lib/groups'
 import { kindOf, KIND_CHANNEL } from '../../lib/kinds'
 import { visibleSections } from '../sections'
 import Guide from './Guide'
+import { NamespaceDetailsOf } from '../inspect/inspect'
+import { useOpenRows } from '../../lib/openRows'
 
 // BAR: the overview's bar charts — counts, so whole-number ticks only, no
 // axis legends (the panel title says what is counted), the theme's first
@@ -46,6 +49,7 @@ export default function Overview({ ctx, config }) {
   const everyone = people || g.members
   const isAdmin = session.isAdmin()
   const live = Object.values(g.session_counts || {}).reduce((a, b) => a + b, 0)
+  const rows = useOpenRows()
   const recent = useResource('ns-recent', () => api.namespaces('', 5))
   const shared = useResource('ns-guide', () => api.namespaces('', 5, 0, '', groupParams(GROUP_SHARED)))
   const channels = shared.data && (shared.data.namespaces || []).filter((n) => kindOf(n.scope) === KIND_CHANNEL)
@@ -72,7 +76,10 @@ export default function Overview({ ctx, config }) {
         <ContentPanel span={6} height={ROW_TOP} title="Newest namespaces" actions={<Link onClick={() => go('namespaces')}>All namespaces</Link>}>
           {(recent.data?.namespaces || []).length === 0
             ? <Empty title={recent.loading ? 'Loading…' : 'No namespaces yet'}>{recent.loading ? null : 'Create one to start writing data.'}</Empty>
-            : <ListRows>{recent.data.namespaces.map((n) => <NamespaceRow key={n.namespace} n={n} onClick={() => select({ type: 'namespace', id: n.namespace })} />)}</ListRows>}
+            : <ListRows>{recent.data.namespaces.map((n) => (
+              <NamespaceRow key={n.namespace} n={n} expanded={rows.open.has(n.namespace)} onClick={() => rows.toggle(n.namespace)}
+                details={<NamespaceDetailsOf id={n.namespace} graph={ctx.gi} grantsTick={ctx.grantsTick} onQuery={() => ctx.queryNamespace(n.namespace)} onSelect={select} onRefresh={ctx.refresh} onShare={ctx.share} onChangeGrant={ctx.changeGrant} log={log} />} />
+            ))}</ListRows>}
         </ContentPanel>
         <ContentPanel span={6} height={ROW_TOP} title="This session" padding={0}>
           {activity.events.length === 0

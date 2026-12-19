@@ -50,6 +50,7 @@ describe('the guide on the screen', () => {
     render(<ThemeProvider theme={defaultTheme}><Guide jobs={jobs} first={firstOpen(jobs)} channels={CHANNELS} {...f} /></ThemeProvider>)
     return f
   }
+  const jobs = () => guideFor(admin)
   const click = (name) => fireEvent.click(screen.getByRole('button', { name }))
 
   it('opens a dialog, a section, and the channel that has no limits yet', () => {
@@ -61,6 +62,19 @@ describe('the guide on the screen', () => {
     expect(f.go).toHaveBeenCalledWith('plugins')
     click(/Choose who can post what/); click(/support/)
     expect(f.select).toHaveBeenCalledWith({ type: 'namespace', id: 'n1' })
+  })
+
+  it('a job opens in its row and closes with a second click; several are open; the first that is not done starts open', () => {
+    show()
+    const job = (name) => screen.getByRole('button', { name })
+    const first = jobs().find((j) => j.id === firstOpen(jobs()))
+    expect(job(new RegExp(first.title)).tagName).toBe('BUTTON')
+    expect(job(new RegExp(first.title)).getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(job(/Make a channel/))
+    expect(job(/Make a channel/).getAttribute('aria-expanded')).toBe('true')
+    expect(job(new RegExp(first.title)).getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(job(/Make a channel/))
+    expect(job(/Make a channel/).getAttribute('aria-expanded')).toBe('false')
   })
 
   it('can be hidden, and this browser keeps that', () => {
