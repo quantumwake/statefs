@@ -12,6 +12,13 @@
 - `GET /api/v1/tenant/graph` omits a direct `none` and a team grant
   that `none` hides, including when the namespace is in the trash.
   The grant list still returns those rows.
+- A repin to another group moves the direct grants of that life with
+  the team grants. A direct `read` or `none` on the old incarnation
+  does not let the team grant apply.
+- When a team grants a namespace, a trashed pin of the same life still
+  blocks a change to the direct grant. A grant from another life does not.
+- A team-grant write that omits kinds keeps the stored kinds. An
+  explicit kinds list replaces them. A change to `read` clears them.
 
 ### Added
 
@@ -28,8 +35,8 @@
   `delete`, `members` and `grants` change them. `statefs grants` shows
   `source` and whether a direct row replaces a team grant.
 - Unpin, the pending-delete unpin, and the grant sweep delete the team
-  grants with the namespace. A repin to another group keeps the live
-  team grants on the pin's new incarnation.
+  grants with the namespace. A repin to another group keeps the direct
+  grants and the team grants of that life on the pin's new incarnation.
 - `GET /api/v1/tenant/grants` returns `source` on each row. `source` is
   `direct` or the team name. A direct row has `replaces_team` when that
   direct row hides a live team grant.

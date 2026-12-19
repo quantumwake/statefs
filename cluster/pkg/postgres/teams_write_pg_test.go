@@ -54,19 +54,50 @@ func TestTeamStoreRoundTrip(t *testing.T) {
 		t.Fatalf("missing team: %v", err)
 	}
 
-	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, nil); err != nil {
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, nil, false, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantNone, nil, nil); err == nil {
+	listed, err := f.store.ListTeams(f.ctx, tn.ID, ana.ID)
+	if err != nil || len(listed) != 1 || len(listed[0].Grants) != 1 || len(listed[0].Grants[0].Kinds) != 0 {
+		t.Fatalf("omitted kinds on insert: %+v %v", listed, err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err = f.store.ListTeams(f.ctx, tn.ID, ana.ID)
+	if err != nil || len(listed) != 1 || len(listed[0].Grants) != 1 || !slices.Equal(listed[0].Grants[0].Kinds, []string{"post.decision"}) {
+		t.Fatalf("omitted kinds cleared the stored kinds: %+v %v", listed, err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err = f.store.ListTeams(f.ctx, tn.ID, ana.ID)
+	if err != nil || len(listed[0].Grants) != 1 || len(listed[0].Grants[0].Kinds) != 0 {
+		t.Fatalf("explicit empty kinds: %+v %v", listed, err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantNone, nil, false, nil); err == nil {
 		t.Fatal("a team grant accepted none")
 	}
 
-	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "missing", cluster.GrantRead, nil, nil); !errors.Is(err, ErrNamespaceNotPinned) {
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "missing", cluster.GrantRead, nil, false, nil); !errors.Is(err, ErrNamespaceNotPinned) {
 		t.Fatalf("missing pin: %v", err)
 	}
 
-	listed, err := f.store.ListTeams(f.ctx, tn.ID, "")
+	listed, err = f.store.ListTeams(f.ctx, tn.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +129,7 @@ func TestTeamStoreRoundTrip(t *testing.T) {
 		t.Fatalf("lee teams %+v %v", none, err)
 	}
 
-	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantRead, []string{"post.decision"}, nil); err != nil {
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantRead, []string{"post.decision"}, true, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -121,7 +152,7 @@ func TestTeamStoreRoundTrip(t *testing.T) {
 		t.Fatalf("stale grant still listed: %+v %v", own, err)
 	}
 
-	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, nil); err != nil {
+	if err := f.store.UpsertTeamGrant(f.ctx, tn.ID, "reviewers", "orders", cluster.GrantWrite, []string{"post.decision"}, true, nil); err != nil {
 		t.Fatal(err)
 	}
 

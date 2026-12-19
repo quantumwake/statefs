@@ -169,6 +169,26 @@ func TestTeamRoutesPermissions(t *testing.T) {
 	wantJSON(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", carol, `{"namespace":"orders","access":"write"}`), http.StatusOK)
 	wantJSON(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", alice,
 		`{"namespace":"orders","access":"write","kinds":["post.decision"]}`), http.StatusOK)
+	wantJSON(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", carol, `{"namespace":"orders","access":"write"}`), http.StatusOK)
+	listed = wantJSON(t, call(t, ts, http.MethodGet, "/api/v1/tenant/teams", dave, ""), http.StatusOK)
+	team = oneTeam(t, listed, "reviewers")
+	grants, _ = team["grants"].([]any)
+	grant, _ = grants[0].(map[string]any)
+	kinds, _ = grant["kinds"].([]any)
+	if grant["access"] != "write" || len(kinds) != 1 || kinds[0] != "post.decision" {
+		t.Fatalf("owner omitted kinds and cleared them: %+v", grant)
+	}
+
+	wantJSON(t, call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", alice,
+		`{"namespace":"orders","access":"write","kinds":[]}`), http.StatusOK)
+	listed = wantJSON(t, call(t, ts, http.MethodGet, "/api/v1/tenant/teams", dave, ""), http.StatusOK)
+	team = oneTeam(t, listed, "reviewers")
+	grants, _ = team["grants"].([]any)
+	grant, _ = grants[0].(map[string]any)
+	kinds, _ = grant["kinds"].([]any)
+	if len(kinds) != 0 {
+		t.Fatalf("explicit empty kinds: %+v", grant)
+	}
 
 	if resp := call(t, ts, http.MethodPut, "/api/v1/tenant/teams/reviewers/grants", dave, `{"namespace":"orders","access":"read"}`); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("dave grant: %d, want 403", resp.StatusCode)

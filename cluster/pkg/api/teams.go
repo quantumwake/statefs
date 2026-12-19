@@ -271,8 +271,9 @@ func (s *Server) putTeamGrant(w http.ResponseWriter, r *http.Request, a actor, n
 		return
 	}
 
+	setKinds := req.Kinds != nil
 	var kinds []string
-	if req.Kinds != nil {
+	if setKinds {
 		if !s.allowTeam(w, a, cluster.TeamSubject{}, cluster.TeamSetGrantKinds) {
 			return
 		}
@@ -292,7 +293,7 @@ func (s *Server) putTeamGrant(w http.ResponseWriter, r *http.Request, a actor, n
 		return
 	}
 
-	if s.writeTeamStore(w, r, s.identity.UpsertTeamGrant(r.Context(), a.tenant.ID, name, req.Namespace, req.Access, kinds, a.createdBy())) {
+	if s.writeTeamStore(w, r, s.identity.UpsertTeamGrant(r.Context(), a.tenant.ID, name, req.Namespace, req.Access, kinds, setKinds, a.createdBy())) {
 		return
 	}
 

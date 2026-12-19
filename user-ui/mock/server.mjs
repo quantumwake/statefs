@@ -430,8 +430,10 @@ async function teamRoute(req, res, { p, M, url, T, me, admin }) {
     if (!n) return deny(404, 'namespace not in this tenant')
     const t = findTeam(name)
     if (!t) return deny(404, 'team not found')
-    const kinds = kindsPresent && b.access === 'write' ? [...b.kinds] : []
     const had = t.grants.find((g) => g.namespace === b.namespace)
+    let kinds = []
+    if (b.access === 'write' && kindsPresent) kinds = [...b.kinds]
+    else if (b.access === 'write' && had) kinds = had.kinds ? [...had.kinds] : []
     if (had) Object.assign(had, { access: b.access, kinds })
     else t.grants.push({ namespace: b.namespace, access: b.access, kinds })
     json(res, 200, { team: name, namespace: b.namespace, access: b.access })

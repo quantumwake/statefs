@@ -553,14 +553,24 @@ func (s *Store) Repin(ctx context.Context, namespace, nodeID string) error {
 	}
 
 	// A move to another group starts a new history, so the pin has a new
-	// incarnation. The team grants of this life take that incarnation in
-	// this transaction. A grant from an earlier life keeps its old
-	// incarnation and stays inert. A repin onto the same group changes
-	// neither.
+	// incarnation. The direct grants and the team grants of this life
+	// take that incarnation in this one statement. A direct read or none
+	// left on the old incarnation would go stale, and the team grant
+	// would apply. A grant from an earlier life keeps its old incarnation
+	// and stays inert. A repin onto the same group changes neither.
+	// Postgres runs the team update even though the direct update does
+	// not read it: a data-modifying CTE always runs.
 	if pinned && oldNode != nodeID {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE statefs_team_grant
-			    SET incarnation = (SELECT incarnation FROM statefs_cluster_namespace_pin WHERE namespace = $1)
+			`WITH pin AS (
+			   SELECT incarnation FROM statefs_cluster_namespace_pin WHERE namespace = $1
+			 ), moved_team AS (
+			   UPDATE statefs_team_grant
+			      SET incarnation = (SELECT incarnation FROM pin)
+			    WHERE namespace = $1 AND incarnation = $2::uuid
+			 )
+			 UPDATE statefs_grant
+			    SET incarnation = (SELECT incarnation FROM pin)
 			  WHERE namespace = $1 AND incarnation = $2::uuid`,
 			namespace, oldInc); err != nil {
 			return fmt.Errorf("repin team grants: %w", err)

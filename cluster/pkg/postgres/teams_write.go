@@ -175,9 +175,11 @@ func (s *Store) RemoveTeamSeat(ctx context.Context, tenantID, name, membershipID
 }
 
 // UpsertTeamGrant sets the team's access on a live pin in this
-// organization. A read grant stores no kinds. The row keeps the pin's
-// incarnation.
-func (s *Store) UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, access string, kinds []string, createdBy *string) error {
+// organization. A read grant stores no kinds. setKinds is false when
+// the caller omits kinds: a write keeps the stored kinds, and an insert
+// stores none. setKinds true replaces the kinds, and an empty list
+// clears them. The row keeps the pin's incarnation.
+func (s *Store) UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, access string, kinds []string, setKinds bool, createdBy *string) error {
 	if !validTeamName(name) {
 		return ErrTeamName
 	}
@@ -186,7 +188,7 @@ func (s *Store) UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, 
 		return fmt.Errorf("team grant access must be read or write")
 	}
 
-	if access != cluster.GrantWrite {
+	if access != cluster.GrantWrite || !setKinds {
 		kinds = nil
 	}
 
@@ -217,9 +219,13 @@ func (s *Store) UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, 
 		  WHERE t.tenant_id = $1::uuid AND t.name = $7
 		 ON CONFLICT (team_id, namespace) DO UPDATE
 		    SET access = EXCLUDED.access,
-		        kinds = EXCLUDED.kinds,
+		        kinds = CASE
+		          WHEN EXCLUDED.access <> 'write' THEN '[]'::jsonb
+		          WHEN $8::bool THEN EXCLUDED.kinds
+		          ELSE statefs_team_grant.kinds
+		        END,
 		        incarnation = EXCLUDED.incarnation`,
-		tenantID, namespace, access, encodeKinds(kinds), incarnation, createdBy, name)
+		tenantID, namespace, access, encodeKinds(kinds), incarnation, createdBy, name, setKinds)
 	if err != nil {
 		return fmt.Errorf("team grant: %w", err)
 	}
@@ -262,9 +268,10 @@ func (s *Store) DeleteTeamGrant(ctx context.Context, tenantID, name, namespace s
 	return n > 0, nil
 }
 
-// TeamGrantNames answers the live team grants on one seat and namespace.
-// The names are in byte order. A trashed pin is not a row: deleting the
-// direct grant would not give that team access back.
+// TeamGrantNames answers the team grants of this life on one seat and
+// namespace. The names are in byte order. A trashed pin of this life
+// counts: a restore would apply the team grant if the direct grant were
+// gone. A grant from another life does not count.
 func (s *Store) TeamGrantNames(ctx context.Context, membershipID, namespace string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT t.name
@@ -275,7 +282,7 @@ func (s *Store) TeamGrantNames(ctx context.Context, membershipID, namespace stri
 		     ON tg.team_id = t.id AND tg.namespace = $2 AND tg.access IN ('read', 'write')
 		   JOIN statefs_cluster_namespace_pin p
 		     ON p.namespace = tg.namespace AND p.tenant_id = t.tenant_id
-		    AND p.incarnation = tg.incarnation AND p.deleted_at IS NULL
+		    AND p.incarnation = tg.incarnation
 		  WHERE tm.membership_id = $1::uuid
 		  ORDER BY t.name COLLATE "C"`,
 		membershipID, namespace)

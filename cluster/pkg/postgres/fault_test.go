@@ -403,11 +403,14 @@ func TestUnpinWithPendingDeletesTeamGrantError(t *testing.T) {
 
 func TestRepinTeamGrantUpdateError(t *testing.T) {
 	hook := &faultHook{}
-	f, _, _ := faultWorld(t, hook)
+	f, tn, m := faultWorld(t, hook)
 	if err := f.store.Register(f.ctx, cluster.Node{ID: "group-b", BaseURL: "http://member-b"}); err != nil {
 		t.Fatal(err)
 	}
 
+	team := f.makeTeam(tn, "reviewers")
+	f.addToTeam(team, tn, m.ID)
+	f.teamGrant(team, "pins", cluster.GrantWrite, []string{"post.decision"})
 	before := pinIncarnationOf(t, f, "pins")
 	hook.execContains = "UPDATE statefs_team_grant"
 	err := f.store.Repin(f.ctx, "pins", "group-b")
@@ -417,6 +420,20 @@ func TestRepinTeamGrantUpdateError(t *testing.T) {
 
 	if pinIncarnationOf(t, f, "pins") != before {
 		t.Fatal("a failed repin changed the incarnation")
+	}
+
+	if grantIncarnationOf(t, f, m.ID, "pins") != before {
+		t.Fatal("a failed repin moved the direct grant")
+	}
+
+	var teamInc string
+	if err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT incarnation::text FROM statefs_team_grant WHERE team_id = $1 AND namespace = 'pins'`, team).Scan(&teamInc); err != nil {
+		t.Fatal(err)
+	}
+
+	if teamInc != before {
+		t.Fatal("a failed repin moved the team grant")
 	}
 }
 

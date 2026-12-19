@@ -226,14 +226,17 @@ type IdentityStore interface {
 	NamespacesOwnedByCount(ctx context.Context, membershipID string) (int, error)
 
 	// Teams (RFC-0039). A team, its seats and its grants stay in one
-	// organization. TeamGrantNames is the live team grants on one seat
-	// and namespace, in byte order of the team name. Rule 8 reads it.
+	// organization. TeamGrantNames is the team grants of this life on
+	// one seat and namespace, in byte order of the team name. A trashed
+	// pin of this life counts. A grant from another life does not.
+	// Rule 8 reads it. UpsertTeamGrant with setKinds false keeps the
+	// stored kinds of a write. setKinds true replaces them.
 	CreateTeam(ctx context.Context, tenantID, name string, createdBy *string) (postgres.TeamRecord, error)
 	RenameTeam(ctx context.Context, tenantID, name, newName string) error
 	DeleteTeam(ctx context.Context, tenantID, name string) (bool, error)
 	AddTeamSeat(ctx context.Context, tenantID, name, membershipID string, addedBy *string) error
 	RemoveTeamSeat(ctx context.Context, tenantID, name, membershipID string) (bool, error)
-	UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, access string, kinds []string, createdBy *string) error
+	UpsertTeamGrant(ctx context.Context, tenantID, name, namespace, access string, kinds []string, setKinds bool, createdBy *string) error
 	DeleteTeamGrant(ctx context.Context, tenantID, name, namespace string) (bool, error)
 	ListTeams(ctx context.Context, tenantID, membershipID string) ([]postgres.TeamRecord, error)
 	TeamGrantNames(ctx context.Context, membershipID, namespace string) ([]string, error)

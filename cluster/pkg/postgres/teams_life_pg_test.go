@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/quantumwake/statefs/cluster/pkg/cluster"
@@ -180,5 +181,136 @@ func TestTeamGrantIgnoredOnNewIncarnation(t *testing.T) {
 	listed, err := f.store.ListTeams(f.ctx, tn.ID, "")
 	if err != nil || len(listed) != 1 || len(listed[0].Grants) != 0 {
 		t.Fatalf("list %+v %v", listed, err)
+	}
+}
+
+func grantIncarnationOf(t *testing.T, f *fixture, membershipID, namespace string) string {
+	t.Helper()
+	var inc string
+	if err := f.store.db.QueryRowContext(f.ctx,
+		`SELECT incarnation::text FROM statefs_grant WHERE membership_id = $1::uuid AND namespace = $2`,
+		membershipID, namespace).Scan(&inc); err != nil {
+		t.Fatal(err)
+	}
+
+	return inc
+}
+
+// TestRepinCarriesDirectGrants is the cross-group repin. The direct
+// grants of this life move with the team grants. A direct read stays
+// read. A direct none stays none. A grant from an earlier life stays.
+func TestRepinCarriesDirectGrants(t *testing.T) {
+	f := newFixture(t)
+	other := "group-b"
+	if err := f.store.Register(f.ctx, cluster.Node{ID: other, BaseURL: "http://member-b"}); err != nil {
+		t.Fatal(err)
+	}
+
+	tn := f.tenant("acme", "")
+	bob := f.seat("bob", tn.ID)
+	cy := f.seat("cy", tn.ID)
+	lee := f.seat("lee", tn.ID)
+	f.pin(pinSpec{namespace: "orders", tenantID: tn.ID, owner: &bob.ID})
+	team := f.makeTeam(tn.ID, "reviewers")
+	f.addToTeam(team, tn.ID, bob.ID)
+	f.addToTeam(team, tn.ID, cy.ID)
+	f.teamGrant(team, "orders", cluster.GrantWrite, []string{"post.decision"})
+	f.grant(bob.ID, "orders", cluster.GrantRead)
+	f.grant(cy.ID, "orders", cluster.GrantNone)
+	if _, err := f.store.db.ExecContext(f.ctx, `
+		INSERT INTO statefs_grant (membership_id, namespace, access, kinds, incarnation)
+		VALUES ($1, 'orders', 'read', '[]', '40000000-0000-4000-8000-0000000000bb')
+	`, lee.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	before := pinIncarnationOf(t, f, "orders")
+	if err := f.store.Repin(f.ctx, "orders", f.node); err != nil {
+		t.Fatal(err)
+	}
+
+	if pinIncarnationOf(t, f, "orders") != before || grantIncarnationOf(t, f, bob.ID, "orders") != before {
+		t.Fatal("a repin onto the same group moved a direct grant")
+	}
+
+	if err := f.store.Repin(f.ctx, "orders", other); err != nil {
+		t.Fatal(err)
+	}
+
+	after := pinIncarnationOf(t, f, "orders")
+	if after == before {
+		t.Fatal("a repin to another group kept the incarnation")
+	}
+
+	if grantIncarnationOf(t, f, bob.ID, "orders") != after || grantIncarnationOf(t, f, cy.ID, "orders") != after {
+		t.Fatal("a direct grant of this life stayed on the old incarnation")
+	}
+
+	if grantIncarnationOf(t, f, lee.ID, "orders") != "40000000-0000-4000-8000-0000000000bb" {
+		t.Fatal("a direct grant from an earlier life moved")
+	}
+
+	bobGrant, err := f.store.EffectiveGrant(f.ctx, bob.ID, "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if bobGrant.Access != cluster.GrantRead || !slices.Equal(bobGrant.Source, []string{cluster.GrantSourceDirect}) {
+		t.Fatalf("bob after repin: %+v", bobGrant)
+	}
+
+	cyGrant, err := f.store.EffectiveGrant(f.ctx, cy.ID, "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cyGrant.Access != "" || !slices.Equal(cyGrant.Source, []string{cluster.GrantSourceDirect}) {
+		t.Fatalf("cy after repin: %+v", cyGrant)
+	}
+
+	leeGrant, err := f.store.EffectiveGrant(f.ctx, lee.ID, "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if leeGrant.Access != "" || len(leeGrant.Source) != 0 {
+		t.Fatalf("a grant from an earlier life applied: %+v", leeGrant)
+	}
+}
+
+// TestTeamGrantNamesCountsATrashedPin is rule 8 on a trashed pin.
+// A team grant of this life still counts. A grant from another life
+// does not.
+func TestTeamGrantNamesCountsATrashedPin(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	ana := f.seat("ana", tn.ID)
+	f.pin(pinSpec{namespace: "orders", tenantID: tn.ID, owner: &ana.ID})
+	f.pin(pinSpec{namespace: "old", tenantID: tn.ID, owner: &ana.ID})
+	team := f.makeTeam(tn.ID, "reviewers")
+	f.addToTeam(team, tn.ID, ana.ID)
+	f.teamGrant(team, "orders", cluster.GrantWrite, []string{"post.decision"})
+	f.teamGrant(team, "old", cluster.GrantWrite, nil)
+	if _, err := f.store.db.ExecContext(f.ctx,
+		`UPDATE statefs_team_grant SET incarnation = '40000000-0000-4000-8000-0000000000aa' WHERE namespace = 'old'`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.store.TrashNamespace(f.ctx, "orders", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.store.TrashNamespace(f.ctx, "old", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	names, err := f.store.TeamGrantNames(f.ctx, ana.ID, "orders")
+	if err != nil || !slices.Equal(names, []string{"reviewers"}) {
+		t.Fatalf("trashed pin names %v %v", names, err)
+	}
+
+	stale, err := f.store.TeamGrantNames(f.ctx, ana.ID, "old")
+	if err != nil || len(stale) != 0 {
+		t.Fatalf("other life names %v %v", stale, err)
 	}
 }

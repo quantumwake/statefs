@@ -1420,17 +1420,13 @@ func (f *fakeIdentity) RemoveTeamSeat(_ context.Context, tenantID, name, members
 	return true, nil
 }
 
-func (f *fakeIdentity) UpsertTeamGrant(_ context.Context, tenantID, name, namespace, access string, kinds []string, _ *string) error {
+func (f *fakeIdentity) UpsertTeamGrant(_ context.Context, tenantID, name, namespace, access string, kinds []string, setKinds bool, _ *string) error {
 	if name == "" || name == cluster.GrantSourceDirect {
 		return postgres.ErrTeamName
 	}
 
 	if access != cluster.GrantRead && access != cluster.GrantWrite {
 		return fmt.Errorf("team grant access must be read or write")
-	}
-
-	if access != cluster.GrantWrite {
-		kinds = nil
 	}
 
 	team := f.teamByName(tenantID, name)
@@ -1445,6 +1441,16 @@ func (f *fakeIdentity) UpsertTeamGrant(_ context.Context, tenantID, name, namesp
 
 	if team.grants == nil {
 		team.grants = map[string]fakeTeamGrant{}
+	}
+
+	if access != cluster.GrantWrite {
+		kinds = nil
+	} else if !setKinds {
+		if had, ok := team.grants[namespace]; ok {
+			kinds = append([]string{}, had.kinds...)
+		} else {
+			kinds = nil
+		}
 	}
 
 	var inc int64
@@ -1524,10 +1530,6 @@ func (f *fakeIdentity) ListTeams(_ context.Context, tenantID, membershipID strin
 }
 
 func (f *fakeIdentity) TeamGrantNames(_ context.Context, membershipID, namespace string) ([]string, error) {
-	if f.trash != nil && f.trash.isDeleted(namespace) {
-		return []string{}, nil
-	}
-
 	var names []string
 	for _, g := range f.liveTeamGrants(membershipID, namespace) {
 		names = append(names, g.Name)
