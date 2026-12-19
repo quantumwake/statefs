@@ -192,6 +192,15 @@ func TestGrantHandlerErrorPaths(t *testing.T) {
 	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/bobs", sam, ""), http.StatusOK, "bobs")
 	ids.grantErr = nil
 
+	// A seat that is not a sponsor reaches GrantFor. A failed grant
+	// read hides the record. bobs is owned by bob, so the seat needs
+	// a grant.
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", admin, `{"username":"ned","password":"ned"}`), "ned")
+	ned, _ := exchange(t, ts, `{"username":"ned","password":"ned"}`, http.StatusOK)
+	ids.grantErr = storeErr
+	wantStatusText(t, call(t, ts, http.MethodGet, "/api/v1/cluster/namespaces/bobs", ned, ""), http.StatusNotFound, "namespace not pinned")
+	ids.grantErr = nil
+
 	// A token with no caps claim is the pre-capability seat.
 	minter := auth.NewJWT([]byte("test-secret"), nil)
 	bare, err := minter.Mint(auth.Claims{

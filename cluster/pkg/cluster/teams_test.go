@@ -74,6 +74,10 @@ func TestResolveGrant(t *testing.T) {
 			want:  EffectiveGrant{Access: GrantWrite, Kinds: []string{"a", "c", "b"}, Source: []string{"alpha", "zeta"}},
 		},
 		{
+			name:  "a team access other than read or write is no grant",
+			teams: []TeamGrant{{Name: "reviewers", Access: "none", Kinds: []string{"post.decision"}}},
+		},
+		{
 			name:  "a read team gives no kinds",
 			teams: []TeamGrant{{Name: "readers", Access: GrantRead, Kinds: []string{"post.decision"}}},
 			want:  EffectiveGrant{Access: GrantRead, Source: []string{"readers"}},

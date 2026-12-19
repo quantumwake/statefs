@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -282,4 +284,208 @@ func TestEffectiveGrantPlan(t *testing.T) {
 	if strings.Contains(text, "Seq Scan on statefs_team_member") || strings.Contains(text, "Seq Scan on statefs_team_grant") {
 		t.Fatal("plan scans a team table in full")
 	}
+}
+
+// oldGrantListQuery is the namespace list from before team grants.
+// It joins statefs_grant on the seat as text. The new list stays
+// within twice this query.
+func oldGrantListQuery() string {
+	return `
+		SELECT p.namespace
+		  FROM statefs_cluster_namespace_pin p
+		  LEFT JOIN statefs_grant g
+		    ON g.membership_id::text = $1 AND g.namespace = p.namespace
+		  LEFT JOIN statefs_membership owner_m ON owner_m.id = p.owner_membership_id
+		 WHERE p.tenant_id = $2
+		   AND p.deleted_at IS NULL
+		   AND ($1 = '' OR p.owner_membership_id::text = $1
+		        OR (p.owner_membership_id IS NULL AND p.created_by_membership_id IS NULL)
+		        OR g.access IN ('read', 'write')
+		        OR owner_m.sponsor_id::text = $1)
+		 ORDER BY p.pinned_at DESC
+		 LIMIT 100`
+}
+
+func newGrantListQuery(tenant, seat string) (string, []any) {
+	from, where, args := tenantNamespaceBase(TenantNamespaceFilter{
+		TenantID: tenant, Viewer: seat,
+	})
+	return `SELECT p.namespace ` + from + where + `
+		 ORDER BY p.pinned_at DESC
+		 LIMIT 100`, args
+}
+
+func explainOnce(tb testing.TB, db *sql.DB, query string, args ...any) (string, float64) {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	rows, err := db.QueryContext(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+query, args...)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			tb.Fatal(err)
+		}
+		plan.WriteString(line)
+		plan.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		tb.Fatal(err)
+	}
+	text := plan.String()
+	const mark = "Execution Time: "
+	i := strings.LastIndex(text, mark)
+	if i < 0 {
+		tb.Fatalf("no execution time\n%s", text)
+	}
+	var ms float64
+	if _, err := fmt.Sscanf(text[i+len(mark):], "%f", &ms); err != nil {
+		tb.Fatal(err)
+	}
+	return text, ms
+}
+
+// warmListTime runs the plan three times and returns the median time.
+// The first run pays for cache. The plan text is the last run.
+func warmListTime(tb testing.TB, db *sql.DB, query string, args ...any) (string, float64) {
+	tb.Helper()
+	var plan string
+	times := make([]float64, 0, 3)
+	for i := 0; i < 3; i++ {
+		var ms float64
+		plan, ms = explainOnce(tb, db, query, args...)
+		times = append(times, ms)
+	}
+	sort.Float64s(times)
+	return plan, times[1]
+}
+
+func withinTwice(t *testing.T, label string, got, old float64) {
+	t.Helper()
+	t.Logf("%s %.3f ms, old join %.3f ms", label, got, old)
+	if got > old*2 {
+		t.Fatalf("%s took %.3f ms, old join %.3f ms", label, got, old)
+	}
+}
+
+// TestNamespaceListPlan is the namespace list on the loaded set from
+// RFC-0039 §8 (1,000 teams of 100 seats). The list stays within twice
+// the old grant join. When the pin is not operator-made, the plan reads
+// the team grant by namespace and the member by key. It does not read
+// either team table from the first row to the last.
+func TestNamespaceListPlan(t *testing.T) {
+	f := newFixture(t)
+	world := seedGrantBench(t, f.store)
+	ctx := context.Background()
+	var tenant string
+	if err := world.store.db.QueryRowContext(ctx, `SELECT id::text FROM statefs_tenant WHERE slug = 'bench'`).Scan(&tenant); err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err := world.store.FindByName(ctx, tenant, "", "", world.seat, 100, 0, "")
+	if err != nil || len(listed) != 100 {
+		t.Fatalf("operator-made list: %d rows, %v", len(listed), err)
+	}
+
+	newSQL, newArgs := newGrantListQuery(tenant, world.seat)
+	_, newMS := warmListTime(t, world.store.db, newSQL, newArgs...)
+	_, oldMS := warmListTime(t, world.store.db, oldGrantListQuery(), world.seat, tenant)
+	withinTwice(t, "operator-made list", newMS, oldMS)
+
+	// A creator makes the pin application-made. The seat is not the
+	// owner and not a sponsor, so the list stands on the team grant.
+	if _, err := world.store.db.ExecContext(ctx, `
+		UPDATE statefs_cluster_namespace_pin
+		   SET created_by_membership_id = '10000000-0000-4000-8000-000000000001'
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.store.db.ExecContext(ctx, `ANALYZE statefs_cluster_namespace_pin, statefs_team_grant, statefs_team_member, statefs_grant`); err != nil {
+		t.Fatal(err)
+	}
+
+	listed, err = world.store.FindByName(ctx, tenant, "", "", world.seat, 100, 0, "")
+	if err != nil || len(listed) != 100 {
+		t.Fatalf("team-grant list: %d rows, %v", len(listed), err)
+	}
+
+	// The old join does not read team grants, so this seat now sees no
+	// pin through it. The time of that empty read is not the baseline.
+	// The baseline above is the operator-made list. Here the plan must
+	// use the team indexes and must not read either team table in full.
+	var oldRows int
+	if err := world.store.db.QueryRowContext(ctx, `SELECT count(*) FROM (`+oldGrantListQuery()+`) old_list`, world.seat, tenant).Scan(&oldRows); err != nil {
+		t.Fatal(err)
+	}
+	if oldRows != 0 {
+		t.Fatalf("old join returned %d rows after a creator was set", oldRows)
+	}
+
+	plan, grantMS := warmListTime(t, world.store.db, newSQL, newArgs...)
+	t.Logf("team-grant list %.3f ms\n%s", grantMS, plan)
+	if strings.Contains(plan, "Seq Scan on statefs_team_member") || strings.Contains(plan, "Seq Scan on statefs_team_grant") {
+		t.Fatal("plan scans a team table in full")
+	}
+	grantIndex := strings.Contains(plan, "statefs_team_grant_ns") || strings.Contains(plan, "statefs_team_grant_pkey")
+	memberIndex := strings.Contains(plan, "statefs_team_member_pkey") || strings.Contains(plan, "statefs_team_member_seat")
+	if !grantIndex || !memberIndex {
+		t.Fatal("plan does not use a team-grant index and a team-member index")
+	}
+}
+
+// BenchmarkNamespaceList is the list half of the RFC-0039 §8 rig.
+// "before" is the direct-grant join. "after" is the team-aware list.
+func BenchmarkNamespaceList(b *testing.B) {
+	s := benchPrivateStore(b)
+	world := seedGrantBench(b, s)
+	ctx := context.Background()
+	var tenant string
+	if err := world.store.db.QueryRowContext(ctx, `SELECT id::text FROM statefs_tenant WHERE slug = 'bench'`).Scan(&tenant); err != nil {
+		b.Fatal(err)
+	}
+	oldSQL := oldGrantListQuery()
+	if err := queryNamespaces(ctx, world.store.db, oldSQL, world.seat, tenant); err != nil {
+		b.Fatal(err)
+	}
+	got, err := world.store.FindByName(ctx, tenant, "", "", world.seat, 100, 0, "")
+	if err != nil || len(got) != 100 {
+		b.Fatalf("seed check: %d %v", len(got), err)
+	}
+
+	b.Run("before, direct grant", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if err := queryNamespaces(ctx, world.store.db, oldSQL, world.seat, tenant); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("after, team grant", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			rows, err := world.store.FindByName(ctx, tenant, "", "", world.seat, 100, 0, "")
+			if err != nil || len(rows) != 100 {
+				b.Fatalf("%d %v", len(rows), err)
+			}
+		}
+	})
+}
+
+func queryNamespaces(ctx context.Context, db *sql.DB, query string, args ...any) error {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }

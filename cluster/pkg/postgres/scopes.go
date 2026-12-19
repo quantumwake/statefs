@@ -289,14 +289,13 @@ func (s *Store) FindByScope(
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+pinColumnsP+`
 		   FROM statefs_cluster_namespace_pin p
-		   LEFT JOIN statefs_effective_grant g ON g.membership_id::text = $3 AND g.namespace = p.namespace
 		   LEFT JOIN statefs_membership owner_m ON owner_m.id = p.owner_membership_id
 		  WHERE p.scope @> $1::jsonb
 		    AND p.deleted_at IS NULL
 		    AND ($4 = '' OR p.tenant_id::text = $4)
 		    AND ($3 = '' OR p.owner_membership_id::text = $3
 		         OR (p.owner_membership_id IS NULL AND p.created_by_membership_id IS NULL)
-		         OR g.access IN ('read', 'write') OR owner_m.sponsor_id::text = $3)
+		         OR `+seatGrantVisible("$3")+` OR owner_m.sponsor_id::text = $3)
 		  ORDER BY `+namespaceFindOrderBy(order, "p.")+`
 		  LIMIT $2`, string(b), limit, viewer, tenantID)
 	if err != nil {
@@ -329,10 +328,10 @@ func (s *Store) FindByScope(
 // intersected in Go — so LIMIT/OFFSET page the NARROWED set: filter
 // before paging, never a short page padded from rows the caller cannot
 // see, and no count or offset ever discloses the size of what the tenant
-// actually holds. The two LEFT JOINs answer at most one row apiece
-// (statefs_effective_grant is one row per seat and namespace;
-// statefs_membership's key is its own id), so neither can multiply a pin
-// into duplicate rows. A direct none is not access.
+// actually holds. seatGrantVisible answers read or write for this seat
+// and this pin, and it adds no row. statefs_membership's key is its own
+// id, so the owner join adds no row either. A direct none is not access.
+// The yes or no matches statefs_effective_grant.
 //
 // order is delta 14's addition (RFC-0018 §11): "" keeps the ORDER BY
 // above; "last_append" sorts by last_append_at descending, never-stamped

@@ -106,6 +106,41 @@ const classElemOK = `jsonb_typeof(e) = 'string' AND e #>> '{}' <> ''`
 // namespace is therefore either in Data or in at least one class group.
 const unclassifiedPredicate = `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(` + classElems + `) e WHERE ` + classElemOK + `)`
 
+// seatGrantVisible is true when the viewer has read or write on
+// p.namespace. The viewer argument is "$3" or "$4". A direct row wins.
+// none is not access. With no direct row, a team grant of read or write
+// counts. A team grant of another tenant or another incarnation does not
+// count. An empty viewer matches no row. The outer query already drops
+// a trashed pin.
+//
+// The team check reads this namespace in statefs_team_grant_ns, then the
+// member by its primary key. The direct check reads statefs_grant by its
+// primary key. A join of statefs_effective_grant on membership_id made
+// the planner read every team grant first. The list asks only whether
+// the access is read or write, so write and read are the same answer.
+func seatGrantVisible(viewer string) string {
+	return `EXISTS (
+		         SELECT 1 FROM statefs_grant g
+		          WHERE g.membership_id = NULLIF(` + viewer + `, '')::uuid
+		            AND g.namespace = p.namespace
+		            AND g.access IN ('read', 'write'))
+		       OR EXISTS (
+		         SELECT 1
+		           FROM statefs_team_grant tg
+		           JOIN statefs_team t
+		             ON t.id = tg.team_id AND t.tenant_id = p.tenant_id AND t.name <> ''
+		           JOIN statefs_team_member tm
+		             ON tm.team_id = tg.team_id AND tm.tenant_id = t.tenant_id
+		            AND tm.membership_id = NULLIF(` + viewer + `, '')::uuid
+		          WHERE tg.namespace = p.namespace
+		            AND tg.incarnation = p.incarnation
+		            AND tg.access IN ('read', 'write')
+		            AND NOT EXISTS (
+		                  SELECT 1 FROM statefs_grant dg
+		                   WHERE dg.membership_id = tm.membership_id
+		                     AND dg.namespace = p.namespace))`
+}
+
 // tenantNamespaceBase answers the FROM (with its joins) and the WHERE of
 // the caller's narrowed set, and their arguments ($1..$4). It is THE
 // definition of what a tenant-plane search may list — FindByName, the
@@ -118,16 +153,14 @@ const unclassifiedPredicate = `NOT EXISTS (SELECT 1 FROM jsonb_array_elements(` 
 //     owns, an unowned pin with no creator (operator-made), a pin it holds
 //     a grant on, or a pin whose owner it sponsors — handleTicket's rule.
 //
-// The two LEFT JOINs answer at most one row apiece. The grant join is
-// statefs_effective_grant: one row per seat and namespace, so two team
-// grants cannot list the pin twice or inflate a count.
-// statefs_membership's key is its id. A direct none is a row whose
-// access is empty, so the predicate asks for read or write. With no
-// team rows and no none row, that is the same as a statefs_grant row.
+// The grant check is seatGrantVisible. It does not add a row. A pin
+// the seat reaches through two teams is still one pin, so a count stays
+// honest. statefs_membership's key is its id, so the owner join is one
+// row. A direct none is not access. With no team row and no none row,
+// the check is the same as a statefs_grant row of read or write.
 func tenantNamespaceBase(f TenantNamespaceFilter) (from, where string, args []any) {
 	from = `
 		   FROM statefs_cluster_namespace_pin p
-		   LEFT JOIN statefs_effective_grant g ON g.membership_id::text = $4 AND g.namespace = p.namespace
 		   LEFT JOIN statefs_membership owner_m ON owner_m.id = p.owner_membership_id`
 	tags := ""
 	if f.Tags {
@@ -141,7 +174,7 @@ func tenantNamespaceBase(f TenantNamespaceFilter) (from, where string, args []an
 		    AND ($3 = '' OR p.owner_membership_id::text = $3)
 		    AND ($4 = '' OR p.owner_membership_id::text = $4
 		         OR (p.owner_membership_id IS NULL AND p.created_by_membership_id IS NULL)
-		         OR g.access IN ('read', 'write') OR owner_m.sponsor_id::text = $4)`
+		         OR ` + seatGrantVisible("$4") + ` OR owner_m.sponsor_id::text = $4)`
 	return from, where, []any{f.TenantID, f.Query, f.Owner, f.Viewer}
 }
 
