@@ -284,21 +284,23 @@ export function MemberDetails({ member, graph, grantsTick, onCredential, onGrant
         )}
       </div>
       <EnrollmentInline enrollment={enrollment} member={member} />
-      <TerminalTabViewSection look="studio" title={`Owns · ${owns.toLocaleString()}`} depth={1} items={{
+      <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Owns · ${owns.toLocaleString()}`} depth={1} items={{
         list: { content: <div className="flex max-h-72 flex-col"><OwnsList member={member} canShare={canShare} shared={shared} onSelect={onSelect} onShare={onShare} /></div> },
-      }} />
-      <TerminalTabViewSection look="studio" title={`Granted · ${(granted.read || 0) + (granted.write || 0)}`} depth={1} items={{
+      }} /></div>
+      <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Granted · ${(granted.read || 0) + (granted.write || 0)}`} depth={1} items={{
         list: { content: <GrantedList member={member} graph={graph} onSelect={onSelect} onRefresh={onRefresh} onChangeGrant={onChangeGrant} log={log} /> },
-      }} />
-      {(self || session.isAdmin()) && <SeatAccess member={member} onSelectNamespace={(id) => onSelect({ type: 'namespace', id })} />}
-      <TerminalTabViewSection look="studio" title={`Credentials · ${creds.length}`} depth={1} items={{
+      }} /></div>
+      {(self || session.isAdmin()) && (
+        <div><Deeper label="Access paths" title={`Access · ${personName(member)}`}><SeatAccess member={member} onSelectNamespace={(id) => onSelect({ type: 'namespace', id })} /></Deeper></div>
+      )}
+      <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Credentials · ${creds.length}`} depth={1} items={{
         list: { content: creds.length === 0 ? <Empty>No credentials yet</Empty> : creds.map((a) => (
           <button key={a.id} onClick={() => onSelect({ type: 'credential', id: a.id })} className="flex w-full items-center justify-between px-4 py-2 text-left text-[13px] hover:bg-studio-selected">
             <span className="text-studio-text">{a.kind.replace('_', ' ')}{a.label && <span className="text-studio-muted"> · {a.label}</span>}</span>
             <span className="text-studio-faint">{a.kind === 'password' ? 'full' : (a.caps || []).join(' · ') || '—'}</span>
           </button>
         )) },
-      }} />
+      }} /></div>
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Remove member"
         content={`Remove ${personName(member)} (${member.username}) from ${session.tenant()}? Their grants here are revoked; the account survives elsewhere.`}
         onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); act(() => api.removeMember(member.username), `${personName(member)} removed`) }} />

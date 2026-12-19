@@ -67,7 +67,7 @@ export default function Members({ ctx }) {
             return (
               <ListRow key={keyOf(m)} id={rowId('member', keyOf(m))} leading={<PersonBadge glyph={initialsOf(name)} size={32} />}
                 title={<>{name}{note(m) && <span className="font-normal text-studio-faint"> {note(m)}</span>}</>}
-                subtitle={<>{email || username}{email && username ? <span className="font-mono"> · {username}</span> : null}{counts(m) ? ` · ${counts(m)}` : ''}</>}
+                subtitle={[email, username, counts(m)].filter(Boolean).join(' · ')}
                 meta={<span className="flex items-center gap-3">{m.is_admin ? <Tag tone="info">Admin</Tag> : <Tag>Member</Tag>}<span className="max-sm:hidden">{KIND_WORD[m.kind] || m.kind}</span></span>}
                 expanded={open.has(keyOf(m))} onClick={() => toggle(keyOf(m))}
                 details={seated(m)

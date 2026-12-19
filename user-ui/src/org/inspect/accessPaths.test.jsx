@@ -160,7 +160,8 @@ it.each([['alice', true, true], ['carol', false, true], ['bob', false, false]])(
   await api.login(who, 'x', 'acme')
   show(member(carol))
   await waitFor(() => expect(screen.getByText(/^Credentials · /)).toBeTruthy())
-  expect(!!screen.queryByText(/^Access/)).toBe(shown)
+  // the access paths are long: one click deeper
+  expect(!!screen.queryByRole('button', { name: 'Access paths' })).toBe(shown)
 })
 
 it.each([['alice', true, 'm-bob', true], ['bob', false, 'm-bob', true], ['carol', false, 'm-bob', false]])('view C for %s (admin %s): shown %s', async (who, admin, owner, shown) => {
