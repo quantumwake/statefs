@@ -59,7 +59,9 @@ export default function Teams({ ctx }) {
   const manage = session.canSetKinds()
   const make = () => openDialog('team', { team: '' })
   // The open teams stay open while the page is. A link to one opens it.
-  const { open, toggle, move } = useOpenRows(routeTeam)
+  const { open, toggle, move, retain } = useOpenRows(routeTeam)
+  // A deleted team is forgotten once the list no longer holds it.
+  useEffect(() => { if (Array.isArray(teams)) retain(teams.map((t) => t.name)) }, [teams]) // eslint-disable-line react-hooks/exhaustive-deps
   // A rename moves the open row to the stored name (the link moves with it, in the shell).
   useEffect(() => { if (renamed) move(renamed.from, renamed.to) }, [renamed]) // eslint-disable-line react-hooks/exhaustive-deps
   const details = (t) => <TeamDetails team={t} people={people} onSelect={select} onDialog={openDialog} onShowNamespaces={showNamespaces} onShowGraph={showGraph} log={log} />

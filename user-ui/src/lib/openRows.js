@@ -19,7 +19,14 @@ export function useOpenRows(linked = '') {
     next.add(to)
     return next
   }), [])
-  return { open, isOpen: (key) => open.has(key), toggle, add, move }
+  // retain: only the rows whose keys still exist stay open. A deleted row
+  // is forgotten, so a later row of the same name starts closed.
+  const retain = useCallback((keys) => setOpen((o) => {
+    const live = new Set(keys)
+    const next = new Set([...o].filter((k) => live.has(k)))
+    return next.size === o.size ? o : next
+  }), [])
+  return { open, isOpen: (key) => open.has(key), toggle, add, move, retain }
 }
 
 // The row element is named for its key, so a link to #<id> reaches it.
