@@ -16,39 +16,58 @@ import { Waypoints } from 'lucide-react'
 import { api } from '../../api'
 import { useResource } from '../../lib/cache'
 import { Empty, Actions, muted } from '../../ui/bits'
-import tailwind from '../../../tailwind.config.js'
-import { ROUTES, routeLabel, routeWords, kindWord, seatGraph, namespaceGraph, sortItems } from '../../lib/accessPaths'
+import { ROUTES, routeColor, routeLabel, routeWords, replacedNote, kindWord, seatGraph, namespaceGraph, sortItems } from '../../lib/accessPaths'
 
 const AccessGraph = lazy(() => import('../../graph/AccessGraph'))
 
-const palette = tailwind.theme.extend.colors.midnight
-const routeColor = (type) => palette[ROUTES[type]?.tone] || palette['text-muted']
+// rowOf: the row a graph card stands for ("n:orders" → {namespace}). The
+// card the graph is about, and a route card, open nothing.
+export function rowOf(node) {
+  if (node.data?.root) return null
+  if (node.id.startsWith('n:')) return { namespace: node.id.slice(2) }
+  if (node.id.startsWith('s:')) return { username: node.id.slice(2) }
+  return null
+}
 
-// rowOf: the row a graph card stands for ("n:orders" → {namespace}).
-const rowOf = (node) => (node.id.startsWith('n:') ? { namespace: node.id.slice(2) } : node.id.startsWith('s:') ? { username: node.id.slice(2) } : null)
-
-// useAccess: the first page of an answer, then more on request.
-function useAccess(key, fetch) {
+// useAccess: the first page of an answer, then more on request. id names
+// the field that makes a row unique (namespace or username).
+//
+// The pages from "More" belong to the first page they followed. When the
+// cache reads the first page again (a refresh after a grant changes), they
+// are dropped, so no row shows twice. The cursor of the last page read
+// decides "More": an empty last page ends it.
+export function useAccess(key, fetch, id) {
   const first = useResource(key, () => fetch(''))
-  const [more, setMore] = useState({ key: '', items: [], next: '' })
-  const extra = more.key === key ? more : { items: [], next: '' }
-  const items = [...(first.data?.items || []), ...extra.items]
-  const next = extra.next || (extra.items.length ? '' : first.data?.next || '')
+  const [more, setMore] = useState({ base: null })
+  const extra = more.base && more.base === first.data ? more : { items: [], next: '', loaded: false, error: null }
+  const seen = new Set()
+  const items = []
+  for (const it of [...(first.data?.items || []), ...extra.items]) {
+    if (seen.has(it[id])) continue
+    seen.add(it[id])
+    items.push(it)
+  }
+  const next = extra.loaded ? extra.next : first.data?.next || ''
   const loadMore = async () => {
-    const page = await fetch(next)
-    setMore({ key, items: [...extra.items, ...(page.items || [])], next: page.next || '' })
+    const base = first.data
+    try {
+      const page = await fetch(next)
+      setMore({ base, items: [...extra.items, ...(page.items || [])], next: page.next || '', loaded: true, error: null })
+    } catch (e) {
+      setMore({ ...extra, base, error: e })
+    }
   }
   const hidden = first.error?.status === 404
-  return { items, next, loadMore, loading: first.loading, error: hidden ? null : first.error, hidden }
+  return { items, next, loadMore, moreError: extra.error, loading: first.loading, error: hidden ? null : first.error, hidden }
 }
 
 // Route: one line of a path: "● team reviewers: write · decision".
-function Route({ r }) {
+function Route({ r, note }) {
   return (
     <div className={`text-[12px] ${r.replaced ? 'text-studio-faint' : 'text-studio-text'}`}>
       <span className="inline-block align-middle"><StatusDot color={routeColor(r.type)} size={7} /></span>{' '}
       <span className={r.replaced ? 'line-through' : ''}>{routeLabel(r)}: {r.type === 'team' || r.type === 'direct' ? routeWords(r) : `${r.access} access`}</span>
-      {r.replaced && <span> (replaced by the direct grant)</span>}
+      {r.replaced && <span> {note}</span>}
     </div>
   )
 }
@@ -64,7 +83,7 @@ function PathRows({ items, name, onOpen }) {
       {Array.isArray(it.effective?.kinds) && it.effective.access === 'write' && (
         <div className="text-[12px] text-studio-faint">may write: {it.effective.kinds.length ? it.effective.kinds.map(kindWord).join(', ') : 'no kinds'}</div>
       )}
-      <div className="mt-1 grid gap-0.5">{(it.routes || []).map((r, i) => <Route key={i} r={r} />)}</div>
+      <div className="mt-1 grid gap-0.5">{(it.routes || []).map((r, i) => <Route key={i} r={r} note={replacedNote(it, r)} />)}</div>
     </div>
   ))
 }
@@ -75,8 +94,26 @@ function Legend() {
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-studio-line px-3 py-2 text-[12px] text-studio-faint">
       {Object.entries(ROUTES).map(([type, r]) => <StatusDot key={type} color={routeColor(type)} label={r.label} size={7} labelTone="text" />)}
-      <StatusDot color={palette['text-subdued']} label="dashed: replaced, does not count" size={7} labelTone="text" />
+      <StatusDot color={routeColor('')} label="dashed: replaced, does not count" size={7} labelTone="text" />
     </div>
+  )
+}
+
+// SectionBody: the list, or why there is none.
+function SectionBody({ access, name, onOpen, emptyText }) {
+  if (access.loading && access.items.length === 0) return <div className={`px-4 py-2 ${muted}`}>Reading…</div>
+  if (access.error) return <div className="px-4 py-2 text-[13px] text-studio-danger">{String(access.error.message || access.error)}</div>
+  if (access.items.length === 0) return <Empty>{emptyText}</Empty>
+  return <div className="flex max-h-80 flex-col overflow-auto"><PathRows items={access.items} name={name} onOpen={onOpen} /></div>
+}
+
+// More: the next page, and why it failed if it did.
+function More({ access }) {
+  return (
+    <>
+      {access.next && <TerminalButton size="small" variant="ghost" onClick={access.loadMore}>More</TerminalButton>}
+      {access.moreError && <span className="self-center text-[12px] text-studio-danger">More failed: {String(access.moreError.message || access.moreError)}</span>}
+    </>
   )
 }
 
@@ -84,30 +121,36 @@ function Legend() {
 function AccessSection({ title, access, name, graph, onOpen, emptyText }) {
   const [open, setOpen] = useState(false)
   if (access.hidden) return null
-  const body = access.loading ? <div className={`px-4 py-2 ${muted}`}>Reading…</div>
-    : access.error ? <div className="px-4 py-2 text-[13px] text-studio-danger">{String(access.error.message || access.error)}</div>
-      : access.items.length === 0 ? <Empty>{emptyText}</Empty>
-        : <div className="flex max-h-80 flex-col overflow-auto"><PathRows items={access.items} name={name} onOpen={onOpen} /></div>
+  const counted = access.loading && access.items.length === 0 ? title : `${title} · ${access.items.length}${access.next ? '+' : ''}`
+  const openCard = (node) => {
+    const row = rowOf(node)
+    if (!row) return
+    setOpen(false)
+    onOpen?.(row)
+  }
   return (
     <>
-      <TerminalTabViewSection look="studio" title={`${title} · ${access.items.length}${access.next ? '+' : ''}`} depth={1} items={{
-        list: { content: body },
-        actions: { content: !access.loading && !access.error && access.items.length > 0 && (
+      <TerminalTabViewSection look="studio" title={counted} depth={1} items={{
+        list: { content: <SectionBody access={access} name={name} onOpen={onOpen} emptyText={emptyText} /> },
+        actions: { content: !access.error && access.items.length > 0 && (
           <Actions>
             <TerminalButton size="small" icon={<Waypoints className="h-4 w-4" />} onClick={() => setOpen(true)}>Show as a graph</TerminalButton>
-            {access.next && <TerminalButton size="small" variant="ghost" onClick={access.loadMore}>More</TerminalButton>}
+            <More access={access} />
           </Actions>
         ) },
       }} />
-      <TerminalDialog isOpen={open} onClose={() => setOpen(false)} title={title} width="min(96vw, 84rem)">
+      <TerminalDialog isOpen={open} onClose={() => setOpen(false)} title={counted} width="min(96vw, 84rem)">
         <div className="flex h-[70vh] min-h-0 flex-col md:flex-row">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="min-h-0 flex-1 bg-midnight-base">
-              <Suspense fallback={<div className={`p-4 ${muted}`}>Drawing…</div>}>{open && <AccessGraph graph={graph} onOpen={(n) => { const row = rowOf(n); if (row) { setOpen(false); onOpen?.(row) } }} />}</Suspense>
+              <Suspense fallback={<div className={`p-4 ${muted}`}>Drawing…</div>}>{open && <AccessGraph graph={graph} onOpen={openCard} />}</Suspense>
             </div>
             <Legend />
           </div>
-          <div className="max-h-[30vh] min-h-0 overflow-auto border-studio-line md:max-h-none md:w-96 md:border-l"><PathRows items={access.items} name={name} onOpen={onOpen} /></div>
+          <div className="flex max-h-[30vh] min-h-0 flex-col overflow-auto border-studio-line md:max-h-none md:w-96 md:border-l">
+            <PathRows items={access.items} name={name} onOpen={(it) => { setOpen(false); onOpen?.(it) }} />
+            {(access.next || access.moreError) && <Actions><More access={access} /></Actions>}
+          </div>
         </div>
       </TerminalDialog>
     </>
@@ -116,18 +159,18 @@ function AccessSection({ title, access, name, graph, onOpen, emptyText }) {
 
 // SeatAccess: view A, on a member's page.
 export function SeatAccess({ member, onSelectNamespace }) {
-  const access = useAccess(`access:seat:${member.username}`, (cursor) => api.seatAccess(member.username, cursor))
+  const access = useAccess(`access:seat:${member.username}`, (cursor) => api.seatAccess(member.username, cursor), 'namespace')
   const items = useMemo(() => sortItems(access.items, 'namespace'), [access.items])
-  const graph = useMemo(() => seatGraph(member.username, items), [member.username, items])
+  const graph = useMemo(() => seatGraph(member.username, items, !!access.next), [member.username, items, access.next])
   return <AccessSection title="Access" access={{ ...access, items }} name="namespace" graph={graph}
     onOpen={(it) => it.namespace && onSelectNamespace?.(it.namespace)} emptyText="Reaches no namespace." />
 }
 
 // NamespaceAccess: view C, on a namespace's page.
 export function NamespaceAccess({ ns, onSelectMember }) {
-  const access = useAccess(`access:ns:${ns.namespace}`, (cursor) => api.namespaceAccess(ns.namespace, cursor))
+  const access = useAccess(`access:ns:${ns.namespace}`, (cursor) => api.namespaceAccess(ns.namespace, cursor), 'username')
   const items = useMemo(() => sortItems(access.items, 'username'), [access.items])
-  const graph = useMemo(() => namespaceGraph(ns.namespace, items, ns.display_name), [ns.namespace, ns.display_name, items])
+  const graph = useMemo(() => namespaceGraph(ns.namespace, items, ns.display_name, !!access.next), [ns.namespace, ns.display_name, items, access.next])
   return <AccessSection title="Who has access" access={{ ...access, items }} name="username" graph={graph}
     onOpen={(it) => it.username && onSelectMember?.(it.username)} emptyText="No seat reaches it." />
 }

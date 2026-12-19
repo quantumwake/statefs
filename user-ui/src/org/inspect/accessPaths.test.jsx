@@ -2,11 +2,12 @@
 // replaced route struck through, and nothing at all on 404 (a caller who may
 // not read the answer, or a directory without the route).
 import { it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, waitFor, fireEvent, act } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
-import { clear } from '../../lib/cache'
-import { SeatAccess, NamespaceAccess } from './accessPaths'
+import { clear, invalidate } from '../../lib/cache'
+import { SeatAccess, NamespaceAccess, rowOf } from './accessPaths'
+import { MemberProperties, NamespaceProperties } from './inspect'
 
 const dee = {
   items: [{
@@ -69,4 +70,100 @@ it('says so when a seat reaches nothing', async () => {
   show(<SeatAccess member={{ username: 'fay' }} />)
   expect(await screen.findByText('Reaches no namespace.')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Show as a graph' })).toBeNull()
+})
+
+// pages: fetch that signs in as who, then answers the seat route from a
+// list of pages by cursor ('' = the first), counting the reads.
+function pages(who, admin, byCursor) {
+  const reads = []
+  global.fetch = vi.fn(async (url) => {
+    const u = String(url)
+    if (u.includes('/auth/token')) return { ok: true, status: 200, json: async () => ({ token: 't', tenant: 'acme', claims: { sub: who, tenant: 'acme', membership: 'm-' + who, is_admin: admin, caps: ['read', 'write', 'own', 'manage'] } }) }
+    if (!u.includes('/access/')) return { ok: true, status: 200, json: async () => ({ namespaces: [], grants: [] }) }
+    const cursor = new URL(u, 'http://x').searchParams.get('cursor') || ''
+    reads.push(cursor)
+    const page = typeof byCursor === 'function' ? byCursor(cursor, reads) : byCursor[cursor]
+    if (page instanceof Error) return { ok: false, status: 500, json: async () => ({ error: page.message }) }
+    return { ok: true, status: 200, json: async () => page }
+  })
+  return reads
+}
+const row = (namespace) => ({ namespace, effective: { access: 'read', kinds: null }, routes: [{ type: 'direct', access: 'read' }] })
+
+it('reads the next page, and ends More on an empty last page', async () => {
+  const reads = pages('alice', true, { '': { items: [row('a')], next: 'c2' }, c2: { items: [row('b')], next: 'c3' }, c3: { items: [], next: '' } })
+  await api.login('alice', 'x', 'acme')
+  show(<SeatAccess member={{ username: 'dee' }} />)
+  expect(await screen.findByText('Access · 1+')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'More' }))
+  expect(await screen.findByText('Access · 2+')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'More' }))
+  expect(await screen.findByText('Access · 2')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'More' })).toBeNull()
+  expect(reads).toEqual(['', 'c2', 'c3'])
+})
+
+it('ends More when the first extra page is empty', async () => {
+  const reads = pages('alice', true, { '': { items: [row('a')], next: 'c2' }, c2: { items: [], next: '' } })
+  await api.login('alice', 'x', 'acme')
+  show(<SeatAccess member={{ username: 'dee' }} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+  expect(await screen.findByText('Access · 1')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'More' })).toBeNull()
+  expect(reads).toEqual(['', 'c2'])
+})
+
+it('drops the extra pages when the first page is read again, so no row shows twice', async () => {
+  pages('alice', true, (cursor, reads) => {
+    if (cursor === 'c2') return { items: [row('b')], next: '' }
+    return reads.filter((c) => c === '').length === 1 ? { items: [row('a')], next: 'c2' } : { items: [row('a'), row('b')], next: '' }
+  })
+  await api.login('alice', 'x', 'acme')
+  show(<SeatAccess member={{ username: 'dee' }} />)
+  expect(await screen.findByText('Access · 1+')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'More' }))
+  expect(await screen.findByText('Access · 2')).toBeTruthy()
+  await act(async () => { invalidate('') })
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'b' })).toHaveLength(1))
+  expect(screen.getByText('Access · 2')).toBeTruthy()
+})
+
+it('says when More fails, and keeps the rows', async () => {
+  pages('alice', true, { '': { items: [row('a')], next: 'c2' }, c2: new Error('boom') })
+  await api.login('alice', 'x', 'acme')
+  show(<SeatAccess member={{ username: 'dee' }} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'More' }))
+  expect(await screen.findByText('More failed: boom')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'a' })).toBeTruthy()
+})
+
+it('opens nothing for the card the graph is about, or a route card', () => {
+  expect(rowOf({ id: 's:bob', data: { root: true } })).toBeNull()
+  expect(rowOf({ id: 'n:orders', data: { root: true } })).toBeNull()
+  expect(rowOf({ id: 'r:team:writers', data: {} })).toBeNull()
+  expect(rowOf({ id: 'n:orders', data: {} })).toEqual({ namespace: 'orders' })
+  expect(rowOf({ id: 's:bob', data: {} })).toEqual({ username: 'bob' })
+})
+
+// Who sees the sections in the inspector (RFC-0039 §6.3 readers): the
+// seat itself or an administrator for view A; the owner or an
+// administrator for view C. The directory still answers 404 to anyone else.
+const carol = { id: 'm-carol', username: 'carol', kind: 'person', created_at: '2026-12-01T00:00:00Z' }
+const member = (m) => <MemberProperties member={m} graph={{ members: [carol], people: [carol], authenticators: [], grants: [] }} grantsTick={0} onGrant={vi.fn()} onCredential={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} enrollment={{ url: null }} />
+
+it.each([['alice', true, true], ['carol', false, true], ['bob', false, false]])('view A for %s (admin %s): shown %s', async (who, admin, shown) => {
+  pages(who, admin, { '': { items: [], next: '' } })
+  await api.login(who, 'x', 'acme')
+  show(member(carol))
+  await waitFor(() => expect(screen.getByText('Credentials')).toBeTruthy())
+  expect(!!screen.queryByText(/^Access/)).toBe(shown)
+})
+
+it.each([['alice', true, 'm-bob', true], ['bob', false, 'm-bob', true], ['carol', false, 'm-bob', false]])('view C for %s (admin %s): shown %s', async (who, admin, owner, shown) => {
+  pages(who, admin, { '': { items: [], next: '' } })
+  await api.login(who, 'x', 'acme')
+  const ns = { namespace: 'orders', display_name: 'orders', owner_membership_id: owner, scope: {} }
+  show(<NamespaceProperties ns={ns} graph={{ members: [carol], people: [carol], authenticators: [], grants: [] }} grantsTick={0} onQuery={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} />)
+  await waitFor(() => expect(screen.getByText('Actions')).toBeTruthy())
+  expect(!!screen.queryByText(/^Who has access/)).toBe(shown)
 })

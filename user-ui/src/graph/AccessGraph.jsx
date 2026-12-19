@@ -12,10 +12,9 @@ import { AnimatedEdge, focusGraph } from '@quantumwake/kgraph-extended'
 import { User, Bot, Cog, Users, Crown, ShieldCheck, KeyRound, Globe, Link2, LogIn, Database } from 'lucide-react'
 import tailwind from '../../tailwind.config.js'
 import { canvasTheme, miniMapTheme, dotColor } from './canvasTheme'
-import { ROUTES } from '../lib/accessPaths'
+import { routeColor as tone } from '../lib/accessPaths'
 
 const c = tailwind.theme.extend.colors.midnight
-const tone = (route) => c[ROUTES[route]?.tone] || c['text-muted']
 const ROUTE_ICON = { owner: Crown, admin: ShieldCheck, sponsor: Link2, operator_pin: Globe, direct: KeyRound, team: Users, join: LogIn }
 const SEAT_ICON = { person: User, agent: Bot, service: Cog }
 
@@ -36,7 +35,16 @@ function Card({ icon: Icon, color, title, sub, width, height, data, mono }) {
 
 const SeatNode = ({ data, width, height }) => <Card icon={SEAT_ICON[data.kind] || User} color={data.admin ? tone('admin') : c['text-secondary']} title={data.label} sub={data.sub} width={width} height={height} data={data} />
 const RouteNode = ({ data, width, height }) => <Card icon={ROUTE_ICON[data.route] || KeyRound} color={tone(data.route)} title={data.label} sub={data.sub} width={width} height={height} data={data} />
-const NamespaceNode = ({ data, width, height }) => <Card icon={Database} color={data.root ? c['accent-bright'] : data.access === 'write' ? tone('owner') : data.access === 'read' ? tone('direct') : c.border} title={data.label} sub={data.sub} width={width} height={height} data={data} mono />
+// nsColor: the card the graph is about is the accent; another namespace
+// is coloured by what the seat gets there.
+function nsColor(data) {
+  if (data.root) return c['accent-bright']
+  if (data.access === 'write') return tone('owner')
+  if (data.access === 'read') return tone('direct')
+  return c.border
+}
+
+const NamespaceNode = ({ data, width, height }) => <Card icon={Database} color={nsColor(data)} title={data.label} sub={data.sub} width={width} height={height} data={data} mono />
 
 const nodeTypes = { seat: SeatNode, route: RouteNode, namespace: NamespaceNode }
 const edgeTypes = { default: AnimatedEdge }

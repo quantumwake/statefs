@@ -2,7 +2,7 @@
 // examples: namespace orders with the rules everyone [post.comment] and
 // by_grant [post.decision].
 import { describe, it, expect } from 'vitest'
-import { seatGraph, namespaceGraph, effectiveWords, effectiveShort, routeWords, routeLabel, sortItems, kindWord } from './accessPaths'
+import { seatGraph, namespaceGraph, effectiveWords, effectiveShort, replacedNote, routeWords, routeLabel, sortItems, kindWord } from './accessPaths'
 
 const team = (name, access, kinds = [], replaced = false) => ({ type: 'team', team: name, access, kinds, replaced })
 
@@ -37,7 +37,7 @@ describe('words', () => {
     expect(routeLabel(team('reviewers', 'write'))).toBe('team reviewers')
     expect(routeLabel({ type: 'sponsor', via: 'ana-bot' })).toBe('sponsor of ana-bot')
     expect(routeLabel({ type: 'operator_pin' })).toBe('open to the organization')
-    expect(routeLabel({ type: 'something-new' })).toBe('direct grant')
+    expect(routeLabel({ type: 'break_glass' })).toBe('other route (break_glass)')
     expect(routeWords(team('reviewers', 'write', ['post.decision']))).toBe('write · decision')
     expect(routeWords(team('readers', 'read', ['post.decision']))).toBe('read')
     expect(kindWord('post.ask_merge')).toBe('ask_merge')
@@ -67,9 +67,27 @@ describe('view A: one seat', () => {
     expect(g.edges.filter((e) => e.source === 's:ana' && e.target === 'r:team:reviewers')).toHaveLength(1)
   })
 
+  it('gives a route type it does not know its own card, never the direct grant\'s', () => {
+    const g = seatGraph('x', [{ namespace: 'n', effective: { access: 'write' }, routes: [{ type: 'direct', access: 'read' }, { type: 'break_glass', access: 'write' }] }])
+    expect(g.nodes.filter((n) => n.type === 'route').map((n) => n.data.label)).toEqual(['direct grant', 'other route (break_glass)'])
+    const ids = g.edges.map((e) => e.id)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it('dashes the seat edge to a route card only when the route counts nowhere', () => {
+    const bob = [
+      { namespace: 'support', effective: { access: 'write' }, routes: [{ type: 'direct', access: 'write' }, team('writers', 'write', [], true)] },
+      { namespace: 'wiki', effective: { access: 'read' }, routes: [team('writers', 'read')] },
+    ]
+    expect(seatGraph('bob', bob).edges.find((e) => e.id === 's:bob>r:team:writers').data.replaced).toBe(false)
+    expect(seatGraph('bob', bob.slice(0, 1)).edges.find((e) => e.id === 's:bob>r:team:writers').data.replaced).toBe(true)
+  })
+
   it('says how many namespaces, also for none', () => {
     expect(seatGraph('fay', []).nodes).toEqual([expect.objectContaining({ id: 's:fay', data: expect.objectContaining({ sub: '0 namespaces' }) })])
     expect(seatGraph('x', [ana[1]]).nodes[0].data.sub).toBe('1 namespace')
+    expect(seatGraph('x', [ana[1]], true).nodes[0].data.sub).toBe('1+ namespaces')
+    expect(namespaceGraph('orders', [], '', true).nodes[0].data.sub).toBe('0+ seats reach it')
   })
 })
 
@@ -99,6 +117,13 @@ describe('view C: one namespace', () => {
     const root = namespaceGraph('orders', orders, 'Orders').nodes[0]
     expect(root.data).toMatchObject({ label: 'Orders', root: true, sub: '5 seats reach it' })
   })
+})
+
+it('names the direct grant only when one replaced the route', () => {
+  expect(replacedNote(dee[0], dee[0].routes[1])).toBe('(replaced by the direct grant)')
+  expect(replacedNote(dee[0], dee[0].routes[0])).toBe('')
+  const other = { routes: [{ type: 'sponsor', via: 'x', access: 'read', replaced: true }, { type: 'owner', access: 'write' }] }
+  expect(replacedNote(other, other.routes[0])).toBe('(replaced)')
 })
 
 it('lists write before read, then by name', () => {
