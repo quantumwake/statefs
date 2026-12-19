@@ -57,5 +57,5 @@ export default function Graph({ ctx, sel, open, setOpen }) {
 
   if (!loaded) return <Empty>Loading…</Empty>
   if (focus?.graph) return <TeamGraph team={(teams || []).find((t) => t.name === focus.graph)} people={people || g.members} select={select} onAll={clearFocus} />
-  return <IdentityGraph graph={g} selection={sel} open={open || new Set()} onSelect={select} onToggle={toggle} onSeat={() => openDialog('seat')} onCredential={credential} onGrant={grant} onSay={log} />
+  return <IdentityGraph graph={g} teams={teams} selection={sel} open={open || new Set()} onSelect={select} onToggle={toggle} onSeat={() => openDialog('seat')} onCredential={credential} onGrant={grant} onSay={log} />
 }

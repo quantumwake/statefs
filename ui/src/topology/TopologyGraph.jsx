@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { KGraphCanvas, useKGraph } from '@quantumwake/kgraph'
-import {
-  AnimatedEdge, useCompoundView, focusGraph,
-  treeLayout, radialLayout, concentricLayout, forceLayout, circleLayout, gridLayout,
-} from '@quantumwake/kgraph-extended'
-import { TerminalButton, TerminalSelect, TerminalToggle, StatusDot } from '@quantumwake/terminal-ux-components'
-import { copyText, tidy, viewOnly } from '../components/canvasMenu'
+import { KGraphCanvas } from '@quantumwake/kgraph'
+import { AnimatedEdge, useCompoundView, focusGraph } from '@quantumwake/kgraph-extended'
+import { TerminalButton, TerminalToggle, StatusDot } from '@quantumwake/terminal-ux-components'
+import { copyText, tidy, viewOnly } from '../graphkit/canvasMenu'
+import { FitButton, LayoutPicker, Organizer, TracePicker } from '../graphkit/canvas'
+import { alignEdges, loadPrefs, pickLayout, savePrefs } from '../graphkit/layouts'
 import { DIRECTORY_ID, FOLD_AT, attentionRank, buildTopology, defaultLayout, structureKey } from './model'
 import { nodeTypes, GROUP_HEADER, GROUP_PADDING } from './nodes'
-import { toneColor, useCanvasLook } from './theme'
+import { toneColor, useCanvasLook } from '../graphkit/theme'
 
 // TopologyGraph — the cluster on the canvas: directory → groups → members,
 // with the namespace layer inside each group.
@@ -21,7 +20,8 @@ import { toneColor, useCanvasLook } from './theme'
 //     trace) → KGraphCanvas
 //
 // Layout: the canvas lays the graph out (kgraph `organize`) with the layout
-// picked in the toolbar, and again whenever the shape changes (a member
+// picked in the toolbar (graphkit, shared with home's identity graph); the
+// edges join the sides that layout faces, and again whenever the shape changes (a member
 // joins or leaves, a group folds, the namespace layer is switched). A poll
 // that only changes numbers moves nothing. Dragged positions are kept for
 // the session.
@@ -37,74 +37,14 @@ import { toneColor, useCanvasLook } from './theme'
 // The canvas is a reading surface: nothing mutates from it. Cordon, evict
 // and promote are in the inspector, behind a confirmation dialog.
 
-const LAYOUTS = {
-  layered: { label: 'Layered', options: { direction: 'TB' } },
-  tree: { label: 'Tree', options: { layout: treeLayout, direction: 'TB' } },
-  radial: { label: 'Radial', options: { layout: radialLayout, root: DIRECTORY_ID } },
-  concentric: { label: 'Concentric', options: { layout: concentricLayout } },
-  force: { label: 'Force', options: { layout: forceLayout } },
-  circle: { label: 'Circle', options: { layout: circleLayout } },
-  grid: { label: 'Grid', options: { layout: gridLayout } },
-}
-const LAYOUT_OPTIONS = Object.entries(LAYOUTS).map(([value, l]) => ({ value, label: l.label }))
-const TRACE_OPTIONS = [
-  { value: 'lineage', label: 'Both ways' },
-  { value: 'downstream', label: 'What depends on it' },
-  { value: 'upstream', label: 'What it depends on' },
-]
-
-const organizeWith = (choice, extra) => ({
-  ...LAYOUTS[choice].options, nodeGap: 28, layerGap: 72, cellGap: 24, groupPadding: GROUP_PADDING, groupHeader: GROUP_HEADER, ...extra,
-})
-
-// Per-viewer conveniences: the layout and the namespace layer. Storage may
-// be closed (a private window); the console works the same without it.
+// The layouts, the pickers, the Organizer and the stored choice are
+// graphkit's (shared with home's identity graph). The frame sizes, the
+// radial centre and the grid's shape and order are the topology's own.
 const PREFS_KEY = 'statefs-ops:topology'
-function loadPrefs() {
-  try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {} } catch { return {} }
-}
-function savePrefs(p) {
-  try { localStorage.setItem(PREFS_KEY, JSON.stringify(p)) } catch { /* storage closed */ }
-}
 
 const edgeTypes = { default: AnimatedEdge }
 const defaultEdgeOptions = { anchor: 'floating', path: 'bezier' }
 const isGroup = (n) => n.type === 'group'
-
-// Organizer runs the layout from inside the canvas (useKGraph only works
-// there): on the first paint without animation, then animated whenever the
-// shape or the layout changes.
-function Organizer({ layoutKey, choice, extra, onDone }) {
-  const { organize, fitView } = useKGraph()
-  const latest = useRef({ organize, fitView, choice, extra })
-  useEffect(() => { latest.current = { organize, fitView, choice, extra } })
-  const first = useRef(true)
-
-  useEffect(() => {
-    // Two frames on: the new nodes have been measured by then. The view is
-    // framed once the nodes have arrived, from their measured boxes.
-    let timer
-    let raf = requestAnimationFrame(() => {
-      raf = requestAnimationFrame(() => {
-        const { organize: run, choice: c, extra: x } = latest.current
-        const animate = first.current ? 0 : 500
-        run({ ...organizeWith(c, x()), animate, fitView: false })
-        timer = setTimeout(() => {
-          latest.current.fitView({ padding: 0.06, duration: first.current ? 0 : 300 })
-          first.current = false
-          onDone?.()
-        }, animate + 60)
-      })
-    })
-    return () => { cancelAnimationFrame(raf); clearTimeout(timer) }
-  }, [layoutKey, onDone])
-  return null
-}
-
-function FitButton() {
-  const { fitView } = useKGraph()
-  return <TerminalButton size="small" variant="ghost" onClick={() => fitView({ padding: 0.08, duration: 300 })}>Fit</TerminalButton>
-}
 
 // Legend: what the colours and the motion mean. A state is a dot and a word.
 function Legend({ look }) {
@@ -125,9 +65,9 @@ function Legend({ look }) {
 
 export default function TopologyGraph({ nodes, groups, counts, rates, namespaces, layer, onLayer, onSelect, onToast, onExpandedChange }) {
   const look = useCanvasLook()
-  const prefs = useMemo(loadPrefs, [])
+  const prefs = useMemo(() => loadPrefs(PREFS_KEY), [])
   const groupCount = (nodes || []).length
-  const [choice, setChoice] = useState(() => (LAYOUTS[prefs.layout] ? prefs.layout : defaultLayout(groupCount)))
+  const [choice, setChoice] = useState(() => pickLayout(prefs.layout, defaultLayout(groupCount)))
   const [trace, setTrace] = useState('lineage')
   const [ready, setReady] = useState(false)
 
@@ -166,7 +106,8 @@ export default function TopologyGraph({ nodes, groups, counts, rates, namespaces
   useEffect(() => { onExpandedChange?.(expandedKey ? expandedKey.split('|') : []) }, [expandedKey, onExpandedChange])
 
   // ── colours: the edges' tone in the current theme ────────────────────
-  const coloured = useMemo(() => compound.edges.map((e) => {
+  // Each edge joins the sides the layout faces (graphkit alignEdges).
+  const coloured = useMemo(() => alignEdges(compound.edges, choice, 'TB').map((e) => {
     const d = e.data || {}
     if (d.kind === 'replication') return { ...e, data: { ...d, color: toneColor(look.s, d.tone), width: 1.75 } }
     if (d.kind === 'serves') return { ...e, data: { ...d, color: look.s.dashed, width: 1 } }
@@ -205,9 +146,12 @@ export default function TopologyGraph({ nodes, groups, counts, rates, namespaces
   latestNodes.current = graph.nodes
   const extra = useCallback(() => {
     const r = box.current?.getBoundingClientRect()
-    return { aspect: r && r.height > 0 ? r.width / r.height : 1.6, sort: attentionRank(latestNodes.current) }
+    return {
+      groupPadding: GROUP_PADDING, groupHeader: GROUP_HEADER, root: DIRECTORY_ID,
+      aspect: r && r.height > 0 ? r.width / r.height : 1.6, sort: attentionRank(latestNodes.current),
+    }
   }, [])
-  const pick = (c) => { setChoice(c); savePrefs({ ...loadPrefs(), layout: c }) }
+  const pick = (c) => { setChoice(c); savePrefs(PREFS_KEY, { layout: c }) }
 
   // ── the right-click menu: view items and copies, never a mutation ───
   const menu = useCallback((target, defaults) => {
@@ -240,14 +184,8 @@ export default function TopologyGraph({ nodes, groups, counts, rates, namespaces
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex flex-none flex-wrap items-center gap-2 border-b border-studio-line bg-studio-header px-3 py-2">
-        <label className="flex items-center gap-2 text-xs text-studio-faint">
-          <span className="font-semibold uppercase tracking-[0.06em] text-studio-quiet">Layout</span>
-          <TerminalSelect size="small" value={choice} onChange={pick} options={LAYOUT_OPTIONS} />
-        </label>
-        <label className="flex items-center gap-2 text-xs text-studio-faint">
-          <span className="font-semibold uppercase tracking-[0.06em] text-studio-quiet">Trace</span>
-          <TerminalSelect size="small" value={trace} onChange={setTrace} options={TRACE_OPTIONS} />
-        </label>
+        <LayoutPicker value={choice} onChange={pick} />
+        <TracePicker value={trace} onChange={setTrace} />
         <TerminalButton size="small" variant="secondary" onClick={() => (anyFolded ? compound.expandAll() : compound.collapseAll())}>
           {anyFolded ? 'Unfold all' : 'Fold all'}
         </TerminalButton>
