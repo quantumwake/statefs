@@ -23,6 +23,8 @@
 //   MOCK_CLUSTERS:    the "Clusters" entry, off (default) or soon
 //   MOCK_PLUGINS:     plugin service URLs, comma separated (the Plugins
 //                     section; mock/plugin.mjs is a fake one). Default none.
+//   MOCK_TEAMS:       off — the team routes answer 404, as a directory with
+//                     no teams does (the Teams section hides itself)
 //   MOCK_REFUSE_CREDENTIALS: identity_provider_session or
 //                     identity_provider_only — every API key and public
 //                     key mint answers that 403, as the directory does for
@@ -174,16 +176,23 @@ for (let i = 1; i <= 12; i++) {
 grants.push({ membership_id: aBob.id, username: 'bob', namespace: nTrades.namespace, access: 'read', kinds: [], created_at: ago(20) })
 grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nTrades.namespace, access: 'write', kinds: [], created_at: ago(18) })
 grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nEvents.namespace, access: 'read', kinds: [], created_at: ago(10) })
-// Teams (RFC-0039): not in the directory yet. The mock has them so the
-// access paths (GET /api/v1/tenant/access/…) show team and replaced routes.
-// carol and coder are reviewers; bob is a writer, but his direct grant on
-// support replaces the writers' grant there.
-const teams = { reviewers: [aCarol.id, aCoder.id], writers: [aBob.id] }
-const teamGrants = [
-  { team: 'reviewers', namespace: nRelease.namespace, access: 'write', kinds: ['post.decision'] },
-  { team: 'writers', namespace: nSupport.namespace, access: 'write', kinds: [] },
-  { team: 'writers', namespace: nTrades.namespace, access: 'read', kinds: [] },
+// Teams (RFC-0039 §6.2): a team belongs to one tenant and holds membership
+// ids, so the access routes and the grants list read the same data. carol
+// and coder are reviewers; bob is a writer, but his direct grant on support
+// replaces the writers' grant there. A team grant has no incarnation here.
+const teamList = [
+  { tenant: 'acme', name: 'reviewers', created_at: ago(40), members: [aCarol.id, aCoder.id] },
+  { tenant: 'acme', name: 'writers', created_at: ago(30), members: [aBob.id] },
 ]
+const teamGrants = [
+  { team: 'reviewers', namespace: nRelease.namespace, access: 'write', kinds: ['post.decision'], created_at: ago(12) },
+  { team: 'writers', namespace: nSupport.namespace, access: 'write', kinds: [], created_at: ago(11) },
+  { team: 'writers', namespace: nTrades.namespace, access: 'read', kinds: [], created_at: ago(9) },
+]
+const teamsOf = (T) => teamList.filter((t) => t.tenant === T)
+const teamNamed = (T, name) => teamsOf(T).find((t) => t.name === name)
+// teamGrantsFor: the team grants that reach this seat on this namespace.
+const teamGrantsFor = (T, m, namespace) => teamGrants.filter((g) => g.namespace === namespace && teamsOf(T).some((t) => t.name === g.team && t.members.includes(m.id)))
 personInvites.push({ id: uid(), tenant: 'acme', token: 'pi_seed1', email: 'dana@example.com', is_admin: false, uses_left: 1, uses_total: 1, expires_at: ahead(100), created_at: ago(5), revoked_at: null, created_by: 'alice' })
 personInvites.push({ id: uid(), tenant: 'acme', token: 'pi_seed2', email: '', is_admin: false, uses_left: 3, uses_total: 5, expires_at: ahead(48), created_at: ago(30), revoked_at: null, created_by: 'alice' })
 personInvites.push({ id: uid(), tenant: 'acme', token: 'pi_seed3', email: 'ed@example.com', is_admin: true, uses_left: 1, uses_total: 1, expires_at: ago(2), created_at: ago(200), revoked_at: null, created_by: 'alice' })
@@ -245,6 +254,7 @@ function actor(req, res) {
   return t
 }
 
+const TEAMS_ADMIN_ONLY = 'only a tenant administrator may change teams'
 const KINDS_ADMIN_ONLY = 'only a tenant administrator or the operator may set allowed kinds'
 let kindsFail = Number(process.env.MOCK_KINDS_FAIL || 0)
 function kindsError(kinds) {
@@ -436,7 +446,7 @@ async function route(req, res) {
     if (owner && identities.get(owner.username)?.sponsor === m.username) routes.push({ type: 'sponsor', via: owner.username, access: 'read' })
     const direct = grants.find((g) => g.membership_id === m.id && g.namespace === n.namespace)
     if (direct) routes.push({ type: 'direct', access: direct.access, kinds: direct.access === 'write' ? direct.kinds || [] : [] })
-    for (const tg of teamGrants.filter((g) => g.namespace === n.namespace && teams[g.team]?.includes(m.id))) {
+    for (const tg of teamGrantsFor(T, m, n.namespace)) {
       routes.push({ type: 'team', team: tg.team, access: tg.access, kinds: tg.access === 'write' ? tg.kinds : [], replaced: !!direct })
     }
     if (!routes.length) return null
@@ -552,31 +562,116 @@ async function route(req, res) {
     x.revoked_at = new Date().toISOString()
     return json(res, 204)
   }
+  // Team routes (RFC-0039 §6.3 Routes). TeamManagePolicy.May, as the first
+  // adapter does it: an administrator may do each action; a seat reads only
+  // its own teams. The seat itself never changes its own place in a team.
+  // The owner of a namespace may set a team grant on it, with no kinds.
+  const teamPath = p.match(/^\/api\/v1\/tenant\/teams(?:\/([^/]+))?(?:\/(members|grants)(?:\/([^/]+))?)?$/)
+  if (teamPath && process.env.MOCK_TEAMS !== 'off') {
+    const [, rawName, part, rawUser] = teamPath
+    const name = rawName && decodeURIComponent(rawName)
+    const b = M === 'GET' || M === 'DELETE' ? {} : (await readBody(req)) || {}
+    const body = (t) => ({
+      name: t.name, created_at: t.created_at, seat_count: t.members.length,
+      grant_count: teamGrants.filter((g) => g.team === t.name).length,
+      seats: t.members.map((id) => memberships.find((m) => m.id === id)?.username).filter(Boolean),
+      grants: teamGrants.filter((g) => g.team === t.name).map(({ namespace, access, kinds, created_at }) => ({ namespace, access, kinds, created_at })),
+    })
+    if (!name && M === 'GET') return json(res, 200, { teams: teamsOf(T).filter((t) => admin || t.members.includes(me.id)).map(body) })
+    if (!name && M === 'POST') {
+      if (!admin) return json(res, 403, { error: TEAMS_ADMIN_ONLY })
+      const nm = String(b.name || '').trim()
+      if (!nm) return json(res, 400, { error: 'a team needs a name' })
+      if (teamNamed(T, nm)) return json(res, 409, { error: `a team named "${nm}" exists already` })
+      const t = { tenant: T, name: nm, created_at: new Date().toISOString(), members: [] }
+      teamList.push(t)
+      return json(res, 200, body(t))
+    }
+    const team = name && teamNamed(T, name)
+    if (part === 'grants' && !rawUser && (M === 'PUT' || M === 'DELETE')) {
+      const namespace = M === 'PUT' ? b.namespace : url.searchParams.get('namespace')
+      const n = tenantNs().find((x) => x.namespace === namespace)
+      const owns = !!n && n.owner_membership_id === me.id
+      if (!admin && !owns) return json(res, 403, { error: 'only a tenant administrator or the owner of the namespace may set a team grant' })
+      if (!team) return json(res, 404, { error: `no team named "${name}"` })
+      if (!n) return json(res, 404, { error: 'namespace not pinned' })
+      const had = teamGrants.find((g) => g.team === name && g.namespace === namespace)
+      if (M === 'DELETE') {
+        if (had) teamGrants.splice(teamGrants.indexOf(had), 1)
+        return json(res, 200, { ok: true })
+      }
+      if (b.kinds !== undefined && !admin) return json(res, 403, { error: KINDS_ADMIN_ONLY })
+      if (b.access !== 'read' && b.access !== 'write') return json(res, 400, { error: 'access is read or write' })
+      if (b.access === 'read' && b.kinds?.length) return json(res, 400, { error: 'a read grant cannot have kinds' })
+      if (b.kinds !== undefined && kindsError(b.kinds)) return json(res, 400, { error: kindsError(b.kinds) })
+      // the upsert rule (§6.2): read clears the kinds, write keeps them
+      if (had) Object.assign(had, { access: b.access, kinds: b.access === 'read' ? [] : b.kinds ?? had.kinds })
+      else teamGrants.push({ team: name, namespace, access: b.access, kinds: b.kinds || [], created_at: new Date().toISOString() })
+      return json(res, 200, { ok: true })
+    }
+    if (!admin) return json(res, 403, { error: TEAMS_ADMIN_ONLY })
+    if (!team) return json(res, 404, { error: `no team named "${name}"` })
+    if (!part && M === 'PATCH') {
+      const nm = String(b.name || '').trim()
+      if (!nm) return json(res, 400, { error: 'a team needs a name' })
+      if (nm !== team.name && teamNamed(T, nm)) return json(res, 409, { error: `a team named "${nm}" exists already` })
+      for (const g of teamGrants) if (g.team === team.name) g.team = nm
+      team.name = nm
+      return json(res, 200, body(team))
+    }
+    if (!part && M === 'DELETE') {
+      teamList.splice(teamList.indexOf(team), 1)
+      for (let i = teamGrants.length - 1; i >= 0; i--) if (teamGrants[i].team === name) teamGrants.splice(i, 1)
+      return json(res, 200, { ok: true })
+    }
+    if (part === 'members' && rawUser && (M === 'PUT' || M === 'DELETE')) {
+      const username = decodeURIComponent(rawUser)
+      if (username === me.username) return json(res, 403, { error: 'a seat cannot change its own place in a team' })
+      const m = inTenant(T).find((x) => x.username === username)
+      if (!m) return json(res, 404, { error: `no seat named "${username}"` })
+      if (M === 'PUT' && !team.members.includes(m.id)) team.members.push(m.id)
+      if (M === 'DELETE') team.members = team.members.filter((id) => id !== m.id)
+      return json(res, 200, { ok: true })
+    }
+    return fail(res, 404, 'not_found')
+  }
   if (p === '/api/v1/tenant/grants') {
     if (M === 'GET') {
       const want = url.searchParams.get('namespace')
       const who = url.searchParams.get('username')
       const mineNs = new Set(tenantNs().filter((n) => n.owner_membership_id === me.id).map((n) => n.namespace))
-      const list = grants.filter((g) => inTenant(T).some((m) => m.id === g.membership_id) && (admin || mineNs.has(g.namespace)) && (!want || g.namespace === want) && (!who || g.username === who))
+      const seats = inTenant(T)
+      // The direct grants, each with `source` and `replaces_team`, then one
+      // row for each team grant of each seat of the team (RFC-0039 §6.3).
+      const direct = grants.filter((g) => seats.some((m) => m.id === g.membership_id))
+        .map((g) => ({ ...g, source: 'direct', replaces_team: teamGrantsFor(T, seats.find((m) => m.id === g.membership_id), g.namespace).length > 0 }))
+      const viaTeams = teamGrants.flatMap((tg) => (teamNamed(T, tg.team)?.members || []).map((id) => seats.find((m) => m.id === id)).filter(Boolean)
+        .filter((m) => tenantNs().some((n) => n.namespace === tg.namespace))
+        .map((m) => ({ membership_id: m.id, username: m.username, namespace: tg.namespace, access: tg.access, kinds: tg.access === 'write' ? tg.kinds : [], created_at: tg.created_at, source: tg.team })))
+      const list = [...direct, ...viaTeams].filter((g) => (admin || mineNs.has(g.namespace)) && (!want || g.namespace === want) && (!who || g.username === who))
       return json(res, 200, { grants: list })
     }
-    if (M === 'POST') {
-      const b = await readBody(req)
+    if (M === 'POST' || M === 'DELETE') {
+      // Rule 8: a direct grant over a team grant changes what the seat has.
+      // Only an administrator may make, change or delete it.
+      const b = M === 'POST' ? await readBody(req) : { username: url.searchParams.get('username'), namespace: url.searchParams.get('namespace') }
       const m = inTenant(T).find((x) => x.username === b.username)
-      if (!m) return fail(res, 404, 'not_found')
-      // kinds (RFC-0035): administrators only; no field keeps the
-      // stored ones, but a read grant never has kinds, so read clears them
-      if (b.kinds !== undefined && !admin) return json(res, 403, { error: KINDS_ADMIN_ONLY })
-      if (b.access === 'read' && b.kinds?.length) return json(res, 400, { error: 'a read grant cannot have kinds' })
-      if (b.kinds !== undefined && kindsError(b.kinds)) return json(res, 400, { error: kindsError(b.kinds) })
-      // one grant per (seat, namespace), as the directory keeps it: a re-grant changes the access
-      const had = grants.find((x) => x.membership_id === m.id && x.namespace === b.namespace)
-      if (had) Object.assign(had, { access: b.access, ...(b.access === 'read' ? { kinds: [] } : b.kinds ? { kinds: b.kinds } : {}) })
-      else grants.push({ membership_id: m.id, username: m.username, namespace: b.namespace, access: b.access, kinds: b.kinds || [], created_at: new Date().toISOString() })
-      return json(res, 200, { ok: true })
-    }
-    if (M === 'DELETE') {
-      const k = grants.findIndex((g) => g.username === url.searchParams.get('username') && g.namespace === url.searchParams.get('namespace'))
+      const under = m && teamsOf(T).filter((t) => t.members.includes(m.id) && teamGrants.some((g) => g.team === t.name && g.namespace === b.namespace))
+      if (under?.length && !admin) return json(res, 403, { error: `${m.username} is in the team ${under.map((t) => t.name).join(', ')}, which gives access here: only an administrator may change the direct grant` })
+      if (M === 'POST') {
+        if (!m) return fail(res, 404, 'not_found')
+        // kinds (RFC-0035): administrators only; no field keeps the
+        // stored ones, but a read grant never has kinds, so read clears them
+        if (b.kinds !== undefined && !admin) return json(res, 403, { error: KINDS_ADMIN_ONLY })
+        if (b.access === 'read' && b.kinds?.length) return json(res, 400, { error: 'a read grant cannot have kinds' })
+        if (b.kinds !== undefined && kindsError(b.kinds)) return json(res, 400, { error: kindsError(b.kinds) })
+        // one grant per (seat, namespace), as the directory keeps it: a re-grant changes the access
+        const had = grants.find((x) => x.membership_id === m.id && x.namespace === b.namespace)
+        if (had) Object.assign(had, { access: b.access, ...(b.access === 'read' ? { kinds: [] } : b.kinds ? { kinds: b.kinds } : {}) })
+        else grants.push({ membership_id: m.id, username: m.username, namespace: b.namespace, access: b.access, kinds: b.kinds || [], created_at: new Date().toISOString() })
+        return json(res, 200, { ok: true })
+      }
+      const k = grants.findIndex((g) => g.username === b.username && g.namespace === b.namespace)
       if (k >= 0) grants.splice(k, 1)
       return json(res, 200, { ok: true })
     }

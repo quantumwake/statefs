@@ -24,7 +24,8 @@ import { DEFAULT_GROUP, GROUP_HELP, groupChips, groupEmpty } from '../../lib/gro
 import { IndexesSection } from './indexes'
 import { SeatAccess, NamespaceAccess } from './accessPaths'
 import { AllowedKindsSection, GrantKinds } from './allowedKinds'
-import { rulesOf } from '../../lib/allowedKinds'
+import { rulesOf, effectiveGrants } from '../../lib/allowedKinds'
+import { sourceWords } from '../../lib/teamGrants'
 
 // useNamespaceMetas: the records of the namespaces a list names, read
 // through the organization's cache (dropped on a switch, like all data).
@@ -136,7 +137,7 @@ export function useSharedCounts(enabled, tick) {
     api.grants().then((out) => {
       if (!alive) return
       const by = {}
-      for (const g of out.grants || []) by[g.namespace] = (by[g.namespace] || 0) + 1
+      for (const g of effectiveGrants(out.grants)) by[g.namespace] = (by[g.namespace] || 0) + 1
       setCounts(by)
     }).catch(() => alive && setCounts({}))
     return () => { alive = false }
@@ -380,7 +381,7 @@ export function useNamespaceGrants(namespace, tick) {
   const [grants, setGrants] = useState([])
   useEffect(() => {
     let alive = true
-    api.grants(namespace).then((out) => alive && setGrants(out.grants || [])).catch(() => alive && setGrants([]))
+    api.grants(namespace).then((out) => alive && setGrants(effectiveGrants(out.grants))).catch(() => alive && setGrants([]))
     return () => { alive = false }
   }, [namespace, tick])
   return grants
@@ -428,10 +429,11 @@ export function NamespaceProperties({ ns, graph, grantsTick, onQuery, onSelect, 
             <div className="min-w-0 flex-1">
               <button onClick={() => onSelect({ type: 'member', id: g.membership_id })} className="text-left text-studio-text hover:text-studio-link">{nameFor(everyone(graph), g.username)}</button>
               <GrantKinds kinds={g.kinds} rules={rulesOf(ns)} />
+              {g.source !== 'direct' && <div className="text-xs text-studio-faint">{sourceWords(g)}</div>}
             </div>
             <span className="text-studio-faint">{g.access}</span>
             <button onClick={() => onChangeGrant(g.username, ns.namespace, nsLabel(ns))} className="text-studio-link hover:opacity-70">change</button>
-            <button onClick={() => revoke(g)} className="text-studio-danger hover:opacity-70">revoke</button>
+            {g.source === 'direct' && <button onClick={() => revoke(g)} className="text-studio-danger hover:opacity-70">revoke</button>}
           </div>
         )) },
         add: { content: <Actions><TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onShare}>Share with a member</TerminalButton></Actions> },

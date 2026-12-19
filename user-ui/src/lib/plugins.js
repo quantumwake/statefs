@@ -747,7 +747,8 @@ export async function channelIdOf(desc, item, deps) {
 
 // The member's grant on a channel, read from the directory (or null).
 async function grantOn(deps, username, namespace) {
-  const all = list((await deps.api.grants(namespace, username))?.grants)
+  // a team grant is not the member's own: only the direct one is changed or revoked here
+  const all = list((await deps.api.grants(namespace, username))?.grants).filter((g) => !g.source || g.source === 'direct')
   return all.find((g) => g.username === username && g.namespace === namespace) || null
 }
 const covers = (have, need) => have === need || (have === 'write' && need === 'read')
