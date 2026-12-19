@@ -258,8 +258,11 @@ func (s *Store) whyNotRestored(ctx context.Context, namespace string, now time.T
 }
 
 // ListTrash answers a tenant's trashed namespaces, soonest purge first.
-// viewer narrows the list to the namespaces that seat owns or sponsors
-// the owner of ("" = the whole tenant: an admin seat or the operator).
+// viewer narrows the list to the namespaces that seat owns, or whose
+// owner it sponsors with `own` access ("" = the whole tenant: an admin
+// seat or the operator). A `read` sponsor does not see them: in the trash
+// only the owner and an `own` sponsor read the record. The access is read
+// as SponsorOf reads it (no invitation = `own`).
 // Never crosses the tenant: tenantID is required.
 func (s *Store) ListTrash(ctx context.Context, tenantID, viewer string) ([]TrashRecord, error) {
 	if tenantID == "" {
@@ -272,8 +275,11 @@ func (s *Store) ListTrash(ctx context.Context, tenantID, viewer string) ([]Trash
 		        p.cordoned_before_delete, p.purge_claimed_at IS NOT NULL
 		   FROM statefs_cluster_namespace_pin p
 		   LEFT JOIN statefs_membership owner_m ON owner_m.id = p.owner_membership_id
+		   LEFT JOIN statefs_identity owner_i ON owner_i.id = owner_m.identity_id
+		   LEFT JOIN statefs_invitation owner_v ON owner_v.id = owner_i.invited_by
 		  WHERE p.tenant_id::text = $1 AND p.deleted_at IS NOT NULL
-		    AND ($2 = '' OR p.owner_membership_id::text = $2 OR owner_m.sponsor_id::text = $2)
+		    AND ($2 = '' OR p.owner_membership_id::text = $2
+		         OR (owner_m.sponsor_id::text = $2 AND coalesce(owner_v.sponsor_access, 'own') = 'own'))
 		  ORDER BY p.purge_after, p.namespace
 		  LIMIT $3`, tenantID, viewer, PageCap)
 	if err != nil {

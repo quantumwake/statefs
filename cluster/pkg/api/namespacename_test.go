@@ -68,7 +68,11 @@ func TestNamespaceNameWall_RefusesNamesThatRewriteTheMemberURL(t *testing.T) {
 	// keeps working: its idempotent create answers 200 with the record,
 	// and the operator's resolve still routes it. Only births are held to
 	// the allowlist; the escape keeps the member URL whole for this name.
+	// The store keeps owner and scope on the same pin row; the fakes keep
+	// them apart, so the test plants both. The create of an existing name
+	// answers what the record route answers, and that reads the scope.
 	fid.owners["legacy#ns"] = [2]string{fid.tenants["evilco"].ID, ""}
+	fid.scopes.scopes["legacy#ns"] = map[string]any{"tenant": "evilco"}
 	resp := call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", mallory, `{"namespace":"legacy#ns"}`)
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
