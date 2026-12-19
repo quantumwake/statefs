@@ -307,7 +307,7 @@ export function MemberDetails({ member, graph, grantsTick, onCredential, onGrant
       <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Owns · ${owns.toLocaleString()}`} depth={1} items={{
         list: { content: <div className="flex max-h-72 flex-col"><OwnsList member={member} canShare={canShare} shared={shared} onSelect={onSelect} onShare={onShare} /></div> },
       }} /></div>
-      <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Granted · ${(granted.read || 0) + (granted.write || 0)}`} depth={1} items={{
+      <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Granted · ${(granted.read || 0) + (granted.write || 0)} direct`} depth={1} items={{
         list: { content: <GrantedList member={member} graph={graph} onSelect={onSelect} onRefresh={onRefresh} onChangeGrant={onChangeGrant} log={log} /> },
       }} /></div>
       {(self || session.isAdmin()) && (
