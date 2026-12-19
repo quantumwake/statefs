@@ -38,7 +38,9 @@ const open = async () => {
   fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
   await screen.findByText('support → #support')
 }
-const openTypes = async () => { await open(); fireEvent.click(screen.getByRole('button', { name: 'Types of posts' })) }
+// A link opens under its row; its types of posts are the first part.
+const linkRow = () => screen.getByRole('button', { name: /^support → #support/ })
+const openTypes = async () => { await open(); fireEvent.click(linkRow()); await screen.findByText('Types of posts') }
 const box = (name) => screen.getByRole('checkbox', { name })
 const on = (name) => (box(name).getAttribute('aria-checked') ?? String(box(name).checked)) === 'true'
 
@@ -149,6 +151,7 @@ describe('types of posts of a link', () => {
   it('a plugin whose links have no list shows no button', async () => {
     stored = undefined
     await open()
-    expect(screen.queryByRole('button', { name: 'Types of posts' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^support → #support/ })).toBeNull() // a link with no list is a plain row, not a button
+    expect(screen.getByText('support → #support')).toBeTruthy()
   })
 })

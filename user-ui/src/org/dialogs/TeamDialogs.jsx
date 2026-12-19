@@ -55,8 +55,10 @@ export function TeamDialog({ target, onClose, onDone, log }) {
       // The directory answers the stored name: trimmed and in NFC. It may differ from what was typed.
       const stored = out?.team?.name ?? out?.name ?? next
       log(renaming ? `team ${target.team} is now ${stored}` : `team ${stored} made`)
-      teamsChanged()
+      // The cached list takes the stored name first (onDone patches it); the read that
+      // confirms it starts after, so it is not discarded as older than the patch.
       onDone(stored)
+      teamsChanged()
       onClose()
     } catch (e) { setErr(e); setBusy(false) }
   }

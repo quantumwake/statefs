@@ -24,6 +24,8 @@ import { pluginEntries } from '../../lib/config'
 import * as P from '../../lib/plugins'
 import { Page, Field, Tag, Empty, ErrorLine, Section, muted } from '../../ui/bits'
 import { LinkPermissions, PeoplePanel } from './PluginPeople'
+import * as People from '../../lib/pluginPeople'
+import { useOpenRows, rowId } from '../../lib/openRows'
 import * as Posts from '../../lib/pluginPosts'
 import { LinkPosts } from './PluginPosts'
 
@@ -98,16 +100,79 @@ function usePluginState(url, d) {
 // The plugin's icon: a chat bubble for a chat tool, a plug otherwise.
 const iconOf = (d) => (/slack|chat/i.test(`${d?.name || ''} ${d?.title || ''}`) ? MessageSquare : Plug)
 
-function Overview({ url, onOpen }) {
+// PluginDetails: what a plugin row shows when it is open: its state, the
+// connect or reconnect that applies, and what it holds (people, links, the
+// links that choose their types of posts). Its page, with the forms and the
+// links, is one click deeper ("Open plugin"). The state is read with the acting
+// token only now, when the row opens.
+function PluginDetails({ entry, d, onOpen, log }) {
+  const url = entry.url
+  const { state, reload, known } = usePluginState(url, d)
+  const answer = state.data
+  const word = P.stateWord(d, P.stateOf(answer))
+  const subject = P.subjectOf(d, answer)
+  const down = known && word.word === 'disconnected'
+  const up = known && !down
+  const reason = answer?.reason ? P.reasonText(d, answer.reason, answer) : ''
+  const canReconnect = up && !!d.reconnect && word.word !== 'connected' && word.word !== 'running'
+  const links = Array.isArray(answer?.links) ? answer.links : []
+  const withPosts = links.filter((it) => !!(typeof it?.conversation === 'string' && it.conversation) && Posts.canChoose(d, it)).length
+  const [people, setPeople] = useState(null)
+  const hasPeople = up && !!d.people?.list
+  useEffect(() => {
+    if (!hasPeople) return undefined
+    let live = true
+    People.listPeople(d, url, { api }).then((rows) => live && setPeople(rows.length), () => live && setPeople(null))
+    return () => { live = false }
+  }, [hasPeople, d, url])
+  return (
+    <div className="grid gap-3">
+      <div className="grid gap-2 bg-studio-card px-4 py-3">
+        {state.error ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <ErrorLine error={P.errorWords(d, state.error)} />
+            <TerminalButton size="small" variant="ghost" onClick={reload}>Retry</TerminalButton>
+          </div>
+        ) : !known ? <p className={`m-0 ${muted}`}>Reading its state…</p> : (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Tag tone={word.tone}>{word.label}</Tag>
+            {subject && <span className="text-[13px] text-studio-text">{subject}</span>}
+            {(word.text || reason) && <span className={muted}>{word.text || reason}</span>}
+          </div>
+        )}
+        {up && (
+          <p className={`m-0 ${muted}`}>
+            {[`${links.length} ${links.length === 1 ? 'link' : 'links'}`, withPosts > 0 && `${withPosts} choose their types of posts`, people !== null && `${people} ${people === 1 ? 'person' : 'people'}`].filter(Boolean).join(' · ')}
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap items-start gap-3">
+        {down && d.install && <Install d={d} entry={entry} log={log} />}
+        {down && !d.install && d.connect && <TerminalButton size="small" onClick={onOpen}>Connect</TerminalButton>}
+        {canReconnect && <TerminalButton size="small" variant="secondary" onClick={onOpen}>Reconnect</TerminalButton>}
+        <TerminalButton size="small" variant="secondary" icon={<ArrowRight className="h-4 w-4" aria-hidden />} onClick={onOpen}>Open plugin</TerminalButton>
+      </div>
+    </div>
+  )
+}
+
+// PluginRow: one plugin in the list. A click opens its summary under it. The
+// quick Open button leads to its page too.
+function PluginRow({ entry, onOpen, rows, routeId, log }) {
+  const url = entry.url
   const desc = useDescription(url)
   const d = desc.data
   const Icon = iconOf(d)
   const ok = d && !desc.error
+  const { add } = rows
+  // a link names a plugin by its host or its name
+  useEffect(() => { if (routeId && (hostOf(url) === routeId || d?.name === routeId)) add(url) }, [routeId, url, d?.name]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="grid gap-2">
-      <ListRow leading={<Icon className="h-4 w-4" aria-hidden />} title={d ? d.title : 'Plugin'} subtitle={d ? d.description : (desc.error ? '' : 'Loading…')}
+      <ListRow id={rowId('plugin', hostOf(url))} leading={<Icon className="h-4 w-4" aria-hidden />} title={d ? d.title : 'Plugin'} subtitle={d ? d.description : (desc.error ? '' : 'Loading…')}
         meta={<span className="font-mono text-xs text-studio-quiet max-sm:hidden">{hostOf(url)}</span>}
-        trailing={ok && <TerminalButton size="small" variant="secondary" icon={<ArrowRight className="h-4 w-4" aria-hidden />} onClick={onOpen} aria-label={`Open ${d?.title || 'plugin'}`}>Open</TerminalButton>} />
+        trailing={ok && <TerminalButton size="small" variant="secondary" icon={<ArrowRight className="h-4 w-4" aria-hidden />} onClick={onOpen} aria-label={`Open ${d?.title || 'plugin'}`}>Open</TerminalButton>}
+        {...(ok ? { expanded: rows.open.has(url), onClick: () => rows.toggle(url), details: <PluginDetails entry={entry} d={d} onOpen={onOpen} log={log} /> } : {})} />
       {desc.error && <div className="px-4"><Unavailable error={desc.error} onRetry={desc.reload} busy={desc.loading} /></div>}
     </div>
   )
@@ -331,9 +396,8 @@ function Links({ d, url, answer, reload, log }) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [removing, setRemoving] = useState(null)
-  // What is open under a link: its permissions (version 3) or its types of
-  // posts, as "<part> <conversation>".
-  const [opened, setOpened] = useState('')
+  // A link opens under its row: its types of posts and its permissions (version 3).
+  const rows = useOpenRows()
   const items = Array.isArray(answer?.links) ? answer.links : []
   const deps = () => ({ api, tenant: session.tenant() })
   const convOf = (it) => (typeof it?.conversation === 'string' ? it.conversation : '')
@@ -384,35 +448,38 @@ function Links({ d, url, answer, reload, log }) {
 
   return (
     <ContentPanel span={12} padding={0} title={`Links · ${items.length}`} subtitle={add ? `${add.label}: what is shown where.` : undefined}>
-      <div className="m-3 grid gap-3 bg-studio-card px-4 py-3">
+      <div className="grid gap-3 p-3">
         {items.length === 0 && <p className={`m-0 ${muted}`}>No links yet.</p>}
-        {items.map((it) => {
-          const word = P.stateWord(d, it.state)
-          const why = P.reasonText(d, it.reason, it)
-          const conversation = convOf(it)
-          const posts = !!conversation && Posts.canChoose(d, it)
-          const part = (name) => ({ 'aria-expanded': opened === `${name} ${conversation}`, onClick: () => setOpened((o) => (o === `${name} ${conversation}` ? '' : `${name} ${conversation}`)) })
-          return (
-            <div key={P.linkLabel(d, it) || JSON.stringify(it)} className="border-b border-studio-rule pb-2 last:border-b-0">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="grid min-w-0 gap-0.5">
-                <span className="truncate text-[13px] text-studio-text">{P.linkLabel(d, it)}</span>
-                {why && <span className={muted}>{why}</span>}
-                {posts && <span className={muted}>{Posts.summary(d, it)}</span>}
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <Tag tone={word.tone}>{word.label}</Tag>
-                {it.state === 'refused' && <TerminalButton size="small" variant="ghost" onClick={reload}>Check again</TerminalButton>}
-                {posts && <TerminalButton size="small" variant="ghost" {...part('posts')}>Types of posts</TerminalButton>}
-                {conversation && d.permissions && <TerminalButton size="small" variant="ghost" {...part('permissions')}>Permissions</TerminalButton>}
-                {d.links.remove && <TerminalButton size="small" variant="ghost" onClick={() => setRemoving(it)}>{d.links.remove.label || 'Remove'}</TerminalButton>}
-              </div>
-            </div>
-            {posts && opened === `posts ${conversation}` && <div className="mt-2"><LinkPosts d={d} url={url} item={it} label={P.linkLabel(d, it)} log={log} onSaved={reload} /></div>}
-            {conversation && d.permissions && opened === `permissions ${conversation}` && <div className="mt-2"><LinkPermissions d={d} url={url} conversation={conversation} label={P.linkLabel(d, it)} log={log} /></div>}
-            </div>
-          )
-        })}
+        {items.length > 0 && (
+          <ListRows label="Links">
+            {items.map((it) => {
+              const word = P.stateWord(d, it.state)
+              const why = P.reasonText(d, it.reason, it)
+              const conversation = convOf(it)
+              const posts = !!conversation && Posts.canChoose(d, it)
+              const perms = !!conversation && !!d.permissions
+              const key = P.linkLabel(d, it) || JSON.stringify(it)
+              // A link with types of posts or permissions opens under its row; a link with neither is a plain row.
+              const more = posts || perms ? { expanded: rows.open.has(key), onClick: () => rows.toggle(key) } : {}
+              return (
+                <ListRow key={key} title={P.linkLabel(d, it)} subtitle={[why, posts && Posts.summary(d, it)].filter(Boolean).join(' · ')}
+                  meta={<Tag tone={word.tone}>{word.label}</Tag>} {...more}
+                  trailing={(
+                    <span className="flex flex-wrap items-center gap-2">
+                      {it.state === 'refused' && <TerminalButton size="small" variant="ghost" onClick={reload}>Check again</TerminalButton>}
+                      {d.links.remove && <TerminalButton size="small" variant="ghost" onClick={() => setRemoving(it)}>{d.links.remove.label || 'Remove'}</TerminalButton>}
+                    </span>
+                  )}
+                  details={posts || perms ? (
+                    <div className="grid gap-3">
+                      {posts && <Section title="Types of posts"><LinkPosts d={d} url={url} item={it} label={P.linkLabel(d, it)} log={log} onSaved={reload} /></Section>}
+                      {perms && <Section title="Permissions"><LinkPermissions d={d} url={url} conversation={conversation} label={P.linkLabel(d, it)} log={log} /></Section>}
+                    </div>
+                  ) : undefined} />
+              )
+            })}
+          </ListRows>
+        )}
       </div>
       {add && (
         <div className="m-3 mt-0 grid gap-3 border border-studio-rule bg-studio-ground px-4 py-3">
@@ -538,6 +605,7 @@ export function PluginScreen({ entry, onBack, log, ret }) {
 export default function Plugins({ ctx, config }) {
   const entries = pluginEntries(config?.plugins)
   const [open, setOpen] = useState('')
+  const rows = useOpenRows()
   // Back from an install: open that plugin's page, which settles it once.
   const [ret, setRet] = useState(null)
   useEffect(() => {
@@ -558,7 +626,7 @@ export default function Plugins({ ctx, config }) {
   return (
     <Page title="Plugins" description="Other tools that connect to this organization. Each is a service that describes itself; this page draws what it describes.">
       <Section title="Available" count={entries.length}>
-        <ListRows label="Plugins">{entries.map((e) => <Overview key={e.url} url={e.url} onOpen={() => setOpen(e.url)} />)}</ListRows>
+        <ListRows label="Plugins">{entries.map((e) => <PluginRow key={e.url} entry={e} rows={rows} routeId={ctx.routeId} log={ctx.log} onOpen={() => setOpen(e.url)} />)}</ListRows>
       </Section>
     </Page>
   )

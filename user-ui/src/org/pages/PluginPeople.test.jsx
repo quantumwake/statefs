@@ -51,11 +51,11 @@ describe('Plugins page: people and permissions (version 3)', () => {
     await signIn(base({ [`GET ${URL_}/v1/plugin`]: [200, HOSTED] }))
     await open()
     expect(await screen.findByText('support → #support')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Permissions' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^support → #support/ })).toBeNull() // no permissions: a plain row, not a button
     expect(screen.queryByText(/^People/)).toBeNull()
   })
 
-  const openGrid = async () => { await open(); fireEvent.click(await screen.findByRole('button', { name: 'Permissions' })); await screen.findByRole('columnheader', { name: 'Talk' }) }
+  const openGrid = async () => { await open(); fireEvent.click(await screen.findByRole('button', { name: /^support → #support/ })); await screen.findByRole('columnheader', { name: 'Talk' }) }
   const toggle = (name) => screen.getByRole('switch', { name })
   const isOn = (name) => toggle(name).getAttribute('aria-checked') === 'true'
   const puts = (calls) => calls.filter((c) => c.key === `PUT ${PERMS}`).map((c) => c.body)
@@ -152,8 +152,9 @@ describe('Plugins page: people and permissions (version 3)', () => {
     const calls = await signIn(base())
     await open()
     expect(await screen.findByText('People · 1')).toBeTruthy()
-    const row = screen.getByText('U1').closest('div.flex')
-    fireEvent.click(within(row).getByRole('button', { name: 'Remove' }))
+    // a person opens under its row: the user, the member, and Remove
+    fireEvent.click(screen.getByRole('button', { name: /U1/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false)
     fireEvent.click(await screen.findByRole('button', { name: /^(OK|Accept|Confirm|Yes)$/i }))
     await vi.waitFor(() => expect(calls.some((c) => c.key === `DELETE ${URL_}/v1/slack/people/U1`)).toBe(true))

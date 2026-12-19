@@ -6,8 +6,10 @@
 //              line; it folds to an icon rail, and below 760px it is a
 //              drawer
 //   content    the section's page
-//   Window     the inspector: the cluster, or one replication group,
-//              floating beside the page (maximized on a phone)
+//   Window     the inspector of the cluster, floating beside the page
+//              (maximized on a phone). A replication group is not here: it
+//              is a row of the Groups table on the Health page, and a click
+//              on a group in the graph opens that row (#/health/<group>)
 //   StatusBar  the connection and the cluster-wide numbers
 //
 // Nothing of the shell is drawn here: the layout, the drawer, the windows
@@ -31,7 +33,7 @@ import NamespacesPanel from './components/NamespacesPanel'
 import HealthPage from './health/HealthPage'
 import TopologyGraph from './topology/TopologyGraph'
 import { DIRECTORY_ID, flowRates, namespaceLayer, primaryOf } from './topology/model'
-import { GroupInspector, ClusterInspector } from './inspect/Inspectors'
+import { ClusterInspector } from './inspect/Inspectors'
 import { SECTIONS, sectionOf, describe, useSection } from './shell/sections'
 
 const POLL_MS = 2000
@@ -89,7 +91,7 @@ function Console() {
   const [detail, setDetail] = useState(null)
   const [toast, setToast] = useState(null)
   const [confirm, setConfirm] = useState(null) // { verb, id }
-  const [section, go] = useSection()
+  const [section, go, link] = useSection()
   const prev = useRef(null)
   const prevNodes = useRef(null)
 
@@ -191,26 +193,15 @@ function Console() {
   }, [layer, section.id, expandedKey])
 
   // ── the inspector ─────────────────────────────────────────────────────
+  // The cluster opens in a window. A group opens as its row on the Health
+  // page: the graph's click goes there. The row reads the group's record
+  // itself (inspect/Inspectors.jsx, GroupDetails).
   const openDetail = useCallback(async (id) => {
+    if (id !== DIRECTORY_ID) { go('health', id); return }
     setSelected(id)
     setDetail(null)
-    if (id === DIRECTORY_ID) {
-      try { setDetail(await api.info()) } catch (e) { setDetail({ error: String(e.message || e) }) }
-      return
-    }
-    // A group: node detail + the primary's sizes for the footprint chart.
-    // NOT the namespace listing: a group holds tens of thousands, so the
-    // inspector links to the Namespaces page, which searches and pages
-    // them on the server.
-    try {
-      const [d, gv] = await Promise.all([
-        api.nodeDetail(id),
-        api.group(id).catch(() => null),
-      ])
-      const primary = gv && (gv.instances || []).find((i) => i.role === 'PRIMARY' && i.status !== 'DEAD')
-      setDetail({ ...d, primary_sizes: primary ? primary.sizes : {} })
-    } catch (e) { setDetail({ error: String(e.message || e) }) }
-  }, [])
+    try { setDetail(await api.info()) } catch (e) { setDetail({ error: String(e.message || e) }) }
+  }, [go])
   const closeDetail = useCallback(() => { setSelected(null); setDetail(null) }, [])
   // The group a "Namespaces in this group" click hands to the Namespaces
   // page as its starting filter. Any other way into the page starts clean:
@@ -219,7 +210,7 @@ function Console() {
   const [nsGroup, setNsGroup] = useState('')
   useEffect(() => { if (section.id !== 'namespaces') setNsGroup('') }, [section.id])
   const openNamespaces = useCallback((group) => { setNsGroup(group); go('namespaces') }, [go])
-  // The inspector belongs to the topology: it closes when the page changes.
+  // The cluster inspector belongs to the topology: it closes when the page changes.
   useEffect(() => { if (section.id !== 'topology') closeDetail() }, [section.id, closeDetail])
 
   // ── operator verbs: each one confirmed first ──────────────────────────
@@ -229,10 +220,8 @@ function Console() {
     setConfirm(null)
     const call = verb === 'cordon' ? () => api.cordon(id) : verb === 'uncordon' ? () => api.uncordon(id) : () => api.evict(id, true)
     try { await call(); showToast(`${verb} ${id}: done`) } catch (e) { showToast(`${verb} ${id} failed: ${e.message || e}`) }
-    if (verb === 'evict' && selected === id) closeDetail()
-    else if (selected === id) openDetail(id)
     refresh()
-  }, [confirm, selected, showToast, closeDetail, openDetail, refresh])
+  }, [confirm, showToast, refresh])
 
   // ── the shell ─────────────────────────────────────────────────────────
   const perNode = useMemo(() => stats.states_per_node || {}, [stats])
@@ -276,13 +265,14 @@ function Console() {
   )
 
   let page
-  if (section.id === 'tenants') page = <div className="h-full min-h-0 overflow-auto p-3"><TenantsPanel onToast={showToast} /></div>
-  else if (section.id === 'applications') page = <div className="h-full min-h-0 overflow-auto p-3"><ApplicationsPanel onToast={showToast} /></div>
+  if (section.id === 'tenants') page = <div className="h-full min-h-0 overflow-auto p-3"><TenantsPanel onToast={showToast} link={link} /></div>
+  else if (section.id === 'applications') page = <div className="h-full min-h-0 overflow-auto p-3"><ApplicationsPanel onToast={showToast} link={link} /></div>
   // Namespaces is a fixed-height workbench that scrolls inside its own
   // panels (a table under a pinned pager, a wizard step under a pinned
   // footer), so its frame does not scroll.
-  else if (section.id === 'namespaces') page = <div className="h-full min-h-0 overflow-hidden"><NamespacesPanel onToast={showToast} nodes={nodes} groups={groups} initialGroup={nsGroup} /></div>
-  else if (section.id === 'health') page = <div className="h-full min-h-0 overflow-auto"><HealthPage nodes={nodes} perNode={perNode} nodeMetrics={nodeMetrics} groups={groups} events={events} rps={rps} p95hist={p95hist} metrics={metrics} /></div>
+  else if (section.id === 'namespaces') page = <div className="h-full min-h-0 overflow-hidden"><NamespacesPanel onToast={showToast} nodes={nodes} groups={groups} initialGroup={nsGroup} link={link} /></div>
+  else if (section.id === 'health') page = <div className="h-full min-h-0 overflow-auto"><HealthPage nodes={nodes} perNode={perNode} nodeMetrics={nodeMetrics} groups={groups} events={events} rps={rps} p95hist={p95hist} metrics={metrics}
+    linked={link.id} actions={{ onCordon: ask('cordon'), onUncordon: ask('uncordon'), onEvict: ask('evict'), onToast: showToast, onOpenNamespaces: openNamespaces }} /></div>
   else if (!loaded && !error) page = <Centered>Connecting to the directory…</Centered>
   else if (nodes.length === 0) page = <Centered>{error ? 'The directory is not answering. The console retries every 2 seconds.' : 'No groups are registered. Start a statefs member with CLUSTER_URL set.'}</Centered>
   else page = <TopologyGraph nodes={nodes} groups={groups} counts={perNode} rates={flow?.rates} namespaces={nsLayer} layer={layer} onLayer={onLayer} onSelect={openDetail} onToast={showToast} onExpandedChange={setExpanded} />
@@ -295,12 +285,9 @@ function Console() {
           <TerminalErrorBoundary label={section.label} resetKey={section.id}>{page}</TerminalErrorBoundary>
         </div>
         {selected && (
-          <InspectorWindow title={selected === DIRECTORY_ID ? 'Cluster' : selected} onClose={closeDetail}>
+          <InspectorWindow title="Cluster" onClose={closeDetail}>
             <TerminalErrorBoundary label="the inspector" resetKey={selected}>
-              {selected === DIRECTORY_ID
-                ? <ClusterInspector detail={detail} />
-                : <GroupInspector id={selected} detail={detail} instances={groups[selected]?.instances || []}
-                  onCordon={ask('cordon')} onUncordon={ask('uncordon')} onEvict={ask('evict')} onToast={showToast} onOpenNamespaces={openNamespaces} />}
+              <ClusterInspector detail={detail} />
             </TerminalErrorBoundary>
           </InspectorWindow>
         )}

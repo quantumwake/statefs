@@ -28,7 +28,7 @@ function ShortId({ id }) {
 // namespace's head and the slowest member's mark. `behind` is absent
 // whenever the head is unknown or any live member is silent, and the cell
 // simply says nothing in that case rather than guessing a number.
-function indexSummaryCell(summary) {
+export function indexSummaryCell(summary) {
   const { declared, worst_state: worst, behind, reporting, members } = summary
   const gap = behind > 0 ? ` · slowest member is ${behind.toLocaleString()} rows behind the head` : ''
   const title = worst === 'unreported'

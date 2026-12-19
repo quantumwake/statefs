@@ -3,7 +3,8 @@
 // guide the same as the words on the screens that it names.
 import { readFileSync } from 'node:fs'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup } from '@testing-library/react'
+import { useState } from 'react'
+import { render, screen, fireEvent, cleanup, within } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { guideFor, firstOpen, guideHidden, hideGuide, allDone, withMarks, guideMarks, markGuide, guideKey } from '../lib/guide'
 import { labelOf } from '../lib/allowedKinds'
@@ -78,9 +79,10 @@ describe('the guide on the screen', () => {
   const show = (marks = []) => {
     const f = { openDialog: vi.fn(), go: vi.fn(), select: vi.fn(), onHide: vi.fn(), onMark: vi.fn(), log: vi.fn() }
     const jobs = withMarks(guideFor(admin), marks)
-    render(<ThemeProvider theme={defaultTheme}><Guide jobs={jobs} first={firstOpen(jobs)} channels={CHANNELS} {...f} /></ThemeProvider>)
+    render(<ThemeProvider theme={defaultTheme}><Guide jobs={jobs} channels={CHANNELS} {...f} /></ThemeProvider>)
     return f
   }
+  const jobs = () => guideFor(admin)
   const click = (name) => fireEvent.click(screen.getByRole('button', { name }))
 
   it('opens a dialog, a section, and the channel that has no limits yet', () => {
@@ -94,10 +96,10 @@ describe('the guide on the screen', () => {
     expect(f.select).toHaveBeenCalledWith({ type: 'namespace', id: 'n1' })
   })
 
-  it('shows the next step first, with one primary button, and the done jobs as done', () => {
+  it('shows the next step open first, with one primary button, and the done jobs as done', () => {
     const f = show()
     const next = screen.getByRole('region', { name: 'Connect your agents' })
-    expect(next.textContent).toMatch(/^Step 2 of 5Connect your agents/)
+    expect(next.textContent).toMatch(/^Step 2 of 5/)
     const docs = screen.getByRole('link', { name: 'How to install parley' })
     expect(docs.getAttribute('href')).toContain('parley')
     expect(docs.getAttribute('target')).toBe('_blank')
@@ -107,7 +109,36 @@ describe('the guide on the screen', () => {
     click('Mark as done')
     expect(f.onMark).toHaveBeenCalledWith('agent', true)
     click(/Make a channel/)
-    expect(screen.queryByRole('button', { name: 'Mark as done' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Mark as done' })).toHaveLength(1)
+    expect(within(screen.getByRole('region', { name: 'Make a channel' })).queryByRole('button', { name: 'Mark as done' })).toBeNull()
+  })
+
+  it('after Mark as done, focus is on the next job title, so a second Enter marks nothing', () => {
+    function Harness() {
+      const [marks, setMarks] = useState([])
+      const jobs = withMarks(guideFor(admin), marks)
+      return <ThemeProvider theme={defaultTheme}><Guide jobs={jobs} channels={CHANNELS} openDialog={vi.fn()} go={vi.fn()} select={vi.fn()} onHide={vi.fn()} onMark={(id, done) => setMarks((m) => markGuide(m, id, done))} log={vi.fn()} /></ThemeProvider>
+    }
+    render(<Harness />)
+    click('Mark as done') // the agent job
+    const next = screen.getByRole('heading', { name: 'Let others in' })
+    expect(document.activeElement).toBe(next)
+    expect(next.getAttribute('tabindex')).toBe('-1')
+  })
+
+  it('a job that is done is never the focal job; marking the last one moves focus to the closing line', () => {
+    show(['agent', 'people', 'plugins', 'limits'])
+    expect(screen.getByText('Every step is done.')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: /^Next:/ })).toBeNull()
+    cleanup()
+    function Harness() {
+      const [marks, setMarks] = useState(['agent', 'people', 'plugins'])
+      const jobs = withMarks(guideFor(admin), marks)
+      return <ThemeProvider theme={defaultTheme}><Guide jobs={jobs} channels={CHANNELS} openDialog={vi.fn()} go={vi.fn()} select={vi.fn()} onHide={vi.fn()} onMark={(id, done) => setMarks((m) => markGuide(m, id, done))} log={vi.fn()} /></ThemeProvider>
+    }
+    render(<Harness />)
+    click('Mark as done') // limits, the last one
+    expect(document.activeElement).toBe(screen.getByText('Every step is done.'))
   })
 
   it('a job marked as done can be marked as not done', () => {
@@ -116,6 +147,28 @@ describe('the guide on the screen', () => {
     click(/Connect your agents/)
     click('Mark as not done')
     expect(f.onMark).toHaveBeenCalledWith('agent', false)
+  })
+
+  it('the next job is the focal point, large and open; the others are rows that open in place, several at once', () => {
+    show()
+    const first = jobs().find((j) => j.id === firstOpen(jobs()))
+    // The focal job: a region named for it, with its title as a heading and its steps; no row toggles it.
+    const focal = screen.getByRole('region', { name: `Next: ${first.title}` })
+    expect(within(focal).getByRole('heading', { name: first.title })).toBeTruthy()
+    expect(within(focal).getByText(/Step \d+ of \d+/)).toBeTruthy()
+    const rows = screen.getByRole('list', { name: 'All steps' })
+    expect(within(rows).queryByRole('button', { name: new RegExp(first.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) })).toBeNull()
+    // The other jobs: rows, closed at first; a click opens one, a second closes it; two can be open.
+    const others = jobs().filter((j) => j.id !== first.id)
+    const lit = (t) => new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    const row = (j) => within(rows).getByRole('button', { name: lit(j.title) })
+    for (const j of others) expect(row(j).getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(row(others[0]))
+    fireEvent.click(row(others[1]))
+    expect(row(others[0]).getAttribute('aria-expanded')).toBe('true')
+    expect(row(others[1]).getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(row(others[0]))
+    expect(row(others[0]).getAttribute('aria-expanded')).toBe('false')
   })
 
   it('can be hidden, and this browser keeps that', () => {

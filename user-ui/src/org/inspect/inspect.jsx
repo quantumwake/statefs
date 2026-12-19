@@ -5,15 +5,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   TerminalButton, TerminalInput, TerminalToggle, TerminalTabViewSection, TerminalDialogConfirmation,
-  TerminalSecretReveal, TerminalPagedList, usePagedList, FilterChips,
+  TerminalSecretReveal, TerminalDialog, TerminalPagedList, usePagedList, FilterChips,
 } from '@quantumwake/terminal-ux-components'
 import { Plus, Play, Copy, MessagesSquare } from 'lucide-react'
 import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
 import { ownershipWords } from '../../graph/ownership'
-import { Prop, Actions, Empty, Hint, DialogActions, CapsPicker, NamespaceRow, Person, KindTag, CodeLine, Link, shellWord, muted, short, nsLabel, fmtDate, fmtDay } from '../../ui/bits'
+import { Prop, Actions, Empty, Section, Hint, DialogActions, CapsPicker, NamespaceRow, Person, KindTag, CodeLine, Link, shellWord, muted, short, nsLabel, fmtDate, fmtDay } from '../../ui/bits'
 import { kindOf, canConvert, KIND_CHANNEL, KIND_LOG, KIND_DATA } from '../../lib/kinds'
 import { personName, nameFor, onBehalfOf } from '../../lib/people'
+import { rowId } from '../../lib/openRows'
 import { RefusalNotice } from '../dialogs/RefusalNotice'
 
 // everyone: the organization's people (OrgShell puts the member list on
@@ -243,12 +244,16 @@ export function SharedWith({ ns, grants, people, manage, onSelect, onChangeGrant
 }
 
 // SeatTeams: the teams of a seat, each a link, or a dash for none.
-function SeatTeams({ teams, onSelect }) {
+function SeatTeams({ teams, onTeam }) {
   if (!teams.length) return '—'
-  return teams.map((t, i) => <span key={t.name}><Link onClick={() => onSelect({ type: 'team', id: t.name })}>{t.name}</Link>{i < teams.length - 1 && ', '}</span>)
+  return teams.map((t, i) => <span key={t.name}><Link onClick={() => onTeam(t.name)}>{t.name}</Link>{i < teams.length - 1 && ', '}</span>)
 }
 
-export function MemberProperties({ member, graph, grantsTick, onCredential, onGrant, onSelect, onRefresh, onClear, onShare, onChangeGrant, log, enrollment }) {
+// MemberDetails: what a seat shows when its row is open on the Members page
+// (an administrator, or the seat itself): the facts and the buttons to act,
+// then what it owns, what it is granted, its access, its credentials. A
+// seat that is not in the graph is a PersonDetails (the directory card).
+export function MemberDetails({ member, graph, grantsTick, onCredential, onGrant, onSelect, onRefresh, onShare, onChangeGrant, onTeam, log, enrollment }) {
   const [confirm, setConfirm] = useState(false)
   const self = member.username === session.username()
   const creds = graph.authenticators.filter((a) => a.identity_id === member.identity_id)
@@ -263,44 +268,43 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onGr
   const teamList = useResource('teams', api.teams).data?.teams
   const teams = teamList && teamList.filter((t) => (t.seats || []).includes(member.username))
   return (
-    <>
-      <TerminalTabViewSection look="studio" title={personName(member)} items={{
-        who: { content: <div className="px-4 py-2"><Person m={member} note={[self ? '(you)' : '', onBehalfOf(member, everyone(graph))].filter(Boolean).join(' · ')} /></div> },
-        summary: { content: <div className="px-4 py-2 text-[13px] text-studio-text">{ownershipWords(owns, granted)}{member.is_admin ? ' · admin' : ''}</div> },
-        kind: { content: <Prop k="Kind" v={member.kind} /> },
-        seated: { content: <Prop k="Seated" v={fmtDate(member.created_at)} /> },
-        teams: { content: teams ? <Prop k="Teams" v={<SeatTeams teams={teams} onSelect={onSelect} />} /> : null },
-        live: { content: <Prop k="Live sessions" v={live ? <button className="text-studio-link" onClick={() => onSelect({ type: 'sessions', id: member.id })}>{live}</button> : 0} /> },
-        admin: { content: member.kind === 'person' && session.isAdmin() ? <div className="flex items-center justify-between px-4 py-2"><span className="text-[13px] text-studio-faint">organization admin</span><TerminalToggle size="small" checked={member.is_admin} disabled={self} onChange={(v) => act(() => api.setAdmin(member.username, v), `${personName(member)} admin=${v}`)} /></div> : null },
-        rm: { content: !self && session.isAdmin() && <Actions><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Remove from organization</TerminalButton></Actions> },
-      }} />
-      <TerminalTabViewSection look="studio" title={`Owns · ${owns.toLocaleString()}`} depth={1} items={{
+    <div className="flex flex-col gap-4">
+      <div className="grid gap-1 text-[13px] text-studio-muted">
+        <span>{ownershipWords(owns, granted)}{member.is_admin ? ' · admin' : ''}</span>
+        <span>Seated {fmtDate(member.created_at)} · {live ? <Link onClick={() => onSelect({ type: 'sessions', id: member.id })}>{live} live {live === 1 ? 'session' : 'sessions'}</Link> : 'no live sessions'}</span>
+        {teams && <span>Teams: <SeatTeams teams={teams} onTeam={onTeam} /></span>}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {session.isAdmin() && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onGrant(member.id)}>Add a grant</TerminalButton>}
+        <TerminalButton size="small" variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => onCredential(member.id)}>Add a credential</TerminalButton>
+        {member.kind !== 'person' && session.isAdmin() && <TerminalButton size="small" variant="secondary" onClick={() => enrollment.begin(member)}>Enrollment URL</TerminalButton>}
+        {!self && session.isAdmin() && <TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Remove from organization</TerminalButton>}
+        {member.kind === 'person' && session.isAdmin() && (
+          <span className="ml-auto flex items-center gap-2 text-[13px] text-studio-faint">organization admin <TerminalToggle size="small" checked={member.is_admin} disabled={self} onChange={(v) => act(() => api.setAdmin(member.username, v), `${personName(member)} admin=${v}`)} /></span>
+        )}
+      </div>
+      <EnrollmentInline enrollment={enrollment} member={member} />
+      <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Owns · ${owns.toLocaleString()}`} depth={1} items={{
         list: { content: <div className="flex max-h-72 flex-col"><OwnsList member={member} canShare={canShare} shared={shared} onSelect={onSelect} onShare={onShare} /></div> },
-      }} />
-      <TerminalTabViewSection look="studio" title={`Granted · ${(granted.read || 0) + (granted.write || 0)}`} depth={1} items={{
-        add: { content: session.isAdmin() && <Actions><TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onGrant(member.id)}>Add a grant</TerminalButton></Actions> },
+      }} /></div>
+      <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Granted · ${(granted.read || 0) + (granted.write || 0)}`} depth={1} items={{
         list: { content: <GrantedList member={member} graph={graph} onSelect={onSelect} onRefresh={onRefresh} onChangeGrant={onChangeGrant} log={log} /> },
-      }} />
-      {(self || session.isAdmin()) && <SeatAccess member={member} onSelectNamespace={(id) => onSelect({ type: 'namespace', id })} />}
-      <TerminalTabViewSection look="studio" title="Credentials" depth={1} items={{
-        add: { content: (
-          <Actions>
-            <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onCredential(member.id)}>Add a credential</TerminalButton>
-            {member.kind !== 'person' && session.isAdmin() && <TerminalButton size="small" variant="ghost" onClick={() => enrollment.begin(member)}>Enrollment URL</TerminalButton>}
-          </Actions>
-        ) },
-        enroll: { content: <EnrollmentInline enrollment={enrollment} member={member} /> },
+      }} /></div>
+      {(self || session.isAdmin()) && (
+        <div><Deeper label="Access paths" title={`Access · ${personName(member)}`}><SeatAccess member={member} onSelectNamespace={(id) => onSelect({ type: 'namespace', id })} /></Deeper></div>
+      )}
+      <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Credentials · ${creds.length}`} depth={1} items={{
         list: { content: creds.length === 0 ? <Empty>No credentials yet</Empty> : creds.map((a) => (
           <button key={a.id} onClick={() => onSelect({ type: 'credential', id: a.id })} className="flex w-full items-center justify-between px-4 py-2 text-left text-[13px] hover:bg-studio-selected">
             <span className="text-studio-text">{a.kind.replace('_', ' ')}{a.label && <span className="text-studio-muted"> · {a.label}</span>}</span>
             <span className="text-studio-faint">{a.kind === 'password' ? 'full' : (a.caps || []).join(' · ') || '—'}</span>
           </button>
         )) },
-      }} />
+      }} /></div>
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Remove member"
         content={`Remove ${personName(member)} (${member.username}) from ${session.tenant()}? Their grants here are revoked; the account survives elsewhere.`}
-        onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); act(() => api.removeMember(member.username), `${personName(member)} removed`); onClear() }} />
-    </>
+        onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); act(() => api.removeMember(member.username), `${personName(member)} removed`) }} />
+    </div>
   )
 }
 
@@ -311,7 +315,7 @@ export function MemberProperties({ member, graph, grantsTick, onCredential, onGr
 // it is already on the members listing; nothing here asks the server for
 // more (their keys, sessions and grants are an admin's to see). Anyone can
 // share with them what they own.
-export function PersonProperties({ member, graph, onGrant }) {
+export function PersonDetails({ member, graph, onGrant }) {
   const sponsor = onBehalfOf(member, everyone(graph))
   return (
     <TerminalTabViewSection look="studio" title={personName(member)} items={{
@@ -334,71 +338,63 @@ export const sessionPage = (memberId, keep = () => true) => async (limit, offset
   return { items: (out.sessions || []).filter(keep), pageCap: out.page_cap }
 }
 
-export function CredentialProperties({ cred, graph, onSelect, onRefresh, onClear, log }) {
+// CredentialDetails: what a credential shows when its row is open on the
+// Credentials page: its facts, the live sessions that it minted (a link to
+// each session), and revoke.
+export function CredentialDetails({ cred, graph, onSelect, onRefresh, log }) {
   const [confirm, setConfirm] = useState(false)
   const self = cred.username === session.username()
   const member = graph.members.find((m) => m.identity_id === cred.identity_id)
   const fetchPage = useMemo(() => sessionPage(member?.id || '', (x) => x.authenticator_id === cred.id), [member?.id, cred.id])
   const page = usePagedList(fetchPage, cred.id)
+  const [openJti, setOpenJti] = useState('') // the session shown under its row, from the object the row holds
   const revoke = async () => {
-    try { await api.revokeAuthenticator(cred.id, self ? '' : cred.username); log('credential revoked'); onClear(); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }
+    try { await api.revokeAuthenticator(cred.id, self ? '' : cred.username); log('credential revoked'); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }
   }
   return (
-    <>
-      <TerminalTabViewSection look="studio" title={`${cred.kind.replace('_', ' ')} · ${cred.label || '—'}`} items={{
-        who: { content: <Prop k="Member" v={nameFor(everyone(graph), cred.username)} /> },
-        prefix: { content: cred.key_prefix ? <Prop k="Prefix" v={cred.key_prefix + '…'} /> : null },
-        alg: { content: cred.alg ? <Prop k="Algorithm" v={cred.alg} /> : null },
-        caps: { content: <Prop k="Capabilities" v={cred.kind === 'password' ? 'full' : (cred.caps || []).join(' · ') || '—'} /> },
-        created: { content: <Prop k="Created" v={fmtDate(cred.created_at)} /> },
-        expires: { content: <Prop k="Expires" v={cred.expires_at ? fmtDate(cred.expires_at) : 'never'} /> },
-        used: { content: <Prop k="Last used" v={fmtDate(cred.last_used_at)} /> },
-      }} />
-      <TerminalTabViewSection look="studio" title="Sessions minted by this credential" depth={1} items={{ s: { content: (
-        <div className="flex max-h-64 flex-col"><TerminalPagedList page={page} rowKey={(x) => x.jti} empty="none live" renderRow={(x) => (
-          <button onClick={() => onSelect({ type: 'session', id: x.jti, session: x })} className="flex w-full justify-between px-4 py-2 text-left text-[13px] hover:bg-studio-selected"><span className="text-studio-text">{short(x.jti)}</span><span className="text-studio-faint">until {fmtDate(x.expires_at)}</span></button>
+    <div className="flex flex-col gap-4">
+      <div className="bg-studio-card">
+        <Prop k="Member" v={nameFor(everyone(graph), cred.username)} />
+        {cred.key_prefix && <Prop k="Prefix" v={cred.key_prefix + '…'} />}
+        {cred.alg && <Prop k="Algorithm" v={cred.alg} />}
+        <Prop k="Capabilities" v={cred.kind === 'password' ? 'full' : (cred.caps || []).join(' · ') || '—'} />
+        <Prop k="Created" v={fmtDate(cred.created_at)} />
+        <Prop k="Expires" v={cred.expires_at ? fmtDate(cred.expires_at) : 'never'} />
+        <Prop k="Last used" v={fmtDate(cred.last_used_at)} />
+      </div>
+      <Section title="Live sessions it minted">
+        <div className="flex max-h-64 flex-col bg-studio-card"><TerminalPagedList page={page} rowKey={(x) => x.jti} empty="none live" renderRow={(x) => (
+          <div>
+            <button aria-expanded={openJti === x.jti} onClick={() => setOpenJti((j) => (j === x.jti ? '' : x.jti))} className="flex w-full justify-between px-4 py-2 text-left text-[13px] hover:bg-studio-selected"><span className="text-studio-text">{short(x.jti)}</span><span className="text-studio-faint">until {fmtDate(x.expires_at)}</span></button>
+            {openJti === x.jti && <div className="px-4 pb-3"><SessionDetails s={x} graph={graph} onSelect={onSelect} minter={false} /></div>}
+          </div>
         )} /></div>
-      ) } }} />
-      {cred.kind !== 'password' && <TerminalTabViewSection look="studio" title="Actions" depth={1} items={{ a: { content: <Actions><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Revoke</TerminalButton></Actions> } }} />}
+      </Section>
+      {cred.kind !== 'password' && <div><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Revoke</TerminalButton></div>}
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Revoke credential"
         content={`Revoke this ${cred.kind.replace('_', ' ')}? Anything using it stops exchanging for tokens; tokens already issued run to their expiry.`}
         onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); revoke() }} />
-    </>
+    </div>
   )
 }
 
-// SessionList: one member's live tokens, paged from the server.
-export function SessionList({ memberId, graph, onSelect }) {
-  const member = graph.members.find((m) => m.id === memberId)
-  const page = usePagedList(useMemo(() => sessionPage(memberId), [memberId]), memberId)
-  const credOf = (x) => graph.authenticators.find((a) => a.id === x.authenticator_id)
-  return (
-    <TerminalPagedList page={page} rowKey={(x) => x.jti} empty="no live sessions"
-      header={<>Live sessions of <b className="text-studio-text">{member ? personName(member) : 'member'}</b> — {(graph.session_counts?.[memberId] || 0).toLocaleString()} unexpired tokens, newest expiry first.</>}
-      renderRow={(x) => {
-        const c = credOf(x)
-        return (
-          <button onClick={() => onSelect({ type: 'session', id: x.jti, session: x })} className="block w-full border-b border-studio-rule px-3 py-2 text-left hover:bg-studio-selected">
-            <div className="flex justify-between font-mono text-xs"><span className="text-studio-text">{x.kind.replace('_', ' ')}{c?.label ? ` · ${c.label}` : ''}</span><span className="text-studio-faint">until {fmtDate(x.expires_at)}</span></div>
-            <div className="text-xs text-studio-faint">{short(x.jti)} · issued {fmtDate(x.issued_at)}</div>
-          </button>
-        )
-      }} />
-  )
-}
-
-export function SessionProperties({ s, graph, onSelect }) {
+// SessionDetails: what a live token shows when its row is open on the Sessions
+// page: who, which credential minted it (a link to it), when it was made and
+// when it ends.
+// minter=false hides the credential line: the credential's own card shows it.
+export function SessionDetails({ s, graph, onSelect, minter = true }) {
   const cred = graph.authenticators.find((a) => a.id === s.authenticator_id)
   return (
-    <TerminalTabViewSection look="studio" title={`session · ${short(s.jti)}`} items={{
-      who: { content: <Prop k="Member" v={nameFor(everyone(graph), s.username)} /> },
-      via: { content: <Prop k="Minted by" v={cred ? <button className="text-studio-link" onClick={() => onSelect({ type: 'credential', id: cred.id })}>{cred.kind.replace('_', ' ')} · {cred.label || '—'}</button> : `${s.kind.replace('_', ' ')} (credential gone)`} /> },
-      issued: { content: <Prop k="Issued" v={fmtDate(s.issued_at)} /> },
-      expires: { content: <Prop k="Expires" v={fmtDate(s.expires_at)} /> },
-      jti: { content: <Prop k="Jti" v={s.jti} /> },
-      back: { content: <Actions><TerminalButton size="small" variant="ghost" onClick={() => onSelect({ type: 'sessions', id: s.membership_id })}>All sessions of this member</TerminalButton></Actions> },
-      note: { content: <div className={`px-4 py-2 ${muted}`}>Tokens are short-lived and stateless; this entry ages out at expiry. Revocation by jti is the recorded follow-up (RFC-0012 §4).</div> },
-    }} />
+    <div className="flex flex-col gap-3">
+      <div className="bg-studio-card">
+        <Prop k="Member" v={nameFor(everyone(graph), s.username)} />
+        {minter && <Prop k="Minted by" v={cred ? <button className="text-studio-link" onClick={() => onSelect({ type: 'credential', id: cred.id })}>{cred.kind.replace('_', ' ')} · {cred.label || '—'}</button> : `${s.kind.replace('_', ' ')} (credential gone)`} />}
+        <Prop k="Issued" v={fmtDate(s.issued_at)} />
+        <Prop k="Expires" v={fmtDate(s.expires_at)} />
+        <Prop k="Jti" v={s.jti} mono />
+      </div>
+      <p className={`m-0 ${muted}`}>Tokens are short-lived and stateless; this entry ages out at expiry. Revocation by jti is the recorded follow-up (RFC-0012 §4).</p>
+    </div>
   )
 }
 
@@ -445,7 +441,24 @@ export function useNamespaceGrants(namespace, tick) {
 // NamespaceProperties: one namespace — its record, its kind (lib/kinds.js)
 // and the one line that puts it to use: `parley join <name>` for a
 // channel, the Python write call (and, for data, a query) otherwise.
-export function NamespaceProperties({ ns, graph, grantsTick, onQuery, onSelect, onRefresh, onClear, onShare, onChangeGrant, log }) {
+// Deeper: long detail stays one click deeper. A button opens it in a window.
+function Deeper({ label, title, children }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <TerminalButton size="small" variant="secondary" onClick={() => setOpen(true)}>{label}</TerminalButton>
+      <TerminalDialog isOpen={open} onClose={() => setOpen(false)} title={title} width="min(96vw, 56rem)">
+        <div className="max-h-[70vh] overflow-y-auto">{open && children}</div>
+      </TerminalDialog>
+    </>
+  )
+}
+
+// NamespaceDetails: what a namespace shows when its row is open (the
+// Namespaces page, the overview, a team): its facts, how to use it, who it is
+// shared with, and the buttons to act. The allowed kinds, the indexes and the
+// access paths are long: each is one click deeper, in a window.
+export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onRefresh, onDeleted = () => {}, onShare, onChangeGrant, log }) {
   const [confirm, setConfirm] = useState(false)
   const [converting, setConverting] = useState(false)
   const [tick, setTick] = useState(0)
@@ -456,52 +469,67 @@ export function NamespaceProperties({ ns, graph, grantsTick, onQuery, onSelect, 
   const scope = ns.scope || {}
   const grants = useNamespaceGrants(ns.namespace, `${tick}:${grantsTick}:${graph.grants.length}`)
   const remove = async () => {
-    try { await api.deleteNamespace(ns.namespace); log(`deleted ${nsLabel(ns)}`); onClear(); onRefresh() } catch (e) { log('delete failed: ' + (e.message || e)) }
+    try { await api.deleteNamespace(ns.namespace); log(`deleted ${nsLabel(ns)}`); onRefresh(); onDeleted(ns.namespace) } catch (e) { log('delete failed: ' + (e.message || e)) }
   }
   const revoke = async (g) => {
     try { await api.revokeGrant(g.username, ns.namespace); log(`${nameFor(everyone(graph), g.username)}'s ${g.access} on ${nsLabel(ns)} revoked`); setTick((t) => t + 1); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }
   }
   return (
-    <>
-      <TerminalTabViewSection look="studio" title={ns.display_name || 'namespace'} items={{
-        kind: { content: <Prop k="Kind" v={<KindTag kind={kind} />} /> },
-        id: { content: <Prop k="Id" v={<span className="flex items-center gap-1">{short(ns.namespace)}<button onClick={() => { navigator.clipboard?.writeText(ns.namespace); log('namespace id copied') }} title="copy id"><Copy className="h-4 w-4 text-studio-link" /></button></span>} /> },
-        desc: { content: kind === KIND_LOG ? null : <DescriptionRow ns={ns} onRefresh={onRefresh} log={log} /> },
-        records: { content: scope.kind === KIND_LOG ? <Prop k="Records" v={scope.records || '—'} /> : null },
-        source: { content: scope.kind === KIND_LOG ? <Prop k="Source" v={scope.source || '—'} /> : null },
-        tags: { content: <Prop k="Tags" v={(scope.tags || []).join(' · ') || '—'} /> },
-        created: { content: <Prop k="Created" v={fmtDate(ns.pinned_at)} /> },
-        owner: { content: <Prop k="Owner" v={owner ? <button className="text-studio-link" title="open the owner — what they own and are granted" onClick={() => onSelect({ type: 'member', id: owner.id })}>{personName(owner)} · {owner.kind}{mine ? ' (you)' : ''}</button> : mine ? 'you' : ns.owner_membership_id ? 'another member' : 'organization-wide'} /> },
-        dur: { content: <Prop k="Durability" v={ns.durability || 'async'} /> },
-        conv: { content: scope.converted_at ? <div className={`px-4 py-2 ${muted}`}>{convertedWords(scope)}</div> : null },
-      }} />
-      <TerminalTabViewSection look="studio" title="Use it" depth={1} items={{ use: { content: <UseIt ns={ns} kind={kind} canShare={canShare} onShare={onShare} log={log} /> } }} />
-      <TerminalTabViewSection look="studio" title="Allowed kinds" depth={1} items={{ kinds: { content: <AllowedKindsSection ns={ns} people={everyone(graph)} onRefresh={onRefresh} log={log} /> } }} />
-      <TerminalTabViewSection look="studio" title="Indexes" depth={1} items={{ idx: { content: <IndexesSection ns={ns} canManage={canShare} log={log} /> } }} />
-      {canShare && <TerminalTabViewSection look="studio" title="Shared with" depth={1} items={{
-        list: { content: <SharedWith ns={ns} grants={grants} people={everyone(graph)} manage={session.canSetKinds()} onSelect={onSelect} onChangeGrant={onChangeGrant} onRevoke={revoke} /> },
-        add: { content: <Actions><TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onShare}>Share with a member</TerminalButton></Actions> },
-      }} />}
-      {canShare && <NamespaceAccess ns={ns} onSelectMember={(username) => {
-        const m = graph.members.find((x) => x.username === username)
-        onSelect(m ? { type: 'member', id: m.id } : { type: 'person', id: username })
-      }} />}
-      <TerminalTabViewSection look="studio" title="Actions" depth={1} items={{
-        a: { content: (
-          <Actions>
-            <TerminalButton size="small" icon={<Play className="h-4 w-4" />} onClick={onQuery}>Query</TerminalButton>
-            {canShare && canConvert(ns) && <TerminalButton size="small" variant="secondary" icon={<MessagesSquare className="h-4 w-4" />} onClick={() => setConverting(true)}>Make it a channel</TerminalButton>}
-            <TerminalButton size="small" variant="ghost" onClick={() => onSelect({ type: 'namespaces' })}>All namespaces</TerminalButton>
-            {canShare && <TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Delete</TerminalButton>}
-          </Actions>
-        ) },
-      }} />
+    <div className="flex flex-col gap-4">
+      <div className="bg-studio-card">
+        <Prop k="Kind" v={<KindTag kind={kind} />} />
+        <Prop k="Id" v={<span className="flex items-center gap-1">{short(ns.namespace)}<button onClick={() => { navigator.clipboard?.writeText(ns.namespace); log('namespace id copied') }} title="copy id"><Copy className="h-4 w-4 text-studio-link" /></button></span>} />
+        {kind !== KIND_LOG && <DescriptionRow ns={ns} onRefresh={onRefresh} log={log} />}
+        {scope.kind === KIND_LOG && <Prop k="Records" v={scope.records || '—'} />}
+        {scope.kind === KIND_LOG && <Prop k="Source" v={scope.source || '—'} />}
+        <Prop k="Tags" v={(scope.tags || []).join(' · ') || '—'} />
+        <Prop k="Created" v={fmtDate(ns.pinned_at)} />
+        <Prop k="Owner" v={<OwnerLink owner={owner} ns={ns} mine={mine} onSelect={onSelect} />} />
+        <Prop k="Durability" v={ns.durability || 'async'} />
+        {scope.converted_at && <div className={`px-4 py-2 ${muted}`}>{convertedWords(scope)}</div>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <TerminalButton size="small" icon={<Play className="h-4 w-4" />} onClick={onQuery}>Query</TerminalButton>
+        {canShare && <TerminalButton size="small" variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => onShare(ns)}>Share with a member</TerminalButton>}
+        {canShare && canConvert(ns) && <TerminalButton size="small" variant="secondary" icon={<MessagesSquare className="h-4 w-4" />} onClick={() => setConverting(true)}>Make it a channel</TerminalButton>}
+        {canShare && <TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Delete</TerminalButton>}
+      </div>
+      <Section title="Use it"><div className="bg-studio-card"><UseIt ns={ns} kind={kind} canShare={false} onShare={onShare} log={log} /></div></Section>
+      {canShare && <Section title="Shared with" count={grants.length}><div className="bg-studio-card"><SharedWith ns={ns} grants={grants} people={everyone(graph)} manage={session.canSetKinds()} onSelect={onSelect} onChangeGrant={onChangeGrant} onRevoke={revoke} /></div></Section>}
+      <div className="flex flex-wrap gap-2">
+        <Deeper label="Allowed kinds" title={`Allowed kinds · ${nsLabel(ns)}`}><AllowedKindsSection ns={ns} people={everyone(graph)} onRefresh={onRefresh} log={log} /></Deeper>
+        <Deeper label="Indexes" title={`Indexes · ${nsLabel(ns)}`}><IndexesSection ns={ns} canManage={canShare} log={log} /></Deeper>
+        {canShare && (
+          <Deeper label="Who has access" title={`Who has access · ${nsLabel(ns)}`}>
+            <NamespaceAccess ns={ns} onSelectMember={(username) => {
+              const m = graph.members.find((x) => x.username === username)
+              onSelect(m ? { type: 'member', id: m.id } : { type: 'person', id: username })
+            }} />
+          </Deeper>
+        )}
+      </div>
       <ConvertDialog ns={converting ? ns : null} onClose={() => setConverting(false)} onDone={onRefresh} log={log} />
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Delete namespace"
         content={`Delete ${ns.display_name || ns.namespace}? Every member's copy of its data is removed. This cannot be undone.`}
         onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); remove() }} />
-    </>
+    </div>
   )
+}
+
+// OwnerLink: the owner of a namespace, a link to the seat when it is known.
+function OwnerLink({ owner, ns, mine, onSelect }) {
+  if (owner) return <button className="text-studio-link" title="open the owner — what they own and are granted" onClick={() => onSelect({ type: 'member', id: owner.id })}>{personName(owner)} · {owner.kind}{mine ? ' (you)' : ''}</button>
+  if (mine) return 'you'
+  return ns.owner_membership_id ? 'another member' : 'organization-wide'
+}
+
+// NamespaceDetailsOf: the details of a namespace that a list knows by its row
+// only: it reads the full record (limits, description) when the row opens.
+export function NamespaceDetailsOf({ id, ...rest }) {
+  const res = useResource('ns:' + id, () => api.namespaceMeta(id))
+  if (res.error) return <div className="text-[13px] text-studio-danger" role="alert">{String(res.error.message || res.error)}</div>
+  if (!res.data || res.data.namespace !== id) return <Hint>Loading namespace…</Hint>
+  return <NamespaceDetails ns={res.data} {...rest} />
 }
 
 // convertedWords: "Converted to a channel on <day>; it had <n> rows before."
@@ -540,7 +568,7 @@ function UseIt({ ns, kind, canShare, onShare, log }) {
 // carry. The server filters by group and counts every group over the same
 // search, so a chip's number is what that chip lists, and both are only
 // ever what this seat may see.
-export function NamespaceList({ graph, tick = 0, onSelect, onNew, active = '' }) {
+export function NamespaceList({ graph, tick = 0, onNew, open, toggle, details, hide = '' }) {
   const [q, setQ] = useState('')
   const [group, setGroup] = useState(DEFAULT_GROUP)
   const { page, counts } = useGroupPage(q, group, { tick })
@@ -550,14 +578,16 @@ export function NamespaceList({ graph, tick = 0, onSelect, onNew, active = '' })
     <TerminalPagedList look="studio" page={page} rowKey={(n) => n.namespace} moreLabel="Show more"
       header={(
         <div className="flex flex-col gap-2">
-          <span>{total.toLocaleString()} namespace{total === 1 ? '' : 's'}, newest first. Search by name, tag or id; pick one to inspect it.</span>
+          <span>{total.toLocaleString()} namespace{total === 1 ? '' : 's'}, newest first. Search by name, tag or id; click one to open it.</span>
           <FilterChips label="Group" items={chips} value={group} onChange={setGroup} />
           <span className={muted}>{GROUP_HELP}</span>
         </div>
       )}
       search={{ value: q, onChange: setQ, placeholder: 'Search by name, tag or id', trailing: <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onNew} title="New namespace" aria-label="New namespace" /> }}
       empty={(searching) => (searching ? 'Nothing matches' : groupEmpty(group))}
-      renderRow={(n) => <NamespaceRow n={n} active={n.namespace === active} onClick={() => onSelect({ type: 'namespace', id: n.namespace })} />} />
+      renderRow={(n) => (n.namespace === hide ? null : (
+        <NamespaceRow n={n} id={rowId('namespace', n.namespace)} expanded={open.has(n.namespace)} onClick={() => toggle(n.namespace)} details={details(n)} />
+      ))} />
   )
 }
 
