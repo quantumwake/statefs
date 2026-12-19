@@ -1191,6 +1191,57 @@ func (f *fakeIdentity) grantTeam(teamID, namespace, access string, kinds []strin
 	f.teams[teamID].grants[namespace] = fakeTeamGrant{access: access, kinds: append([]string{}, kinds...), incarnation: incarnation}
 }
 
+// teamGrantOutcomes is the dry-run list. A move drops every team grant.
+// Name, then team id, so two runs list the same rows.
+func (f *fakeIdentity) teamGrantOutcomes(namespace string) []postgres.TeamGrantOutcome {
+	var out []postgres.TeamGrantOutcome
+	for _, team := range f.teams {
+		g, ok := team.grants[namespace]
+		if !ok {
+			continue
+		}
+
+		out = append(out, postgres.TeamGrantOutcome{
+			TeamID: team.id, Name: team.name, Access: g.access,
+			Kinds: append([]string{}, g.kinds...), Dropped: true,
+		})
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+
+		return out[i].TeamID < out[j].TeamID
+	})
+	return out
+}
+
+// teamGrantRows is the audit snapshot. An empty list is [], not null.
+func (f *fakeIdentity) teamGrantRows(namespace string) []postgres.TeamGrantRow {
+	out := []postgres.TeamGrantRow{}
+	for _, team := range f.teams {
+		g, ok := team.grants[namespace]
+		if !ok {
+			continue
+		}
+
+		out = append(out, postgres.TeamGrantRow{
+			TeamID: team.id, Access: g.access, Kinds: append([]string{}, g.kinds...),
+			Incarnation: fmt.Sprintf("%d", g.incarnation),
+		})
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].TeamID < out[j].TeamID })
+	return out
+}
+
+func (f *fakeIdentity) clearTeamGrants(namespace string) {
+	for _, team := range f.teams {
+		delete(team.grants, namespace)
+	}
+}
+
 func (f *fakeIdentity) seatByUsername(username string) (postgres.Membership, bool) {
 	for _, m := range f.memberships {
 		if m.Username == username {
@@ -2719,6 +2770,7 @@ func (f *fakeIdentity) MoveNamespaces(_ context.Context, req postgres.NamespaceM
 			item.Grants = append(item.Grants, g)
 		}
 
+		item.TeamGrants = f.teamGrantOutcomes(ns)
 		plan.Namespaces = append(plan.Namespaces, item)
 	}
 
@@ -2739,6 +2791,8 @@ func (f *fakeIdentity) MoveNamespaces(_ context.Context, req postgres.NamespaceM
 				plan.Totals.GrantsMapped++
 			}
 		}
+
+		plan.Totals.TeamGrantsRemoved += len(item.TeamGrants)
 	}
 
 	if req.DryRun {
@@ -2809,6 +2863,8 @@ func (f *fakeIdentity) MoveNamespaces(_ context.Context, req postgres.NamespaceM
 		}
 
 		grantsAfter := f.grantRowsFake(item.Namespace)
+		teamBefore := f.teamGrantRows(item.Namespace)
+		f.clearTeamGrants(item.Namespace)
 
 		f.moveAudit = append(f.moveAudit, postgres.NamespaceMoveAudit{
 			ID: f.id("aud"), BatchID: plan.BatchID, Namespace: item.Namespace,
@@ -2816,7 +2872,8 @@ func (f *fakeIdentity) MoveNamespaces(_ context.Context, req postgres.NamespaceM
 			FromTenantSlug: fromTenant.Slug, ToTenantSlug: toTenant.Slug,
 			FromOwnerMembershipID: fromOwnerPtr, ToOwnerMembershipID: toOwnerPtr,
 			FromScope: fromScope, GrantsBefore: grantsBefore, GrantsAfter: grantsAfter,
-			MovedBy: req.MovedBy, Note: req.Note, MovedAt: movedAt,
+			TeamGrantsBefore: teamBefore,
+			MovedBy:          req.MovedBy, Note: req.Note, MovedAt: movedAt,
 		})
 	}
 
@@ -2922,6 +2979,22 @@ func (f *fakeIdentity) ReverseNamespaceMove(_ context.Context, batchID, reversed
 
 			f.grants[g.MembershipID+"|"+a.Namespace] = g.Access
 			f.grantKinds[g.MembershipID+"|"+a.Namespace] = g.Kinds
+		}
+
+		f.clearTeamGrants(a.Namespace)
+		for _, g := range a.TeamGrantsBefore {
+			team, ok := f.teams[g.TeamID]
+			if !ok {
+				result.Namespaces[n].DroppedTeams = append(result.Namespaces[n].DroppedTeams, g.TeamID)
+				continue
+			}
+
+			var inc int64
+			if _, err := fmt.Sscan(g.Incarnation, &inc); err != nil {
+				return postgres.NamespaceMoveReversal{}, fmt.Errorf("reverse namespace move: team grant %s: %w", g.TeamID, err)
+			}
+
+			team.grants[a.Namespace] = fakeTeamGrant{access: g.Access, kinds: append([]string{}, g.Kinds...), incarnation: inc}
 		}
 
 		a.ReversedAt = &now

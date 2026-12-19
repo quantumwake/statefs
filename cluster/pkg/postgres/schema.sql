@@ -641,6 +641,9 @@ CREATE TABLE IF NOT EXISTS statefs_namespace_move (
     from_scope               JSONB NOT NULL DEFAULT '{}'::jsonb,
     grants_before            JSONB NOT NULL DEFAULT '[]'::jsonb,
     grants_after             JSONB NOT NULL DEFAULT '[]'::jsonb,
+    -- Team grants removed by this move. A reversal restores a row only
+    -- when that team still exists. A later forward move does not (RFC-0039 §6.2).
+    team_grants_before       JSONB NOT NULL DEFAULT '[]'::jsonb,
     moved_by                 TEXT NOT NULL,
     moved_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
     reversed_at              TIMESTAMPTZ,
@@ -657,6 +660,10 @@ ALTER TABLE statefs_namespace_move ADD COLUMN IF NOT EXISTS note TEXT NOT NULL D
 -- wants a reason on the record. Its own column rather than overwriting
 -- `note`, which must keep saying why the move happened.
 ALTER TABLE statefs_namespace_move ADD COLUMN IF NOT EXISTS reversed_note TEXT NOT NULL DEFAULT '';
+-- A table created before team grants does not gain this column from
+-- CREATE TABLE IF NOT EXISTS. The default is an empty list, so a reversal
+-- of an older move restores no team grant.
+ALTER TABLE statefs_namespace_move ADD COLUMN IF NOT EXISTS team_grants_before JSONB NOT NULL DEFAULT '[]'::jsonb;
 -- The console's history reads newest-first (moved_at); a reversal reads
 -- every row of one batch together.
 CREATE INDEX IF NOT EXISTS idx_namespace_move_batch ON statefs_namespace_move(batch_id);

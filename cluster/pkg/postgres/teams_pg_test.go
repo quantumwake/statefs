@@ -3,8 +3,10 @@
 package postgres
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -580,5 +582,231 @@ func TestMoveMergeKeepsNoneOverRead(t *testing.T) {
 				t.Fatalf("stored %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// moveOneTenant moves one namespace. The owner username is seated in both
+// organizations. A team grant is not a seat grant and is not mapped.
+func (f *fixture) moveOneTenant(from, to Tenant, namespace, owner string, dry bool) (NamespaceMovePlan, error) {
+	return f.store.MoveNamespaces(f.ctx, NamespaceMoveRequest{
+		FromTenant: from.Slug, ToTenant: to.Slug, Namespaces: []string{namespace},
+		Owners: map[string]string{owner: owner}, DryRun: dry,
+		MovedBy: "console", Note: "organization change",
+	})
+}
+
+func teamGrantSnapshot(t *testing.T, s *Store, namespace string) []string {
+	t.Helper()
+	rows, err := s.db.QueryContext(context.Background(),
+		`SELECT team_id::text, access, kinds::text, incarnation::text
+		   FROM statefs_team_grant WHERE namespace = $1 ORDER BY team_id`, namespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id, access, kinds, incarnation string
+		if err := rows.Scan(&id, &access, &kinds, &incarnation); err != nil {
+			t.Fatal(err)
+		}
+
+		out = append(out, id+"|"+access+"|"+kinds+"|"+incarnation)
+	}
+
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	return out
+}
+
+// TestMoveDropsTeamGrantsAndAForwardMoveDoesNotRestoreThem is RFC-0039
+// §6.2. A move removes the old organization's team grants. A later
+// forward move back does not put them back. Reversal of the first move
+// is refused once the namespace has moved again.
+func TestMoveDropsTeamGrantsAndAForwardMoveDoesNotRestoreThem(t *testing.T) {
+	f := newFixture(t)
+	src := f.tenant("alpha", "")
+	dst := f.tenant("beta", "")
+	ownerSrc := f.seat("ada", src.ID)
+	ownerDst := f.seat("ada", dst.ID)
+	ben := f.seat("ben", src.ID)
+	f.pin(pinSpec{namespace: "orders", tenantID: src.ID, owner: &ownerSrc.ID, displayName: "orders"})
+	reviewers := f.makeTeam(src.ID, "reviewers")
+	f.addToTeam(reviewers, src.ID, ben.ID)
+	f.teamGrant(reviewers, "orders", cluster.GrantWrite, []string{"post.decision"})
+	before := teamGrantSnapshot(t, f.store, "orders")
+	if len(before) != 1 {
+		t.Fatalf("seeded %d team grants, want 1", len(before))
+	}
+
+	dry, err := f.moveOneTenant(src, dst, "orders", "ada", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if dry.Totals.TeamGrantsRemoved != 1 || len(dry.Namespaces) != 1 || len(dry.Namespaces[0].TeamGrants) != 1 {
+		t.Fatalf("dry run totals %+v grants %+v", dry.Totals, dry.Namespaces)
+	}
+
+	listed := dry.Namespaces[0].TeamGrants[0]
+	if listed.Name != "reviewers" || listed.TeamID != reviewers || listed.Access != cluster.GrantWrite || !listed.Dropped {
+		t.Fatalf("dry run listed %+v", listed)
+	}
+
+	if got := teamGrantSnapshot(t, f.store, "orders"); fmt.Sprint(got) != fmt.Sprint(before) {
+		t.Fatalf("dry run changed team grants: %v -> %v", before, got)
+	}
+
+	plan, err := f.moveOneTenant(src, dst, "orders", "ada", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	batchID := plan.BatchID
+	dry.BatchID, plan.BatchID = "", ""
+	dry.DryRun, plan.DryRun = false, false
+	if dryJSON, runJSON := mustMarshalJSON(t, dry), mustMarshalJSON(t, plan); dryJSON != runJSON {
+		t.Fatalf("dry-run plan and run plan disagree:\ndry: %s\nrun: %s", dryJSON, runJSON)
+	}
+
+	if got := teamGrantSnapshot(t, f.store, "orders"); len(got) != 0 {
+		t.Fatalf("team grants after the move: %v", got)
+	}
+
+	got, err := f.store.EffectiveGrant(f.ctx, ben.ID, "orders")
+	if err != nil || !grantSame(got, cluster.EffectiveGrant{}) {
+		t.Fatalf("grant after the move: %+v %v", got, err)
+	}
+
+	audits, err := f.store.ListNamespaceMoves(f.ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(audits) != 1 || len(audits[0].TeamGrantsBefore) != 1 || audits[0].TeamGrantsBefore[0].TeamID != reviewers {
+		t.Fatalf("audit team grants %+v", audits)
+	}
+
+	if audits[0].TeamGrantsBefore[0].Access != cluster.GrantWrite || !slices.Equal(audits[0].TeamGrantsBefore[0].Kinds, []string{"post.decision"}) {
+		t.Fatalf("recorded grant %+v", audits[0].TeamGrantsBefore[0])
+	}
+
+	// A team grant made in the target organization is what the next
+	// forward move removes. It does not bring the source grant back.
+	locals := f.makeTeam(dst.ID, "locals")
+	f.addToTeam(locals, dst.ID, ownerDst.ID)
+	f.teamGrant(locals, "orders", cluster.GrantRead, nil)
+	back, err := f.moveOneTenant(dst, src, "orders", "ada", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if back.Totals.TeamGrantsRemoved != 1 || back.Namespaces[0].TeamGrants[0].Name != "locals" {
+		t.Fatalf("forward move back listed %+v", back.Namespaces)
+	}
+
+	if got := teamGrantSnapshot(t, f.store, "orders"); len(got) != 0 {
+		t.Fatalf("team grants after the move back: %v", got)
+	}
+
+	got, err = f.store.EffectiveGrant(f.ctx, ben.ID, "orders")
+	if err != nil || !grantSame(got, cluster.EffectiveGrant{}) {
+		t.Fatalf("grant after the move back: %+v %v", got, err)
+	}
+
+	if _, err := f.store.ReverseNamespaceMove(f.ctx, batchID, "console", "too late"); !errors.Is(err, ErrNamespaceMoveReversalRefused) {
+		t.Fatalf("reverse of the first move after a second move: %v", err)
+	}
+
+	if got := teamGrantSnapshot(t, f.store, "orders"); len(got) != 0 {
+		t.Fatalf("a refused reversal restored team grants: %v", got)
+	}
+}
+
+// TestReverseMoveRestoresTeamGrants is the other half of RFC-0039 §6.2.
+// A reversal of the move puts the recorded team grants back. A team
+// grant made in the target organization is removed. A recorded grant
+// whose team is gone stays gone, and that does not refuse the reversal.
+func TestReverseMoveRestoresTeamGrants(t *testing.T) {
+	f := newFixture(t)
+	src := f.tenant("alpha", "")
+	dst := f.tenant("beta", "")
+	ownerSrc := f.seat("ada", src.ID)
+	ownerDst := f.seat("ada", dst.ID)
+	ben := f.seat("ben", src.ID)
+	f.pin(pinSpec{namespace: "orders", tenantID: src.ID, owner: &ownerSrc.ID, displayName: "orders"})
+	f.pin(pinSpec{namespace: "notes", tenantID: src.ID, owner: &ownerSrc.ID, displayName: "notes"})
+	reviewers := f.makeTeam(src.ID, "reviewers")
+	editors := f.makeTeam(src.ID, "editors")
+	f.addToTeam(reviewers, src.ID, ben.ID)
+	f.addToTeam(editors, src.ID, ben.ID)
+	f.teamGrant(reviewers, "orders", cluster.GrantWrite, []string{"post.decision"})
+	f.teamGrant(editors, "notes", cluster.GrantRead, nil)
+	ordersBefore := teamGrantSnapshot(t, f.store, "orders")
+
+	plan, err := f.store.MoveNamespaces(f.ctx, NamespaceMoveRequest{
+		FromTenant: src.Slug, ToTenant: dst.Slug, Namespaces: []string{"orders", "notes"},
+		Owners: map[string]string{"ada": "ada"}, MovedBy: "console", Note: "organization change",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(teamGrantSnapshot(t, f.store, "orders")) != 0 || len(teamGrantSnapshot(t, f.store, "notes")) != 0 {
+		t.Fatal("the move left a team grant in place")
+	}
+
+	locals := f.makeTeam(dst.ID, "locals")
+	f.addToTeam(locals, dst.ID, ownerDst.ID)
+	f.teamGrant(locals, "orders", cluster.GrantWrite, []string{"post.ask"})
+	if _, err := f.store.db.ExecContext(f.ctx, `DELETE FROM statefs_team WHERE id = $1`, editors); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := f.store.ReverseNamespaceMove(f.ctx, plan.BatchID, "console", "putting it back")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := teamGrantSnapshot(t, f.store, "orders"); fmt.Sprint(got) != fmt.Sprint(ordersBefore) {
+		t.Fatalf("orders team grant after reversal: %v, want %v", got, ordersBefore)
+	}
+
+	notes := teamGrantSnapshot(t, f.store, "notes")
+	if len(notes) != 0 {
+		t.Fatalf("notes team grant came back without its team: %v", notes)
+	}
+
+	var dropped []string
+	for _, item := range result.Namespaces {
+		if item.Namespace == "notes" {
+			dropped = item.DroppedTeams
+		}
+
+		if item.Namespace == "orders" && len(item.DroppedTeams) != 0 {
+			t.Fatalf("orders dropped teams %v", item.DroppedTeams)
+		}
+	}
+
+	if len(dropped) != 1 || dropped[0] != editors {
+		t.Fatalf("dropped teams %v, want %s", dropped, editors)
+	}
+
+	got, err := f.store.EffectiveGrant(f.ctx, ben.ID, "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := cluster.EffectiveGrant{Access: cluster.GrantWrite, Kinds: []string{"post.decision"}, Source: []string{"reviewers"}}
+	if !grantSame(got, want) {
+		t.Fatalf("orders grant after reversal: %+v, want %+v", got, want)
+	}
+
+	got, err = f.store.EffectiveGrant(f.ctx, ben.ID, "notes")
+	if err != nil || !grantSame(got, cluster.EffectiveGrant{}) {
+		t.Fatalf("notes grant after reversal: %+v %v", got, err)
 	}
 }

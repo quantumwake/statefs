@@ -3,7 +3,9 @@
 // of namespace DATA (I-1): it rewrites exactly what RFC-0023 §1 names —
 // the pin's tenant_id, owner_membership_id, the scope blob's "tenant"
 // key, and the grant rows — plus one audit row per namespace, all in one
-// transaction per batch. planNamespaceMove is the ONE function that
+// transaction per batch. A team grant does not move. The move removes it
+// and records it (RFC-0039 §6.2). Only a reversal of that move restores
+// it. planNamespaceMove is the ONE function that
 // builds the plan; MoveNamespaces runs it under row locks and, for a
 // real run with no refusals, executes exactly what it found (I-3) in the
 // same transaction; ReverseNamespaceMove reads the audit rows back and
@@ -47,23 +49,35 @@ type GrantOutcome struct {
 // executed it, its outcome (the two are the same shape, per I-3).
 // Refusal is one of the stable codes RFC-0023 §6.3 names; "" = movable.
 type NamespaceMoveItem struct {
-	Namespace          string         `json:"namespace"`
-	DisplayName        string         `json:"display_name,omitempty"`
-	OldOwner           *SeatRef       `json:"old_owner,omitempty"`
-	NewOwner           *SeatRef       `json:"new_owner,omitempty"`
-	Grants             []GrantOutcome `json:"grants,omitempty"`
-	Cordoned           bool           `json:"cordoned"`
-	ApplicationCreated bool           `json:"application_created"`
-	Refusal            string         `json:"refusal,omitempty"`
+	Namespace          string             `json:"namespace"`
+	DisplayName        string             `json:"display_name,omitempty"`
+	OldOwner           *SeatRef           `json:"old_owner,omitempty"`
+	NewOwner           *SeatRef           `json:"new_owner,omitempty"`
+	Grants             []GrantOutcome     `json:"grants,omitempty"`
+	TeamGrants         []TeamGrantOutcome `json:"team_grants,omitempty"`
+	Cordoned           bool               `json:"cordoned"`
+	ApplicationCreated bool               `json:"application_created"`
+	Refusal            string             `json:"refusal,omitempty"`
 }
 
 // NamespaceMoveTotals summarises a plan for the console's dry-run header.
 type NamespaceMoveTotals struct {
-	Namespaces    int `json:"namespaces"`
-	Movable       int `json:"movable"`
-	Refused       int `json:"refused"`
-	GrantsMapped  int `json:"grants_mapped"`
-	GrantsDropped int `json:"grants_dropped"`
+	Namespaces        int `json:"namespaces"`
+	Movable           int `json:"movable"`
+	Refused           int `json:"refused"`
+	GrantsMapped      int `json:"grants_mapped"`
+	GrantsDropped     int `json:"grants_dropped"`
+	TeamGrantsRemoved int `json:"team_grants_removed,omitempty"`
+}
+
+// TeamGrantOutcome is one team grant a move removes. A team stays in
+// its organization, so the grant is not mapped. Dropped is always true.
+type TeamGrantOutcome struct {
+	TeamID  string   `json:"team_id"`
+	Name    string   `json:"name"`
+	Access  string   `json:"access"`
+	Kinds   []string `json:"kinds,omitempty"`
+	Dropped bool     `json:"dropped"`
 }
 
 // NamespaceMovePlan is what a dry run answers, and — byte for byte,
@@ -366,6 +380,12 @@ func planNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequest
 		}
 
 		item.Grants = grants
+		teamGrants, err := planTeamGrantsForMove(ctx, tx, pin.Namespace)
+		if err != nil {
+			return plan, fmt.Errorf("move namespaces: team grants for %s: %w", pin.Namespace, err)
+		}
+
+		item.TeamGrants = teamGrants
 		plan.Namespaces = append(plan.Namespaces, item)
 	}
 
@@ -405,6 +425,8 @@ func planNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequest
 				plan.Totals.GrantsMapped++
 			}
 		}
+
+		plan.Totals.TeamGrantsRemoved += len(item.TeamGrants)
 	}
 
 	return plan, nil
@@ -631,6 +653,41 @@ func planGrantsForMove(ctx context.Context, tx *sql.Tx, namespace string, req Na
 	return out, nil
 }
 
+// planTeamGrantsForMove lists the team grants a move removes. A team
+// stays in its organization, so none of these rows are mapped. The dry
+// run and the real run both show this list (RFC-0039 §6.2).
+func planTeamGrantsForMove(ctx context.Context, tx *sql.Tx, namespace string) ([]TeamGrantOutcome, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT tg.team_id::text, t.name, tg.access, tg.kinds::text
+		   FROM statefs_team_grant tg
+		   JOIN statefs_team t ON t.id = tg.team_id
+		  WHERE tg.namespace = $1
+		  ORDER BY t.name COLLATE "C", tg.team_id
+		    FOR UPDATE OF tg`, namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	defer rows.Close()
+	var out []TeamGrantOutcome
+	for rows.Next() {
+		var g TeamGrantOutcome
+		var kinds string
+		if err := rows.Scan(&g.TeamID, &g.Name, &g.Access, &kinds); err != nil {
+			return nil, err
+		}
+
+		if g.Kinds, err = decodeKinds(kinds); err != nil {
+			return nil, err
+		}
+
+		g.Dropped = true
+		out = append(out, g)
+	}
+
+	return out, rows.Err()
+}
+
 // executeNamespaceMove performs exactly the locked plan's writes: per
 // movable namespace, rewrite tenant_id/owner_membership_id, replace ONLY
 // the scope blob's "tenant" key, re-point or delete its grants, and
@@ -718,6 +775,15 @@ func executeNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequ
 			return fmt.Errorf("move namespaces: execute: clear grants %s: %w", item.Namespace, err)
 		}
 
+		// Every team grant on the namespace goes, including one that
+		// landed after the plan read it. The audit records the rows
+		// this statement removed. A later forward move does not put
+		// them back. Only a reversal of this move does.
+		teamGrantsBefore, err := deleteTeamGrants(ctx, tx, item.Namespace)
+		if err != nil {
+			return fmt.Errorf("move namespaces: execute: clear team grants %s: %w", item.Namespace, err)
+		}
+
 		var moved []GrantRow
 		for _, g := range item.Grants {
 			if g.Dropped || g.MappedTo == nil {
@@ -757,6 +823,11 @@ func executeNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequ
 			return err
 		}
 
+		teamGrantsBeforeJSON, err := json.Marshal(teamGrantsBefore)
+		if err != nil {
+			return err
+		}
+
 		auditID, err := newRandomUUID()
 		if err != nil {
 			return err
@@ -766,8 +837,8 @@ func executeNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequ
 			`INSERT INTO statefs_namespace_move
 			   (id, batch_id, namespace, from_tenant_id, to_tenant_id, from_tenant_slug, to_tenant_slug,
 			    from_owner_membership_id, to_owner_membership_id, from_scope, grants_before, grants_after,
-			    moved_by, note, moved_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13, $14, $15)`,
+			    team_grants_before, moved_by, note, moved_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15, $16)`,
 			// beforeScope is Postgres's OWN rendering of the jsonb column,
 			// handed straight back as jsonb. It is never round-tripped
 			// through a Go map: json.Unmarshal turns every number into a
@@ -776,7 +847,7 @@ func executeNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequ
 			// value is meant to restore the row byte for byte.
 			auditID, plan.BatchID, item.Namespace, fromTenant.ID, toTenant.ID, fromTenant.Slug, toTenant.Slug,
 			nullableString(beforeOwner), newOwnerID, beforeScope, string(grantsBeforeJSON), string(grantsAfterJSON),
-			req.MovedBy, req.Note, movedAt); err != nil {
+			string(teamGrantsBeforeJSON), req.MovedBy, req.Note, movedAt); err != nil {
 			return fmt.Errorf("move namespaces: execute: audit %s: %w", item.Namespace, err)
 		}
 	}
@@ -862,6 +933,52 @@ type GrantRow struct {
 	Kinds        []string `json:"kinds,omitempty"` // RFC-0035; an audit row from before has none
 }
 
+// TeamGrantRow is one team grant as the audit records it. The team id
+// is the key a reversal restores against. A new team that reused the
+// name is a different id, and the old grant does not attach to it.
+type TeamGrantRow struct {
+	TeamID      string   `json:"team_id"`
+	Access      string   `json:"access"`
+	Kinds       []string `json:"kinds,omitempty"`
+	Incarnation string   `json:"incarnation"`
+}
+
+// deleteTeamGrants removes every team grant on namespace and returns
+// the rows it removed. The list is never nil, so the audit stores []
+// and not null. Order is the team id, so two reads of one move agree.
+func deleteTeamGrants(ctx context.Context, tx *sql.Tx, namespace string) ([]TeamGrantRow, error) {
+	rows, err := tx.QueryContext(ctx,
+		`DELETE FROM statefs_team_grant
+		  WHERE namespace = $1
+		 RETURNING team_id::text, access, kinds::text, incarnation::text`, namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	defer rows.Close()
+	out := []TeamGrantRow{}
+	for rows.Next() {
+		var g TeamGrantRow
+		var kinds string
+		if err := rows.Scan(&g.TeamID, &g.Access, &kinds, &g.Incarnation); err != nil {
+			return nil, err
+		}
+
+		if g.Kinds, err = decodeKinds(kinds); err != nil {
+			return nil, err
+		}
+
+		out = append(out, g)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].TeamID < out[j].TeamID })
+	return out, nil
+}
+
 func grantRowsFor(ctx context.Context, tx *sql.Tx, namespace string) ([]GrantRow, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT membership_id, access, kinds::text FROM statefs_grant WHERE namespace = $1`, namespace)
 	if err != nil {
@@ -885,6 +1002,16 @@ func grantRowsFor(ctx context.Context, tx *sql.Tx, namespace string) ([]GrantRow
 	}
 
 	return out, rows.Err()
+}
+
+// restoreTeamGrant puts one recorded team grant back. The caller has
+// already checked that the team exists.
+func restoreTeamGrant(ctx context.Context, tx *sql.Tx, namespace string, g TeamGrantRow) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO statefs_team_grant (team_id, namespace, access, kinds, incarnation)
+		 VALUES ($1, $2, $3, $4::jsonb, $5)`,
+		g.TeamID, namespace, g.Access, encodeKinds(g.Kinds), g.Incarnation)
+	return err
 }
 
 func nullableString(s sql.NullString) *string {
@@ -912,6 +1039,7 @@ type NamespaceMoveAudit struct {
 	FromScope             map[string]any `json:"from_scope"`
 	GrantsBefore          []GrantRow     `json:"grants_before"`
 	GrantsAfter           []GrantRow     `json:"grants_after"`
+	TeamGrantsBefore      []TeamGrantRow `json:"team_grants_before"`
 	MovedBy               string         `json:"moved_by"`
 	Note                  string         `json:"note,omitempty"`
 	MovedAt               time.Time      `json:"moved_at"`
@@ -925,6 +1053,7 @@ type NamespaceMoveReversalItem struct {
 	Namespace       string   `json:"namespace"`
 	Refusal         string   `json:"refusal,omitempty"`
 	DroppedGrantees []string `json:"dropped_grantees,omitempty"`
+	DroppedTeams    []string `json:"dropped_teams,omitempty"`
 }
 
 // Reversal refusal codes (RFC-0023 §6.3).
@@ -958,7 +1087,7 @@ var ErrNamespaceMoveReversalRefused = errors.New("namespace move: reversal refus
 // ReverseNamespaceMove restores every namespace of batchID to exactly
 // what its audit row recorded (I-5): tenant, owner, the scope blob's
 // tenant key (only that key: see the UPDATE below), and the recorded
-// grants — in one transaction, refusing the whole
+// grants and the recorded team grants — in one transaction, refusing the whole
 // reversal (RFC-0023 §6.3) if the batch is already reversed, any
 // namespace has moved again since (no longer in its to_tenant), any old
 // owner seat is gone, or a name collision now exists in the source
@@ -974,9 +1103,7 @@ func (s *Store) ReverseNamespaceMove(ctx context.Context, batchID, reversedBy, n
 	defer func() { _ = tx.Rollback() }()
 
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, batch_id, namespace, from_tenant_id, to_tenant_id, from_tenant_slug, to_tenant_slug,
-		        from_owner_membership_id, to_owner_membership_id, from_scope::text, grants_before::text,
-		        grants_after::text, moved_by, note, moved_at, reversed_at, reversed_by, reversed_note
+		`SELECT `+namespaceMoveAuditColumns+`
 		   FROM statefs_namespace_move WHERE batch_id = $1 FOR UPDATE`, batchID)
 	if err != nil {
 		return NamespaceMoveReversal{}, fmt.Errorf("reverse namespace move: %w", err)
@@ -1095,6 +1222,33 @@ func (s *Store) ReverseNamespaceMove(ctx context.Context, batchID, reversedBy, n
 			}
 		}
 
+		// A team grant made in the target organization after the move
+		// is removed here. Then the recorded rows come back, each only
+		// when its team still exists. A missing team does not refuse
+		// the reversal.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM statefs_team_grant WHERE namespace = $1`, a.Namespace); err != nil {
+			return NamespaceMoveReversal{}, fmt.Errorf("reverse namespace move: clear team grants %s: %w", a.Namespace, err)
+		}
+
+		for _, g := range a.TeamGrantsBefore {
+			// A failed insert aborts the transaction, so the missing
+			// team is decided by a read. The same rule as a missing seat.
+			var exists int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM statefs_team WHERE id = $1`, g.TeamID).Scan(&exists)
+			if errors.Is(err, sql.ErrNoRows) {
+				result.Namespaces[i].DroppedTeams = append(result.Namespaces[i].DroppedTeams, g.TeamID)
+				continue
+			}
+
+			if err != nil {
+				return NamespaceMoveReversal{}, fmt.Errorf("reverse namespace move: team %s: %w", g.TeamID, err)
+			}
+
+			if err := restoreTeamGrant(ctx, tx, a.Namespace, g); err != nil {
+				return NamespaceMoveReversal{}, fmt.Errorf("reverse namespace move: restore team grant %s: %w", a.Namespace, err)
+			}
+		}
+
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE statefs_namespace_move SET reversed_at = $2, reversed_by = $3, reversed_note = $4 WHERE id = $1`,
 			a.ID, now, reversedBy, note); err != nil {
@@ -1124,9 +1278,7 @@ func (s *Store) ListNamespaceMoves(ctx context.Context, limit int) ([]NamespaceM
 	}
 
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, batch_id, namespace, from_tenant_id, to_tenant_id, from_tenant_slug, to_tenant_slug,
-		        from_owner_membership_id, to_owner_membership_id, from_scope::text, grants_before::text,
-		        grants_after::text, moved_by, note, moved_at, reversed_at, reversed_by, reversed_note
+		`SELECT `+namespaceMoveAuditColumns+`
 		   FROM statefs_namespace_move ORDER BY moved_at DESC, batch_id, namespace LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list namespace moves: %w", err)
@@ -1135,6 +1287,13 @@ func (s *Store) ListNamespaceMoves(ctx context.Context, limit int) ([]NamespaceM
 	return scanMoveAudits(rows)
 }
 
+// namespaceMoveAuditColumns is the one column list both the reversal
+// and the history read. team_grants_before sits with the other grant
+// snapshots. An older row stores [].
+const namespaceMoveAuditColumns = `id, batch_id, namespace, from_tenant_id, to_tenant_id, from_tenant_slug, to_tenant_slug,
+		        from_owner_membership_id, to_owner_membership_id, from_scope::text, grants_before::text,
+		        grants_after::text, team_grants_before::text, moved_by, note, moved_at, reversed_at, reversed_by, reversed_note`
+
 func scanMoveAudits(rows *sql.Rows) ([]NamespaceMoveAudit, error) {
 	defer rows.Close()
 	out := []NamespaceMoveAudit{}
@@ -1142,9 +1301,9 @@ func scanMoveAudits(rows *sql.Rows) ([]NamespaceMoveAudit, error) {
 		var a NamespaceMoveAudit
 		var fromOwner, toOwner, reversedBy sql.NullString
 		var reversedAt sql.NullTime
-		var fromScope, grantsBefore, grantsAfter string
+		var fromScope, grantsBefore, grantsAfter, teamGrantsBefore string
 		if err := rows.Scan(&a.ID, &a.BatchID, &a.Namespace, &a.FromTenantID, &a.ToTenantID, &a.FromTenantSlug, &a.ToTenantSlug,
-			&fromOwner, &toOwner, &fromScope, &grantsBefore, &grantsAfter, &a.MovedBy, &a.Note, &a.MovedAt,
+			&fromOwner, &toOwner, &fromScope, &grantsBefore, &grantsAfter, &teamGrantsBefore, &a.MovedBy, &a.Note, &a.MovedAt,
 			&reversedAt, &reversedBy, &a.ReversedNote); err != nil {
 			return nil, fmt.Errorf("scan namespace move audit: %w", err)
 		}
@@ -1167,6 +1326,10 @@ func scanMoveAudits(rows *sql.Rows) ([]NamespaceMoveAudit, error) {
 
 		if err := json.Unmarshal([]byte(grantsAfter), &a.GrantsAfter); err != nil {
 			return nil, fmt.Errorf("scan namespace move audit: grants_after: %w", err)
+		}
+
+		if err := json.Unmarshal([]byte(teamGrantsBefore), &a.TeamGrantsBefore); err != nil {
+			return nil, fmt.Errorf("scan namespace move audit: team_grants_before: %w", err)
 		}
 
 		out = append(out, a)
