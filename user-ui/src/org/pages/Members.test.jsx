@@ -67,7 +67,7 @@ describe('a seat opens under its row', () => {
     expect(row('coder').getAttribute('aria-expanded')).toBe('true')
     cleanup(); signOut(); clear()
     await show('alice', { routeId: 'dee' })
-    expect(row('Dee Park').getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getAllByRole('button', { name: /^Dee Park/ })[0].getAttribute('aria-expanded')).toBe('true')
     expect(await screen.findByText(/shown to admins only/)).toBeTruthy()
   })
 
