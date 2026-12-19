@@ -1485,19 +1485,22 @@ func (s *Store) ClaimNamespace(
 	return claimed == 1, nil
 }
 
-// DeleteGrantsForNamespace removes every direct grant on a namespace.
-// The teardown calls it after the pin is released. statefs_grant has
-// no foreign key to the pin, so this sweep is what removes the rows.
-// Each row stores the pin's incarnation. A row this call leaves
-// behind does not match a later pin of the same name.
+// DeleteGrantsForNamespace removes every direct grant and every team
+// grant on a namespace. The teardown calls it after the pin is released.
+// Neither table has a foreign key to the pin, so this sweep is what
+// removes a row the unpin left. Each row stores the pin's incarnation.
+// A row this call leaves behind does not match a later pin of the same
+// name.
 func (s *Store) DeleteGrantsForNamespace(ctx context.Context, namespace string) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM statefs_grant WHERE namespace = $1`, namespace)
-	if err != nil {
-		return 0, fmt.Errorf("delete grants for namespace: %w", err)
-	}
-
-	removed, err := res.RowsAffected()
+	var removed int64
+	err := s.db.QueryRowContext(ctx,
+		`WITH direct AS (
+		   DELETE FROM statefs_grant WHERE namespace = $1 RETURNING 1
+		 ), team AS (
+		   DELETE FROM statefs_team_grant WHERE namespace = $1 RETURNING 1
+		 )
+		 SELECT (SELECT count(*) FROM direct) + (SELECT count(*) FROM team)`,
+		namespace).Scan(&removed)
 	if err != nil {
 		return 0, fmt.Errorf("delete grants for namespace: %w", err)
 	}

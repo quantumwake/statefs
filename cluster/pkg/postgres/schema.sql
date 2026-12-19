@@ -1108,23 +1108,41 @@ CREATE TABLE IF NOT EXISTS statefs_team (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (tenant_id, name),
     UNIQUE (id, tenant_id),
-    CONSTRAINT statefs_team_name_values CHECK (name <> '' AND name <> 'direct')
+    CONSTRAINT statefs_team_name_values CHECK (
+        name <> ''
+        AND lower(name) <> 'direct'
+        AND name = regexp_replace(name, '^[[:space:]]+|[[:space:]]+$', '', 'g')
+        AND name = normalize(name, NFC)
+        AND name !~ '[[:cntrl:]]'
+        AND name !~ U&'[\00ad\200b-\200f\202a-\202e\2060-\2064\2066-\206f\feff]'
+        AND name !~ U&'(^[\00a0\1680\2000-\200a\2028\2029\202f\205f\3000]|[\00a0\1680\2000-\200a\2028\2029\202f\205f\3000]$)'
+    )
 );
 
--- A table created before the check does not gain it from CREATE TABLE
--- IF NOT EXISTS. "direct" would read as a direct grant. An empty name
--- is not a team.
+-- A table created before this check does not gain it from CREATE TABLE
+-- IF NOT EXISTS. Replace the check so an existing table stores the same
+-- names the directory accepts: trimmed, NFC, not direct in any case, and
+-- no control or zero-width character.
 DO $$
 BEGIN
-    IF NOT EXISTS (
+    IF EXISTS (
         SELECT 1 FROM pg_constraint
          WHERE conname = 'statefs_team_name_values'
            AND conrelid = 'statefs_team'::regclass
     ) THEN
-        ALTER TABLE statefs_team
-            ADD CONSTRAINT statefs_team_name_values
-            CHECK (name <> '' AND name <> 'direct');
+        ALTER TABLE statefs_team DROP CONSTRAINT statefs_team_name_values;
     END IF;
+    ALTER TABLE statefs_team
+        ADD CONSTRAINT statefs_team_name_values
+        CHECK (
+            name <> ''
+            AND lower(name) <> 'direct'
+            AND name = regexp_replace(name, '^[[:space:]]+|[[:space:]]+$', '', 'g')
+            AND name = normalize(name, NFC)
+            AND name !~ '[[:cntrl:]]'
+            AND name !~ U&'[\00ad\200b-\200f\202a-\202e\2060-\2064\2066-\206f\feff]'
+        AND name !~ U&'(^[\00a0\1680\2000-\200a\2028\2029\202f\205f\3000]|[\00a0\1680\2000-\200a\2028\2029\202f\205f\3000]$)'
+        );
 END $$;
 
 CREATE TABLE IF NOT EXISTS statefs_team_member (

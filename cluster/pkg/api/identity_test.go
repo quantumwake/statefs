@@ -69,6 +69,14 @@ type fakeIdentity struct {
 	head         map[string]int64
 	lastAppendAt map[string]time.Time
 
+	// teamGrantErr, when set, is the error DeleteTeamGrant returns.
+	// A route test uses it for the store-failure answer.
+	teamGrantErr error
+
+	// teamErr, when set, is the error every team store method returns
+	// before it reads a row. A route test uses it for the 500 answer.
+	teamErr error
+
 	// listMembershipsErr makes ListMemberships answer a store failure on
 	// demand (SR-17: a 500 must never echo it to the caller).
 	listMembershipsErr error
@@ -1204,6 +1212,7 @@ func (f *fakeIdentity) GrantFor(_ context.Context, membershipID, namespace strin
 // incarnation 0 matches a pin a test has not moved.
 type fakeTeam struct {
 	id, tenantID, name string
+	createdAt          time.Time
 	members            map[string]struct{}
 	grants             map[string]fakeTeamGrant
 }
@@ -1345,6 +1354,306 @@ func (f *fakeIdentity) liveTeamGrants(membershipID, namespace string) []cluster.
 
 func (f *fakeIdentity) liveTeamGrant(membershipID, namespace string) bool {
 	return len(f.liveTeamGrants(membershipID, namespace)) > 0
+}
+
+func canonTeamName(name string) (string, error) {
+	canon, ok := cluster.CanonicalTeamName(name)
+	if !ok {
+		return "", postgres.ErrTeamName
+	}
+
+	return canon, nil
+}
+
+func (f *fakeIdentity) teamByName(tenantID, name string) *fakeTeam {
+	for _, team := range f.teams {
+		if team.tenantID == tenantID && team.name == name {
+			return team
+		}
+	}
+
+	return nil
+}
+
+func (f *fakeIdentity) CreateTeam(_ context.Context, tenantID, name string, _ *string) (postgres.TeamRecord, error) {
+	if f.teamErr != nil {
+		return postgres.TeamRecord{}, f.teamErr
+	}
+
+	name, err := canonTeamName(name)
+	if err != nil {
+		return postgres.TeamRecord{}, err
+	}
+
+	if f.teamByName(tenantID, name) != nil {
+		return postgres.TeamRecord{}, postgres.ErrConflict
+	}
+
+	if f.teams == nil {
+		f.teams = map[string]*fakeTeam{}
+	}
+
+	teamID := f.id("team")
+	now := time.Now().UTC()
+	f.teams[teamID] = &fakeTeam{
+		id: teamID, tenantID: tenantID, name: name, createdAt: now,
+		members: map[string]struct{}{}, grants: map[string]fakeTeamGrant{},
+	}
+	return postgres.TeamRecord{Name: name, CreatedAt: now, Seats: []string{}, Grants: []postgres.TeamGrantRecord{}}, nil
+}
+
+func (f *fakeIdentity) RenameTeam(_ context.Context, tenantID, name, newName string) error {
+	if f.teamErr != nil {
+		return f.teamErr
+	}
+
+	var err error
+	name, err = canonTeamName(name)
+	if err != nil {
+		return err
+	}
+
+	newName, err = canonTeamName(newName)
+	if err != nil {
+		return err
+	}
+
+	team := f.teamByName(tenantID, name)
+	if team == nil {
+		return postgres.ErrTeamNotFound
+	}
+
+	if other := f.teamByName(tenantID, newName); other != nil && other != team {
+		return postgres.ErrConflict
+	}
+
+	team.name = newName
+	return nil
+}
+
+func (f *fakeIdentity) DeleteTeam(_ context.Context, tenantID, name string) (bool, error) {
+	if f.teamErr != nil {
+		return false, f.teamErr
+	}
+
+	name, err := canonTeamName(name)
+	if err != nil {
+		return false, err
+	}
+
+	team := f.teamByName(tenantID, name)
+	if team == nil {
+		return false, nil
+	}
+
+	delete(f.teams, team.id)
+	return true, nil
+}
+
+func (f *fakeIdentity) AddTeamSeat(_ context.Context, tenantID, name, membershipID string, _ *string) error {
+	if f.teamErr != nil {
+		return f.teamErr
+	}
+
+	name, err := canonTeamName(name)
+	if err != nil {
+		return err
+	}
+
+	team := f.teamByName(tenantID, name)
+	if team == nil {
+		return postgres.ErrTeamNotFound
+	}
+
+	m, ok := f.memberships[membershipID]
+	if !ok || m.TenantID != tenantID {
+		return fmt.Errorf("add team seat: %w", postgres.ErrSeatNotInTenant)
+	}
+
+	if team.members == nil {
+		team.members = map[string]struct{}{}
+	}
+
+	team.members[membershipID] = struct{}{}
+	return nil
+}
+
+func (f *fakeIdentity) RemoveTeamSeat(_ context.Context, tenantID, name, membershipID string) (bool, error) {
+	if f.teamErr != nil {
+		return false, f.teamErr
+	}
+
+	name, err := canonTeamName(name)
+	if err != nil {
+		return false, err
+	}
+
+	team := f.teamByName(tenantID, name)
+	if team == nil {
+		return false, postgres.ErrTeamNotFound
+	}
+
+	if _, ok := team.members[membershipID]; !ok {
+		return false, nil
+	}
+
+	delete(team.members, membershipID)
+	return true, nil
+}
+
+func (f *fakeIdentity) UpsertTeamGrant(_ context.Context, tenantID, name, namespace, access string, kinds []string, setKinds bool, _ *string) error {
+	if f.teamErr != nil {
+		return f.teamErr
+	}
+
+	name, err := canonTeamName(name)
+	if err != nil {
+		return err
+	}
+
+	if access != cluster.GrantRead && access != cluster.GrantWrite {
+		return fmt.Errorf("team grant access must be read or write")
+	}
+
+	team := f.teamByName(tenantID, name)
+	if team == nil {
+		return postgres.ErrTeamNotFound
+	}
+
+	pinTenant, pinned := f.pinTenant(namespace)
+	if !pinned || pinTenant != tenantID || (f.trash != nil && f.trash.isDeleted(namespace)) {
+		return fmt.Errorf("team grant on %q: %w", namespace, postgres.ErrNamespaceNotPinned)
+	}
+
+	if team.grants == nil {
+		team.grants = map[string]fakeTeamGrant{}
+	}
+
+	if access != cluster.GrantWrite {
+		kinds = nil
+	} else if !setKinds {
+		if had, ok := team.grants[namespace]; ok {
+			kinds = append([]string{}, had.kinds...)
+		} else {
+			kinds = nil
+		}
+	}
+
+	var inc int64
+	if f.pinIncarnation != nil {
+		inc = f.pinIncarnation[namespace]
+	}
+
+	team.grants[namespace] = fakeTeamGrant{access: access, kinds: append([]string{}, kinds...), incarnation: inc}
+	return nil
+}
+
+func (f *fakeIdentity) DeleteTeamGrant(_ context.Context, tenantID, name, namespace string) (bool, error) {
+	if f.teamErr != nil {
+		return false, f.teamErr
+	}
+
+	if f.teamGrantErr != nil {
+		return false, f.teamGrantErr
+	}
+
+	name, err := canonTeamName(name)
+	if err != nil {
+		return false, err
+	}
+
+	team := f.teamByName(tenantID, name)
+	if team == nil {
+		return false, postgres.ErrTeamNotFound
+	}
+
+	if _, ok := team.grants[namespace]; !ok {
+		return false, nil
+	}
+
+	delete(team.grants, namespace)
+	return true, nil
+}
+
+func (f *fakeIdentity) ListTeams(_ context.Context, tenantID, membershipID string) ([]postgres.TeamRecord, error) {
+	if f.teamErr != nil {
+		return nil, f.teamErr
+	}
+
+	var out []postgres.TeamRecord
+	for _, team := range f.teams {
+		if team.tenantID != tenantID || team.name == "" {
+			continue
+		}
+
+		if membershipID != "" {
+			if _, member := team.members[membershipID]; !member {
+				continue
+			}
+		}
+
+		seats := []string{}
+		for id := range team.members {
+			if m, ok := f.memberships[id]; ok {
+				seats = append(seats, m.Username)
+			}
+		}
+
+		sort.Strings(seats)
+		var grants []postgres.TeamGrantRecord
+		for ns, g := range team.grants {
+			if !f.teamGrantLive(team, ns, g) {
+				continue
+			}
+
+			if membershipID != "" {
+				if _, hides := f.grants[membershipID+"|"+ns]; hides {
+					continue
+				}
+			}
+
+			kinds := []string{}
+			if g.access == cluster.GrantWrite {
+				kinds = append([]string{}, g.kinds...)
+			}
+
+			grants = append(grants, postgres.TeamGrantRecord{Namespace: ns, Access: g.access, Kinds: kinds})
+		}
+
+		sort.Slice(grants, func(i, j int) bool { return grants[i].Namespace < grants[j].Namespace })
+		if grants == nil {
+			grants = []postgres.TeamGrantRecord{}
+		}
+
+		out = append(out, postgres.TeamRecord{
+			Name: team.name, CreatedAt: team.createdAt, Seats: seats, Grants: grants,
+		})
+	}
+
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	if out == nil {
+		out = []postgres.TeamRecord{}
+	}
+
+	return out, nil
+}
+
+func (f *fakeIdentity) TeamGrantNames(_ context.Context, membershipID, namespace string) ([]string, error) {
+	if f.teamErr != nil {
+		return nil, f.teamErr
+	}
+
+	var names []string
+	for _, g := range f.liveTeamGrants(membershipID, namespace) {
+		names = append(names, g.Name)
+	}
+
+	sort.Strings(names)
+	if names == nil {
+		names = []string{}
+	}
+
+	return names, nil
 }
 
 func (f *fakeIdentity) directOf(membershipID, namespace string) cluster.DirectGrant {
@@ -1538,6 +1847,13 @@ func (f *fakeIdentity) DeleteGrantsForNamespace(_ context.Context, namespace str
 	for key := range f.grants {
 		if strings.HasSuffix(key, "|"+namespace) {
 			f.dropGrant(key)
+			removed++
+		}
+	}
+
+	for _, team := range f.teams {
+		if _, ok := team.grants[namespace]; ok {
+			delete(team.grants, namespace)
 			removed++
 		}
 	}
