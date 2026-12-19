@@ -1503,6 +1503,12 @@ func (f *fakeIdentity) ListTeams(_ context.Context, tenantID, membershipID strin
 				continue
 			}
 
+			if membershipID != "" {
+				if _, hides := f.grants[membershipID+"|"+ns]; hides {
+					continue
+				}
+			}
+
 			kinds := []string{}
 			if g.access == cluster.GrantWrite {
 				kinds = append([]string{}, g.kinds...)

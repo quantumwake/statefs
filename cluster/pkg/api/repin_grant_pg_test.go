@@ -239,3 +239,79 @@ func TestOwnerCannotDeleteDirectGrantWhileTrashed(t *testing.T) {
 		t.Fatalf("delete over another life: %d %s", resp.StatusCode, bodyOf(t, resp))
 	}
 }
+
+// TestSeatTeamRouteOmitsDirectNone is MX-7 on the route. The seat's
+// own team list does not name the namespace its direct none hides.
+// An administrator with manage still sees that team grant.
+func TestSeatTeamRouteOmitsDirectNone(t *testing.T) {
+	r := newClassRig(t)
+	ctx := context.Background()
+	hidden := r.pin(r.a, "hidden", nil, &r.carol.membershipID, nil)
+	open := r.pin(r.a, "open", nil, &r.carol.membershipID, nil)
+	if _, err := r.store.CreateTeam(ctx, r.a.ID, "reviewers", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.store.AddTeamSeat(ctx, r.a.ID, "reviewers", r.bob.membershipID, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.store.UpsertTeamGrant(ctx, r.a.ID, "reviewers", hidden, cluster.GrantWrite, []string{"post.decision"}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.store.UpsertTeamGrant(ctx, r.a.ID, "reviewers", open, cluster.GrantRead, nil, false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.store.UpsertGrant(ctx, r.bob.membershipID, hidden, cluster.GrantNone, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	namesOf := func(tok string) []string {
+		t.Helper()
+		resp := call(t, r.ts, http.MethodGet, "/api/v1/tenant/teams", tok, "")
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("teams: %d %s", resp.StatusCode, bodyOf(t, resp))
+		}
+
+		var body struct {
+			Teams []struct {
+				Name   string `json:"name"`
+				Grants []struct {
+					Namespace string `json:"namespace"`
+				} `json:"grants"`
+			} `json:"teams"`
+		}
+		decode(t, resp, &body)
+		var names []string
+		for _, team := range body.Teams {
+			if team.Name != "reviewers" {
+				continue
+			}
+
+			for _, g := range team.Grants {
+				names = append(names, g.Namespace)
+			}
+		}
+
+		slices.Sort(names)
+		return names
+	}
+	if got := namesOf(r.token(r.bob)); !slices.Equal(got, []string{open}) {
+		t.Fatalf("bob teams %v", got)
+	}
+
+	admin, err := r.mint.Mint(auth.Identity{
+		Username: r.admin.username, IdentityID: r.admin.identityID, Kind: "person",
+		TenantSlug: r.a.Slug, TenantID: r.a.ID, MembershipID: r.admin.membershipID,
+		IsAdmin: true, Caps: []string{auth.CapRead, auth.CapManage},
+	}.Claims(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := namesOf(admin); !slices.Equal(got, []string{hidden, open}) {
+		t.Fatalf("admin teams %v", got)
+	}
+}

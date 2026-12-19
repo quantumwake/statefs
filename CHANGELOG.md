@@ -19,6 +19,8 @@
   blocks a change to the direct grant. A grant from another life does not.
 - A team-grant write that omits kinds keeps the stored kinds. An
   explicit kinds list replaces them. A change to `read` clears them.
+- A seat's own team list omits a team grant that the seat's direct
+  grant of that life hides, including access `none`.
 
 ### Added
 

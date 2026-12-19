@@ -314,3 +314,39 @@ func TestTeamGrantNamesCountsATrashedPin(t *testing.T) {
 		t.Fatalf("other life names %v %v", stale, err)
 	}
 }
+
+// TestSeatTeamListOmitsAHiddenGrant is MX-7. A seat's own team list
+// does not name a namespace that the seat's direct grant hides. The
+// full list still shows the team grant. A direct grant from another
+// life does not hide it.
+func TestSeatTeamListOmitsAHiddenGrant(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	bob := f.seat("bob", tn.ID)
+	f.pin(pinSpec{namespace: "orders", tenantID: tn.ID, owner: &bob.ID})
+	f.pin(pinSpec{namespace: "ledger", tenantID: tn.ID, owner: &bob.ID})
+	f.pin(pinSpec{namespace: "old", tenantID: tn.ID, owner: &bob.ID})
+	team := f.makeTeam(tn.ID, "reviewers")
+	f.addToTeam(team, tn.ID, bob.ID)
+	f.teamGrant(team, "orders", cluster.GrantWrite, []string{"post.decision"})
+	f.teamGrant(team, "ledger", cluster.GrantRead, nil)
+	f.teamGrant(team, "old", cluster.GrantWrite, nil)
+	f.grant(bob.ID, "orders", cluster.GrantNone)
+	f.grant(bob.ID, "ledger", cluster.GrantRead)
+	if _, err := f.store.db.ExecContext(f.ctx, `
+		INSERT INTO statefs_grant (membership_id, namespace, access, kinds, incarnation)
+		VALUES ($1, 'old', 'none', '[]', '40000000-0000-4000-8000-0000000000bb')
+	`, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	own, err := f.store.ListTeams(f.ctx, tn.ID, bob.ID)
+	if err != nil || len(own) != 1 || len(own[0].Grants) != 1 || own[0].Grants[0].Namespace != "old" {
+		t.Fatalf("seat list %+v %v", own, err)
+	}
+
+	all, err := f.store.ListTeams(f.ctx, tn.ID, "")
+	if err != nil || len(all) != 1 || len(all[0].Grants) != 3 {
+		t.Fatalf("full list %+v %v", all, err)
+	}
+}

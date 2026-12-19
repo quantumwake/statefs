@@ -306,7 +306,9 @@ func (s *Store) TeamGrantNames(ctx context.Context, membershipID, namespace stri
 
 // ListTeams answers the teams of one organization. membershipID limits
 // the list to teams that seat is in. An empty membershipID is every team.
-// A grant whose incarnation is not the pin's is absent.
+// A grant whose incarnation is not the pin's is absent. A seat's own
+// list also omits a grant that the seat's direct grant of this life
+// hides, including access none.
 func (s *Store) ListTeams(ctx context.Context, tenantID, membershipID string) ([]TeamRecord, error) {
 	var member any
 	if membershipID != "" {
@@ -333,6 +335,12 @@ func (s *Store) ListTeams(ctx context.Context, tenantID, membershipID string) ([
 		              ON p.namespace = tg.namespace AND p.tenant_id = t.tenant_id
 		             AND p.incarnation = tg.incarnation
 		           WHERE tg.team_id = t.id
+		             AND ($2::uuid IS NULL OR NOT EXISTS (
+		                   SELECT 1 FROM statefs_grant g
+		                    WHERE g.membership_id = $2::uuid
+		                      AND g.namespace = tg.namespace
+		                      AND g.incarnation = tg.incarnation
+		                 ))
 		        ), '[]'::json)
 		   FROM statefs_team t
 		  WHERE t.tenant_id = $1::uuid
