@@ -12,10 +12,11 @@
 // administrator with manage, or the operator; an owner needs "own" to remove a
 // team grant on its own namespace). This file reads and words; it grants nothing.
 import { useState, useCallback } from 'react'
-import { TerminalDialogConfirmation } from '@quantumwake/terminal-ux-components'
-import { api } from '../../api'
+import { TerminalButton, TerminalDialogConfirmation } from '@quantumwake/terminal-ux-components'
+import { api, session } from '../../api'
 import { invalidate } from '../../lib/cache'
-import { resultWords, afterChange, stateWords } from '../../lib/teamGrants'
+import { isDirect } from '../../lib/allowedKinds'
+import { resultWords, afterChange, stateWords, mayChange, mayRevoke, underTeam, LOCKED, lockedOwnerWords } from '../../lib/teamGrants'
 import { errText } from '../../ui/bits'
 
 // readView: every row of the access view of a namespace (all pages), or the
@@ -70,8 +71,8 @@ export function useGrantRemoval({ who, nsName, teams, log, onDone = () => {} }) 
       const result = resultWords(name, view, { type: 'revoke' })
       const lead = a.access === 'none'
         ? `Revoke the no-access grant of ${name}? The grant stops hiding what teams give.`
-        : `Revoke ${name}'s ${a.access} access? Tokens already issued keep it until they expire (15 minutes at most).`
-      return { title: 'Revoke grant', content: <Body lead={lead} tail={result} />, run: () => api.revokeGrant(a.username, a.namespace), done: `${name}'s ${a.access} on ${nsName(a.namespace)} revoked`, after: async () => `${name} no longer has a direct grant here. ${stateWords(name, await readView(a.namespace, a.username))}` }
+        : `Revoke the ${a.access} access of ${name}? Tokens already issued keep it until they expire (15 minutes at most).`
+      return { title: 'Revoke grant', content: <Body lead={lead} tail={result} />, run: () => api.revokeGrant(a.username, a.namespace), done: `${a.access} access of ${name} on ${nsName(a.namespace)} revoked`, after: async () => `${name} no longer has a direct grant here. ${stateWords(name, await readView(a.namespace, a.username))}` }
     }
     if (a.kind === 'team-grant') {
       const members = (await readView(a.namespace)).filter((it) => (it.routes || []).some((r) => r.type === 'team' && r.team === a.team))
@@ -82,7 +83,7 @@ export function useGrantRemoval({ who, nsName, teams, log, onDone = () => {} }) 
         ? `Remove the grant of team ${a.team} on ${nsName(a.namespace)}? It ends for ${plural(members.length, 'seat', 'seats')} in the team.`
         : `Remove the grant of team ${a.team} on ${nsName(a.namespace)}? No seat reaches the namespace through this team now.`
       return {
-        title: `Remove team ${a.team}'s grant on ${nsName(a.namespace)}`,
+        title: `Remove the grant of team ${a.team} on ${nsName(a.namespace)}`,
         content: <Body lead={lead} rows={rows} tail={members.length ? `${plural(loses, 'seat', 'seats')} lose${loses === 1 ? 's' : ''} access.` : ''} />,
         run: () => api.removeTeamGrant(a.team, a.namespace),
         done: `team ${a.team} lost its access to ${nsName(a.namespace)}`,
@@ -120,4 +121,65 @@ export function useGrantRemoval({ who, nsName, teams, log, onDone = () => {} }) 
       onCancel={() => setConfirm(null)} onAccept={accept} />
   )
   return { ask, dialog, notice, dismiss: () => setNotice('') }
+}
+
+// The owner of a namespace, with "own", may remove a team grant on it (rule 8
+// keeps the rest for an administrator). `meta` is the record of the namespace.
+export function ownsNamespace(meta) {
+  const caps = session.claims().caps
+  const ownCap = !Array.isArray(caps) || caps.includes('own') || caps.includes('manage')
+  return ownCap && !!meta?.owner_membership_id && meta.owner_membership_id === session.claims().membership
+}
+
+// teamsOf: the teams that a row has: the ones that give it, or the ones that a
+// direct grant replaces.
+export const teamsOf = (x) => (isDirect(x) ? x.replaces : x.teams) || []
+
+// RemovalNotice: the line that stays after a change, until the next action or
+// Dismiss. `sticky` keeps it in view while the page scrolls to the row.
+export function RemovalNotice({ removal, sticky = false }) {
+  if (!removal.notice) return null
+  return (
+    <div role="status" className={`${sticky ? 'sticky top-0 z-10 ' : ''}flex items-start justify-between gap-3 border border-studio-rule bg-studio-card px-4 py-2 text-[13px] text-studio-text`}>
+      <span>{removal.notice}</span>
+      <TerminalButton size="small" variant="ghost" onClick={removal.dismiss}>Dismiss</TerminalButton>
+    </div>
+  )
+}
+
+// RowActions: what a row offers. Every way to take access away is here, each
+// saying what it does (RFC-0039 rule 8):
+//  - an administrator with manage: on a row from teams, "No access for <seat>
+//    here" first, then Change, then for each team its grant and the seat's place
+//    in it; on a direct row over a team grant, Revoke and "No access"; on any
+//    other direct row, Revoke.
+//  - an owner without manage: a row that a team reaches is locked, but the owner
+//    can remove the team grant on its own namespace, for the whole team.
+//  - anyone else: the locked words, or Change and Revoke on a pair no team reaches.
+export function RowActions({ x, manage, owner, ns, who, teams, self, canLeave, onChange, ask }) {
+  const here = { namespace: x.namespace, username: x.username }
+  const noAccess = x.access !== 'none' && underTeam(x)
+  const fromTeams = !isDirect(x)
+  const teamButtons = (names, leave) => names.flatMap((t) => [
+    <TerminalButton key={'g' + t} size="small" variant="ghost" onClick={() => ask({ kind: 'team-grant', team: t, namespace: x.namespace })}>{`Remove the grant of team ${t} on ${ns}`}</TerminalButton>,
+    leave && !self && canLeave(t) && <TerminalButton key={'m' + t} size="small" variant="ghost" onClick={() => ask({ kind: 'seat', team: t, username: x.username })}>{`Remove ${who} from team ${t}`}</TerminalButton>,
+  ])
+  if (!mayChange(x, manage)) {
+    if (!owner) return <span className="text-xs text-studio-faint">{LOCKED}</span>
+    return (
+      <div className="flex flex-col gap-2">
+        <span className="text-xs text-studio-faint">{lockedOwnerWords(ns, teams.length)}</span>
+        <div className="flex flex-wrap gap-2">{teamButtons(teams, false)}</div>
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-wrap gap-2">
+      {manage && fromTeams && <TerminalButton size="small" onClick={() => ask({ kind: 'none', ...here })}>{`No access for ${who} here`}</TerminalButton>}
+      <TerminalButton size="small" variant={manage && fromTeams ? 'ghost' : undefined} onClick={onChange}>Change</TerminalButton>
+      {mayRevoke(x, manage) && <TerminalButton size="small" variant="ghost" onClick={() => ask({ kind: 'revoke', ...here, access: x.access })}>Revoke</TerminalButton>}
+      {manage && !fromTeams && noAccess && <TerminalButton size="small" variant="ghost" onClick={() => ask({ kind: 'none', ...here })}>{`No access for ${who} here`}</TerminalButton>}
+      {manage && fromTeams && teamButtons(teams, true)}
+    </div>
+  )
 }

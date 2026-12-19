@@ -3,7 +3,7 @@
 // Grants page, against the dev mock, from the BUILT console (vite preview of
 // dist/): a row that a team gives, open with its actions; the confirm of each
 // action with its effective result; a direct grant over a team grant, before
-// and after Revoke (the result line stays on the page; access goes up).
+// and after Revoke; the "Shared with" row of a namespace with the same actions (the result line stays on the page; access goes up).
 // DEV-ONLY (playwright is a dev dependency). It starts, and stops, only its
 // own servers, all on 127.0.0.1. The mock restarts for each size and theme, so
 // each set starts from the same grants.
@@ -75,7 +75,7 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
       await page.getByRole('dialog').waitFor({ state: 'detached' }).catch(() => {})
     }
     await ask('No access for carol here', /carol loses access|carol keeps/, '21-remove-confirm-none')
-    const grantButton = page.getByRole('button', { name: /^Remove team reviewers's grant on/ }).first()
+    const grantButton = page.getByRole('button', { name: /^Remove the grant of team reviewers on/ }).first()
     await grantButton.click()
     await page.getByText(/It ends for \d+ seats? in the team/).waitFor()
     await shot('22-remove-confirm-team-grant')
@@ -96,6 +96,17 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await page.getByRole('status').getByText(/no longer has a direct grant here/).waitFor()
     await page.waitForTimeout(500)
     await shot('26-remove-revoke-after')
+    // the same actions in the namespace's open area: "Shared with" on support (carol, from team writers)
+    await section(page, 'Namespaces')
+    const space = page.getByRole('button', { name: /^support/ }).first()
+    await space.waitFor()
+    await space.click()
+    const shared = page.getByText('Shared with').first()
+    await shared.waitFor()
+    await button(page, 'No access for carol here').first().waitFor()
+    await button(page, 'No access for carol here').first().evaluate((el) => el.closest('[id^="shared-"]').scrollIntoView({ block: 'center' }))
+    await page.waitForTimeout(300)
+    await shot('27-remove-namespace-shared-with')
     await context.close()
     dir.kill()
     await new Promise((r) => setTimeout(r, 500))

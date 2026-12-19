@@ -90,7 +90,7 @@ describe('what each row offers, and to whom', () => {
     show()
     const ana = await rowOf('ana')
     const names = within(ana).getAllByRole('button').map((b) => b.textContent).filter((t) => /access for|Change|Remove/.test(t))
-    expect(names).toEqual(['No access for ana here', 'Change', "Remove team reviewers's grant on orders", 'Remove ana from team reviewers'])
+    expect(names).toEqual(['No access for ana here', 'Change', "Remove the grant of team reviewers on orders", 'Remove ana from team reviewers'])
     expect(ana.textContent).not.toContain('An administrator changes this')
   })
 
@@ -98,7 +98,7 @@ describe('what each row offers, and to whom', () => {
     show()
     const dee = await rowOf('dee')
     for (const t of ['reviewers', 'writers']) {
-      expect(btn(dee, `Remove team ${t}'s grant on orders`)).toBeTruthy()
+      expect(btn(dee, `Remove the grant of team ${t} on orders`)).toBeTruthy()
       expect(btn(dee, `Remove dee from team ${t}`)).toBeTruthy()
     }
   })
@@ -127,7 +127,7 @@ describe('what each row offers, and to whom', () => {
     for (const name of ['ana', 'cy']) {
       const r = await rowOf(name)
       expect(r.textContent).toContain('An administrator changes this. You can remove the team grant on orders.')
-      expect(btn(r, "Remove team reviewers's grant on orders")).toBeTruthy()
+      expect(btn(r, "Remove the grant of team reviewers on orders")).toBeTruthy()
       none(r, /^No access for/)
       none(r, 'Change')
       none(r, 'Revoke')
@@ -147,7 +147,7 @@ describe('what each row offers, and to whom', () => {
   it('the seat itself is not offered "Remove me from the team" (the directory refuses it)', async () => {
     show()
     const me = await rowOf('alice')
-    expect(btn(me, "Remove team reviewers's grant on orders")).toBeTruthy()
+    expect(btn(me, "Remove the grant of team reviewers on orders")).toBeTruthy()
     none(me, /^Remove .* from team/)
   })
 })
@@ -223,11 +223,11 @@ describe('Revoke', () => {
   })
 })
 
-describe("Remove team T's grant", () => {
+describe("Remove the grant of team T", () => {
   it('names how many seats lose access, who, and which route keeps each one; then the row is gone', async () => {
     show()
     const ana = await rowOf('ana')
-    fireEvent.click(btn(ana, "Remove team reviewers's grant on orders"))
+    fireEvent.click(btn(ana, "Remove the grant of team reviewers on orders"))
     expect(await screen.findByText(/Remove the grant of team reviewers on orders\? It ends for 5 seats in the team\./)).toBeTruthy()
     for (const line of ['ana loses access.', 'dee keeps only read access through team writers, not write.', 'cy keeps read access through the direct grant.', 'kay has no access, and still has none.', 'alice loses access.']) expect(screen.getByText(line)).toBeTruthy()
     expect(screen.getByText('2 seats lose access.')).toBeTruthy()
@@ -240,7 +240,7 @@ describe("Remove team T's grant", () => {
   it('an owner removes it for the whole team, and the directory is asked', async () => {
     await as('bob')
     show()
-    fireEvent.click(btn(await rowOf('ana'), "Remove team reviewers's grant on orders"))
+    fireEvent.click(btn(await rowOf('ana'), "Remove the grant of team reviewers on orders"))
     expect(await screen.findByText('ana loses access.')).toBeTruthy()
     accept()
     await waitFor(() => expect(calls).toContain(`DELETE /api/v1/tenant/teams/reviewers/grants?namespace=${NS}`))

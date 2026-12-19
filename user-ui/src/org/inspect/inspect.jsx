@@ -15,6 +15,7 @@ import { Prop, Actions, Empty, Section, Hint, DialogActions, CapsPicker, Namespa
 import { kindOf, canConvert, KIND_CHANNEL, KIND_LOG, KIND_DATA } from '../../lib/kinds'
 import { personName, nameFor, onBehalfOf } from '../../lib/people'
 import { rowId } from '../../lib/openRows'
+import { useGrantRemoval, RowActions, RemovalNotice, teamsOf, ownsNamespace } from '../pages/grantRemoval'
 import { RefusalNotice } from '../dialogs/RefusalNotice'
 
 // everyone: the organization's people (OrgShell puts the member list on
@@ -227,18 +228,24 @@ export function GrantButtons({ g, show, manage, onChange, onRevoke }) {
 }
 
 // SharedWith: the grants on one namespace, in the namespace inspector. `grants`
-// is the effective list (one row for each seat).
-export function SharedWith({ ns, grants, people, manage, onSelect, onChangeGrant, onRevoke }) {
+// is the effective list (one row for each seat). Each row has the actions of the
+// Grants page (RowActions: the same rules and the same confirmations), and
+// `ask` is the removal of useGrantRemoval. `teams` is the list of teams.
+export function SharedWith({ ns, grants, people, manage, teams, onSelect, onChangeGrant, ask }) {
   if (grants.length === 0) return <Empty title="Not shared yet">The owner and admins can read it.</Empty>
   return grants.map((g) => (
-    <div key={g.membership_id} className="flex items-center gap-3 border-b border-studio-rule px-4 py-2 text-[13px]">
-      <div className="min-w-0 flex-1">
-        <button onClick={() => onSelect({ type: 'member', id: g.membership_id })} className="text-left text-studio-text hover:text-studio-link">{nameFor(people, g.username)}</button>
-        <GrantKinds kinds={g.kinds} rules={rulesOf(ns)} />
-        {!Kinds.isDirect(g) && <div className="text-xs text-studio-faint">{sourceWords(g)}</div>}
+    <div key={g.membership_id} id={rowId('shared', g.membership_id)} className="flex flex-col gap-2 border-b border-studio-rule px-4 py-2 text-[13px]">
+      <div className="flex items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <button onClick={() => onSelect({ type: 'member', id: g.membership_id })} className="text-left text-studio-text hover:text-studio-link">{nameFor(people, g.username)}</button>
+          <GrantKinds kinds={g.kinds} rules={rulesOf(ns)} />
+          {!Kinds.isDirect(g) && <div className="text-xs text-studio-faint">{sourceWords(g)}</div>}
+        </div>
+        <span className="text-studio-faint">{g.access === 'none' ? 'no access' : g.access}</span>
       </div>
-      <span className="text-studio-faint">{g.access}</span>
-      <GrantButtons g={g} show manage={manage} onChange={() => onChangeGrant(g.username, ns.namespace, nsLabel(ns))} onRevoke={() => onRevoke(g)} />
+      <RowActions x={g} manage={manage} owner={ownsNamespace(ns)} ns={nsLabel(ns)} who={nameFor(people, g.username)} teams={teamsOf(g)} self={g.username === session.username()}
+        canLeave={(t) => (teams || []).some((tm) => tm.name === t)}
+        onChange={() => onChangeGrant(g.username, ns.namespace, nsLabel(ns))} ask={(a) => ask({ ...a, rowKey: g.membership_id })} />
     </div>
   ))
 }
@@ -471,9 +478,18 @@ export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onR
   const remove = async () => {
     try { await api.deleteNamespace(ns.namespace); log(`deleted ${nsLabel(ns)}`); onRefresh(); onDeleted(ns.namespace) } catch (e) { log('delete failed: ' + (e.message || e)) }
   }
-  const revoke = async (g) => {
-    try { await api.revokeGrant(g.username, ns.namespace); log(`${nameFor(everyone(graph), g.username)}'s ${g.access} on ${nsLabel(ns)} revoked`); setTick((t) => t + 1); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }
-  }
+  const teamList = useResource('teams', api.teams).data?.teams
+  const [focus, setFocus] = useState(null)
+  const removal = useGrantRemoval({
+    who: (u) => nameFor(everyone(graph), u), nsName: () => nsLabel(ns), teams: teamList, log,
+    onDone: (k) => { setFocus({ key: k, before: grants }); setTick((t) => t + 1); onRefresh() },
+  })
+  // After a change the row stays in view: it scrolls into place once the new list is drawn.
+  useEffect(() => {
+    if (!focus || grants === focus.before) return
+    document.getElementById(rowId('shared', focus.key))?.scrollIntoView?.({ block: 'center' })
+    setFocus(null)
+  }, [focus, grants])
   return (
     <div className="flex flex-col gap-4">
       <div className="bg-studio-card">
@@ -495,7 +511,7 @@ export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onR
         {canShare && <TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Delete</TerminalButton>}
       </div>
       <Section title="Use it"><div className="bg-studio-card"><UseIt ns={ns} kind={kind} canShare={false} onShare={onShare} log={log} /></div></Section>
-      {canShare && <Section title="Shared with" count={grants.length}><div className="bg-studio-card"><SharedWith ns={ns} grants={grants} people={everyone(graph)} manage={session.canSetKinds()} onSelect={onSelect} onChangeGrant={onChangeGrant} onRevoke={revoke} /></div></Section>}
+      {canShare && <Section title="Shared with" count={grants.length}>{removal.dialog}<RemovalNotice removal={removal} /><div className="bg-studio-card"><SharedWith ns={ns} grants={grants} people={everyone(graph)} manage={session.canSetKinds()} teams={teamList} onSelect={onSelect} onChangeGrant={onChangeGrant} ask={removal.ask} /></div></Section>}
       <div className="flex flex-wrap gap-2">
         <Deeper label="Allowed kinds" title={`Allowed kinds · ${nsLabel(ns)}`}><AllowedKindsSection ns={ns} people={everyone(graph)} onRefresh={onRefresh} log={log} /></Deeper>
         <Deeper label="Indexes" title={`Indexes · ${nsLabel(ns)}`}><IndexesSection ns={ns} canManage={canShare} log={log} /></Deeper>

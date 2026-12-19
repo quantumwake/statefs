@@ -16,8 +16,8 @@ import { useResource } from '../../lib/cache'
 import { useNamespaceMetas } from '../inspect/inspect'
 import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf, effectiveGrants, isDirect } from '../../lib/allowedKinds'
-import { sourceWords, mayChange, mayRevoke, underTeam, LOCKED, lockedOwnerWords } from '../../lib/teamGrants'
-import { useGrantRemoval } from './grantRemoval'
+import { sourceWords } from '../../lib/teamGrants'
+import { useGrantRemoval, RowActions, RemovalNotice, teamsOf, ownsNamespace } from './grantRemoval'
 import { Page, Tag, Empty, Link, Prop, Hint, nsLabel, errText } from '../../ui/bits'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { nameFor, personName } from '../../lib/people'
@@ -37,43 +37,6 @@ const ACCESS_WORD = { write: 'Write', read: 'Read' }
 // AccessTag: a direct none is "No access", in the danger tone: it takes the
 // seat out of what its teams give.
 const AccessTag = ({ x }) => <Tag tone={x.access === 'write' ? 'warn' : x.access === 'none' ? 'bad' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>
-
-// RowActions: what a row offers. Every way to take access away is here, each
-// saying what it does (RFC-0039 rule 8):
-//  - an administrator with manage: on a row from teams, "No access for <seat>
-//    here" first, then Change, then for each team its grant and the seat's place
-//    in it; on a direct row over a team grant, Revoke and "No access"; on any
-//    other direct row, Revoke.
-//  - an owner without manage: a row that a team reaches is locked, but the owner
-//    can remove the team grant on its own namespace, for the whole team.
-//  - anyone else: the locked words, or Change and Revoke on a pair no team reaches.
-function RowActions({ x, manage, owner, ns, who, teams, self, canLeave, onChange, ask }) {
-  const here = { namespace: x.namespace, username: x.username }
-  const noAccess = x.access !== 'none' && underTeam(x)
-  const fromTeams = !isDirect(x)
-  const teamButtons = (names, leave) => names.flatMap((t) => [
-    <TerminalButton key={'g' + t} size="small" variant="ghost" onClick={() => ask({ kind: 'team-grant', team: t, namespace: x.namespace })}>{`Remove team ${t}'s grant on ${ns}`}</TerminalButton>,
-    leave && !self && canLeave(t) && <TerminalButton key={'m' + t} size="small" variant="ghost" onClick={() => ask({ kind: 'seat', team: t, username: x.username })}>{`Remove ${who} from team ${t}`}</TerminalButton>,
-  ])
-  if (!mayChange(x, manage)) {
-    if (!owner) return <span className="text-xs text-studio-faint">{LOCKED}</span>
-    return (
-      <div className="flex flex-col gap-2">
-        <span className="text-xs text-studio-faint">{lockedOwnerWords(ns, teams.length)}</span>
-        <div className="flex flex-wrap gap-2">{teamButtons(teams, false)}</div>
-      </div>
-    )
-  }
-  return (
-    <div className="flex flex-wrap gap-2">
-      {manage && fromTeams && <TerminalButton size="small" onClick={() => ask({ kind: 'none', ...here })}>{`No access for ${who} here`}</TerminalButton>}
-      <TerminalButton size="small" variant={manage && fromTeams ? 'ghost' : undefined} onClick={onChange}>Change</TerminalButton>
-      {mayRevoke(x, manage) && <TerminalButton size="small" variant="ghost" onClick={() => ask({ kind: 'revoke', ...here, access: x.access })}>Revoke</TerminalButton>}
-      {manage && !fromTeams && noAccess && <TerminalButton size="small" variant="ghost" onClick={() => ask({ kind: 'none', ...here })}>{`No access for ${who} here`}</TerminalButton>}
-      {manage && fromTeams && teamButtons(teams, true)}
-    </div>
-  )
-}
 
 export default function Grants({ ctx }) {
   const manage = session.canSetKinds()
@@ -95,23 +58,12 @@ export default function Grants({ ctx }) {
     document.getElementById(rowId('grant', focusKey))?.scrollIntoView?.({ block: 'center' })
     setFocusKey('')
   }, [focusKey, res.loading, res.data]) // eslint-disable-line react-hooks/exhaustive-deps
-  // The owner of a namespace, with "own", may remove a team grant on it (rule 8 keeps the rest for an administrator).
-  const caps = session.claims().caps
-  const ownCap = !Array.isArray(caps) || caps.includes('own') || caps.includes('manage')
-  const owns = (ns) => ownCap && !!metas[ns]?.owner_membership_id && metas[ns].owner_membership_id === session.claims().membership
-  // The teams that a row has: the ones that give it, or the ones that a direct grant replaces.
-  const teamsOf = (x) => (isDirect(x) ? x.replaces : x.teams) || []
 
   return (
     <Page title="Grants"
       description="A namespace belongs to whoever created it; admins need no grant. Everyone else reads or writes it through a grant."
       actions={<TerminalButton icon={<Share2 className="h-4 w-4" />} onClick={() => grant('', '', '')}>Grant access</TerminalButton>}>
-      {removal.notice && (
-        <div role="status" className="sticky top-0 z-10 flex items-start justify-between gap-3 border border-studio-rule bg-studio-card px-4 py-2 text-[13px] text-studio-text">
-          <span>{removal.notice}</span>
-          <TerminalButton size="small" variant="ghost" onClick={removal.dismiss}>Dismiss</TerminalButton>
-        </div>
-      )}
+      <RemovalNotice removal={removal} sticky />
       {res.error ? <Empty title="Grants could not be read">{errText(res.error)}</Empty> : !res.loading && list.length === 0 ? (
         <Empty title="Nothing shared yet" action={<TerminalButton size="small" icon={<Share2 className="h-4 w-4" />} onClick={() => grant('', '', '')}>Grant access</TerminalButton>}>
           Give a member read or write access to a namespace they do not own.
@@ -138,7 +90,7 @@ export default function Grants({ ctx }) {
                       <Prop k="Owner" v={owner ? personName(owner) : '—'} />
                       {x.kinds?.length > 0 && <div className="px-4 py-2"><span className="text-[13px] text-studio-faint">More types of posts</span><GrantKinds kinds={x.kinds} rules={rules} /></div>}
                     </div>
-                    <RowActions x={x} manage={manage} owner={owns(x.namespace)} ns={nsLabel(meta)} who={who(x.username)} teams={teamsOf(x)} self={x.username === session.username()}
+                    <RowActions x={x} manage={manage} owner={ownsNamespace(metas[x.namespace])} ns={nsLabel(meta)} who={who(x.username)} teams={teamsOf(x)} self={x.username === session.username()}
                       canLeave={(t) => (teams || []).some((tm) => tm.name === t)}
                       onChange={() => changeGrant(x.username, x.namespace, nsLabel(meta))} ask={(a) => removal.ask({ ...a, rowKey: keyOf(x) })} />
                   </div>

@@ -108,7 +108,7 @@ describe('one row for each seat and namespace', () => {
     show()
     const cy = await rowOf('cy')
     fireEvent.click(within(cy).getByRole('button', { name: 'Revoke' }))
-    expect(await screen.findByText(/Revoke cy's read access\?/)).toBeTruthy()
+    expect(await screen.findByText(/Revoke the read access of cy\?/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => String(u).includes('/tenant/grants?username=cy') && i?.method === 'DELETE')).toBe(true))
   })
