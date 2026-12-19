@@ -682,7 +682,8 @@ func (p mxPG) teamGrant(t *testing.T, teamID, ns, access string, kinds []string,
 
 func (p mxPG) directNone(t *testing.T, seat, ns string) {
 	t.Helper()
-	if _, err := p.db.Exec(`INSERT INTO statefs_grant (membership_id, namespace, access) VALUES ($1, $2, 'none')
+	if _, err := p.db.Exec(`INSERT INTO statefs_grant (membership_id, namespace, access, incarnation)
+		SELECT $1, $2, 'none', p.incarnation FROM statefs_cluster_namespace_pin p WHERE p.namespace = $2
 		ON CONFLICT (membership_id, namespace) DO UPDATE SET access = 'none', kinds = '[]'::jsonb`, seat, ns); err != nil {
 		t.Fatalf("direct none: %v", err)
 	}

@@ -468,11 +468,20 @@ var mxIsolationExceptions = map[string]string{
 	"route": "GET /api/v1/cluster/route/{id} answers placement inside the tenant wall (§3); an application routes every tenant (SR-32b)",
 }
 
-// mxKnownDefect names the code defect a cell records, or "". A known
-// defect is logged, not failed; when the code is fixed the cell passes
-// the oracle and the test fails until the rule here is removed. Each is
-// a mismatch between PERMISSIONS.md and the code, found by this matrix.
+// mxKnownDefect names the code defect a cell records, and where it is
+// being fixed, or "". A known defect is logged, not failed. When the fix
+// merges the cell passes the oracle, and the test FAILS until the rule
+// here is removed. Any mismatch not named here fails at once. Each is a
+// mismatch between PERMISSIONS.md and the code, found by this matrix.
 func (w *mxWorld) mxKnownDefect(a *mxActor, n *mxNS, op string) string {
+	// MX-4: the trash list shows a trashed namespace to the READ sponsor
+	// of its owner, while the trashed record (§5.3.3) and the ticket
+	// answer that seat 404. The readers disagree (RFC-0039 I-6).
+	// trash.go listTrash.
+	if op == "list.trash" && n.trashed && w.oSponsor(a, n) == "read" {
+		return "MX-4, fixed by fix/create-existing-record-wall"
+	}
+
 	if op != "create.existing" || a.op || a.app || !w.oSameTenant(a, n) || n.trashed || !a.can("write") {
 		return ""
 	}
@@ -483,14 +492,14 @@ func (w *mxWorld) mxKnownDefect(a *mxActor, n *mxNS, op string) string {
 	// that record from a seat with no path; the record route does.
 	// namespaces.go reuseExistingNamespace / mayReuseNamespace.
 	if n.owner != "" && w.oNoPath(a, n) {
-		return "MX-1"
+		return "MX-1, fixed by fix/create-existing-record-wall"
 	}
 
 	// MX-2: the same route answers 200 for an operator-made pin. §5.1 and
 	// §5.3 say 403 ("including a bearer facing an unowned
 	// operator-created pin"). The pin is tenant-wide, so no access widens.
 	if n.owner == "" && n.creator == "" {
-		return "MX-2"
+		return "MX-2, open: no fix branch yet"
 	}
 
 	return ""
@@ -644,8 +653,10 @@ func (w *mxWorld) mxScan(a *mxActor, body string, target *mxNS, status int) stri
 	return ""
 }
 
-// mxReadException names a documented-or-reported exception for one
-// tenant read, or "".
+// mxReadException names the known defect of one tenant read, or "".
+// MX-3: the graph lists the seat's own grant rows, `none` included, so
+// it names a namespace the seat may not open. No route writes `none`
+// today (SQL only). Fixed in #32 (feat/teams-resolver) by cove.
 func (w *mxWorld) mxReadException(a *mxActor, path string) string {
 	if !strings.HasPrefix(path, "/api/v1/tenant/graph") {
 		return ""
@@ -653,7 +664,7 @@ func (w *mxWorld) mxReadException(a *mxActor, path string) string {
 
 	for _, id := range w.nsOrder {
 		if d, ok := w.direct[a.seat+"|"+id]; ok && d.access == "none" {
-			return "MX-3"
+			return "MX-3, fixed in #32 by cove"
 		}
 	}
 
@@ -868,17 +879,30 @@ func runMatrix(t *testing.T, w *mxWorld) *mxRun {
 				st, raw := w.do(http.MethodGet, path, a.token, "", false)
 				run.cells++
 				run.byGroup["tenant-reads"]++
+				v := w.mxScan(a, string(raw), nil, st)
 				if reason := w.mxReadException(a, path); reason != "" {
-					v := w.mxScanExcept(a, string(raw), reason)
-					if v != "" {
-						run.mismatches++
-						t.Errorf("ISOLATION GET %s → %d: %s", path, st, v)
+					// MX-3 is known only while the plain scan still fails
+					// and the scan that allows the seat's own `none` rows
+					// passes. A fix makes the plain scan pass: then this
+					// fails until the rule is removed.
+					if v == "" {
+						t.Errorf("%s/%s: known defect %s no longer reproduces; remove it from mxReadException", a.name, path, reason)
+						return
 					}
 
+					if ve := w.mxScanExcept(a, string(raw), reason); ve != "" {
+						run.mismatches++
+						t.Errorf("ISOLATION GET %s → %d: %s", path, st, ve)
+						return
+					}
+
+					run.known++
+					run.defects = append(run.defects, a.name+" GET "+path+" ("+reason+"): "+v)
+					t.Logf("KNOWN DEFECT %s: GET %s → %d: %s", reason, path, st, v)
 					return
 				}
 
-				if v := w.mxScan(a, string(raw), nil, st); v != "" {
+				if v != "" {
 					run.mismatches++
 					t.Errorf("ISOLATION GET %s → %d: %s", path, st, v)
 				}
@@ -912,15 +936,8 @@ func (w *mxWorld) mxPortTrash(t *testing.T, run *mxRun) {
 				return
 			}
 
-			msg := fmt.Sprintf("UpsertGrant on the trashed pin %s: err %v, want ErrNamespaceNotPinned", n.id, err)
-			if w.backend.name() == "fake" {
-				run.known++
-				run.defects = append(run.defects, "FAKE-2 (the fake takes a grant on a trashed pin): "+msg)
-				return
-			}
-
 			run.mismatches++
-			t.Errorf("%s", msg)
+			t.Errorf("UpsertGrant on the trashed pin %s: err %v, want ErrNamespaceNotPinned", n.id, err)
 		})
 	}
 }
@@ -987,18 +1004,9 @@ func (w *mxWorld) mxGraphCounts(t *testing.T, run *mxRun) {
 	})
 }
 
-// graphMismatch fails a graph count, except on the fake, whose
-// TenantGrantCounts still counts the direct grants on a trashed pin
-// (FAKE-1). Postgres does not (the view joins live pins, §5.8). The fake
-// is test code; the count is the store's.
+// graphMismatch fails a graph count.
 func (w *mxWorld) graphMismatch(t *testing.T, run *mxRun, msg string) {
 	t.Helper()
-	if w.backend.name() == "fake" {
-		run.known++
-		run.defects = append(run.defects, "FAKE-1 (the fake counts grants on a trashed pin): "+msg)
-		return
-	}
-
 	run.mismatches++
 	t.Errorf("%s", msg)
 }

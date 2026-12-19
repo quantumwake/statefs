@@ -371,9 +371,9 @@ func (w *mxWorld) oListing(a *mxActor, n *mxNS, op string) mxWant {
 			return wantList(n.trashed, "trash list, operator")
 		}
 
-		// §5.8 "The listings show the sponsored namespace": the trash list
-		// shows it to a read sponsor too, though the trashed record does not.
-		return wantList(n.trashed && w.oSameTenant(a, n) && (w.oTrashSees(a, n) || w.oSponsor(a, n) != ""), "trash list")
+		// The trash list agrees with the trashed record and ticket
+		// (§5.3.3; RFC-0039 I-6): owner, admin, own sponsor.
+		return wantList(n.trashed && w.oTrashSees(a, n), "trash list = the trashed record's wall")
 	}
 
 	if a.app {

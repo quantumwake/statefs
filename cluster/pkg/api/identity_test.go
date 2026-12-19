@@ -994,6 +994,11 @@ func (f *fakeIdentity) UpsertGrant(_ context.Context, membershipID, namespace, a
 		return f.upsertGrantErr
 	}
 
+	// The store's grantPin takes no grant on a trashed pin.
+	if f.trash.isDeleted(namespace) {
+		return postgres.ErrNamespaceNotPinned
+	}
+
 	f.grants[membershipID+"|"+namespace] = access
 	if access != "write" {
 		delete(f.grantKinds, membershipID+"|"+namespace)
@@ -1003,6 +1008,10 @@ func (f *fakeIdentity) UpsertGrant(_ context.Context, membershipID, namespace, a
 }
 
 func (f *fakeIdentity) UpsertGrantKinds(ctx context.Context, membershipID, namespace, access string, kinds []string, createdBy *string) error {
+	if f.trash.isDeleted(namespace) {
+		return postgres.ErrNamespaceNotPinned
+	}
+
 	f.grantKinds[membershipID+"|"+namespace] = kinds
 	return f.UpsertGrant(ctx, membershipID, namespace, access, createdBy)
 }
@@ -1115,7 +1124,9 @@ func (f *fakeIdentity) TenantGrantCounts(_ context.Context, tenantID string) (ma
 	seen := map[string]map[string]struct{}{}
 	add := func(member, ns string) {
 		m, ok := f.memberships[member]
-		if !ok || m.TenantID != tenantID {
+		// The view joins live pins only: a grant on a trashed pin is no
+		// row, so the count matches the listing (PERMISSIONS.md §5.8).
+		if !ok || m.TenantID != tenantID || f.trash.isDeleted(ns) {
 			return
 		}
 
