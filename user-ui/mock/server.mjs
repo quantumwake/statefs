@@ -107,6 +107,8 @@ identity('scout', 'agent', { sponsor: 'alice' })
 identity('lab-bot', 'agent')
 identity('coder', 'agent', { sponsor: 'alice' })
 identity('slack-gateway', 'service')
+// MOCK_SPONSORS=ingest=bob,... gives a seat a sponsor. The tests use it to reach a sponsor who is no administrator.
+for (const pair of (process.env.MOCK_SPONSORS || '').split(',').filter(Boolean)) { const [who, by] = pair.split('='); identities.get(who).sponsor = by }
 const aAlice = seat('acme', 'alice', true)
 const aBob = seat('acme', 'bob')
 const aCarol = seat('acme', 'carol')
@@ -219,7 +221,8 @@ const json = (res, status, body) => {
   res.end(body === undefined ? '' : JSON.stringify(body))
 }
 const fail = (res, status, code, error = code) => json(res, status, { error, code })
-const readBody = (req) => new Promise((ok) => { let s = ''; req.on('data', (c) => { s += c }); req.on('end', () => { try { ok(s ? JSON.parse(s) : {}) } catch { ok(null) } }) })
+const readText = (req) => new Promise((ok) => { let s = ''; req.on('data', (c) => { s += c }); req.on('end', () => ok(s)) })
+const readBody = async (req) => { const s = await readText(req); try { return s ? JSON.parse(s) : {} } catch { return null } }
 const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '')
 
 function decodeIdToken(t) {
@@ -360,6 +363,11 @@ async function route(req, res) {
   const url = new URL(req.url, 'http://x')
   const p = url.pathname
   const M = req.method
+  // Go's server refuses a bad % escape in the path before any handler runs.
+  if (/%(?![0-9A-Fa-f]{2})/.test(p)) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' })
+    return res.end('400 Bad Request')
+  }
   if (M === 'OPTIONS') return json(res, 204)
 
   if (p === '/config.json') {
@@ -450,6 +458,19 @@ async function route(req, res) {
     if (!n) return fail(res, 404, 'not_found', 'namespace not found')
     const rows = Array.from({ length: 12 }, (_, k) => [k + 1, ['AAPL', 'MSFT', 'NVDA'][k % 3], (100 + k * 1.7).toFixed(2), ago(k)])
     return json(res, 200, { columns: ['id', 'symbol', 'price', 'at'], rows, scanned: 12, elapsed: '3.1ms' })
+  }
+
+  // A team path with a route but another method is 405, as Go's mux says. The mux answers
+  // before any handler asks for the token, so this check comes before actor().
+  // The mux sorts the methods in Allow and adds HEAD where GET is allowed.
+  const teamPath = p.match(/^\/api\/v1\/tenant\/teams(?:\/([^/]+)(?:\/(members\/([^/]+)|grants))?)?$/)
+  if (teamPath && process.env.MOCK_TEAMS !== 'off') {
+    const [, rawName, tail] = teamPath
+    const allow = !rawName ? ['GET', 'HEAD', 'POST'] : !tail ? ['DELETE', 'PATCH'] : ['DELETE', 'PUT']
+    if (!allow.includes(M)) {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', Allow: allow.join(', '), 'Access-Control-Allow-Origin': '*' })
+      return res.end('Method Not Allowed\n')
+    }
   }
 
   // ── everything below is the tenant plane: the acting token's tenant ──
@@ -606,33 +627,37 @@ async function route(req, res) {
     return json(res, 204)
   }
   // Team routes (RFC-0039 §6.3 Routes), as cluster/pkg/api/teams.go answers
-  // them. A path with a route but another method is 405, as Go's mux says;
-  // there is no GET of one team.
+  // them. There is no GET of one team (405, above).
   // The policy (AdminOnly): the operator and an administrator with manage may do each action.
   const manage = admin
   const refuse = (status, error) => json(res, status, { error })
   const nsIn = (ns) => tenantNs().find((x) => x.namespace === ns)
   const byC = (x, y) => (x < y ? -1 : x > y ? 1 : 0) // the store sorts in byte order
-  const teamPath = p.match(/^\/api\/v1\/tenant\/teams(?:\/([^/]+)(?:\/(members\/([^/]+)|grants))?)?$/)
   if (teamPath && process.env.MOCK_TEAMS !== 'off') {
     const [, rawName, tail, rawUser] = teamPath
-    const name = rawName === undefined ? undefined : decodeURIComponent(rawName)
-    const allow = !rawName ? ['GET', 'POST'] : !tail ? ['PATCH', 'DELETE'] : rawUser ? ['PUT', 'DELETE'] : ['PUT', 'DELETE']
-    if (!allow.includes(M)) {
-      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', Allow: allow.join(', '), 'Access-Control-Allow-Origin': '*' })
-      return res.end('Method Not Allowed\n')
-    }
+    // A path value with bytes that are not UTF-8 decodes to U+FFFD; the name check refuses it.
+    const unescapePath = (v) => { try { return decodeURIComponent(v) } catch { return '\uFFFD' } }
+    const name = rawName === undefined ? undefined : unescapePath(rawName)
+    // The body as Go decodes it into {name}: an empty body is EOF (null here), JSON null is
+    // an empty struct, an array or another type is a decode error (null here).
     const body = async () => {
-      const b = await readBody(req)
-      return b !== null && typeof b === 'object' && !Array.isArray(b) ? b : null
+      const raw = await readText(req)
+      if (raw === '') return null
+      let b
+      try { b = JSON.parse(raw) } catch { return null }
+      if (b === null) return {}
+      return typeof b === 'object' && !Array.isArray(b) ? b : null
     }
     // A string field that Go would decode: absent or null is "", another type is a decode error.
     const text = (v) => (v === undefined || v === null ? '' : typeof v === 'string' ? v : null)
-    // owner path of namespaceOwnedByCaller: a missing pin is 404; a sponsor is not the owner.
-    const ownerOf = (ns) => { const n = nsIn(ns); return n ? { found: true, owns: n.owner_membership_id === me.id } : { found: false, owns: false } }
+    // The owner path of callerOwnsNamespace (#47): a missing pin is false, and a sponsor is
+    // not the owner here. The route also needs the own capability (#47 0aa4aef, "this
+    // credential lacks the own capability"). The mock cannot reach that refusal, because its
+    // tokens hold every capability.
+    const ownerOf = (ns) => ({ owns: nsIn(ns)?.owner_membership_id === me.id })
 
     if (!rawName) {
-      if (M === 'GET') {
+      if (M === 'GET' || M === 'HEAD') {
         // an administrator with manage sees every team; any other seat the teams it is in,
         // without a grant that its own live direct grant hides, access none included (MX-7)
         const own = !manage
@@ -688,7 +713,7 @@ async function route(req, res) {
       // The policy is asked before the seat is looked up: a seat that it refuses learns nothing
       // about the named seat (the self refusal is by name, then manage). Then memberOf, then the
       // store.
-      const username = decodeURIComponent(rawUser)
+      const username = unescapePath(rawUser)
       if (username === me.username) return refuse(403, TEAM_SELF)
       if (!manage) return refuse(403, TEAM_MANAGE_ONLY)
       if (!identities.has(username)) return refuse(404, 'unknown identity')
@@ -763,7 +788,9 @@ async function route(req, res) {
   const sharable = (ns) => {
     const n = nsIn(ns)
     if (!n) return [404, 'namespace not in this tenant']
-    if (n.owner_membership_id !== me.id) return [403, "only the namespace's owner, its sponsor, or a tenant admin may share it"]
+    const owner = memberships.find((x) => x.id === n.owner_membership_id)
+    const sponsorOwns = !!owner && identities.get(owner.username)?.sponsor === me.username
+    if (n.owner_membership_id !== me.id && !sponsorOwns) return [403, "only the namespace's owner, its sponsor, or a tenant admin may share it"]
     return null
   }
   if (p === '/api/v1/tenant/grants') {
@@ -803,7 +830,7 @@ async function route(req, res) {
     if (M === 'POST') {
       const b = await readBody(req)
       const ok = b && typeof b === 'object' && typeof b.username === 'string' && b.username && typeof b.namespace === 'string' && b.namespace
-        && (b.access === undefined || typeof b.access === 'string') && (b.kinds === undefined || b.kinds === null || (Array.isArray(b.kinds) && b.kinds.every((k) => typeof k === 'string')))
+        && (b.access === undefined || b.access === null || typeof b.access === 'string') && (b.kinds === undefined || b.kinds === null || (Array.isArray(b.kinds) && b.kinds.every((k) => typeof k === 'string')))
       if (!ok) return json(res, 400, { error: 'body must be {username, namespace, access, kinds?}' })
       if (b.access !== 'read' && b.access !== 'write') return json(res, 400, { error: 'access must be read or write' })
       const setKinds = b.kinds !== undefined && b.kinds !== null

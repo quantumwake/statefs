@@ -10,12 +10,12 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 
 const free = () => new Promise((ok) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)) }) })
 
-function mock() {
+function mock(extraEnv = {}) {
   const world = { base: '', kid: null, tokens: {}, ns: {} }
   world.up = async () => {
     const port = await free()
     world.base = `http://127.0.0.1:${port}`
-    world.kid = spawn('node', ['mock/server.mjs'], { env: { ...process.env, MOCK_PORT: String(port), MOCK_HOST: '127.0.0.1' }, stdio: 'ignore' })
+    world.kid = spawn('node', ['mock/server.mjs'], { env: { ...process.env, MOCK_PORT: String(port), MOCK_HOST: '127.0.0.1', ...extraEnv }, stdio: 'ignore' })
     for (let i = 0; i < 100; i++) {
       try { await fetch(world.base + '/healthz'); break } catch { await new Promise((r) => setTimeout(r, 100)) }
     }
@@ -93,10 +93,27 @@ describe('the team list', () => {
   it('there is no GET of one team: the path has a route for other methods, so it is 405 with Allow, as the mux says', async () => {
     const r = await w.call('alice', 'GET', T + '/reviewers')
     expect(r.status).toBe(405)
-    expect(r.headers.get('allow')).toBe('PATCH, DELETE')
-    expect((await w.call('alice', 'PATCH', T)).status).toBe(405)
-    expect((await w.call('alice', 'POST', T + '/reviewers/grants', {})).status).toBe(405)
-    expect((await w.call('alice', 'GET', T + '/reviewers/members/carol')).status).toBe(405)
+    // the mux sorts the methods and adds HEAD where GET is allowed
+    expect(r.headers.get('allow')).toBe('DELETE, PATCH')
+    const list = await w.call('alice', 'PATCH', T)
+    expect([list.status, list.headers.get('allow')]).toEqual([405, 'GET, HEAD, POST'])
+    const grants = await w.call('alice', 'POST', T + '/reviewers/grants', {})
+    expect([grants.status, grants.headers.get('allow')]).toEqual([405, 'DELETE, PUT'])
+    const seat = await w.call('alice', 'GET', T + '/reviewers/members/carol')
+    expect([seat.status, seat.headers.get('allow')]).toEqual([405, 'DELETE, PUT'])
+  })
+
+  it('the mux answers 405 before any handler asks for the token', async () => {
+    const r = await w.call(null, 'GET', T + '/reviewers')
+    expect([r.status, r.headers.get('allow')]).toEqual([405, 'DELETE, PATCH'])
+    expect((await w.call(null, 'GET', T)).status).toBe(401)
+  })
+
+  it('a bad % escape in the path is 400 before any route, not a crash', async () => {
+    const r = await w.call('alice', 'DELETE', T + '/%E0%A4%A')
+    expect([r.status, r.text]).toEqual([400, '400 Bad Request'])
+    // a good escape of bytes that are not UTF-8 is a name, and no team has it: not a crash
+    expect((await w.call('alice', 'DELETE', T + '/%E0%A4')).status).toBe(404)
   })
 })
 
@@ -136,6 +153,20 @@ describe('make, rename and delete a team', () => {
   ])('create refuses %s', async (_, who, body, status, text) => {
     const r = await (body === null ? w.call(who, 'POST', T, undefined, '{nope') : w.call(who, 'POST', T, body))
     expect([r.status, r.body.error]).toEqual([status, text])
+  })
+
+  it('an empty body is the decode error of the real route: body must be {name}', async () => {
+    for (const [m, path] of [['POST', T], ['PATCH', T + '/reviewers']]) {
+      const r = await w.call('alice', m, path, undefined, '')
+      expect([r.status, r.body.error]).toEqual([400, 'body must be {name}'])
+    }
+  })
+
+  it('a body of JSON null decodes to an empty name: team name is empty or direct', async () => {
+    for (const [m, path] of [['POST', T], ['PATCH', T + '/reviewers']]) {
+      const r = await w.call('alice', m, path, undefined, 'null')
+      expect([r.status, r.body.error]).toEqual([400, 'team name is empty or direct'])
+    }
   })
 
   it('the manage refusal comes before the body is read', async () => {
@@ -459,5 +490,33 @@ describe('the access views read the same data', () => {
     expect(await has()).toBe(true)
     await w.call('alice', 'DELETE', `${T}/reviewers/grants?namespace=${ns}`)
     expect(await has()).toBe(false)
+  })
+})
+
+describe('the owner is the sponsor of the owner (ownsNamespace, sponsorOwns)', () => {
+  const w = mock({ MOCK_SPONSORS: 'ingest=bob' })
+  beforeAll(w.up); afterAll(w.down)
+  const DIRECT = '/api/v1/tenant/grants'
+
+  it('bob is no administrator, and sponsors ingest: he may share what ingest owns, and not what carol owns', async () => {
+    const mine = (await w.call('alice', 'GET', '/api/v1/cluster/namespaces?q=Sensor')).body.namespaces[0].namespace
+    const ok = await w.call('bob', 'POST', DIRECT, { username: 'carol', namespace: mine, access: 'read' })
+    expect([ok.status, ok.body.granted.access]).toEqual([200, 'read'])
+    const del = await w.call('bob', 'DELETE', `${DIRECT}?username=carol&namespace=${mine}`)
+    expect(del.status).toBe(200)
+    const other = (await w.call('alice', 'GET', '/api/v1/cluster/namespaces?q=Experiments')).body.namespaces[0].namespace
+    const no = await w.call('bob', 'POST', DIRECT, { username: 'carol', namespace: other, access: 'read' })
+    expect([no.status, no.body.error]).toEqual([403, "only the namespace's owner, its sponsor, or a tenant admin may share it"])
+  })
+
+  it('the team route keeps the owner only: the sponsor of the owner is refused', async () => {
+    const mine = (await w.call('alice', 'GET', '/api/v1/cluster/namespaces?q=Sensor')).body.namespaces[0].namespace
+    const r = await w.call('bob', 'PUT', T + '/writers/grants', { namespace: mine, access: 'read' })
+    expect([r.status, r.body.error]).toEqual([403, MANAGE])
+  })
+
+  it('a direct grant with access null is the access refusal', async () => {
+    const r = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: w.ns.support, access: null })
+    expect([r.status, r.body.error]).toEqual([400, 'access must be read or write'])
   })
 })
