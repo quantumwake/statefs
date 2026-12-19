@@ -33,7 +33,7 @@ import { Hint, nsLabel } from '../ui/bits'
 import { people as mergePeople, fullName, personName, personParts, matchesMember, onBehalfOf } from '../lib/people'
 import { useTrail } from '../lib/trail'
 import {
-  TenantProperties, SessionList, SessionProperties, NamespaceProperties,
+  TenantProperties, NamespaceProperties,
   NamespaceList, ActivityPanel, useEnrollment,
 } from './inspect/inspect'
 import { SeatMemberDialog, NewNamespaceDialog, CredentialDialog } from './dialogs/dialogs'
@@ -57,7 +57,8 @@ const Query = lazy(() => import('./pages/Query'))
 const Graph = lazy(() => import('./pages/Graph'))
 
 // ITEM_SECTION: the page whose row opens each kind of thing.
-const ITEM_SECTION = { team: 'teams', member: 'members', person: 'members', credential: 'credentials' }
+const NO_FOCUS = { namespaces: '', graph: '', sessions: '' }
+const ITEM_SECTION = { team: 'teams', member: 'members', person: 'members', credential: 'credentials', session: 'sessions' }
 
 export const EMPTY = { tenant: {}, members: [], authenticators: [], grants: [], namespace_count: 0, owned_counts: {}, granted_counts: {}, session_counts: {}, page_cap: 1000 }
 
@@ -133,7 +134,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   const [open, setOpen] = useState(null) // the identity graph's expanded members
   // A team that the Namespaces page and the Identity graph are limited to, or ''.
   // Both end when the person goes to another section.
-  const [focus, setFocus] = useState({ namespaces: '', graph: '' })
+  const [focus, setFocus] = useState(NO_FOCUS)
   const enrollment = useEnrollment(log)
 
   // One read for the organization: lists for members/credentials/grants,
@@ -160,21 +161,26 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   const nsRes = useResource(ns ? 'ns:' + ns : null, () => api.namespaceMeta(ns))
   const nsMeta = nsRes.data && nsRes.data.namespace === ns ? nsRes.data : null
 
-  const go = useCallback((id) => { setFocus({ namespaces: '', graph: '' }); navigate(orgPath(tenant, id)) }, [tenant])
+  const go = useCallback((id) => { setFocus(NO_FOCUS); navigate(orgPath(tenant, id)) }, [tenant])
   // A team opens in its row on the Teams page (the link form /o/<org>/teams/<name>).
-  const openTeam = useCallback((name) => { setFocus({ namespaces: '', graph: '' }); navigate(orgPath(tenant, 'teams', name)) }, [tenant])
-  const showNamespaces = useCallback((team) => { setFocus({ namespaces: team, graph: '' }); navigate(orgPath(tenant, 'namespaces')) }, [tenant])
-  const showGraph = useCallback((team) => { setFocus({ namespaces: '', graph: team }); navigate(orgPath(tenant, 'graph')) }, [tenant])
-  const clearFocus = useCallback(() => setFocus({ namespaces: '', graph: '' }), [])
+  const openTeam = useCallback((name) => { setFocus(NO_FOCUS); navigate(orgPath(tenant, 'teams', name)) }, [tenant])
+  const showNamespaces = useCallback((team) => { setFocus({ ...NO_FOCUS, namespaces: team }); navigate(orgPath(tenant, 'namespaces')) }, [tenant])
+  const showGraph = useCallback((team) => { setFocus({ ...NO_FOCUS, graph: team }); navigate(orgPath(tenant, 'graph')) }, [tenant])
+  const clearFocus = useCallback(() => setFocus(NO_FOCUS), [])
   // openItem: a thing of a list opens in its row, on its page (the link form
   // /o/<org>/<section>/<id>). It is what every "open this member" does, from a
   // team, the graph, a grant. What is not a list item (the organization, the
   // activity) opens in the properties panel.
   const openItem = useCallback((s) => {
     if (!s) return trail.select(null)
+    if (s.type === 'sessions') { // the live sessions of one member
+      setFocus({ ...NO_FOCUS, sessions: s.id })
+      trail.select(null)
+      return navigate(orgPath(tenant, 'sessions'))
+    }
     const section = ITEM_SECTION[s.type]
     if (!section) return trail.follow(s)
-    setFocus({ namespaces: '', graph: '' })
+    setFocus(NO_FOCUS)
     trail.select(null)
     return navigate(orgPath(tenant, section, s.id))
   }, [tenant]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -226,8 +232,6 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // The inspector's view of the selection.
   const found = {
     tenant: () => <TenantProperties graph={gi} onSeat={() => setDialog({ kind: 'seat' })} onNewNamespace={() => setDialog({ kind: 'namespace' })} onSelect={follow} />,
-    sessions: () => <SessionList memberId={sel.id} graph={gi} onSelect={follow} />,
-    session: () => sel.session && <SessionProperties s={sel.session} graph={gi} onSelect={follow} />,
     namespace: () => (nsMeta ? <NamespaceProperties ns={nsMeta} graph={gi} grantsTick={grantsTick} onQuery={() => go('query')} onSelect={follow} onRefresh={refresh} onClear={back} onShare={share} onChangeGrant={changeGrant} log={log} /> : <Hint>Loading namespace…</Hint>),
     namespaces: () => <NamespaceList graph={gi} tick={nsTick} onSelect={follow} onNew={() => setDialog({ kind: 'namespace' })} />,
     activity: () => <ActivityPanel events={activity.events} />,

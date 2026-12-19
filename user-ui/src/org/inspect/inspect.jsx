@@ -371,38 +371,22 @@ export function CredentialDetails({ cred, graph, onSelect, onRefresh, log }) {
   )
 }
 
-// SessionList: one member's live tokens, paged from the server.
-export function SessionList({ memberId, graph, onSelect }) {
-  const member = graph.members.find((m) => m.id === memberId)
-  const page = usePagedList(useMemo(() => sessionPage(memberId), [memberId]), memberId)
-  const credOf = (x) => graph.authenticators.find((a) => a.id === x.authenticator_id)
-  return (
-    <TerminalPagedList page={page} rowKey={(x) => x.jti} empty="no live sessions"
-      header={<>Live sessions of <b className="text-studio-text">{member ? personName(member) : 'member'}</b> — {(graph.session_counts?.[memberId] || 0).toLocaleString()} unexpired tokens, newest expiry first.</>}
-      renderRow={(x) => {
-        const c = credOf(x)
-        return (
-          <button onClick={() => onSelect({ type: 'session', id: x.jti, session: x })} className="block w-full border-b border-studio-rule px-3 py-2 text-left hover:bg-studio-selected">
-            <div className="flex justify-between font-mono text-xs"><span className="text-studio-text">{x.kind.replace('_', ' ')}{c?.label ? ` · ${c.label}` : ''}</span><span className="text-studio-faint">until {fmtDate(x.expires_at)}</span></div>
-            <div className="text-xs text-studio-faint">{short(x.jti)} · issued {fmtDate(x.issued_at)}</div>
-          </button>
-        )
-      }} />
-  )
-}
-
-export function SessionProperties({ s, graph, onSelect }) {
+// SessionDetails: what a live token shows when its row is open on the Sessions
+// page: who, which credential minted it (a link to it), when it was made and
+// when it ends.
+export function SessionDetails({ s, graph, onSelect }) {
   const cred = graph.authenticators.find((a) => a.id === s.authenticator_id)
   return (
-    <TerminalTabViewSection look="studio" title={`session · ${short(s.jti)}`} items={{
-      who: { content: <Prop k="Member" v={nameFor(everyone(graph), s.username)} /> },
-      via: { content: <Prop k="Minted by" v={cred ? <button className="text-studio-link" onClick={() => onSelect({ type: 'credential', id: cred.id })}>{cred.kind.replace('_', ' ')} · {cred.label || '—'}</button> : `${s.kind.replace('_', ' ')} (credential gone)`} /> },
-      issued: { content: <Prop k="Issued" v={fmtDate(s.issued_at)} /> },
-      expires: { content: <Prop k="Expires" v={fmtDate(s.expires_at)} /> },
-      jti: { content: <Prop k="Jti" v={s.jti} /> },
-      back: { content: <Actions><TerminalButton size="small" variant="ghost" onClick={() => onSelect({ type: 'sessions', id: s.membership_id })}>All sessions of this member</TerminalButton></Actions> },
-      note: { content: <div className={`px-4 py-2 ${muted}`}>Tokens are short-lived and stateless; this entry ages out at expiry. Revocation by jti is the recorded follow-up (RFC-0012 §4).</div> },
-    }} />
+    <div className="flex flex-col gap-3">
+      <div className="bg-studio-card">
+        <Prop k="Member" v={nameFor(everyone(graph), s.username)} />
+        <Prop k="Minted by" v={cred ? <button className="text-studio-link" onClick={() => onSelect({ type: 'credential', id: cred.id })}>{cred.kind.replace('_', ' ')} · {cred.label || '—'}</button> : `${s.kind.replace('_', ' ')} (credential gone)`} />
+        <Prop k="Issued" v={fmtDate(s.issued_at)} />
+        <Prop k="Expires" v={fmtDate(s.expires_at)} />
+        <Prop k="Jti" v={s.jti} mono />
+      </div>
+      <p className={`m-0 ${muted}`}>Tokens are short-lived and stateless; this entry ages out at expiry. Revocation by jti is the recorded follow-up (RFC-0012 §4).</p>
+    </div>
   )
 }
 
