@@ -5,8 +5,8 @@
 ### Added
 
 - home: a **Teams** page. An administrator makes a team, adds seats and
-  sets team grants; a team opens under its row with its seats and
-  namespaces, Show namespaces and Show in graph. The grant window shows
+  sets team grants; each team shows its seats and namespaces, with Show
+  namespaces and Show in graph. The grant window shows
   each grant's source (direct or a team) and what a direct grant replaces.
 - home: access paths for a seat and for a namespace (who can reach what,
   and through which grant).
