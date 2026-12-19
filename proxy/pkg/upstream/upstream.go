@@ -194,6 +194,10 @@ func New(cfg Config, src Source) *Manager {
 	return &Manager{cfg: cfg, src: src, ups: map[key]*upstream{}, bySubject: map[string]int{}}
 }
 
+// Enabled answers whether the manager serves at all (MaxUpstreams > 0).
+// A nil manager is off.
+func (m *Manager) Enabled() bool { return m != nil && m.cfg.MaxUpstreams > 0 }
+
 // Open answers how many upstreams are live now.
 func (m *Manager) Open() int {
 	m.mu.Lock()

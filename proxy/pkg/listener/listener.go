@@ -162,12 +162,15 @@ func New(cfg Config, verifier *ticket.Verifier, mgr *upstream.Manager, resolve R
 	return &Handler{cfg: cfg, verifier: verifier, mgr: mgr, resolve: resolve, slots: newSlots(cfg)}, nil
 }
 
-// Register serves the route on mux when MaxDownstream is set; with 0 the
-// route is not served at all, and a client's 404 means "go to a member"
+// Register serves the route on mux when both sides are on: MaxDownstream
+// is set and the upstream manager is enabled (PROXY_UPSTREAM_MAX > 0, the
+// off switch of RFC-0027 §10 step 1). With either at 0 the route is not
+// served at all, and a client's 404 means "go to a member"
 // (client.ErrEventsUnsupported), the same fallback the member's own off
-// switch gives.
+// switch gives. A served route with the upstream side off would answer
+// every viewer 503, which a client retries here instead of going direct.
 func (h *Handler) Register(mux *http.ServeMux) bool {
-	if h.cfg.MaxDownstream <= 0 {
+	if h.cfg.MaxDownstream <= 0 || !h.mgr.Enabled() {
 		return false
 	}
 	mux.Handle("GET /api/v1/state/{ns}/events", h)

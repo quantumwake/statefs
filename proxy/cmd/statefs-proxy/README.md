@@ -24,7 +24,7 @@ Environment only (`PROXY_*`, mirroring the member's `MEMBER_EVENTS_*`):
 | `PROXY_DIRECTORY_URL` | (required) | the directory |
 | `PROXY_LISTEN` | `:8090` | listen address |
 | `PROXY_REPLICA` | the hostname | this replica's name in `X-Statefs-Via` |
-| `PROXY_UPSTREAM_MAX` | `0` | distinct (namespace, member) upstream tails; **`0` turns the proxy off** |
+| `PROXY_UPSTREAM_MAX` | `0` | distinct (namespace, member) upstream tails; **`0` turns the proxy off**: the route is not served (404) |
 | `PROXY_DOWNSTREAM_MAX` | `0` | viewer connections; **`0` leaves the route unserved** (404) |
 | `PROXY_DOWNSTREAM_MAX_PER_NAMESPACE` | `32` | viewers per namespace |
 | `PROXY_DOWNSTREAM_MAX_PER_IDENTITY` | `64` | viewers per ticket subject; `0` = no bound |
@@ -41,7 +41,7 @@ Environment only (`PROXY_*`, mirroring the member's `MEMBER_EVENTS_*`):
 | `PROXY_CORS_ORIGINS` | (empty: no CORS headers) | exact browser origins, comma-separated; `*` is dropped |
 | `PROXY_ROUTE_CACHE_MAX` | `4096` | namespaces whose member is remembered |
 
-Routes: `GET /api/v1/state/{ns}/events` (when `PROXY_DOWNSTREAM_MAX` > 0), `GET /status` (open streams and refusal counters), `GET /health` (204). Logs are JSON on stdout.
+Routes: `GET /api/v1/state/{ns}/events` (when `PROXY_UPSTREAM_MAX` and `PROXY_DOWNSTREAM_MAX` are both > 0; else 404, and a client goes to a member), `GET /status` (open streams and refusal counters), `GET /health` (204). Logs are JSON on stdout.
 
 ## Examples
 

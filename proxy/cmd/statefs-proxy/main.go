@@ -13,7 +13,7 @@
 //	PROXY_LISTEN                          address (default :8090)
 //	PROXY_DIRECTORY_URL                   the directory (required)
 //	PROXY_REPLICA                         this replica's name in X-Statefs-Via (default the hostname)
-//	PROXY_UPSTREAM_MAX                    distinct upstreams; 0 = off (default 0)
+//	PROXY_UPSTREAM_MAX                    distinct upstreams; 0 = off: the route is not served (default 0)
 //	PROXY_DOWNSTREAM_MAX                  viewer connections; 0 = the route is not served (default 0)
 //	PROXY_DOWNSTREAM_MAX_PER_NAMESPACE    (default 32)
 //	PROXY_DOWNSTREAM_MAX_PER_IDENTITY     (default 64; 0 = no bound)
