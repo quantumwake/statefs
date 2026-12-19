@@ -53,8 +53,9 @@ func (s *Store) SetAllowedKinds(ctx context.Context, namespace, tenantID string,
 }
 
 // KindsFor reads, in one statement, what a write ticket needs: the rules of
-// the namespace (nil = none) and the kinds in this seat's grant. A read
-// grant gives no write kinds, so its kinds are not in the answer.
+// the namespace (nil = none) and the kinds in this seat's effective write
+// grant. A read grant, a direct none, and a team that only reads give no
+// write kinds. Owners and administrators use the same kinds.
 //
 // Each problem is an error, also a pin that is not there or not in the
 // tenant of this seat: the caller must not mint a ticket with no limit
@@ -65,8 +66,8 @@ func (s *Store) KindsFor(ctx context.Context, membershipID, namespace string) (*
 		`SELECT p.allowed_kinds::text, g.kinds::text
 		   FROM statefs_cluster_namespace_pin p
 		   JOIN statefs_membership m ON m.id = $1 AND m.tenant_id = p.tenant_id
-		   LEFT JOIN statefs_grant g
-		     ON g.namespace = p.namespace AND g.membership_id = $1 AND g.access = 'write'
+		   LEFT JOIN statefs_effective_grant g
+		     ON g.namespace = p.namespace AND g.membership_id = m.id AND g.access = 'write'
 		  WHERE p.namespace = $2`, membershipID, namespace).Scan(&rulesJSON, &grantJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, fmt.Errorf("kinds for %q: %w", namespace, ErrNamespaceNotPinned)
@@ -96,15 +97,12 @@ func (s *Store) KindsFor(ctx context.Context, membershipID, namespace string) (*
 // UpsertGrantKinds is UpsertGrant that also replaces the kinds of the
 // grant. Only the administrator path calls it.
 func (s *Store) UpsertGrantKinds(ctx context.Context, membershipID, namespace, access string, kinds []string, createdBy *string) error {
-	column, err := encodeKinds(kinds)
-	if err != nil {
-		return fmt.Errorf("upsert grant kinds: %w", err)
-	}
-
+	column := encodeKinds(kinds)
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO statefs_grant (membership_id, namespace, access, kinds, created_by)
-		 SELECT $1::uuid, $2, $3, $4::jsonb, $5::uuid FROM `+grantPin+`
-		 ON CONFLICT (membership_id, namespace) DO UPDATE SET access = EXCLUDED.access, kinds = EXCLUDED.kinds`,
+		`INSERT INTO statefs_grant (membership_id, namespace, access, kinds, created_by, incarnation)
+		 SELECT $1::uuid, $2, $3, $4::jsonb, $5::uuid, pin.incarnation FROM `+grantPin+`
+		 ON CONFLICT (membership_id, namespace) DO UPDATE
+		    SET access = EXCLUDED.access, kinds = EXCLUDED.kinds, incarnation = EXCLUDED.incarnation`,
 		membershipID, namespace, access, column, createdBy)
 	if err != nil {
 		return fmt.Errorf("upsert grant kinds: %w", err)
@@ -152,12 +150,13 @@ func decodeKinds(column string) ([]string, error) {
 	return kinds, nil
 }
 
-// encodeKinds writes statefs_grant.kinds: nil is [], never null.
-func encodeKinds(kinds []string) (string, error) {
+// encodeKinds writes statefs_grant.kinds. nil is [], never null.
+// A string list has no marshal error, so this returns the text only.
+func encodeKinds(kinds []string) string {
 	if kinds == nil {
 		kinds = []string{}
 	}
 
-	b, err := json.Marshal(kinds)
-	return string(b), err
+	b, _ := json.Marshal(kinds)
+	return string(b)
 }

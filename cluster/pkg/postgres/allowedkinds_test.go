@@ -42,8 +42,8 @@ func TestGrantKindsColumn(t *testing.T) {
 		t.Error("decodeKinds accepted an object")
 	}
 
-	if got, err := encodeKinds(nil); err != nil || got != `[]` {
-		t.Errorf("encodeKinds(nil) = %s, %v; the column is NOT NULL and must hold a list", got, err)
+	if got := encodeKinds(nil); got != `[]` {
+		t.Errorf("encodeKinds(nil) = %s; the column is NOT NULL and must hold a list", got)
 	}
 }
 
@@ -63,6 +63,10 @@ func TestMergeGrantRowsGivesNoExtraKinds(t *testing.T) {
 		{"write with none, read with kinds", []GrantRow{row("write"), row("read", "a")}, row("write")},
 		{"write and write", []GrantRow{row("write", "b", "a"), row("write", "a", "c")}, row("write", "a", "b", "c")},
 		{"one row", []GrantRow{row("write", "b", "a")}, row("write", "b", "a")},
+		{"none then read stays none", []GrantRow{row("none"), row("read", "a")}, row("none")},
+		{"read then none stays none", []GrantRow{row("read", "a"), row("none")}, row("none")},
+		{"none then write", []GrantRow{row("none"), row("write", "k")}, row("write", "k")},
+		{"write then none", []GrantRow{row("write", "k"), row("none")}, row("write", "k")},
 	} {
 		got := mergeGrantRows(tc.rows)
 		if len(got) != 1 || !reflect.DeepEqual(got[0], tc.want) {

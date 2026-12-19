@@ -1388,14 +1388,12 @@ func (s *Server) runTeardown(ctx context.Context, ns string) teardownOutcome {
 		outcomes[id] = "pending: deletes on return"
 	}
 
-	// The grants go with it (a review finding). statefs_grant
-	// carries no foreign key to the pin row, so unpinning alone left them
-	// behind: creating the same explicit name again — now an ordinary
-	// thing for an application to do — handed the old grantees their
-	// access straight back on a namespace the new creator never shared
-	// with them. Best effort, after the data is gone and the pin is
-	// released: the delete has already succeeded, and a sweep that fails
-	// must not turn a completed teardown into a 500.
+	// The sweep removes the direct grants. statefs_grant has no foreign
+	// key to the pin, so unpinning alone leaves the rows. The sweep
+	// runs after the member data is gone and the pin is released. A
+	// sweep that fails must not turn a completed teardown into a 500.
+	// A direct grant stores the pin's incarnation. A row the sweep
+	// leaves behind does not match a later pin of the same name.
 	if s.identity != nil {
 		if removed, err := s.identity.DeleteGrantsForNamespace(ctx, ns); err != nil {
 			s.log.Error("grant sweep after namespace delete failed", "namespace", ns, "error", err)
