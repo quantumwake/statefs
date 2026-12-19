@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { signOut } from '../../api'
 import { clear } from '../../lib/cache'
-import { login, wrap } from '../../test/directory'
+import { login, wrap, revealed } from '../../test/directory'
 import Namespaces from './Namespaces'
 
 const MEMBERS = [{ id: 'm-alice', identity_id: 'i-alice', username: 'alice', kind: 'person', is_admin: true, display_name: 'Alice Moreau' }]
@@ -18,8 +18,8 @@ const routes = {
   '/api/v1/tenant/grants': { grants: [] },
 }
 const graph = { members: MEMBERS, authenticators: [], grants: [], namespace_count: 2 }
-const show = async (over = {}) => {
-  const calls = await login('alice', { routes })
+const show = async (over = {}, who = 'alice') => {
+  const calls = await login(who, { routes })
   const c = { g: graph, gi: { ...graph, people: MEMBERS }, openDialog: vi.fn(), queryNamespace: vi.fn(), share: vi.fn(), changeGrant: vi.fn(), refresh: vi.fn(), log: vi.fn(), select: vi.fn(), grantsTick: 0, nsTick: 0, routeId: '', focus: {}, teams: [], ...over }
   render(wrap(<Namespaces ctx={c} />))
   return { c, calls }
@@ -85,10 +85,48 @@ describe('the actions of an open namespace', () => {
     await waitFor(() => expect(c.refresh).toHaveBeenCalled())
   })
 
+  it('Delete of a namespace that a link named leaves the link, and focus goes to New namespace', async () => {
+    window.history.replaceState(null, '', '/o/acme/namespaces/n-far')
+    const { calls } = await show({ routeId: 'n-far' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/cluster/namespaces/n-far', undefined]))
+    await waitFor(() => expect(window.location.pathname).toBe('/o/acme/namespaces'))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole('button', { name: 'New namespace' })[0]))
+  })
+
+  it('Delete of a namespace that no link named keeps the address, and focus goes to New namespace', async () => {
+    window.history.replaceState(null, '', '/o/acme/namespaces')
+    await show()
+    fireEvent.click(await head('orders'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole('button', { name: 'New namespace' })[0]))
+    expect(window.location.pathname).toBe('/o/acme/namespaces')
+  })
+
+  it('a seat that neither owns the namespace nor administers sees no Delete and no Share', async () => {
+    await show({}, 'carol') // the namespaces belong to m-alice
+    fireEvent.click(await head('orders'))
+    expect(await screen.findByRole('button', { name: 'Query' })).toBeTruthy() // the row is open
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Share with a member' })).toBeNull()
+  })
+
   it('Make it a channel opens its window for a namespace that is not one', async () => {
     await show()
     fireEvent.click(await head('trades'))
     fireEvent.click(await screen.findByRole('button', { name: 'Make it a channel' }))
     expect(await screen.findByRole('dialog')).toBeTruthy()
+  })
+})
+
+describe('a link brings its row into view', () => {
+  it('scrolls the linked row, once the page has drawn it', async () => {
+    const seen = await revealed(async (seen) => {
+      await show({ routeId: 'n-far' })
+      await waitFor(() => expect(seen).toContain('namespace-n-far'))
+    })
+    expect(seen).toContain('namespace-n-far')
   })
 })

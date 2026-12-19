@@ -15,13 +15,23 @@ import { NamespaceList, NamespaceDetailsOf, useNamespaceMetas } from '../inspect
 import { Page, NamespaceRow, Tag, Empty } from '../../ui/bits'
 import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf } from '../../lib/allowedKinds'
-import { useOpenRows, rowId } from '../../lib/openRows'
+import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { session } from '../../api'
+import { navigate, orgPath } from '../../lib/router'
+
+// afterDelete: the row of a deleted namespace is gone, so keyboard focus would fall to the page.
+// A deleted namespace that a link named leaves its link too (a new namespace opens by the same
+// route, and the old link would show a row that is not there). Focus goes to New namespace.
+function afterDelete(id, routeId) {
+  if (routeId === id) navigate(orgPath(session.tenant(), 'namespaces'), { replace: true })
+  const target = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'New namespace')
+  target?.focus()
+}
 
 // NamespaceTree: the details of a namespace, with what the page gives them.
 const detailsOf = (ctx) => (n) => (
   <NamespaceDetailsOf id={n.namespace} graph={ctx.gi} grantsTick={ctx.grantsTick} onQuery={() => ctx.queryNamespace(n.namespace)} onSelect={ctx.select}
-    onRefresh={ctx.refresh} onShare={ctx.share} onChangeGrant={ctx.changeGrant} log={ctx.log} />
+    onRefresh={ctx.refresh} onDeleted={(id) => afterDelete(id, ctx.routeId)} onShare={ctx.share} onChangeGrant={ctx.changeGrant} log={ctx.log} />
 )
 
 // TeamNamespaces: the namespaces of one team, one row each, with the access
@@ -82,6 +92,7 @@ export default function Namespaces({ ctx }) {
 function LinkedRow({ id, rows, details }) {
   const metas = useNamespaceMetas([id])
   const meta = metas[id]
+  useReveal('namespace', id, !!meta)
   if (!meta) return null
   return <NamespaceRow n={meta} id={rowId('namespace', id)} expanded={rows.open.has(id)} onClick={() => rows.toggle(id)} details={details(meta)} />
 }

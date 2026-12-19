@@ -3,6 +3,7 @@
 // guide the same as the words on the screens that it names.
 import { readFileSync } from 'node:fs'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { useState } from 'react'
 import { render, screen, fireEvent, cleanup, within } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { guideFor, firstOpen, guideHidden, hideGuide, allDone, withMarks, guideMarks, markGuide, guideKey } from '../lib/guide'
@@ -78,7 +79,7 @@ describe('the guide on the screen', () => {
   const show = (marks = []) => {
     const f = { openDialog: vi.fn(), go: vi.fn(), select: vi.fn(), onHide: vi.fn(), onMark: vi.fn(), log: vi.fn() }
     const jobs = withMarks(guideFor(admin), marks)
-    render(<ThemeProvider theme={defaultTheme}><Guide jobs={jobs} first={firstOpen(jobs)} channels={CHANNELS} {...f} /></ThemeProvider>)
+    render(<ThemeProvider theme={defaultTheme}><Guide jobs={jobs} channels={CHANNELS} {...f} /></ThemeProvider>)
     return f
   }
   const jobs = () => guideFor(admin)
@@ -110,6 +111,34 @@ describe('the guide on the screen', () => {
     click(/Make a channel/)
     expect(screen.getAllByRole('button', { name: 'Mark as done' })).toHaveLength(1)
     expect(within(screen.getByRole('region', { name: 'Make a channel' })).queryByRole('button', { name: 'Mark as done' })).toBeNull()
+  })
+
+  it('after Mark as done, focus is on the next job title, so a second Enter marks nothing', () => {
+    function Harness() {
+      const [marks, setMarks] = useState([])
+      const jobs = withMarks(guideFor(admin), marks)
+      return <ThemeProvider theme={defaultTheme}><Guide jobs={jobs} channels={CHANNELS} openDialog={vi.fn()} go={vi.fn()} select={vi.fn()} onHide={vi.fn()} onMark={(id, done) => setMarks((m) => markGuide(m, id, done))} log={vi.fn()} /></ThemeProvider>
+    }
+    render(<Harness />)
+    click('Mark as done') // the agent job
+    const next = screen.getByRole('heading', { name: 'Let others in' })
+    expect(document.activeElement).toBe(next)
+    expect(next.getAttribute('tabindex')).toBe('-1')
+  })
+
+  it('a job that is done is never the focal job; marking the last one moves focus to the closing line', () => {
+    show(['agent', 'people', 'plugins', 'limits'])
+    expect(screen.getByText('Every step is done.')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: /^Next:/ })).toBeNull()
+    cleanup()
+    function Harness() {
+      const [marks, setMarks] = useState(['agent', 'people', 'plugins'])
+      const jobs = withMarks(guideFor(admin), marks)
+      return <ThemeProvider theme={defaultTheme}><Guide jobs={jobs} channels={CHANNELS} openDialog={vi.fn()} go={vi.fn()} select={vi.fn()} onHide={vi.fn()} onMark={(id, done) => setMarks((m) => markGuide(m, id, done))} log={vi.fn()} /></ThemeProvider>
+    }
+    render(<Harness />)
+    click('Mark as done') // limits, the last one
+    expect(document.activeElement).toBe(screen.getByText('Every step is done.'))
   })
 
   it('a job marked as done can be marked as not done', () => {

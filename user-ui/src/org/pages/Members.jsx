@@ -17,7 +17,7 @@ import { UserPlus, MailPlus } from 'lucide-react'
 import { session } from '../../api'
 import { Page, Tag, Hint } from '../../ui/bits'
 import { personParts, onBehalfOf, matchesMember } from '../../lib/people'
-import { useOpenRows, rowId } from '../../lib/openRows'
+import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { MemberDetails, PersonDetails } from '../inspect/inspect'
 
 const KINDS = [{ value: '', label: 'Every kind' }, { value: 'person', label: 'People' }, { value: 'service', label: 'Services' }, { value: 'agent', label: 'Agents' }]
@@ -36,6 +36,7 @@ export default function Members({ ctx }) {
   const rows = useMemo(() => all.filter((m) => (!kind || m.kind === kind) && matchesMember(m, q)), [all, q, kind])
   const linked = routeId ? all.find((m) => m.id === routeId || m.username === routeId) : null
   const { open, toggle } = useOpenRows(linked ? keyOf(linked) : '')
+  useReveal('member', linked ? keyOf(linked) : '', !!linked)
   const seated = (m) => !!m.id // a graph row: counts and the full view apply
   const creds = (m) => (seated(m) ? g.authenticators.filter((a) => a.identity_id === m.identity_id).length : null)
   const live = (m) => (seated(m) ? g.session_counts?.[m.id] || 0 : null)

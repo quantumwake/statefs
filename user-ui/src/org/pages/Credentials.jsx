@@ -8,7 +8,7 @@ import { TerminalButton, TerminalSelect, ListRow, ListRows } from '@quantumwake/
 import { KeyRound } from 'lucide-react'
 import { session } from '../../api'
 import { Page, Tag, Hint, fmtDay } from '../../ui/bits'
-import { useOpenRows, rowId } from '../../lib/openRows'
+import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { CredentialDetails } from '../inspect/inspect'
 import { expiryWords } from '../../lib/credentials'
 import { personName, memberOption } from '../../lib/people'
@@ -27,6 +27,7 @@ export default function Credentials({ ctx }) {
   const rows = useMemo(() => g.authenticators.filter((a) => (!kind || a.kind === kind) && (!owner || byIdentity[a.identity_id]?.id === owner)), [g.authenticators, kind, owner, byIdentity])
   const linked = routeId && g.authenticators.find((a) => a.id === routeId)
   const { open, toggle } = useOpenRows(linked ? linked.id : '')
+  useReveal('credential', linked ? linked.id : '', !!linked)
   const me = g.members.find((m) => m.username === session.username())
   const memberOptions = [{ value: '', label: 'Every member' }, ...g.members.map((m) => ({ value: m.id, label: memberOption(m).label }))]
   const other = owner && owner !== me?.id ? g.members.find((m) => m.id === owner) : null

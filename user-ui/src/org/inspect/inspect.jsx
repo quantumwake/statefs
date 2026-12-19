@@ -347,6 +347,7 @@ export function CredentialDetails({ cred, graph, onSelect, onRefresh, log }) {
   const member = graph.members.find((m) => m.identity_id === cred.identity_id)
   const fetchPage = useMemo(() => sessionPage(member?.id || '', (x) => x.authenticator_id === cred.id), [member?.id, cred.id])
   const page = usePagedList(fetchPage, cred.id)
+  const [openJti, setOpenJti] = useState('') // the session shown under its row, from the object the row holds
   const revoke = async () => {
     try { await api.revokeAuthenticator(cred.id, self ? '' : cred.username); log('credential revoked'); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }
   }
@@ -363,7 +364,10 @@ export function CredentialDetails({ cred, graph, onSelect, onRefresh, log }) {
       </div>
       <Section title="Live sessions it minted">
         <div className="flex max-h-64 flex-col bg-studio-card"><TerminalPagedList page={page} rowKey={(x) => x.jti} empty="none live" renderRow={(x) => (
-          <button onClick={() => onSelect({ type: 'session', id: x.jti, session: x })} className="flex w-full justify-between px-4 py-2 text-left text-[13px] hover:bg-studio-selected"><span className="text-studio-text">{short(x.jti)}</span><span className="text-studio-faint">until {fmtDate(x.expires_at)}</span></button>
+          <div>
+            <button aria-expanded={openJti === x.jti} onClick={() => setOpenJti((j) => (j === x.jti ? '' : x.jti))} className="flex w-full justify-between px-4 py-2 text-left text-[13px] hover:bg-studio-selected"><span className="text-studio-text">{short(x.jti)}</span><span className="text-studio-faint">until {fmtDate(x.expires_at)}</span></button>
+            {openJti === x.jti && <div className="px-4 pb-3"><SessionDetails s={x} graph={graph} onSelect={onSelect} minter={false} /></div>}
+          </div>
         )} /></div>
       </Section>
       {cred.kind !== 'password' && <div><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Revoke</TerminalButton></div>}
@@ -377,13 +381,14 @@ export function CredentialDetails({ cred, graph, onSelect, onRefresh, log }) {
 // SessionDetails: what a live token shows when its row is open on the Sessions
 // page: who, which credential minted it (a link to it), when it was made and
 // when it ends.
-export function SessionDetails({ s, graph, onSelect }) {
+// minter=false hides the credential line: the credential's own card shows it.
+export function SessionDetails({ s, graph, onSelect, minter = true }) {
   const cred = graph.authenticators.find((a) => a.id === s.authenticator_id)
   return (
     <div className="flex flex-col gap-3">
       <div className="bg-studio-card">
         <Prop k="Member" v={nameFor(everyone(graph), s.username)} />
-        <Prop k="Minted by" v={cred ? <button className="text-studio-link" onClick={() => onSelect({ type: 'credential', id: cred.id })}>{cred.kind.replace('_', ' ')} · {cred.label || '—'}</button> : `${s.kind.replace('_', ' ')} (credential gone)`} />
+        {minter && <Prop k="Minted by" v={cred ? <button className="text-studio-link" onClick={() => onSelect({ type: 'credential', id: cred.id })}>{cred.kind.replace('_', ' ')} · {cred.label || '—'}</button> : `${s.kind.replace('_', ' ')} (credential gone)`} />}
         <Prop k="Issued" v={fmtDate(s.issued_at)} />
         <Prop k="Expires" v={fmtDate(s.expires_at)} />
         <Prop k="Jti" v={s.jti} mono />
@@ -453,7 +458,7 @@ function Deeper({ label, title, children }) {
 // Namespaces page, the overview, a team): its facts, how to use it, who it is
 // shared with, and the buttons to act. The allowed kinds, the indexes and the
 // access paths are long: each is one click deeper, in a window.
-export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onRefresh, onShare, onChangeGrant, log }) {
+export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onRefresh, onDeleted = () => {}, onShare, onChangeGrant, log }) {
   const [confirm, setConfirm] = useState(false)
   const [converting, setConverting] = useState(false)
   const [tick, setTick] = useState(0)
@@ -464,7 +469,7 @@ export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onR
   const scope = ns.scope || {}
   const grants = useNamespaceGrants(ns.namespace, `${tick}:${grantsTick}:${graph.grants.length}`)
   const remove = async () => {
-    try { await api.deleteNamespace(ns.namespace); log(`deleted ${nsLabel(ns)}`); onRefresh() } catch (e) { log('delete failed: ' + (e.message || e)) }
+    try { await api.deleteNamespace(ns.namespace); log(`deleted ${nsLabel(ns)}`); onRefresh(); onDeleted(ns.namespace) } catch (e) { log('delete failed: ' + (e.message || e)) }
   }
   const revoke = async (g) => {
     try { await api.revokeGrant(g.username, ns.namespace); log(`${nameFor(everyone(graph), g.username)}'s ${g.access} on ${nsLabel(ns)} revoked`); setTick((t) => t + 1); onRefresh() } catch (e) { log('revoke failed: ' + (e.message || e)) }

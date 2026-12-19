@@ -25,7 +25,8 @@ import {
   TerminalErrorBoundary, studio,
 } from '@quantumwake/terminal-ux-components'
 import { api, session } from '../api'
-import { useResource, invalidate } from '../lib/cache'
+import { useResource, invalidate, patch } from '../lib/cache'
+import { OpenNonce } from '../lib/openRows'
 import { WithProperties } from './Properties'
 import { navigate, orgPath } from '../lib/router'
 import { visibleSections, sectionOf, describe, upcoming } from './sections'
@@ -134,6 +135,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // A team that the Namespaces page and the Identity graph are limited to, or ''.
   // Both end when the person goes to another section.
   const [focus, setFocus] = useState(NO_FOCUS)
+  const [openN, setOpenN] = useState(0) // counts each "open this item": a closed row opens again (openRows.js)
   const [renamed, setRenamed] = useState(null) // { from, to, n }: the last team rename; the Teams page moves its open row
   const enrollment = useEnrollment(log)
 
@@ -163,7 +165,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
 
   const go = useCallback((id) => { setFocus(NO_FOCUS); navigate(orgPath(tenant, id)) }, [tenant])
   // A team opens in its row on the Teams page (the link form /o/<org>/teams/<name>).
-  const openTeam = useCallback((name) => { setFocus(NO_FOCUS); navigate(orgPath(tenant, 'teams', name)) }, [tenant])
+  const openTeam = useCallback((name) => { setFocus(NO_FOCUS); setOpenN((n) => n + 1); navigate(orgPath(tenant, 'teams', name)) }, [tenant])
   const showNamespaces = useCallback((team) => { setFocus({ ...NO_FOCUS, namespaces: team }); navigate(orgPath(tenant, 'namespaces')) }, [tenant])
   const showGraph = useCallback((team) => { setFocus({ ...NO_FOCUS, graph: team }); navigate(orgPath(tenant, 'graph')) }, [tenant])
   const clearFocus = useCallback(() => setFocus(NO_FOCUS), [])
@@ -186,6 +188,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
     const section = ITEM_SECTION[s.type]
     if (!section) return trail.follow(s)
     setFocus(NO_FOCUS)
+    setOpenN((n) => n + 1)
     trail.select(null)
     return navigate(orgPath(tenant, section, s.id))
   }, [tenant]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -199,6 +202,8 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // focus and the open row move to that name, and so does a link that named the old one.
   const teamSaved = useCallback((from, stored) => {
     followRename(from, stored)
+    // The list is read again, but the page must not wait for it: the cached list carries the new name now.
+    if (from && from !== stored) patch('teams', (v) => ({ ...v, teams: (v.teams || []).map((t) => (t.name === from ? { ...t, name: stored } : t)) }))
     if (!from) return navigate(orgPath(tenant, 'teams', stored)) // a new team opens in its row
     if (route.section === 'teams' && route.id === from) navigate(orgPath(tenant, 'teams', stored), { replace: true })
   }, [tenant, followRename, route.section, route.id])
@@ -317,7 +322,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
           </TerminalErrorBoundary>
         )}>
         <TerminalErrorBoundary label={section.label} resetKey={section.id} onError={(e) => log(`${section.label}: ${e.message}`)}>
-          <Suspense fallback={<Hint>Loading…</Hint>}>{pages[section.id]()}</Suspense>
+          <Suspense fallback={<Hint>Loading…</Hint>}><OpenNonce.Provider value={openN}>{pages[section.id]()}</OpenNonce.Provider></Suspense>
         </TerminalErrorBoundary>
       </WithProperties>
 

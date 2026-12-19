@@ -13,7 +13,8 @@ import { nameFor } from '../../lib/people'
 import { accessCounts, teamLine } from '../../lib/teamGrants'
 import { useNamespaceMetas } from '../inspect/inspect'
 import { TeamDetails } from '../inspect/team'
-import { useOpenRows } from '../../lib/openRows'
+import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
+import { navigate, orgPath } from '../../lib/router'
 
 // AccessTags: the access that a team gives, as tags in the colours of the
 // Grants page (write warm, read quiet): "write ×2", "read ×1".
@@ -44,7 +45,7 @@ function Content({ teams, error, manage, make, people, open, toggle, details }) 
   return (
     <ListRows label="Teams">
       {teams.map((t) => (
-        <ListRow key={t.name} leading={<Users className="h-4 w-4" />} title={t.name}
+        <ListRow key={t.name} id={rowId('team', t.name)} leading={<Users className="h-4 w-4" />} title={t.name}
           subtitle={teamLine(t, (u) => nameFor(people, u), nsName)}
           meta={<AccessTags team={t} />}
           expanded={open.has(t.name)} details={details(t)}
@@ -60,11 +61,15 @@ export default function Teams({ ctx }) {
   const make = () => openDialog('team', { team: '' })
   // The open teams stay open while the page is. A link to one opens it.
   const { open, toggle, move, retain } = useOpenRows(routeTeam)
+  useReveal('team', routeTeam, (teams || []).some((t) => t.name === routeTeam))
+  // A rename moves the open row to the stored name (the link moves with it, in the shell).
+  // This runs before the forget below: the list may already carry the new name.
+  useEffect(() => { if (renamed) move(renamed.from, renamed.to) }, [renamed]) // eslint-disable-line react-hooks/exhaustive-deps
   // A deleted team is forgotten once the list no longer holds it.
   useEffect(() => { if (Array.isArray(teams)) retain(teams.map((t) => t.name)) }, [teams]) // eslint-disable-line react-hooks/exhaustive-deps
-  // A rename moves the open row to the stored name (the link moves with it, in the shell).
-  useEffect(() => { if (renamed) move(renamed.from, renamed.to) }, [renamed]) // eslint-disable-line react-hooks/exhaustive-deps
-  const details = (t) => <TeamDetails team={t} people={people} onSelect={select} onDialog={openDialog} onShowNamespaces={showNamespaces} onShowGraph={showGraph} log={log} />
+  // A team that a link named is gone after Delete: leave its link, so a new team of the same name opens.
+  const cleared = (t) => { if (routeTeam === t.name) navigate(orgPath(session.tenant(), 'teams'), { replace: true }) }
+  const details = (t) => <TeamDetails team={t} people={people} onSelect={select} onClear={() => cleared(t)} onDialog={openDialog} onShowNamespaces={showNamespaces} onShowGraph={showGraph} log={log} />
   return (
     <Page title="Teams"
       description={manage

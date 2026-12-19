@@ -8,9 +8,11 @@
 // The console cannot see some jobs (an agent on another computer). The
 // person marks those as done here, so the guide moves on to the next one.
 import { ContentPanel, ListRow, ListRows, TerminalButton, studio } from '@quantumwake/terminal-ux-components'
+import { useEffect, useRef } from 'react'
 import { Check } from 'lucide-react'
 import { CodeLine, Link, NamespaceRow, muted } from '../../ui/bits'
 import { useOpenRows } from '../../lib/openRows'
+import { firstOpen } from '../../lib/guide'
 
 // Primary: the one button of a job. A job with a place in the console opens
 // it; the job that happens on the person's computer opens its instructions.
@@ -49,26 +51,39 @@ function Steps({ job, n, total, channels, openDialog, go, select, onMark, log })
 
 // Focal: the next job, large. Its left edge is the accent; its title is the
 // largest text of the guide.
-function Focal({ job, n, total, ...rest }) {
+// The title takes focus (tabIndex -1) when the job before it is marked done: the button that
+// was pressed is gone, and a second Enter must not mark the next job.
+function Focal({ job, n, total, headingRef, ...rest }) {
   return (
     <section aria-label={`Next: ${job.title}`} className="grid gap-3 bg-studio-card p-4"
       style={{ boxShadow: `inset 3px 0 0 ${studio.accent}, inset 0 0 0 1px ${studio.line}` }}>
-      <h3 className="m-0 text-[17px] font-semibold text-studio-text">{job.title}</h3>
+      <h3 ref={headingRef} tabIndex={-1} className="m-0 w-fit rounded text-[17px] font-semibold text-studio-text outline-none focus:ring-2 focus:ring-studio-link">{job.title}</h3>
       <Steps job={job} n={n} total={total} {...rest} />
     </section>
   )
 }
 
-export default function Guide({ jobs, first, channels, openDialog, go, select, onHide, onMark = () => {}, log }) {
+export default function Guide({ jobs, channels, openDialog, go, select, onHide, onMark = () => {}, log }) {
   const { open, toggle } = useOpenRows()
   // The focal job: the one the page names first, else the first not done.
   // It follows the jobs, so marking it done moves the focus on by itself.
+  const first = jobs.length ? firstOpen(jobs) : ''
   const focal = jobs.find((j) => j.id === first && !j.done) || jobs.find((j) => !j.done)
-  const shared = { total: jobs.length, channels, openDialog, go, select, onMark, log }
+  // After "Mark as done" in the focal block, focus moves to the new focal title (or to the
+  // closing line). The title is a heading with focus: a screen reader reads it out.
+  const target = useRef(null)
+  const moveFocus = useRef(false)
+  useEffect(() => {
+    if (!moveFocus.current) return
+    moveFocus.current = false
+    target.current?.focus()
+  }, [focal?.id])
+  const mark = (id, done) => { moveFocus.current = !!focal && id === focal.id && done; onMark(id, done) }
+  const shared = { total: jobs.length, channels, openDialog, go, select, onMark: mark, log }
   return (
     <ContentPanel span={12} title="Get started" actions={<Link onClick={onHide}>Hide the guide</Link>}>
       <div className="grid gap-3">
-        {focal ? <Focal job={focal} n={jobs.indexOf(focal) + 1} {...shared} /> : <p className={`m-0 ${muted}`}>Every step is done.</p>}
+        {focal ? <Focal key={focal.id} job={focal} n={jobs.indexOf(focal) + 1} headingRef={target} {...shared} /> : <p ref={target} tabIndex={-1} className={`m-0 outline-none ${muted}`}>Every step is done.</p>}
         <ListRows label="All steps">
           {jobs.map((j, i) => (j === focal ? null : (
             <ListRow key={j.id} dense title={j.title} expanded={open.has(j.id)} onClick={() => toggle(j.id)}

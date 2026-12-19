@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { signOut } from '../../api'
 import { clear } from '../../lib/cache'
-import { login, wrap } from '../../test/directory'
+import { login, wrap, revealed } from '../../test/directory'
 import Members from './Members'
 
 const MEMBERS = [
@@ -121,5 +121,23 @@ describe('the actions of an open seat', () => {
     expect(await screen.findByRole('button', { name: 'Add a credential' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Add a grant' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Remove from organization' })).toBeNull()
+  })
+
+  it('a seat that is not an administrator sees no way to remove another seat', async () => {
+    await show('carol', { g: { ...graph, members: [MEMBERS[1], MEMBERS[2]] } })
+    fireEvent.click(row('coder'))
+    expect(await screen.findByRole('button', { name: 'Add a credential' })).toBeTruthy() // the row is open
+    expect(screen.queryByRole('button', { name: 'Remove from organization' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Enrollment URL' })).toBeNull()
+  })
+})
+
+describe('a link brings its row into view', () => {
+  it('scrolls the linked row, once the page has drawn it', async () => {
+    const seen = await revealed(async (seen) => {
+      await show('alice', { routeId: 'm-carol' })
+      await waitFor(() => expect(seen).toContain('member-m-carol'))
+    })
+    expect(seen).toContain('member-m-carol')
   })
 })

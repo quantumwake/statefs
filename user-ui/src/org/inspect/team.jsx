@@ -86,9 +86,9 @@ export function TeamDetails({ team, people, onSelect, onClear = () => {}, onDial
   )
   return (
     <div className="flex flex-col gap-4">
-      {/* The name of the team, for a screen reader. It stays when a seat or a grant goes, so
-          keyboard focus can rest on it. */}
-      <h3 ref={heading} tabIndex={-1} className="sr-only">{team.name}</h3>
+      {/* The name of the team. It stays when a seat or a grant goes, so keyboard focus rests
+          on it; the ring shows where focus is. */}
+      <h3 ref={heading} tabIndex={-1} className="m-0 w-fit rounded text-sm font-semibold text-studio-text outline-none focus:ring-2 focus:ring-studio-link">{team.name}</h3>
       <p className="m-0 text-[13px] text-studio-muted max-sm:hidden">{teamHeadline(team, fmtDay(team.created_at))}</p>
       <div className="flex flex-wrap gap-2">
         <TerminalButton size="small" icon={<Database className="h-4 w-4" />} onClick={() => onShowNamespaces(team.name)}>Show namespaces</TerminalButton>

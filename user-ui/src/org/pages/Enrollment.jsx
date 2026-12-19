@@ -10,7 +10,7 @@ import { useResource, invalidate } from '../../lib/cache'
 import { EnrollmentInline } from '../inspect/inspect'
 import { fragmentToken as tokenOf } from '../../lib/invite'
 import { Page, Field, Tag, Empty, Prop, fmtDay, muted, errText } from '../../ui/bits'
-import { useOpenRows, rowId } from '../../lib/openRows'
+import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { personName } from '../../lib/people'
 
 function MintPanel({ ctx }) {
@@ -63,6 +63,7 @@ function AgentInvitations({ log, routeId }) {
     try { await api.revokeAgentInvitation(inv.id); log(`agent invitation ${inv.name_prefix || inv.id} revoked`); invalidate('agent-invitations') } catch (e) { log('revoke failed: ' + errText(e)) }
   }
   const { open, toggle } = useOpenRows(list.some((i) => i.id === routeId) ? routeId : '')
+  useReveal('agent-invitation', routeId, list.some((i) => i.id === routeId))
   const live = (i) => !i.revoked_at && new Date(i.expires_at) > new Date() && i.uses_left !== 0
   return (
     <ContentPanel span={12} padding={0} title={`Agent invitations · ${list.length}`}

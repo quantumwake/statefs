@@ -84,6 +84,15 @@ export function invalidate(prefix = '') {
   }
 }
 
+// patch(key, fn): change the cached value of `key` now, for a change that the
+// server has made and the next read will confirm. A key that is not read yet is left alone.
+export function patch(key, fn) {
+  const e = entries.get(key)
+  if (!e || e.value === undefined) return
+  entries.set(key, { ...e, value: fn(e.value) })
+  notify()
+}
+
 function subscribe(fn) {
   listeners.add(fn)
   return () => listeners.delete(fn)

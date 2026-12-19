@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
+import { revealed } from '../../test/directory'
 import { clear } from '../../lib/cache'
 import { TeamDialog, TeamSeatDialog, TeamGrantDialog } from '../dialogs/TeamDialogs'
 import { TeamDetails } from '../inspect/team'
@@ -278,6 +279,35 @@ describe('the details of a team', () => {
     expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined])
   })
 
+  it('after Delete team, the address leaves the team, so a new team of that name opens', async () => {
+    window.history.replaceState(null, '', '/o/acme/teams/reviewers')
+    await login('alice')
+    const ctx = { teams, people: PEOPLE, select: vi.fn(), openDialog: vi.fn(), showNamespaces: vi.fn(), showGraph: vi.fn(), log, routeTeam: 'reviewers' }
+    render(wrap(<Teams ctx={ctx} />))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' })) // the link opened its row
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined]))
+    await waitFor(() => expect(window.location.pathname).toBe('/o/acme/teams'))
+  })
+
+  it('a team that no link named keeps the address when it is deleted', async () => {
+    window.history.replaceState(null, '', '/o/acme/teams/writers')
+    await login('alice')
+    render(wrap(<Teams ctx={{ teams, people: PEOPLE, select: vi.fn(), openDialog: vi.fn(), showNamespaces: vi.fn(), showGraph: vi.fn(), log, routeTeam: 'writers' }} />))
+    fireEvent.click(screen.getByRole('button', { name: /^reviewers/ }))
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Delete' }))[0]) // reviewers is first
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined]))
+    expect(window.location.pathname).toBe('/o/acme/teams/writers')
+  })
+
+  it('the name of the team that takes focus is visible, with a focus ring', async () => {
+    await view(REVIEWERS)
+    const heading = screen.getByRole('heading', { name: 'reviewers' })
+    expect(heading.className).not.toMatch(/sr-only/)
+    expect(heading.className).toMatch(/focus:ring/)
+  })
+
   it('after a confirmed removal, keyboard focus is on the name of the team, not the page', async () => {
     await view(REVIEWERS)
     const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
@@ -503,5 +533,16 @@ describe('the more types of a team grant need an administrator with manage', () 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(f.onClose).toHaveBeenCalled())
     expect(calls[0][2]).toEqual({ namespace: 'n-orders', access: 'write' })
+  })
+})
+
+describe('a link brings its team into view', () => {
+  it('scrolls the linked team row, once the list has it', async () => {
+    const seen = await revealed(async (seen) => {
+      await login('alice')
+      render(wrap(<Teams ctx={{ teams, people: PEOPLE, select: vi.fn(), openDialog: vi.fn(), showNamespaces: vi.fn(), showGraph: vi.fn(), log, routeTeam: 'writers' }} />))
+      await waitFor(() => expect(seen).toContain('team-writers'))
+    })
+    expect(seen).toContain('team-writers')
   })
 })

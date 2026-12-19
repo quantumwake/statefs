@@ -31,3 +31,13 @@ export async function login(who, opts) {
   await api.login(who, 'x', 'acme')
   return calls
 }
+
+// revealed(run) runs `run` with scrollIntoView recorded; it answers the ids
+// of the elements that were scrolled to (the pages' linked rows).
+export async function revealed(run) {
+  const seen = []
+  const was = Element.prototype.scrollIntoView
+  Element.prototype.scrollIntoView = function scroll() { seen.push(this.id) }
+  try { await run(seen) } finally { Element.prototype.scrollIntoView = was }
+  return seen
+}

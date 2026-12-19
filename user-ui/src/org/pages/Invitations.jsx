@@ -10,7 +10,7 @@ import { MailPlus } from 'lucide-react'
 import { api } from '../../api'
 import { useResource, invalidate } from '../../lib/cache'
 import { Page, Tag, Empty, Prop, fmtDay, errText } from '../../ui/bits'
-import { useOpenRows, rowId } from '../../lib/openRows'
+import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { nameFor } from '../../lib/people'
 
 // stateOf: an invitation's state, as one word and a tone.
@@ -27,6 +27,7 @@ export default function Invitations({ ctx }) {
   const [revoke, setRevoke] = useState(null)
   const list = res.data?.invitations || []
   const { open, toggle } = useOpenRows(list.some((i) => i.id === routeId) ? routeId : '')
+  useReveal('invitation', routeId, list.some((i) => i.id === routeId))
 
   const doRevoke = async (inv) => {
     setRevoke(null)

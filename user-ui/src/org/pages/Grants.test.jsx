@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
+import { revealed } from '../../test/directory'
 import { clear } from '../../lib/cache'
 import Grants from './Grants'
 
@@ -138,5 +139,15 @@ describe('a grant row with access none', () => {
     const nia = await rowOf('nia')
     expect(nia.textContent).toContain('No access')
     expect(nia.textContent).not.toMatch(/Read/)
+  })
+})
+
+describe('a link brings its row into view', () => {
+  it('scrolls the linked row, once the page has drawn it', async () => {
+    const seen = await revealed(async (seen) => {
+      show({ routeId: 'm-cy:n-orders' })
+      await waitFor(() => expect(seen).toContain('grant-m-cy_n-orders'))
+    })
+    expect(seen).toContain('grant-m-cy_n-orders')
   })
 })

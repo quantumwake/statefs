@@ -8,7 +8,7 @@ import { TerminalPagedList, TerminalSelect, ListRow, usePagedList } from '@quant
 import { Radio } from 'lucide-react'
 import { session } from '../../api'
 import { sessionPage, SessionDetails } from '../inspect/inspect'
-import { useOpenRows, rowId } from '../../lib/openRows'
+import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { Page, fmtDate, short } from '../../ui/bits'
 import { personName, memberOption } from '../../lib/people'
 
@@ -19,6 +19,7 @@ export default function Sessions({ ctx }) {
   useEffect(() => { if (focus?.sessions) setMember(focus.sessions) }, [focus?.sessions])
   const { open, toggle } = useOpenRows(routeId)
   const page = usePagedList(useMemo(() => sessionPage(member), [member]), member)
+  useReveal('session', routeId, page.rows.some((x) => x.jti === routeId))
   const byId = useMemo(() => Object.fromEntries(g.members.map((m) => [m.id, m])), [g.members])
   const credOf = (x) => g.authenticators.find((a) => a.id === x.authenticator_id)
   const total = Object.values(g.session_counts || {}).reduce((a, b) => a + b, 0)

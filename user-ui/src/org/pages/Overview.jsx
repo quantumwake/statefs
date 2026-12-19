@@ -15,7 +15,7 @@ import { Plus } from 'lucide-react'
 import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
 import { Page, Empty, Link, NamespaceRow } from '../../ui/bits'
-import { guideFor, firstOpen, guideHidden, hideGuide, allDone, withMarks, guideMarks, markGuide } from '../../lib/guide'
+import { guideFor, guideHidden, hideGuide, allDone, withMarks, guideMarks, markGuide } from '../../lib/guide'
 import { GROUP_SHARED, groupParams } from '../../lib/groups'
 import { kindOf, KIND_CHANNEL } from '../../lib/kinds'
 import { visibleSections } from '../sections'
@@ -65,7 +65,7 @@ export default function Overview({ ctx, config }) {
       description={isAdmin ? 'You administer this organization: its members, keys and namespaces.' : 'Your seat in this organization: your namespaces and what is shared with you.'}
       actions={<TerminalButton icon={<Plus className="h-4 w-4" />} onClick={() => openDialog('namespace')}>New namespace</TerminalButton>}>
       <PanelGrid padding={0}>
-        {guiding && <Guide jobs={jobs} first={firstOpen(jobs)} channels={channels} openDialog={openDialog} go={go} select={select} log={log}
+        {guiding && <Guide jobs={jobs} channels={channels} openDialog={openDialog} go={go} select={select} log={log}
           onHide={() => show(false)} onMark={(id, done) => setMarks((m) => markGuide(m, id, done))} />}
         <Namespaces recent={recent} go={go} ctx={ctx} />
       </PanelGrid>

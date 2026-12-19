@@ -1,10 +1,10 @@
 // The Credentials page: a credential opens under its row, with its facts, the
 // sessions it minted and revoke.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
 import { signOut } from '../../api'
 import { clear } from '../../lib/cache'
-import { login, wrap } from '../../test/directory'
+import { login, wrap, revealed } from '../../test/directory'
 import Credentials from './Credentials'
 
 const MEMBERS = [
@@ -55,11 +55,35 @@ describe('a credential opens under its row', () => {
 })
 
 describe('the actions of an open credential', () => {
-  it('lists the sessions it minted, and a click on one opens it', async () => {
+  it('lists the sessions it minted, and a click on one opens it in the card, from the object', async () => {
     const { c } = await show()
     fireEvent.click(row('Carol Diaz'))
-    fireEvent.click(await screen.findByText('jti-1234…'))
-    expect(c.select).toHaveBeenCalledWith({ type: 'session', id: 'jti-123456789', session: SESSION })
+    const b = (await screen.findByText('jti-1234…')).closest('button')
+    expect(b.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(b)
+    expect(b.getAttribute('aria-expanded')).toBe('true')
+    expect(await screen.findByText('jti-123456789')).toBeTruthy() // the Jti line
+    expect(screen.queryByText('Minted by')).toBeNull() // the card is the credential
+    expect(c.select).not.toHaveBeenCalled()
+    fireEvent.click(b)
+    expect(screen.queryByText('jti-123456789')).toBeNull()
+  })
+
+  it('a session past the first 50 opens too: the card holds the object', async () => {
+    const ALL = Array.from({ length: 120 }, (_, i) => ({ ...SESSION, jti: 'jti-' + String(i).padStart(4, '0') + '-long' }))
+    cleanup(); signOut(); clear()
+    await login('alice', { routes: { '/api/v1/tenant/sessions': ({ url }) => { const l = +url.searchParams.get('limit'), o = +url.searchParams.get('offset'); return { sessions: ALL.slice(o, o + l), page_cap: 1000 } } } })
+    render(wrap(<Credentials ctx={{ g: graph, gi: { ...graph, people: MEMBERS }, loaded: true, routeId: '', select: vi.fn(), credential: vi.fn(), refresh: vi.fn(), log: vi.fn() }} />))
+    fireEvent.click(row('Carol Diaz'))
+    await screen.findByText('jti-0000…')
+    for (const last of ['jti-0099…', 'jti-0100…']) {
+      if (screen.queryByText(last)) continue
+      const card = screen.getByText('jti-0000…').closest('button').parentElement.parentElement
+      fireEvent.click(within(card).getByRole('button', { name: /more/i }))
+      await screen.findByText(last)
+    }
+    fireEvent.click((await screen.findByText('jti-0100…')).closest('button'))
+    expect(await screen.findByText('jti-0100-long')).toBeTruthy()
   })
 
   it('Revoke asks, then revokes the key; a password has none', async () => {
@@ -72,5 +96,15 @@ describe('the actions of an open credential', () => {
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(calls.some(([m, p]) => m === 'DELETE' && p.startsWith('/api/v1/tenant/authenticators/a-key'))).toBe(true))
     expect(c.refresh).toHaveBeenCalled()
+  })
+})
+
+describe('a link brings its row into view', () => {
+  it('scrolls the linked row, once the page has drawn it', async () => {
+    const seen = await revealed(async (seen) => {
+      await show({ routeId: 'a-key' })
+      await waitFor(() => expect(seen).toContain('credential-a-key'))
+    })
+    expect(seen).toContain('credential-a-key')
   })
 })

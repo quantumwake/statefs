@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { signOut } from '../../api'
 import { clear } from '../../lib/cache'
-import { login, wrap } from '../../test/directory'
+import { login, wrap, revealed } from '../../test/directory'
 import Sessions from './Sessions'
 
 const MEMBERS = [
@@ -61,5 +61,27 @@ describe('a session opens under its row', () => {
     await screen.findByRole('button', { name: /Carol Diaz/ })
     expect(asked).toContain('m-carol')
     expect(screen.queryByRole('button', { name: /Alice Moreau/ })).toBeNull()
+  })
+})
+
+describe('the member that a page asks for', () => {
+  it('a page that is already open follows a new "live sessions" of a member', async () => {
+    const { c, rerender } = await show()
+    await screen.findByRole('button', { name: /Alice Moreau/ })
+    expect(asked).toEqual([''])
+    rerender(wrap(<Sessions ctx={{ ...c, focus: { sessions: 'm-carol' } }} />))
+    await waitFor(() => expect(asked).toContain('m-carol'))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Alice Moreau/ })).toBeNull())
+    expect(screen.getByRole('button', { name: /Carol Diaz/ })).toBeTruthy()
+  })
+})
+
+describe('a link brings its row into view', () => {
+  it('scrolls the linked row, once the page has drawn it', async () => {
+    const seen = await revealed(async (seen) => {
+      await show({ routeId: 'jti-bbbbbbbb' })
+      await waitFor(() => expect(seen).toContain('session-jti-bbbbbbbb'))
+    })
+    expect(seen).toContain('session-jti-bbbbbbbb')
   })
 })

@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { signOut } from '../../api'
 import { clear } from '../../lib/cache'
-import { login, wrap } from '../../test/directory'
+import { login, wrap, revealed } from '../../test/directory'
 import Enrollment from './Enrollment'
 
 const ahead = (d) => new Date(Date.now() + d * 86400e3).toISOString()
@@ -52,5 +52,15 @@ describe('an agent invitation opens under its row', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Revoke' })[1])
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/invitations/g1', undefined]))
+  })
+})
+
+describe('a link brings its row into view', () => {
+  it('scrolls the linked row, once the page has drawn it', async () => {
+    const seen = await revealed(async (seen) => {
+      await show({ routeId: 'g2' })
+      await waitFor(() => expect(seen).toContain('agent-invitation-g2'))
+    })
+    expect(seen).toContain('agent-invitation-g2')
   })
 })

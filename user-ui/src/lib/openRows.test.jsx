@@ -2,7 +2,7 @@
 // and a deleted row forgotten.
 import { it, expect } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
-import { useOpenRows } from './openRows'
+import { useOpenRows, OpenNonce } from './openRows'
 
 it('toggles a row, and several rows can be open', () => {
   const { result } = renderHook(() => useOpenRows())
@@ -35,4 +35,18 @@ it('retain forgets a deleted row, so a later row of the same name starts closed'
   expect([...result.current.open]).toEqual(['dev'])
   act(() => result.current.retain(['dev', 'ops'])) // ops made again
   expect(result.current.isOpen('ops')).toBe(false)
+})
+
+it('a closed row opens again when the same item is picked (the nonce changes, the link does not)', () => {
+  let n = 0
+  const wrapper = ({ children }) => <OpenNonce.Provider value={n}>{children}</OpenNonce.Provider>
+  const { result, rerender } = renderHook(() => useOpenRows('carol'), { wrapper })
+  expect(result.current.isOpen('carol')).toBe(true)
+  act(() => result.current.toggle('carol'))
+  expect(result.current.isOpen('carol')).toBe(false)
+  rerender()
+  expect(result.current.isOpen('carol')).toBe(false) // nothing was picked
+  n = 1
+  rerender()
+  expect(result.current.isOpen('carol')).toBe(true)
 })

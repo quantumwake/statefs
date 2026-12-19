@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { signOut } from '../../api'
 import { clear } from '../../lib/cache'
-import { login, wrap } from '../../test/directory'
+import { login, wrap, revealed } from '../../test/directory'
 import Invitations from './Invitations'
 
 const ahead = (d) => new Date(Date.now() + d * 86400e3).toISOString()
@@ -57,5 +57,15 @@ describe('an invitation opens under its row', () => {
     await login('carol', { routes: { '/api/v1/tenant/person-invitations': { status: 403, body: { error: 'no' } } } })
     render(wrap(<Invitations ctx={{ g: { members: [] }, openDialog: vi.fn(), log: vi.fn() }} />))
     expect(await screen.findByText('Invitations are for admins')).toBeTruthy()
+  })
+})
+
+describe('a link brings its row into view', () => {
+  it('scrolls the linked row, once the page has drawn it', async () => {
+    const seen = await revealed(async (seen) => {
+      await show({ routeId: 'i2' })
+      await waitFor(() => expect(seen).toContain('invitation-i2'))
+    })
+    expect(seen).toContain('invitation-i2')
   })
 })

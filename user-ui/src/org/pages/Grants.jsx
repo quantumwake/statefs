@@ -18,7 +18,7 @@ import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf, effectiveGrants, isDirect } from '../../lib/allowedKinds'
 import { sourceWords, mayChange, mayRevoke, LOCKED } from '../../lib/teamGrants'
 import { Page, Tag, Empty, Link, Prop, Hint, nsLabel, errText } from '../../ui/bits'
-import { useOpenRows, rowId } from '../../lib/openRows'
+import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { nameFor, personName } from '../../lib/people'
 
 // Source: where the grant comes from. A team is a link to the team.
@@ -52,6 +52,7 @@ export default function Grants({ ctx }) {
   const [revoke, setRevoke] = useState(null)
   const keyOf = (x) => x.membership_id + ':' + x.namespace
   const { open, toggle } = useOpenRows(list.some((x) => keyOf(x) === routeId) ? routeId : '')
+  useReveal('grant', routeId, list.some((x) => keyOf(x) === routeId))
 
   const doRevoke = async (x) => {
     setRevoke(null)
