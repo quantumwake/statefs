@@ -1,0 +1,28 @@
+name: commit-authors
+# Each commit of a pull request must be made by a member of the quantumwake
+# organization. GitHub links a commit to an account by its address, and a
+# commit with a wrong address is shown as another person's work; main is
+# never rewritten, so the check stops it before the merge. It runs only on
+# pull requests, only this job, in seconds.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  commit-authors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: test the check (stand-ins for gh and git)
+        run: scripts/check-commit-emails_test.sh
+      - name: commit authors are organization members
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORG_MEMBERS_TOKEN: ${{ secrets.ORG_MEMBERS_TOKEN }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: scripts/check-commit-emails.sh "$BASE..$HEAD"
