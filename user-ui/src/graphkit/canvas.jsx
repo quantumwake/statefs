@@ -15,8 +15,10 @@ import { frame } from './frame'
 // the layout). `extra` is a function of the layout's name, read when the
 // layout runs, so a resize alone does not re-run it. With `area` (a ref to the canvas's box)
 // the view is framed again when that box changes size. `fit` tunes the
-// framing (see frame).
-export function Organizer({ layoutKey, choice, extra, onDone, area, fit, animate = 500 }) {
+// framing (see frame). `settle` (ms, default 60) is how long the cards
+// get to land before the fit; with settle 0 and no animation the fit runs
+// in the next frame (the access graph's way).
+export function Organizer({ layoutKey, choice, extra, onDone, area, fit, animate = 500, settle = 60 }) {
   const kg = useKGraph()
   const latest = useRef({ kg, choice, extra, fit })
   useEffect(() => { latest.current = { kg, choice, extra, fit } })
@@ -30,16 +32,18 @@ export function Organizer({ layoutKey, choice, extra, onDone, area, fit, animate
     // framed once the nodes have arrived, from their measured boxes.
     let timer
     let late = () => {}
+    const fitNow = () => {
+      late = frame(view.current, area, latest.current.fit, first.current ? 0 : 300)
+      first.current = false
+      onDone?.()
+    }
     let raf = requestAnimationFrame(() => {
       raf = requestAnimationFrame(() => {
         const { kg: k, choice: c, extra: x } = latest.current
         const ms = first.current ? 0 : animate
         k.organize({ ...organizeWith(c, x ? x(c) : {}), animate: ms, fitView: false })
-        timer = setTimeout(() => {
-          late = frame(view.current, area, latest.current.fit, first.current ? 0 : 300)
-          first.current = false
-          onDone?.()
-        }, ms + 60)
+        if (ms === 0 && settle === 0) raf = requestAnimationFrame(fitNow)
+        else timer = setTimeout(fitNow, ms + settle)
       })
     })
     return () => { cancelAnimationFrame(raf); clearTimeout(timer); late() }

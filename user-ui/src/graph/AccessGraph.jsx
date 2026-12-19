@@ -116,7 +116,7 @@ export default function AccessGraph({ graph, onOpen, layout, trace = 'lineage' }
       theme={canvasTheme} showMiniMap={false} miniMap={miniMapTheme()} showBackground backgroundGap={24} dotColor={dotColor} nodesConnectable={false} style={{ width: '100%', height: '100%' }}
       onNodeMouseEnter={(_, n) => setHovered(n.id)} onNodeMouseLeave={() => setHovered(null)}
       onNodeClick={(_, n) => onOpen?.(n)}>
-      <Organizer layoutKey={layoutKey} choice={choice} extra={extra} area={area} fit={FIT} animate={layout ? 500 : 0} />
+      <Organizer layoutKey={layoutKey} choice={choice} extra={extra} area={area} fit={FIT} animate={layout ? 500 : 0} settle={layout ? 60 : 0} />
     </KGraphCanvas>
     </div>
   )
