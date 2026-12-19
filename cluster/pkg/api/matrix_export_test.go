@@ -165,6 +165,7 @@ var mxxActorWords = map[string][2]string{
 	"retired":   {"retired seat", "Member seat of acme, in reviewers, retired after its token was made. That token stays valid until it ends."},
 	"wOnly":     {"write-only key", "The seat of dWrite, with a key that holds only write."},
 	"mgOnly":    {"manage-only key", "The admin seat of admNoMg, with a key that holds only manage."},
+	"mgMember":  {"member manage key", "The seat of dWrite, with a key that holds only manage. The seat is not an administrator, so the team door still asks for read."},
 }
 
 var mxxSituationWords = map[string][2]string{
