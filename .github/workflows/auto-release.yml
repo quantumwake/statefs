@@ -17,7 +17,10 @@ name: Auto release
 #      "## Unreleased" to "## vX.Y.Z (date)" (with a new, empty
 #      "## Unreleased" above it) and the tag vX.Y.Z on the merge commit
 #      (never on a [skip ci] commit). If main moved, git
-#      refuses both and the run fails: the newer merge's run releases;
+#      refuses both and the run fails: the newer merge's run releases.
+#      Entries that the merge only added under an already released
+#      version (a branch made before the last stamp) move into
+#      "## Unreleased" in the same commit, and release now;
 #   3. creates the GitHub release with that CHANGELOG section as notes;
 #   4. starts Release (dry_run off) and Images on the tag. A tag pushed
 #      with GITHUB_TOKEN starts no workflow, but a workflow_dispatch does.
@@ -46,7 +49,9 @@ permissions:
   contents: write   # the CHANGELOG commit, the tag, the release
   actions: write    # read CI runs, start Release and Images
 
-# One release at a time; a queued run waits and is not cancelled.
+# One run at a time. GitHub keeps one pending run per group: a newer run
+# replaces an older pending one. Each run reads main again, so the newest
+# run releases everything on main.
 concurrency:
   group: auto-release
   cancel-in-progress: false
@@ -81,24 +86,8 @@ jobs:
           echo "main is $head; the commit to tag is $target"
           stop() { echo "go=false" >> "$GITHUB_OUTPUT"; echo "Nothing to release: $1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
 
-          # The CHANGELOG at main's head: a stamp commit after the target
-          # means its section is already released.
-          git show "$head:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.md"
-          last=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p)
-          [ -n "$last" ] || { echo "::error::no vX.Y.Z tag in this repository"; exit 1; }
-          plan=$(deploy/ci/changelog-release.sh plan "$RUNNER_TEMP/CHANGELOG.md" "$last" "$RUNNER_TEMP/notes.md")
-          echo "$plan"
-          case "$plan" in
-            "release v"*) next=${plan#release } ;;
-            *) stop "${plan#none: }" ;;
-          esac
-
           already=$(git tag --points-at "$target" --list 'v[0-9]*' | sed -n 1p)
           [ -z "$already" ] || stop "$target is already tagged $already"
-          if git rev-parse -q --verify "refs/tags/$next" >/dev/null; then
-            echo "::error::tag $next exists, but CHANGELOG.md still has entries under '## Unreleased'. Stamp it by hand."
-            exit 1
-          fi
           # Only [skip ci] commits are between the target and the head. They
           # must not change more than the badge, or the tag misses them.
           others=$(git diff --name-only "$target" "$head" | grep -v '^badges/' || true)
@@ -107,10 +96,38 @@ jobs:
             exit 1
           fi
 
+          # The CHANGELOG at main's head: a stamp commit after the target
+          # means its section is already released.
+          git show "$head:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.md"
+          # A pull request branched before the last stamp can merge cleanly
+          # and put its entry under the version that was just released.
+          # Entries that this merge only added under a released version move
+          # into "## Unreleased" (the stamp commit carries the move).
+          if git cat-file -e "$target^1:CHANGELOG.md" 2>/dev/null; then
+            git show "$target^1:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.before.md"
+            moved=$(deploy/ci/changelog-release.sh rescue "$RUNNER_TEMP/CHANGELOG.before.md" "$RUNNER_TEMP/CHANGELOG.md")
+            [ "$moved" = 0 ] || echo "Moved $moved line(s) that this merge added under a released version into '## Unreleased'." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+          last=$(git tag --list 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p)
+          [ -n "$last" ] || { echo "::error::no vX.Y.Z tag in this repository"; exit 1; }
+          plan=$(deploy/ci/changelog-release.sh plan "$RUNNER_TEMP/CHANGELOG.md" "$last" "$RUNNER_TEMP/notes.md")
+          echo "$plan"
+          case "$plan" in
+            "release v"*) next=${plan#release } ;;
+            *) stop "${plan#none: }" ;;
+          esac
+          if git rev-parse -q --verify "refs/tags/$next" >/dev/null; then
+            echo "::error::tag $next exists, but CHANGELOG.md still has entries under '## Unreleased'. Stamp it by hand."
+            exit 1
+          fi
+
           # CI must have passed on the target, or on an older commit with only
-          # files that CI ignores (Markdown, badges) changed since.
+          # files that CI ignores (Markdown, badges) changed since. A failed
+          # gh call fails the run (set -e), it does not read as "no green run".
+          runs=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=30" --jq '.workflow_runs[].head_sha')
           green=""
-          for sha in $(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=30" --jq '.workflow_runs[].head_sha'); do
+          for sha in $runs; do
             if git merge-base --is-ancestor "$sha" "$target" 2>/dev/null; then green=$sha; break; fi
           done
           [ -n "$green" ] || stop "no CI run on main passed for $target or an ancestor"
@@ -150,6 +167,8 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -q --detach "$HEAD_SHA"
+          # The plan's CHANGELOG: main's head, with any moved entries.
+          cp "$RUNNER_TEMP/CHANGELOG.md" CHANGELOG.md
           deploy/ci/changelog-release.sh stamp CHANGELOG.md "$NEXT" "$(date -u +%Y-%m-%d)"
           git commit -q -m "changelog: $NEXT [skip ci]" -- CHANGELOG.md
           git tag -a "$NEXT" "$TARGET" -m "$NEXT"

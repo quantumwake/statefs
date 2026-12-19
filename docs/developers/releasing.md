@@ -22,6 +22,7 @@ The steps, after a merge:
 
 1. The workflow waits until CI passed on the merge commit. CI ignores a merge that changes only Markdown; then a green commit before it is enough.
 2. It pushes two things in one atomic push: a commit on `main` that renames `## Unreleased` to `## vX.Y.Z (date)` and adds a new, empty `## Unreleased` above it, and the tag `vX.Y.Z` on the merge commit. If `main` moved in the meantime, git refuses both. The run fails, and the newer merge's run makes the release.
+   A branch made before the last stamp can merge cleanly and put its entry under the version that was just released. The workflow moves the lines that the merge only added under a released version into `## Unreleased` (in the same stamp commit), and releases them now. To correct an old section, change its lines: a merge that only adds lines there releases them again as new.
 3. It creates the GitHub release. The CHANGELOG section is the release notes.
 4. It starts Release (with `dry_run` off) and Images on the tag. A tag that a workflow pushes starts no other workflow, so it starts them itself.
 
