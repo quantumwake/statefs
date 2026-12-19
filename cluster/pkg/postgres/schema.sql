@@ -1093,8 +1093,25 @@ CREATE TABLE IF NOT EXISTS statefs_team (
     created_by UUID REFERENCES statefs_identity(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (tenant_id, name),
-    UNIQUE (id, tenant_id)
+    UNIQUE (id, tenant_id),
+    CONSTRAINT statefs_team_name_values CHECK (name <> '' AND name <> 'direct')
 );
+
+-- A table created before the check does not gain it from CREATE TABLE
+-- IF NOT EXISTS. "direct" would read as a direct grant. An empty name
+-- is not a team.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conname = 'statefs_team_name_values'
+           AND conrelid = 'statefs_team'::regclass
+    ) THEN
+        ALTER TABLE statefs_team
+            ADD CONSTRAINT statefs_team_name_values
+            CHECK (name <> '' AND name <> 'direct');
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS statefs_team_member (
     team_id       UUID NOT NULL,
@@ -1146,7 +1163,8 @@ COMMENT ON COLUMN statefs_grant.access IS 'read, write, or none. none is a direc
 -- team name, first occurrence, no repeats. Source is ["direct"] or the
 -- team names in that same byte order (COLLATE "C", as Go compares).
 -- A team grant whose incarnation is not the pin's gives nothing. A pin
--- in another tenant gives nothing. This matches ResolveGrant
+-- in another tenant gives nothing. A trashed pin gives nothing, so a
+-- grant count matches the listing. This matches ResolveGrant
 -- (cluster/teams.go). That function is the test oracle. The request
 -- path reads this view.
 CREATE OR REPLACE VIEW statefs_effective_grant AS
@@ -1158,6 +1176,9 @@ SELECT g.membership_id,
        CASE WHEN g.access = 'write' THEN g.kinds ELSE '[]'::jsonb END AS kinds,
        '["direct"]'::jsonb AS source
   FROM statefs_grant g
+  JOIN statefs_cluster_namespace_pin p
+    ON p.namespace = g.namespace
+   AND p.deleted_at IS NULL
 UNION ALL
 SELECT tm.membership_id,
        tg.namespace,
@@ -1182,6 +1203,7 @@ SELECT tm.membership_id,
                      ON p2.namespace = tg2.namespace
                     AND p2.tenant_id = t2.tenant_id
                     AND p2.incarnation = tg2.incarnation
+                    AND p2.deleted_at IS NULL
                    CROSS JOIN LATERAL jsonb_array_elements_text(tg2.kinds)
                      WITH ORDINALITY AS ek(kind, n)
                   WHERE tm2.membership_id = tm.membership_id
@@ -1207,6 +1229,7 @@ SELECT tm.membership_id,
                  ON p2.namespace = tg2.namespace
                 AND p2.tenant_id = t2.tenant_id
                 AND p2.incarnation = tg2.incarnation
+                AND p2.deleted_at IS NULL
               WHERE tm2.membership_id = tm.membership_id
            ) n
        ) AS source
@@ -1222,6 +1245,7 @@ SELECT tm.membership_id,
     ON p.namespace = tg.namespace
    AND p.tenant_id = t.tenant_id
    AND p.incarnation = tg.incarnation
+   AND p.deleted_at IS NULL
  WHERE NOT EXISTS (
        SELECT 1
          FROM statefs_grant dg

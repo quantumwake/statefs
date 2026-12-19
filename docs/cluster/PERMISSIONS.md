@@ -497,7 +497,7 @@ That is why the gate (`authorizeConsole`, `cluster/pkg/api/server.go`) is a cred
 
 **The console's CSRF defence (SR-27) is built** (`ui/nginx.conf.template`): the console's nginx refuses any cross-site request to `/api/` before it reaches the proxy, so a foreign page cannot make the operator's own browser spend this credential. That is a property of the console, not of these three routes — a caller reaching the directory directly still needs the token itself.
 
-The move itself, once inside the gate: a dry run and a real run share ONE planner (`postgres.Store.MoveNamespaces`) so they cannot disagree (I-3); a real run is all-or-nothing (I-4) and reversible while the source tenant's seats exist (I-5); nothing here bumps the settings epoch. The allowed kinds stay on the namespace, and each grant that moves keeps its kinds (§5.7). `DELETE /api/v1/tenant/members/{name}` now refuses to remove a seat that still owns namespaces (`seat_owns_namespaces`, 409) for every caller of that route, operator included.
+The move itself, once inside the gate: a dry run and a real run share ONE planner (`postgres.Store.MoveNamespaces`) so they cannot disagree (I-3); a real run is all-or-nothing (I-4) and reversible while the source tenant's seats exist (I-5); nothing here bumps the settings epoch. The allowed kinds stay on the namespace, and each grant that moves keeps its kinds (§5.7). When two grants land on one seat, `write` wins over `read` and over `none`. `none` and `read`, in either order, store `none`. `DELETE /api/v1/tenant/members/{name}` now refuses to remove a seat that still owns namespaces (`seat_owns_namespaces`, 409) for every caller of that route, operator included.
 
 **The operator console's combined namespace/group listing** (a separate, smaller addition ahead of the move UI itself): `GET /api/v1/cluster/namespaces` already answers a tenant seat's own search (D-A10, unchanged); a TRUE operator credential (the cluster token, or a `_cluster` seat holding `manage`) naming `?tenant=` and/or `?group=` gets ONE query combining tenant, group (`node_id`), a name/scope search, an owner filter, and a total count (`ScopeStore.FindNamespaces`) — capped at 500 rows a page. This listing stays on the pre-existing `authorizeRead` gate (it is a read, and it answers less than the move itself ever could); only the three move routes above take `authorizeConsole`.
 
@@ -611,7 +611,7 @@ With no direct grant, the team grants combine. Access is `write` if one team gra
 
 The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
 
-The tables and the read path are in place. No route makes a team yet. The rule for who may write a direct grant over a team grant comes with those routes.
+The tables and the read path are in place. No route makes a team yet. The rule for who may write a direct grant over a team grant comes with those routes. A team name cannot be empty, and it cannot be `direct`. A grant on a trashed pin is no row, so a count matches the listing.
 
 A sponsor with `read` does not see the namespace record. The listings show the sponsored namespace.
 

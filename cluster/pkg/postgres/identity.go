@@ -1770,7 +1770,7 @@ func (s *Store) TenantGrantCounts(ctx context.Context, tenantID string) (map[str
 		var member, access string
 		var n int
 		if err := rows.Scan(&member, &access, &n); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("grant counts: %w", err)
 		}
 
 		if out[member] == nil {

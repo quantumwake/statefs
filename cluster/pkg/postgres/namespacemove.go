@@ -794,23 +794,19 @@ func executeNamespaceMove(ctx context.Context, tx *sql.Tx, req NamespaceMoveRequ
 // A plain `DO UPDATE SET access = $3` would let whichever grant the
 // planner happened to write LAST decide — and the planner writes in
 // username order, so an alphabetical accident would silently downgrade a
-// writer to a reader, or promote a reader to a writer. The higher access
-// always wins instead ("write implies read", schema.sql's own rule on
-// this table), which is order-independent and never surprises in the
-// direction of LESS access than the operator's plan promised.
+// writer to a reader, or promote a reader to a writer. write wins over
+// read and over none. none does not become read: a direct none is a
+// choice of no access, and both orders of none and read store none.
 const upsertGrantKeepingHigherAccess = `
 	INSERT INTO statefs_grant (membership_id, namespace, access, kinds) VALUES ($1, $2, $3, $4::jsonb)
 	ON CONFLICT (membership_id, namespace) DO UPDATE
-	   SET access = CASE WHEN statefs_grant.access = 'write' OR EXCLUDED.access = 'write'
-	                     THEN 'write' ELSE EXCLUDED.access END`
+	   SET access = CASE
+	       WHEN statefs_grant.access = 'write' OR EXCLUDED.access = 'write' THEN 'write'
+	       WHEN statefs_grant.access = 'none' OR EXCLUDED.access = 'none' THEN 'none'
+	       ELSE EXCLUDED.access END`
 
 func insertGrantRow(ctx context.Context, tx *sql.Tx, namespace string, g GrantRow) error {
-	kinds, err := encodeKinds(g.Kinds)
-	if err != nil {
-		return err
-	}
-
-	_, err = tx.ExecContext(ctx, upsertGrantKeepingHigherAccess, g.MembershipID, namespace, g.Access, kinds)
+	_, err := tx.ExecContext(ctx, upsertGrantKeepingHigherAccess, g.MembershipID, namespace, g.Access, encodeKinds(g.Kinds))
 	return err
 }
 
@@ -836,8 +832,15 @@ func mergeGrantRows(rows []GrantRow) []GrantRow {
 			continue
 		}
 
-		if row.Access == "write" {
+		// write wins. none does not become read. Both orders agree.
+		switch {
+		case out[i].Access == "write":
+			// The stored row is already the winner.
+		case row.Access == "write":
 			out[i] = row
+		case out[i].Access == "none" || row.Access == "none":
+			out[i].Access = "none"
+			out[i].Kinds = nil
 		}
 	}
 

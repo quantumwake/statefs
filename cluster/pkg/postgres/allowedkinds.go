@@ -97,11 +97,7 @@ func (s *Store) KindsFor(ctx context.Context, membershipID, namespace string) (*
 // UpsertGrantKinds is UpsertGrant that also replaces the kinds of the
 // grant. Only the administrator path calls it.
 func (s *Store) UpsertGrantKinds(ctx context.Context, membershipID, namespace, access string, kinds []string, createdBy *string) error {
-	column, err := encodeKinds(kinds)
-	if err != nil {
-		return fmt.Errorf("upsert grant kinds: %w", err)
-	}
-
+	column := encodeKinds(kinds)
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO statefs_grant (membership_id, namespace, access, kinds, created_by)
 		 SELECT $1::uuid, $2, $3, $4::jsonb, $5::uuid FROM `+grantPin+`
@@ -153,12 +149,13 @@ func decodeKinds(column string) ([]string, error) {
 	return kinds, nil
 }
 
-// encodeKinds writes statefs_grant.kinds: nil is [], never null.
-func encodeKinds(kinds []string) (string, error) {
+// encodeKinds writes statefs_grant.kinds. nil is [], never null.
+// A string list has no marshal error, so this returns the text only.
+func encodeKinds(kinds []string) string {
 	if kinds == nil {
 		kinds = []string{}
 	}
 
-	b, err := json.Marshal(kinds)
-	return string(b), err
+	b, _ := json.Marshal(kinds)
+	return string(b)
 }

@@ -90,6 +90,20 @@ func TestResolveGrant(t *testing.T) {
 			want: EffectiveGrant{Access: GrantWrite, Source: []string{"readers", "writers"}},
 		},
 		{
+			// An empty name and an access other than read or write are
+			// not a grant. A repeated name is folded: the write stays,
+			// and a later read does not remove it. An empty kind and a
+			// repeated kind inside one write team are not a kind.
+			name: "empty names, repeated names, and other access values are folded",
+			teams: []TeamGrant{
+				{Name: "", Access: GrantWrite, Kinds: []string{"no"}},
+				{Name: "keepers", Access: "none", Kinds: []string{"no"}},
+				{Name: "keepers", Access: GrantWrite, Kinds: []string{"", "z", "z"}},
+				{Name: "keepers", Access: GrantRead, Kinds: []string{"no"}},
+			},
+			want: EffectiveGrant{Access: GrantWrite, Kinds: []string{"z"}, Source: []string{"keepers"}},
+		},
+		{
 			// 'B' sorts before 'a' in byte order. A dictionary collation
 			// would put alpha first.
 			name: "team names sort by byte order",
@@ -98,6 +112,33 @@ func TestResolveGrant(t *testing.T) {
 				{Name: "Beta", Access: GrantWrite, Kinds: []string{"b"}},
 			},
 			want: EffectiveGrant{Access: GrantWrite, Kinds: []string{"b", "a"}, Source: []string{"Beta", "alpha"}},
+		},
+		{
+			// The same name twice used to follow the caller's order,
+			// because the sort was not stable and the second row was
+			// dropped. Both orders are one write grant.
+			name: "a repeated name keeps write when read is listed first",
+			teams: []TeamGrant{
+				{Name: "x", Access: GrantRead, Kinds: []string{"no"}},
+				{Name: "x", Access: GrantWrite, Kinds: []string{"k"}},
+			},
+			want: EffectiveGrant{Access: GrantWrite, Kinds: []string{"k"}, Source: []string{"x"}},
+		},
+		{
+			name: "a repeated name keeps write when write is listed first",
+			teams: []TeamGrant{
+				{Name: "x", Access: GrantWrite, Kinds: []string{"k"}},
+				{Name: "x", Access: GrantRead, Kinds: []string{"no"}},
+			},
+			want: EffectiveGrant{Access: GrantWrite, Kinds: []string{"k"}, Source: []string{"x"}},
+		},
+		{
+			name: "two write rows of one name keep both kinds",
+			teams: []TeamGrant{
+				{Name: "x", Access: GrantWrite, Kinds: []string{"b"}},
+				{Name: "x", Access: GrantWrite, Kinds: []string{"a"}},
+			},
+			want: EffectiveGrant{Access: GrantWrite, Kinds: []string{"a", "b"}, Source: []string{"x"}},
 		},
 	}
 

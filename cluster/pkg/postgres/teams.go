@@ -32,25 +32,25 @@ func (s *Store) EffectiveGrant(ctx context.Context, membershipID, namespace stri
 	}
 
 	defer rows.Close()
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
+	var access, kindsJSON, sourceJSON string
+	n := 0
+	for rows.Next() {
+		n++
+		if err := rows.Scan(&access, &kindsJSON, &sourceJSON); err != nil {
 			return cluster.EffectiveGrant{}, fmt.Errorf("effective grant: %w", err)
 		}
 
-		return cluster.EffectiveGrant{}, nil
-	}
-
-	var access, kindsJSON, sourceJSON string
-	if err := rows.Scan(&access, &kindsJSON, &sourceJSON); err != nil {
-		return cluster.EffectiveGrant{}, fmt.Errorf("effective grant: %w", err)
-	}
-
-	if rows.Next() {
-		return cluster.EffectiveGrant{}, fmt.Errorf("effective grant: more than one row for %s on %s", membershipID, namespace)
+		if n > 1 {
+			return cluster.EffectiveGrant{}, fmt.Errorf("effective grant: more than one row for %s on %s", membershipID, namespace)
+		}
 	}
 
 	if err := rows.Err(); err != nil {
 		return cluster.EffectiveGrant{}, fmt.Errorf("effective grant: %w", err)
+	}
+
+	if n == 0 {
+		return cluster.EffectiveGrant{}, nil
 	}
 
 	kinds, err := decodeKinds(kindsJSON)

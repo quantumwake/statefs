@@ -4,8 +4,10 @@
 // statefs_effective_grant is the resolver, and this function is the
 // oracle the view tests compare against. A direct row wins whole, so a
 // direct "none" removes the team grants for that seat only. With no
-// direct row, the teams combine. The order of the team rows does not
-// change the answer. Team names sort by byte order, the same order as
+// direct row, the teams combine. Rows sort by name, then access, then
+// kinds, and a repeated name is folded, so the caller's order does not
+// change the answer. The store's unique name makes a repeated name
+// impossible there. Team names sort by byte order, the same order as
 // COLLATE "C" in the view.
 package cluster
 
@@ -77,7 +79,15 @@ func ResolveGrant(direct DirectGrant, teams []TeamGrant) EffectiveGrant {
 
 	ordered := append([]TeamGrant(nil), teams...)
 	slices.SortFunc(ordered, func(a, b TeamGrant) int {
-		return strings.Compare(a.Name, b.Name)
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+
+		if c := strings.Compare(a.Access, b.Access); c != 0 {
+			return c
+		}
+
+		return slices.Compare(a.Kinds, b.Kinds)
 	})
 
 	var names, kinds []string
@@ -85,7 +95,7 @@ func ResolveGrant(direct DirectGrant, teams []TeamGrant) EffectiveGrant {
 	seenKind := map[string]bool{}
 	write := false
 	for _, team := range ordered {
-		if team.Name == "" || seenName[team.Name] {
+		if team.Name == "" {
 			continue
 		}
 
@@ -93,8 +103,11 @@ func ResolveGrant(direct DirectGrant, teams []TeamGrant) EffectiveGrant {
 			continue
 		}
 
-		seenName[team.Name] = true
-		names = append(names, team.Name)
+		if !seenName[team.Name] {
+			seenName[team.Name] = true
+			names = append(names, team.Name)
+		}
+
 		if team.Access != GrantWrite {
 			continue
 		}

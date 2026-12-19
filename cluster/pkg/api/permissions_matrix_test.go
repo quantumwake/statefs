@@ -1,13 +1,22 @@
 package api_test
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/quantumwake/statefs/cluster/pkg/cluster"
+	"github.com/quantumwake/statefs/pkg/assertion"
 )
 
 // The permission matrix (docs/cluster/PERMISSIONS.md): every actor kind
@@ -534,3 +543,445 @@ func contains(ss []string, s string) bool {
 }
 
 var _ = httptest.NewServer
+
+// accessCase is one cell of the grant matrix. verbs and kinds are the
+// ticket answer. noKinds means the ticket has no kinds field. has and
+// lacks name namespaces in a list answer.
+type accessCase struct {
+	name, who, method, path, body string
+	status                        int
+	text                          string
+	verbs                         []string
+	kinds                         []string
+	noKinds                       bool
+	has, lacks                    []string
+	once                          []string
+}
+
+// TestGrantAccessMatrix is the RFC-0039 permission matrix. It extends
+// this file. It does not replace TestPermissionMatrix. Team routes and
+// rule 8 are step 2, so this table records today's answer for a direct
+// grant over a team grant. A read sponsor still does not see the record.
+// That split is the step 0 fix, which is a different pull request.
+func TestGrantAccessMatrix(t *testing.T) {
+	ts, ids, _ := identityHarness(t)
+	must := func(resp *http.Response, what string) {
+		t.Helper()
+		if resp.StatusCode/100 != 2 {
+			t.Fatalf("setup %s: %d %s", what, resp.StatusCode, bodyOf(t, resp))
+		}
+	}
+
+	must(opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"acme","display_name":"Acme","admin":{"username":"alice","password":"a"}}`), "acme")
+	must(opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"other","display_name":"Other","admin":{"username":"mallory","password":"m"}}`), "other")
+	admin, _ := exchange(t, ts, `{"username":"alice","password":"a"}`, http.StatusOK)
+	foreign, _ := exchange(t, ts, `{"username":"mallory","password":"m"}`, http.StatusOK)
+
+	people := []string{"ana", "ben", "cy", "dee", "eve", "fay", "gil", "own", "nix", "stale", "overlay", "more", "trasher", "peek", "spon-read", "spon-own", "spon-trash", "child-r", "child-o", "old", "mgr"}
+	for _, u := range people {
+		must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", admin, `{"username":"`+u+`","password":"`+u+`"}`), "seat "+u)
+	}
+
+	for _, seat := range []struct{ user, kind string }{{"ana-bot", "agent"}, {"ben-bot", "agent"}, {"pipe", "service"}} {
+		must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", admin, `{"username":"`+seat.user+`","kind":"`+seat.kind+`"}`), seat.user)
+	}
+
+	key := func(username string, caps ...string) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"username":%q,"kind":"api_key","label":"k","caps":[%s]}`, username, quoteAll(caps))
+		resp := call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators", admin, body)
+		must(resp, "key "+username)
+		var out struct {
+			Key string `json:"key"`
+		}
+		decode(t, resp, &out)
+		tok, _ := exchange(t, ts, `{"api_key":"`+out.Key+`"}`, http.StatusOK)
+		return tok
+	}
+
+	tok := map[string]string{}
+	for _, u := range people {
+		tok[u], _ = exchange(t, ts, `{"username":"`+u+`","password":"`+u+`"}`, http.StatusOK)
+	}
+
+	tok["alice"] = admin
+	tok["mallory"] = foreign
+	tok["adminMg"] = key("alice", "manage")
+	tok["adminRO"] = key("alice", "read")
+	tok["mgrKey"] = key("mgr", "read", "write", "manage")
+	tok["ana-bot"] = key("ana-bot", "read", "write")
+	tok["ben-bot"] = key("ben-bot", "read", "write")
+	tok["pipe"] = key("pipe", "read", "write")
+
+	pin := func(who, ns string) {
+		t.Helper()
+		must(call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", tok[who], `{"namespace":"`+ns+`","display_name":"`+ns+`"}`), ns)
+	}
+
+	pin("own", "orders")
+	pin("trasher", "gone")
+	pin("child-r", "childr")
+	pin("child-o", "childo")
+	pin("ana-bot", "botns")
+	must(call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", foreign, `{"namespace":"theirs","display_name":"theirs"}`), "theirs")
+	must(opCall(t, ts, http.MethodPost, "/api/v1/cluster/namespaces?tenant=acme", `{"namespace":"ops-log","display_name":"ops-log","scope":{"tenant":"acme"}}`), "ops-log")
+
+	rules := `{"everyone":["post.comment"],"by_grant":["post.decision"]}`
+	for _, ns := range []string{"orders", "ops-log", "childo"} {
+		must(call(t, ts, http.MethodPut, "/api/v1/cluster/namespaces/"+ns+"/allowed-kinds", admin, rules), "rules "+ns)
+	}
+
+	grant := func(body string) {
+		t.Helper()
+		must(call(t, ts, http.MethodPost, "/api/v1/tenant/grants", admin, body), body)
+	}
+
+	grant(`{"username":"cy","namespace":"orders","access":"read"}`)
+	grant(`{"username":"dee","namespace":"orders","access":"write","kinds":[]}`)
+	grant(`{"username":"eve","namespace":"orders","access":"write","kinds":["post.decision"]}`)
+	grant(`{"username":"more","namespace":"orders","access":"write","kinds":["post.decision","post.extra"]}`)
+	grant(`{"username":"peek","namespace":"gone","access":"read"}`)
+	grant(`{"username":"old","namespace":"orders","access":"read"}`)
+
+	acme := ids.tenants["acme"].ID
+	idOf := func(user string) string {
+		t.Helper()
+		m, ok := ids.seatByUsername(user)
+		if !ok {
+			t.Fatalf("no seat %s", user)
+		}
+
+		return m.ID
+	}
+
+	reviewers := ids.addTeam(acme, "reviewers", idOf("ana"), idOf("alice"), idOf("cy"), idOf("dee"), idOf("overlay"), idOf("nix"), idOf("more"))
+	ids.grantTeam(reviewers, "orders", cluster.GrantWrite, []string{"post.decision"}, 0)
+	ids.grantTeam(reviewers, "theirs", cluster.GrantWrite, []string{"post.decision"}, 0)
+	writers := ids.addTeam(acme, "writers", idOf("ben"), idOf("ben-bot"))
+	ids.grantTeam(writers, "orders", cluster.GrantWrite, nil, 0)
+	readers := ids.addTeam(acme, "readers", idOf("ana"), idOf("own"))
+	ids.grantTeam(readers, "orders", cluster.GrantRead, []string{"post.decision"}, 0)
+	ops := ids.addTeam(acme, "ops", idOf("gil"))
+	ids.grantTeam(ops, "ops-log", cluster.GrantWrite, []string{"post.decision"}, 0)
+	oldpin := ids.addTeam(acme, "oldpin", idOf("stale"))
+	ids.grantTeam(oldpin, "orders", cluster.GrantWrite, []string{"post.decision"}, 1)
+	ids.grants[idOf("nix")+"|orders"] = cluster.GrantNone
+
+	ids.sponsorSeat(idOf("ana-bot"), idOf("ana"), "own")
+	ids.sponsorSeat(idOf("child-r"), idOf("spon-read"), "read")
+	ids.sponsorSeat(idOf("child-o"), idOf("spon-own"), "own")
+	ids.sponsorSeat(idOf("trasher"), idOf("spon-trash"), "own")
+
+	priv, tenant, target := actAsFixture(t, ts, "desk", "tenant.read")
+	_, appTok, _ := exchangeApplication(t, ts, "desk", priv, http.StatusOK)
+	tok["app"] = appTok
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/namespaces?tenant="+tenant, appTok, `{"namespace":"desk-ns","display_name":"desk-ns"}`), "desk-ns")
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members?tenant="+tenant, appTok, `{"username":"desk-peer","password":"peer"}`), "desk-peer")
+	// A password does not sign in to a tenant an application manages.
+	// The application acts as the seat.
+	tok["desk-peer"], _ = exchange(t, ts, fmt.Sprintf(`{"assertion":%q,"tenant":%q,"act_as":"desk-peer"}`, assertion.Sign(priv, "desk", time.Now()), tenant), http.StatusOK)
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/grants?tenant="+tenant, appTok, `{"username":"`+target+`","namespace":"desk-ns","access":"write"}`), "grant target")
+	ids.scopes.allowedKinds["desk-ns"] = cluster.AllowedKinds{Everyone: []string{"post.comment"}, ByGrant: []string{"post.decision"}}
+	ids.grantKinds[idOf(target)+"|desk-ns"] = []string{"post.decision"}
+	signed := assertion.Sign(priv, "desk", time.Now())
+	tok["acting"], _ = exchange(t, ts, fmt.Sprintf(`{"assertion":%q,"tenant":%q,"act_as":%q}`, signed, tenant, target), http.StatusOK)
+
+	wCluster := seatClusterService(t, ts, "w-cluster-seat", []string{"read", "write"})
+	_, tok["cluster"], _ = exchangeApplication(t, ts, "w-cluster-seat", wCluster, http.StatusOK)
+
+	if ok, err := ids.RetireMembership(context.Background(), acme, "old"); err != nil || !ok {
+		t.Fatalf("retire old: %v", err)
+	}
+
+	must(opCall(t, ts, http.MethodDelete, "/api/v1/cluster/namespaces/gone", ""), "trash gone")
+
+	both := []string{"post.comment", "post.decision"}
+	everyone := []string{"post.comment"}
+	readOnly := "namespace is owned by another member (no grant covers read)"
+	writeOnly := "namespace is owned by another member (no grant covers write)"
+	shared := "this namespace is shared by grant (no grant covers read)"
+	otherTenant := "namespace not in your tenant"
+	clusterSeat := "a cluster seat is not a tenant"
+	scopeAcme := "/api/v1/cluster/namespaces?scope=" + url.QueryEscape(`{"tenant":"acme"}`)
+
+	rows := []accessCase{
+		// Examples 1 to 11, on orders unless the name says otherwise.
+		{"example 1 ana read", "ana", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"example 1 ana write kinds", "ana", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusOK, "", []string{"write"}, both, false, nil, nil, nil},
+		{"example 2 ben write kinds are everyone", "ben", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusOK, "", []string{"write"}, everyone, false, nil, nil, nil},
+		{"example 3 cy read", "cy", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"example 3 cy write refused", "cy", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusForbidden, writeOnly, nil, nil, false, nil, nil, nil},
+		{"example 4 dee write loses the team kinds", "dee", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusOK, "", []string{"write"}, everyone, false, nil, nil, nil},
+		{"example 5 eve write", "eve", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusOK, "", []string{"write"}, both, false, nil, nil, nil},
+		{"example 6 fay read refused", "fay", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, readOnly, nil, nil, false, nil, nil, nil},
+		{"example 7 ana-bot does not inherit ana", "ana-bot", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, readOnly, nil, nil, false, nil, nil, nil},
+		{"example 7 ana reads the bot namespace", "ana", http.MethodGet, "/auth/ticket?ns=botns&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"example 8 ben-bot write", "ben-bot", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusOK, "", []string{"write"}, everyone, false, nil, nil, nil},
+		{"example 9 admin kinds come from the team", "alice", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusOK, "", []string{"write"}, both, false, nil, nil, nil},
+		{"example 10 owner write kinds are everyone", "own", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusOK, "", []string{"write"}, everyone, false, nil, nil, nil},
+		{"example 10 owner read has no kinds", "own", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"example 11 gil on the operator pin", "gil", http.MethodGet, "/auth/ticket?ns=ops-log&verbs=write", "", http.StatusOK, "", []string{"write"}, both, false, nil, nil, nil},
+		{"example 11 fay needs no grant on the operator pin", "fay", http.MethodGet, "/auth/ticket?ns=ops-log&verbs=write", "", http.StatusOK, "", []string{"write"}, everyone, false, nil, nil, nil},
+
+		// The same resolver, the seats the examples do not name.
+		{"direct none hides the team", "nix", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, readOnly, nil, nil, false, nil, nil, nil},
+		{"stale incarnation gives nothing", "stale", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, readOnly, nil, nil, false, nil, nil, nil},
+		{"a direct grant with an extra kind still filters", "more", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusOK, "", []string{"write"}, both, false, nil, nil, nil},
+		{"manage is not access", "mgrKey", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, readOnly, nil, nil, false, nil, nil, nil},
+		{"a service with no grant", "pipe", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, readOnly, nil, nil, false, nil, nil, nil},
+		{"I-1 other tenant", "mallory", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, otherTenant, nil, nil, false, nil, nil, nil},
+		{"a team grant on another tenant pin", "ana", http.MethodGet, "/auth/ticket?ns=theirs&verbs=read", "", http.StatusForbidden, otherTenant, nil, nil, false, nil, nil, nil},
+		{"admin without read", "adminMg", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, "lacks the read capability", nil, nil, false, nil, nil, nil},
+		{"admin without manage still reads", "adminRO", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"admin without write", "adminRO", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusForbidden, "lacks the write capability", nil, nil, false, nil, nil, nil},
+		{"operator has no acting token", "OP", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusUnauthorized, "acting token required", nil, nil, false, nil, nil, nil},
+		{"application key is not a tenant", "app", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, clusterSeat, nil, nil, false, nil, nil, nil},
+		{"cluster service is not a tenant", "cluster", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, clusterSeat, nil, nil, false, nil, nil, nil},
+		{"application key on its own namespace", "app", http.MethodGet, "/auth/ticket?ns=desk-ns&verbs=read", "", http.StatusForbidden, clusterSeat, nil, nil, false, nil, nil, nil},
+		{"application-created namespace, no grant", "desk-peer", http.MethodGet, "/auth/ticket?ns=desk-ns&verbs=read", "", http.StatusForbidden, shared, nil, nil, false, nil, nil, nil},
+		{"act_as uses the target grant", "acting", http.MethodGet, "/auth/ticket?ns=desk-ns&verbs=write", "", http.StatusOK, "", []string{"write"}, both, false, nil, nil, nil},
+		{"a retired seat token still reads", "old", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+
+		// Sponsorship. Read does not open the record. Own does.
+		{"I-6 read sponsor ticket", "spon-read", http.MethodGet, "/auth/ticket?ns=childr&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"I-6 read sponsor write refused", "spon-read", http.MethodGet, "/auth/ticket?ns=childr&verbs=write", "", http.StatusForbidden, writeOnly, nil, nil, false, nil, nil, nil},
+		{"I-6 read sponsor record hidden", "spon-read", http.MethodGet, "/api/v1/cluster/namespaces/childr", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
+		{"own sponsor read", "spon-own", http.MethodGet, "/auth/ticket?ns=childo&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"own sponsor write kinds are everyone", "spon-own", http.MethodGet, "/auth/ticket?ns=childo&verbs=write", "", http.StatusOK, "", []string{"write"}, everyone, false, nil, nil, nil},
+		{"own sponsor record", "spon-own", http.MethodGet, "/api/v1/cluster/namespaces/childo", "", http.StatusOK, "childo", nil, nil, false, nil, nil, nil},
+
+		// Record, columns, and index detail use one wall.
+		{"ana record", "ana", http.MethodGet, "/api/v1/cluster/namespaces/orders", "", http.StatusOK, "orders", nil, nil, false, nil, nil, nil},
+		{"fay record", "fay", http.MethodGet, "/api/v1/cluster/namespaces/orders", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
+		{"nix record", "nix", http.MethodGet, "/api/v1/cluster/namespaces/orders", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
+		{"ana columns", "ana", http.MethodGet, "/api/v1/cluster/namespaces/orders/columns", "", 0, "", nil, nil, false, nil, nil, nil},
+		{"fay columns", "fay", http.MethodGet, "/api/v1/cluster/namespaces/orders/columns", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
+		{"ana index detail", "ana", http.MethodGet, "/api/v1/cluster/namespaces/orders/indexes", "", 0, "", nil, nil, false, nil, nil, nil},
+		{"fay index detail", "fay", http.MethodGet, "/api/v1/cluster/namespaces/orders/indexes", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
+
+		// Trash. A grantee sees nothing. The owner, the own sponsor, and an admin read.
+		{"owner read of a deleted namespace", "trasher", http.MethodGet, "/auth/ticket?ns=gone&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"owner write of a deleted namespace", "trasher", http.MethodGet, "/auth/ticket?ns=gone&verbs=write", "", http.StatusLocked, "namespace is deleted", nil, nil, false, nil, nil, nil},
+		{"grantee of a deleted namespace", "peek", http.MethodGet, "/auth/ticket?ns=gone&verbs=read", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
+		{"admin read of a deleted namespace", "alice", http.MethodGet, "/auth/ticket?ns=gone&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"own sponsor read of a deleted namespace", "spon-trash", http.MethodGet, "/auth/ticket?ns=gone&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"deleted record hidden from a grantee", "peek", http.MethodGet, "/api/v1/cluster/namespaces/gone", "", http.StatusNotFound, "namespace not pinned", nil, nil, false, nil, nil, nil},
+		{"deleted record open to the owner", "trasher", http.MethodGet, "/api/v1/cluster/namespaces/gone", "", http.StatusOK, "gone", nil, nil, false, nil, nil, nil},
+
+		// Listings. Two teams are one row. A read sponsor is listed.
+		{"ana lists orders by name", "ana", http.MethodGet, "/api/v1/cluster/namespaces?q=orders", "", http.StatusOK, "", nil, nil, false, []string{"orders"}, nil, []string{"orders"}},
+		{"fay does not list orders", "fay", http.MethodGet, "/api/v1/cluster/namespaces?q=orders", "", http.StatusOK, "", nil, nil, false, nil, []string{"orders"}, nil},
+		{"fay lists the operator pin", "fay", http.MethodGet, "/api/v1/cluster/namespaces?q=ops-log", "", http.StatusOK, "", nil, nil, false, []string{"ops-log"}, nil, nil},
+		{"nix does not list orders", "nix", http.MethodGet, "/api/v1/cluster/namespaces?q=orders", "", http.StatusOK, "", nil, nil, false, nil, []string{"orders"}, nil},
+		{"ana lists by scope", "ana", http.MethodGet, scopeAcme, "", http.StatusOK, "", nil, nil, false, []string{"orders", "ops-log"}, []string{"theirs"}, nil},
+		{"fay scope list hides orders", "fay", http.MethodGet, scopeAcme, "", http.StatusOK, "", nil, nil, false, []string{"ops-log"}, []string{"orders"}, nil},
+		{"read sponsor is in the name list", "spon-read", http.MethodGet, "/api/v1/cluster/namespaces?q=childr", "", http.StatusOK, "", nil, nil, false, []string{"childr"}, nil, nil},
+		{"mallory does not list orders", "mallory", http.MethodGet, "/api/v1/cluster/namespaces?q=orders", "", http.StatusOK, "", nil, nil, false, nil, []string{"orders"}, nil},
+		{"class counts match the page", "ana", http.MethodGet, "/api/v1/cluster/namespaces?q=&counts=true", "", http.StatusOK, "", nil, nil, false, []string{"orders"}, []string{"gone", "theirs"}, []string{"orders"}},
+	}
+
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			runAccessCase(t, ts, tok, row)
+		})
+	}
+
+	// The grant list and the graph describe the same world.
+	adminGrants := grantRows(t, call(t, ts, http.MethodGet, "/api/v1/tenant/grants", admin, ""))
+	wantGrant(t, adminGrants, "cy", "orders", "direct", "read", true)
+	wantGrant(t, adminGrants, "cy", "orders", "reviewers", "write", false)
+	wantGrant(t, adminGrants, "ana", "orders", "reviewers", "write", false)
+	wantGrant(t, adminGrants, "ana", "orders", "readers", "read", false)
+	wantGrant(t, adminGrants, "nix", "orders", "direct", "none", true)
+	wantGrant(t, adminGrants, "more", "orders", "direct", "write", true)
+	if grantListed(adminGrants, "stale", "orders") || grantListed(adminGrants, "ana", "theirs") {
+		t.Fatalf("stale or cross-tenant team row is in the list: %+v", adminGrants)
+	}
+
+	ownerGrants := grantRows(t, call(t, ts, http.MethodGet, "/api/v1/tenant/grants", tok["own"], ""))
+	wantGrant(t, ownerGrants, "ana", "orders", "reviewers", "write", false)
+	if grantListed(ownerGrants, "gil", "ops-log") {
+		t.Fatalf("the owner of orders listed ops-log: %+v", ownerGrants)
+	}
+
+	var graph struct {
+		GrantedCounts map[string]map[string]int `json:"granted_counts"`
+	}
+	decode(t, call(t, ts, http.MethodGet, "/api/v1/tenant/graph", admin, ""), &graph)
+	count := func(user, access string) int {
+		t.Helper()
+		return graph.GrantedCounts[idOf(user)][access]
+	}
+
+	if count("ana", "write") != 1 || count("ana", "read") != 0 {
+		t.Fatalf("ana counts = %v, want one write", graph.GrantedCounts[idOf("ana")])
+	}
+
+	if count("cy", "read") != 1 || count("cy", "write") != 0 {
+		t.Fatalf("cy counts = %v, want one read", graph.GrantedCounts[idOf("cy")])
+	}
+
+	if count("nix", "read") != 0 || count("nix", "write") != 0 || count("stale", "write") != 0 {
+		t.Fatalf("none and stale counted: nix %v stale %v", graph.GrantedCounts[idOf("nix")], graph.GrantedCounts[idOf("stale")])
+	}
+
+	if _, ok := graph.GrantedCounts[idOf("ana")]["none"]; ok {
+		t.Fatal("granted_counts has a none key")
+	}
+
+	// Rule 8 is step 2. Today the owner may save a direct grant over a team.
+	runAccessCase(t, ts, tok, accessCase{"owner saves a direct grant over a team", "own", http.MethodPost, "/api/v1/tenant/grants", `{"username":"overlay","namespace":"orders","access":"read"}`, http.StatusOK, "overlay", nil, nil, false, nil, nil, nil})
+	runAccessCase(t, ts, tok, accessCase{"owner deletes that direct grant", "own", http.MethodDelete, "/api/v1/tenant/grants?username=overlay&namespace=orders", "", http.StatusOK, "overlay", nil, nil, false, nil, nil, nil})
+	runAccessCase(t, ts, tok, accessCase{"owner cannot set kinds", "own", http.MethodPost, "/api/v1/tenant/grants", `{"username":"fay","namespace":"orders","access":"write","kinds":["post.decision"]}`, http.StatusForbidden, "only a tenant administrator", nil, nil, false, nil, nil, nil})
+	runAccessCase(t, ts, tok, accessCase{"admin with read only cannot open grants", "adminRO", http.MethodPost, "/api/v1/tenant/grants", `{"username":"fay","namespace":"orders","access":"write","kinds":["post.decision"]}`, http.StatusForbidden, "lacks the own capability", nil, nil, false, nil, nil, nil})
+	runAccessCase(t, ts, tok, accessCase{"a new grant on a retired seat", "alice", http.MethodPost, "/api/v1/tenant/grants", `{"username":"old","namespace":"orders","access":"write"}`, http.StatusNotFound, "not a live member", nil, nil, false, nil, nil, nil})
+	runAccessCase(t, ts, tok, accessCase{"owner cannot set allowed kinds", "own", http.MethodPut, "/api/v1/cluster/namespaces/orders/allowed-kinds", rules, http.StatusForbidden, "only a tenant administrator", nil, nil, false, nil, nil, nil})
+	runAccessCase(t, ts, tok, accessCase{"admin with manage sets allowed kinds", "adminMg", http.MethodPut, "/api/v1/cluster/namespaces/orders/allowed-kinds", rules, http.StatusOK, "orders", nil, nil, false, nil, nil, nil})
+}
+
+func runAccessCase(t *testing.T, ts *httptest.Server, tok map[string]string, c accessCase) {
+	t.Helper()
+	var resp *http.Response
+	if c.who == "OP" {
+		resp = opCall(t, ts, c.method, c.path, c.body)
+	} else {
+		resp = call(t, ts, c.method, c.path, tok[c.who], c.body)
+	}
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// status 0 means the wall only: a seat that may see the record is
+	// not answered 404. The member call may still fail closed.
+	if c.status == 0 {
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
+			t.Fatalf("got %d %s, want the record wall to allow", resp.StatusCode, raw)
+		}
+
+		return
+	}
+
+	if resp.StatusCode != c.status || (c.text != "" && !strings.Contains(string(raw), c.text)) {
+		t.Fatalf("got %d %s, want %d containing %q", resp.StatusCode, raw, c.status, c.text)
+	}
+
+	if c.verbs != nil || c.noKinds || c.kinds != nil {
+		var got struct {
+			Verbs []string `json:"verbs"`
+			Kinds []string `json:"kinds"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+
+		if c.verbs != nil && !reflect.DeepEqual(got.Verbs, c.verbs) {
+			t.Fatalf("verbs %v, want %v", got.Verbs, c.verbs)
+		}
+
+		if c.noKinds && got.Kinds != nil {
+			t.Fatalf("kinds %v, want none", got.Kinds)
+		}
+
+		if c.kinds != nil && !reflect.DeepEqual(got.Kinds, c.kinds) {
+			t.Fatalf("kinds %v, want %v", got.Kinds, c.kinds)
+		}
+
+		if strings.Contains(string(raw), `"source"`) {
+			t.Fatal("the ticket answer has a source field")
+		}
+	}
+
+	if c.has != nil || c.lacks != nil || c.once != nil {
+		var page struct {
+			Namespaces []struct {
+				Namespace string `json:"namespace"`
+			} `json:"namespaces"`
+			Counts *struct {
+				All int `json:"all"`
+			} `json:"counts"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			t.Fatal(err)
+		}
+
+		got := map[string]int{}
+		for _, ns := range page.Namespaces {
+			got[ns.Namespace]++
+		}
+
+		for _, ns := range c.has {
+			if got[ns] == 0 {
+				t.Fatalf("list has no %s in %v", ns, got)
+			}
+		}
+
+		for _, ns := range c.lacks {
+			if got[ns] != 0 {
+				t.Fatalf("list has %s", ns)
+			}
+		}
+
+		for _, ns := range c.once {
+			if got[ns] != 1 {
+				t.Fatalf("%s is listed %d times", ns, got[ns])
+			}
+		}
+
+		if page.Counts != nil && page.Counts.All != len(page.Namespaces) {
+			t.Fatalf("counts.all %d, page %d", page.Counts.All, len(page.Namespaces))
+		}
+	}
+}
+
+type listedGrant struct {
+	Username     string   `json:"username"`
+	Namespace    string   `json:"namespace"`
+	Access       string   `json:"access"`
+	Source       string   `json:"source"`
+	ReplacesTeam bool     `json:"replaces_team"`
+	Kinds        []string `json:"kinds"`
+}
+
+func grantRows(t *testing.T, resp *http.Response) []listedGrant {
+	t.Helper()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("grant list: %d %s", resp.StatusCode, bodyOf(t, resp))
+	}
+
+	var out struct {
+		Grants []listedGrant `json:"grants"`
+	}
+	decode(t, resp, &out)
+	return out.Grants
+}
+
+func grantListed(rows []listedGrant, user, ns string) bool {
+	for _, g := range rows {
+		if g.Username == user && g.Namespace == ns {
+			return true
+		}
+	}
+
+	return false
+}
+
+func wantGrant(t *testing.T, rows []listedGrant, user, ns, source, access string, replaces bool) {
+	t.Helper()
+	for _, g := range rows {
+		if g.Username == user && g.Namespace == ns && g.Source == source {
+			if g.Access != access || g.ReplacesTeam != replaces {
+				t.Fatalf("%s %s %s: got access %s replaces %v, want %s %v", user, ns, source, g.Access, g.ReplacesTeam, access, replaces)
+			}
+
+			if source == "direct" && user == "more" && !reflect.DeepEqual(g.Kinds, []string{"post.decision", "post.extra"}) {
+				t.Fatalf("more kinds %v", g.Kinds)
+			}
+
+			return
+		}
+	}
+
+	t.Fatalf("no grant %s %s source %s in %+v", user, ns, source, rows)
+}

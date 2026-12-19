@@ -454,3 +454,131 @@ func TestTeamGrantIgnoresPinInAnotherTenant(t *testing.T) {
 		t.Fatalf("pin in another tenant: access %q kinds %v source %v, want no row", got.Access, got.Kinds, got.Source)
 	}
 }
+
+// TestTeamNameRejectsEmptyAndDirect is the name check. A team named
+// direct would show up as a direct grant. An empty name is not a team.
+func TestTeamNameRejectsEmptyAndDirect(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	f.makeTeam(tn.ID, "reviewers")
+	for _, name := range []string{"", "direct"} {
+		_, err := f.store.db.ExecContext(f.ctx,
+			`INSERT INTO statefs_team (tenant_id, name) VALUES ($1, $2)`, tn.ID, name)
+		var pqe *pq.Error
+		if !errors.As(err, &pqe) || pqe.Code != "23514" {
+			t.Fatalf("team %q: %v, want check_violation", name, err)
+		}
+	}
+}
+
+// TestTrashedPinIsAbsentFromGrantAndListing is the count and the
+// listing. A grant on a trashed pin is no row. A live pin is still
+// counted and still listed.
+func TestTrashedPinIsAbsentFromGrantAndListing(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	ana := f.seat("ana", tn.ID)
+	f.pin(pinSpec{namespace: "live", tenantID: tn.ID, owner: &ana.ID, displayName: "live"})
+	f.pin(pinSpec{namespace: "gone", tenantID: tn.ID, owner: &ana.ID, displayName: "gone"})
+	f.pin(pinSpec{namespace: "teamgone", tenantID: tn.ID, owner: &ana.ID, displayName: "teamgone"})
+	f.grant(ana.ID, "live", cluster.GrantWrite)
+	f.grant(ana.ID, "gone", cluster.GrantWrite)
+	team := f.makeTeam(tn.ID, "writers")
+	f.addToTeam(team, tn.ID, ana.ID)
+	f.teamGrant(team, "teamgone", cluster.GrantWrite, []string{"k"})
+	if _, err := f.store.db.ExecContext(f.ctx,
+		`UPDATE statefs_cluster_namespace_pin SET deleted_at = now() WHERE namespace IN ('gone', 'teamgone')`); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ns := range []string{"gone", "teamgone"} {
+		got, err := f.store.EffectiveGrant(f.ctx, ana.ID, ns)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !grantSame(got, cluster.EffectiveGrant{}) {
+			t.Fatalf("%s: access %q kinds %v source %v, want no row", ns, got.Access, got.Kinds, got.Source)
+		}
+
+		access, err := f.store.GrantFor(f.ctx, ana.ID, ns)
+		if err != nil || access != "" {
+			t.Fatalf("%s GrantFor = %q, %v", ns, access, err)
+		}
+	}
+
+	live, err := f.store.EffectiveGrant(f.ctx, ana.ID, "live")
+	if err != nil || live.Access != cluster.GrantWrite {
+		t.Fatalf("live grant: %+v %v", live, err)
+	}
+
+	counts, err := f.store.TenantGrantCounts(f.ctx, tn.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if counts[ana.ID][cluster.GrantWrite] != 1 || len(counts[ana.ID]) != 1 {
+		t.Fatalf("counts %v, want one write", counts[ana.ID])
+	}
+
+	rows, err := f.store.FindByName(f.ctx, tn.ID, "", "", ana.ID, 20, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var listed []string
+	for _, row := range rows {
+		listed = append(listed, row.Namespace)
+	}
+
+	if !slices.Equal(listed, []string{"live"}) {
+		t.Fatalf("listing %v, want live only", listed)
+	}
+}
+
+// TestMoveMergeKeepsNoneOverRead is the move's grant write. none and
+// read, in either order, store none. write still wins over none.
+func TestMoveMergeKeepsNoneOverRead(t *testing.T) {
+	f := newFixture(t)
+	tn := f.tenant("acme", "")
+	seat := f.seat("ada", tn.ID)
+	f.pin(pinSpec{namespace: "orders", tenantID: tn.ID, owner: &seat.ID, displayName: "orders"})
+
+	cases := []struct {
+		first, second, want string
+	}{
+		{"none", "read", "none"},
+		{"read", "none", "none"},
+		{"none", "write", "write"},
+		{"write", "none", "write"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.first+" then "+tc.second, func(t *testing.T) {
+			tx, err := f.store.db.BeginTx(f.ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback() })
+			if _, err := tx.ExecContext(f.ctx, `DELETE FROM statefs_grant WHERE namespace = 'orders'`); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, access := range []string{tc.first, tc.second} {
+				if err := insertGrantRow(f.ctx, tx, "orders", GrantRow{MembershipID: seat.ID, Access: access}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var got string
+			if err := tx.QueryRowContext(f.ctx,
+				`SELECT access FROM statefs_grant WHERE membership_id = $1 AND namespace = 'orders'`,
+				seat.ID).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+
+			if got != tc.want {
+				t.Fatalf("stored %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
