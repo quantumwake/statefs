@@ -33,7 +33,12 @@ import { labelsToScope, NAMESPACE_PAGE_CAP } from './namespaces/shared'
 // operator here (the group inspector's "Namespaces in this group"). It is
 // only a starting value: the filter bar shows it and the operator can
 // change or clear it like any other.
-export default function NamespacesPanel({ onToast, nodes, groups, initialGroup = '' }) {
+//
+// `link.id` is a namespace that the address names (#/namespaces/<id>). The
+// listing needs a tenancy or a group, so the panel reads the namespace,
+// filters to its tenancy (or its group) and to its id, and the table opens the
+// row. The operator clears the filter like any other.
+export default function NamespacesPanel({ onToast, nodes, groups, initialGroup = '', link = { id: '' } }) {
   const [tenants, setTenants] = useState([])
   const [subview, setSubview] = useState('browse')
 
@@ -102,6 +107,20 @@ export default function NamespacesPanel({ onToast, nodes, groups, initialGroup =
   const pagedFilter = useMemo(() => (!tenant && !group ? null : { ...baseFilter, limit: pageSize, offset: page * pageSize }), [baseFilter, tenant, group, pageSize, page, listingVersion])
 
   const listing = useNamespaceListing(pagedFilter)
+
+  // A link names one namespace: filter to it, so its row is on the page.
+  const linkedId = link.id
+  useEffect(() => {
+    if (!linkedId) return undefined
+    let live = true
+    api.namespaceMeta(linkedId).then((row) => {
+      if (!live) return
+      setSubview('browse'); setMoveMode(false)
+      if (row.tenant_slug) { setTenant(row.tenant_slug); setGroup('') } else { setTenant(''); setGroup(row.node_id || '') }
+      setQ(linkedId); setPage(0)
+    }).catch((e) => { if (live) onToast(`namespace ${linkedId}: ${e.message || e}`) })
+    return () => { live = false }
+  }, [linkedId, onToast])
 
   // Cache every row this panel has actually rendered —
   // proactively, not only through toItem, so the owners-map step and the
@@ -215,7 +234,7 @@ export default function NamespacesPanel({ onToast, nodes, groups, initialGroup =
             onPageChange={setPage}
             onPageSizeChange={(size) => { setPageSize(size); setPage(0) }}
             onRetry={() => setListingVersion((v) => v + 1)}
-            onToast={onToast} nodes={nodes} groups={groups}
+            onToast={onToast} nodes={nodes} groups={groups} linked={linkedId}
             onChanged={() => setListingVersion((v) => v + 1)}
           />
         </Panel>

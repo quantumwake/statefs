@@ -23,6 +23,8 @@ const entries = new Map() // key -> { value?, error?, loading, at }
 const fetchers = new Map() // key -> the latest fetcher, for invalidate
 const listeners = new Set()
 const onClear = new Set()
+let tick = 0 // orders the starts of reads and the patches
+const patched = new Map() // key -> the tick of its last patch: a read that started before it must not undo it
 
 const notify = () => { version++; listeners.forEach((fn) => fn()) }
 
@@ -33,6 +35,7 @@ export const currentScope = () => scope
 export function clear() {
   entries.clear()
   fetchers.clear()
+  patched.clear()
   generation++
   onClear.forEach((fn) => fn())
   notify()
@@ -59,6 +62,7 @@ export const size = () => entries.size
 // still in the generation (and organization) the request started in.
 export async function load(key, fetcher) {
   const gen = generation
+  const started = ++tick
   const prev = entries.get(key)
   fetchers.set(key, fetcher)
   entries.set(key, { ...(prev || {}), loading: true })
@@ -66,12 +70,18 @@ export async function load(key, fetcher) {
   try {
     const value = await fetcher()
     if (gen !== generation) return undefined
+    // A patch made after this read started is newer than the answer: the answer must not undo it.
+    if (patched.get(key) > started) {
+      entries.set(key, { ...entries.get(key), error: null, loading: false })
+      notify()
+      return entries.get(key).value
+    }
     entries.set(key, { value, error: null, loading: false, at: Date.now() })
     notify()
     return value
   } catch (error) {
     if (gen !== generation) return undefined
-    entries.set(key, { ...(prev || {}), error, loading: false, at: Date.now() })
+    entries.set(key, { ...(entries.get(key) || prev || {}), error, loading: false, at: Date.now() }) // keeps a patched value
     notify()
     return undefined
   }
@@ -82,6 +92,16 @@ export function invalidate(prefix = '') {
   for (const [key, fetcher] of [...fetchers]) {
     if (key.startsWith(prefix)) load(key, fetcher)
   }
+}
+
+// patch(key, fn): change the cached value of `key` now, for a change that the
+// server has made and the next read will confirm. A key that is not read yet is left alone.
+export function patch(key, fn) {
+  const e = entries.get(key)
+  if (!e || e.value === undefined) return
+  entries.set(key, { ...e, value: fn(e.value) })
+  patched.set(key, ++tick)
+  notify()
 }
 
 function subscribe(fn) {

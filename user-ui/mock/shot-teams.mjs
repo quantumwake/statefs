@@ -8,7 +8,7 @@
 //   PLAYWRIGHT_CHROMIUM=<path>   a browser binary, when playwright's own is not installed
 //
 // For each of light and dark, at 1440 px and at 400 px: the Teams page, a
-// team, the window of a team, the window of a team grant, the Grants page,
+// team open under its row (then two teams open), the window of a team, the window of a team grant, the Grants page,
 // the grant window of a seat that a team gives access to (its source, and
 // what a direct grant loses), a refusal of the directory, and the member
 // with its teams.
@@ -52,14 +52,17 @@ async function fresh(page) {
   await page.getByText('Connected').first().waitFor({ state: 'attached' })
 }
 
-// grantRow: the row of the Grants page for a seat and a namespace.
-const grantRow = (page, who, ns) => page.locator('tr', { hasText: who }).filter({ hasText: ns }).first()
+// grantRow: the row of the Grants page for a seat and a namespace. The row is a button;
+// a click opens it, and Change is in the open row.
+const grantRow = (page, who, ns) => page.getByRole('button', { name: new RegExp('^' + who) }).filter({ hasText: ns }).first()
 
 async function changeGrant(page, who, ns) {
+  await fresh(page) // no other row is open, so there is one Change button
   await section(page, 'Grants')
   const row = grantRow(page, who, ns)
   await row.waitFor()
-  await row.getByRole('button', { name: 'Change' }).click()
+  await row.click()
+  await button(page, 'Change').click()
   await page.getByText(/^Now:/).waitFor()
 }
 
@@ -85,6 +88,11 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await page.getByText('reviewers', { exact: true }).first().click()
     await page.getByText(/^Seats · /).first().waitFor()
     await shot('02-team-reviewers')
+    // a second team opens too: both stay open
+    await page.getByText('writers', { exact: true }).first().click()
+    await page.getByText(/^Seats · /).nth(1).waitFor()
+    await shot('02b-two-teams-open')
+    await page.getByText('writers', { exact: true }).first().click()
     await button(page, 'Show namespaces').click()
     await page.getByText(/The namespaces that the team reviewers/).waitFor()
     await shot('02c-team-namespaces')
@@ -145,7 +153,8 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await bob.getByPlaceholder('Search by name, tag or id').first().fill('bob-talk')
     await bob.getByText('bob-talk', { exact: true }).first().click()
     await button(bob, 'Share with a member').click()
-    await bob.getByRole('dialog').last().getByRole('button', { name: /^bob-talk/ }).click()
+    // opened from its row, the namespace is already chosen: the dialog starts at the seat
+    await bob.getByText('Not chosen').first().waitFor()
     await bob.getByRole('checkbox', { name: /^coder/ }).check()
     await button(bob, 'Next').click()
     await bob.getByText(/^Now:/).waitFor()

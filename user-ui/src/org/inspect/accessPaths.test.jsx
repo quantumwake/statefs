@@ -11,7 +11,7 @@ import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components
 import { api, signOut } from '../../api'
 import { clear, invalidate } from '../../lib/cache'
 import { SeatAccess, NamespaceAccess, rowOf } from './accessPaths'
-import { MemberProperties, NamespaceProperties } from './inspect'
+import { MemberDetails, NamespaceDetails } from './inspect'
 
 const dee = {
   items: [{
@@ -153,23 +153,29 @@ it('opens nothing for the card the graph is about, or a route card', () => {
 // seat itself or an administrator for view A; the owner or an
 // administrator for view C. The directory still answers 404 to anyone else.
 const carol = { id: 'm-carol', username: 'carol', kind: 'person', created_at: '2026-12-01T00:00:00Z' }
-const member = (m) => <MemberProperties member={m} graph={{ members: [carol], people: [carol], authenticators: [], grants: [] }} grantsTick={0} onGrant={vi.fn()} onCredential={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} enrollment={{ url: null }} />
+const member = (m) => <MemberDetails member={m} graph={{ members: [carol], people: [carol], authenticators: [], grants: [] }} grantsTick={0} onGrant={vi.fn()} onCredential={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} enrollment={{ url: null }} />
 
 it.each([['alice', true, true], ['carol', false, true], ['bob', false, false]])('view A for %s (admin %s): shown %s', async (who, admin, shown) => {
   pages(who, admin, { '': { items: [], next: '' } })
   await api.login(who, 'x', 'acme')
   show(member(carol))
-  await waitFor(() => expect(screen.getByText('Credentials')).toBeTruthy())
-  expect(!!screen.queryByText(/^Access/)).toBe(shown)
+  await waitFor(() => expect(screen.getByText(/^Credentials · /)).toBeTruthy())
+  // the access paths are long: one click deeper
+  expect(!!screen.queryByRole('button', { name: 'Access paths' })).toBe(shown)
 })
 
 it.each([['alice', true, 'm-bob', true], ['bob', false, 'm-bob', true], ['carol', false, 'm-bob', false]])('view C for %s (admin %s): shown %s', async (who, admin, owner, shown) => {
   pages(who, admin, { '': { items: [], next: '' } })
   await api.login(who, 'x', 'acme')
   const ns = { namespace: 'orders', display_name: 'orders', owner_membership_id: owner, scope: {} }
-  show(<NamespaceProperties ns={ns} graph={{ members: [carol], people: [carol], authenticators: [], grants: [] }} grantsTick={0} onQuery={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} />)
-  await waitFor(() => expect(screen.getByText('Actions')).toBeTruthy())
-  expect(!!screen.queryByText(/^Who has access/)).toBe(shown)
+  show(<NamespaceDetails ns={ns} graph={{ members: [carol], people: [carol], authenticators: [], grants: [] }} grantsTick={0} onQuery={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} />)
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Query' })).toBeTruthy())
+  // the access paths are long: one click deeper, for the owner and an administrator only
+  expect(!!screen.queryByRole('button', { name: 'Who has access' })).toBe(shown)
+  if (shown) {
+    fireEvent.click(screen.getByRole('button', { name: 'Who has access' }))
+    await waitFor(() => expect(screen.getAllByText(/^Who has access/).length).toBeGreaterThan(0))
+  }
 })
 
 it('marks the graph window partial, and its More reads the next page', async () => {

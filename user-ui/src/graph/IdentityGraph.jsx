@@ -48,7 +48,9 @@ import { FRAME_HEADER, FRAME_PADDING, drawEdges, fitFor, foldedHome, freshFolds,
 // the trace there; a click on the canvas lets go.
 //
 // Gestures (each routes back to the console):
-//   click            → onSelect(selection)    the inspector opens
+//   click            → onSelect(selection)    opens the item in its row (an "open")
+//   Find my seat, Trace, a click on the canvas → onPin(selection)  the selection stays
+//                                             in the graph and pins the trace
 //   chevron          → onToggle(memberId)     show or hide its credentials
 //   `+` organization → onSeat()               seat a member
 //   `+` member       → onCredential(memberId) key · public key · enrollment
@@ -198,10 +200,10 @@ const edgeTypes = { default: AnimatedEdge, routed: LabeledEdge }
 // SeatButton opens your own seat and frames it. A seat in a folded team
 // is not drawn: `onFind` unfolds the team first and the view is framed
 // once the layout has run (it returns false then).
-function SeatButton({ id, onSelect, onFind }) {
+function SeatButton({ id, onPin, onFind }) {
   const { fitView } = useKGraph()
   const find = () => {
-    onSelect({ type: 'member', id })
+    onPin({ type: 'member', id })
     if (!onFind()) return
     fitView({ nodes: [memberId(id)], maxZoom: 1, padding: 0.3, duration: 300 })
   }
@@ -227,7 +229,7 @@ function Legend({ look }) {
 // mutates. The library's view items are kept, its delete items are not
 // (graphkit canvasMenu viewOnly).
 function menuFor(target, defaults, ctx) {
-  const { compound, handlers, onGrant, say, tidyUp, selfId, viewer, traceFrom } = ctx
+  const { compound, handlers, onGrant, say, tidyUp, selfId, viewer, traceFrom, onPin } = ctx
   const focus = only(defaults, ['Focus'])
   if (target.kind === 'pane') {
     return tidy([
@@ -235,7 +237,7 @@ function menuFor(target, defaults, ctx) {
       { label: 'Fold every team', onSelect: () => compound.collapseAll() },
       { label: 'Unfold every team', onSelect: () => compound.expandAll() },
       { type: 'separator' },
-      ...(selfId ? [{ label: 'Find my seat', onSelect: () => handlers.onSelect({ type: 'member', id: selfId }) }] : []),
+      ...(selfId ? [{ label: 'Find my seat', onSelect: () => onPin({ type: 'member', id: selfId }) }] : []),
       ...(viewer.is_admin ? [{ label: 'Seat a member…', icon: '+', onSelect: handlers.onSeat }] : []),
       { label: 'Browse namespaces', onSelect: () => handlers.onSelect({ type: 'namespaces' }) },
       { type: 'separator' },
@@ -289,6 +291,7 @@ function menuFor(target, defaults, ctx) {
     case 'credential':
       return tidy([
         { label: 'Open credential', onSelect: () => handlers.onSelect(open) },
+        trace,
         { label: 'Copy credential id', onSelect: () => copyText(d.id, 'credential id', say) },
         ...(d.key_prefix ? [{ label: 'Copy key prefix', onSelect: () => copyText(d.key_prefix, 'key prefix', say) }] : []),
         { type: 'separator' }, ...focus,
@@ -302,7 +305,7 @@ function menuFor(target, defaults, ctx) {
   }
 }
 
-export default function IdentityGraph({ graph, teams, selection, open, onSelect, onToggle, onSeat, onCredential, onGrant, onSay }) {
+export default function IdentityGraph({ graph, teams, selection, open, onSelect, onPin, onToggle, onSeat, onCredential, onGrant, onSay }) {
   const look = useCanvasLook()
   const viewer = graph?.viewer || {}
   const prefsKey = `statefs-home:identity-graph:${viewer.username || ''}`
@@ -364,7 +367,7 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
   // other where the edges meet the namespaces; then only the traced
   // edges keep theirs (hover a seat to read what it holds).
   const edges = useMemo(() => labelled(traced.edges, focusId), [traced.edges, focusId])
-  const traceFrom = useCallback((sel) => { setTrace('downstream'); onSelect(sel) }, [onSelect])
+  const traceFrom = useCallback((sel) => { setTrace('downstream'); onPin(sel) }, [onPin])
 
   // ── layout runs ──────────────────────────────────────────────────────
   const [tick, setTick] = useState(0)
@@ -397,8 +400,8 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
     return false
   }, [self, model, compound])
   const menu = useCallback((target, defaults) => menuFor(target, defaults, {
-    compound, handlers, onGrant, say: onSay, tidyUp, selfId: self?.id, viewer, traceFrom,
-  }), [compound, handlers, onGrant, onSay, tidyUp, self?.id, viewer, traceFrom])
+    compound, handlers, onGrant, say: onSay, tidyUp, selfId: self?.id, viewer, traceFrom, onPin,
+  }), [compound, handlers, onGrant, onSay, tidyUp, self?.id, viewer, traceFrom, onPin])
 
   // A drag from a member's right handle dropped on the namespaces = a grant.
   const connect = (c) => {
@@ -424,7 +427,7 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
           nodes={traced.nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
           onNodesChange={onNodesChange} onEdgesChange={edgeView.onEdgesChange}
           onNodeMouseEnter={(_, n) => setHovered(n.id)} onNodeMouseLeave={(_, n) => setHovered((h) => (h === n.id ? null : h))}
-          onNodeClick={(_, n) => onSelect(selectionOf(n))} onPaneClick={() => onSelect(null)}
+          onNodeClick={(_, n) => onSelect(selectionOf(n))} onPaneClick={() => onPin(null)}
           nodesDraggable nodesConnectable elementsSelectable={false} waypointsEditable={false}
           contextMenu={menu} onConnect={connect}
           theme={look.canvas} showMiniMap={!narrow && isDense(graph)} miniMap={miniMap} showBackground backgroundGap={24} dotColor={look.s.line}
@@ -432,7 +435,7 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
         >
           <Organizer layoutKey={layoutKey} choice={choice} extra={extra} onDone={markReady} area={box} fit={fit} />
           <div className="pointer-events-none absolute left-3 top-3 z-10">
-            <div className="pointer-events-auto flex gap-1"><FitButton fit={fit} area={box} />{self && <SeatButton id={self.id} onSelect={onSelect} onFind={findSeat} />}</div>
+            <div className="pointer-events-auto flex gap-1"><FitButton fit={fit} area={box} />{self && <SeatButton id={self.id} onPin={onPin} onFind={findSeat} />}</div>
           </div>
         </KGraphCanvas>
       </div>

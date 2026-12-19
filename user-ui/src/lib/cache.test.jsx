@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { render, screen, act, cleanup } from '@testing-library/react'
 import * as cache from './cache'
 
-const deferred = () => { let ok; const p = new Promise((r) => { ok = r }); return { p, ok } }
+const deferred = () => { let ok; let fail; const p = new Promise((r, j) => { ok = r; fail = j }); return { p, ok, fail } }
 
 describe('cache: keyed by organization', () => {
   beforeEach(() => { cleanup(); cache.setScope(''); cache.clear() })
@@ -68,5 +68,44 @@ describe('cache: keyed by organization', () => {
     rerender(<Members key="lab" />) // App remounts the organization's screens keyed by it
     expect(screen.queryByText('acme members')).toBeNull()
     expect(await screen.findByText('lab members')).toBeTruthy()
+  })
+})
+
+// patch: the page shows the new value at once. A read that started before the patch carries the old
+// value: it must not put it back, and a read that fails must not restore it.
+describe('cache: patch wins over an older read', () => {
+  beforeEach(() => { cleanup(); cache.setScope(''); cache.clear() })
+  const rename = (v) => ({ ...v, name: 'new' })
+
+  it('a slow, older read that lands after the patch does not undo it', async () => {
+    cache.setScope('acme')
+    await cache.load('team', async () => ({ name: 'old' }))
+    const slow = deferred()
+    const pending = cache.load('team', () => slow.p) // starts before the patch
+    cache.patch('team', rename)
+    slow.ok({ name: 'old' })
+    await pending
+    expect(cache.peek('team').value.name).toBe('new')
+    expect(cache.peek('team').loading).toBe(false)
+  })
+
+  it('a read that starts after the patch still replaces it', async () => {
+    cache.setScope('acme')
+    await cache.load('team', async () => ({ name: 'old' }))
+    cache.patch('team', rename)
+    await cache.load('team', async () => ({ name: 'server', extra: 1 }))
+    expect(cache.peek('team').value).toEqual({ name: 'server', extra: 1 })
+  })
+
+  it('a failed re-read keeps the patched value', async () => {
+    cache.setScope('acme')
+    await cache.load('team', async () => ({ name: 'old' }))
+    const slow = deferred()
+    const pending = cache.load('team', () => slow.p)
+    cache.patch('team', rename)
+    slow.fail(new Error('down'))
+    await pending
+    expect(cache.peek('team').value.name).toBe('new')
+    expect(cache.peek('team').error).toBeTruthy()
   })
 })
