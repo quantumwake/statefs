@@ -178,8 +178,10 @@ func (f *fakeTrash) ListTrash(_ context.Context, tenantID, viewer string) ([]pos
 			return true
 		}
 
-		m, ok := f.ids.memberships[*rec.OwnerMembershipID]
-		return ok && m.SponsorID != nil && *m.SponsorID == viewer
+		// An `own` sponsor only, as the store reads SponsorOf's access: a
+		// `read` sponsor does not see the trashed record, so not the list.
+		sponsor, access, _ := f.ids.SponsorOf(context.Background(), *rec.OwnerMembershipID)
+		return sponsor == viewer && access == "own"
 	}), nil
 }
 

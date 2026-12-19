@@ -338,7 +338,18 @@ closed:
 | a key could **mint itself a wider key** (an `own`-only key minting `read,write,manage`) | minted caps ⊆ the minter's caps (`withinCaps`); operators unbounded; the same bound applies to enrollment tokens |
 | another member's credentials could be listed/minted by an admin **seat** with a narrowed key | others' credentials need admin ∧ `manage` (`selfOrAdmin`); my own need `own` |
 | graph, sessions, and password-reset routes still demanded `manage` | graph and sessions run on `read` (a non-admin sees only its own seat); password reset on `own` for self |
-| `POST /api/v1/cluster/namespaces` naming an EXISTING namespace **took it over**: the create path resolved the existing pin, then `SetScope(merge=false)` and `SetNamespaceOwner` replaced its scope, tenant and owner, so any bearer with `write` in any tenant could claim another tenant's namespace by naming it (2026-09-13, round three review) | creating an existing name never re-owns it: the caller's own tenant gets 200 with the record **unchanged** (creates stay idempotent; re-scoping is `PATCH`), anyone else — including a bearer facing an unowned operator-created pin — gets 403, and the operator's own create is idempotent too rather than a restamp (`reuseExistingNamespace`) |
+| `POST /api/v1/cluster/namespaces` naming an EXISTING namespace **took it over**: the create path resolved the existing pin, then `SetScope(merge=false)` and `SetNamespaceOwner` replaced its scope, tenant and owner, so any bearer with `write` in any tenant could claim another tenant's namespace by naming it (2026-09-13, round three review) | creating an existing name never re-owns it, and answers what the record route (`GET …/namespaces/{ns}`) would: a bearer that may read the record gets 200 with the record **unchanged** (creates stay idempotent; re-scoping is `PATCH`); every other bearer gets 403 "not available", with no record in the body; the operator's own create is idempotent too rather than a restamp (`reuseExistingNamespace`). See the rule below |
+
+**The create of an existing name, as built (2026-12-19, matrix findings MX-1 and MX-2).** `POST /api/v1/cluster/namespaces` with a `namespace` that already exists writes nothing. The answer, in order:
+
+1. The operator (cluster token): 200 with the record.
+2. A bearer of another tenant, or any bearer on a pin with no tenant: 403.
+3. A bearer of the same tenant that the record route would refuse (`namespaceReadableByBearer`: the scope wall, then `metaVisibleTo`): 403. Example: a member with no grant on a namespace another member owns.
+4. A name in the trash: 409 `namespace_deleted` with the purge date. Only a caller that passed steps 2 and 3 gets here: the owner, the owner's `own` sponsor, an admin, the operator. A grantee or a plain member gets the 403 of step 3 and does not learn that the name is in the trash.
+5. A namespace an application created: 403 to every bearer, also an admin or a grantee (§5.3.3). This rule is stricter than the record route.
+6. Otherwise: 200 with the record (`existing: true`).
+
+So, apart from step 5, a bearer that holds `write` gets 200 from the create exactly when it gets 200 from the record route. An operator-made pin stamped with a tenant (`?tenant=`) has no owner and no creator, so its record is tenant-wide: every member of that tenant gets 200 from both routes. An operator-made pin with no tenant is nobody's: every bearer gets 403. Before 2026-12-19, step 3 did not exist: any member of the tenant got 200 with the scope, display name and placement of a namespace that the record route hid from it. Proof: `cluster/pkg/api/createexisting_test.go`.
 
 Consequence worth knowing: an admin key minted with `[manage]` alone can
 seat members and bind `manage` to tokens, but cannot bind `read` or
@@ -513,9 +524,18 @@ Indexes (hash, btree, vector) are declared per namespace (§3 of RFC-0018) and b
 
 - **`GET /api/v1/cluster/namespaces/{ns}/indexes`** — the per-namespace detail: the declaration (name, column, type, and the vector-only dimensions/metric/model when present) joined with EVERY group member's report for it, the namespace's head, and a per-member `behind`. Unlike the listing summary and `index_state`'s own readiness aggregate, this route does **not** drop DEAD members — an operator opening the panel is often trying to understand exactly why a group looks unhealthy, and a dead member's own staleness is part of that picture (its `status` says so).
 
-  Gate: `requireOperatorRead` (`cluster/pkg/api/indexes.go`) — the SAME two-step gate `handleNamespaceFind`'s operator branch uses: `authorizeRead` first (no credential at all → 401, exactly as the listing), then `isOperatorCaller` (the cluster token, or a `_cluster` bearer holding `manage`) — anything less → 403. Deliberately **not** `authorizeConsole` (§5.4): this is a read on the SAME operator plane as every other `/api/v1/cluster/namespaces` route, not the console-credential-only bulk-move surface, and a tenant's own bearer already sees its own indexes' aggregate state through the ordinary record (`GET /api/v1/cluster/namespaces/{ns}`'s `index_state`) — this route additionally names every member and its lag, which is operator-only detail.
+  Gate (`handleNamespaceIndexesDetail`, `cluster/pkg/api/indexes.go`): `authorizeRead` first (no credential at all → 401, exactly as the listing). Then:
 
-  **The read-only cluster token (`CLUSTER_READ_TOKEN`) does NOT reach this route**, and that is the consistent answer rather than an oversight: it passes `authorizeRead` and is then refused by `isOperatorCaller`, which is exactly what already happens on the operator LISTING (presenting it with `?tenant=` never reaches `findNamespacesOperator`; the caller falls through to the tenant-shaped search). This route was reviewed again as part of §5.6 (SR-30) and deliberately left as is: dashboards that hold the read token still don't reach it, because this route names every member of every group holding a namespace — operator detail, not the aggregate a dashboard needs. If a dashboard ever needs index state, the right move is an aggregate on the telemetry plane, not widening this gate.
+  | Caller | Answer |
+  |---|---|
+  | the operator (`isOperatorCaller`: the cluster token, or a `_cluster` bearer holding `manage`) | 200, the full detail |
+  | a tenant bearer (`isTenantBearer`) that may read the namespace's record (`namespaceReadableByBearer`: the same walls as `GET /api/v1/cluster/namespaces/{ns}` — the scope wall, then `metaVisibleTo`) | 200, without each member's fleet-wide namespace counts (`redactFleetCounts`), which describe other tenants' data |
+  | a tenant bearer that may not read the record, or a namespace that does not exist | 404 `namespace not pinned` |
+  | anything else (the read token, the service token, a `_cluster` seat without `manage`) | 403 `operator credential required` |
+
+  So the route is not operator-only: it follows the record wall, as §5.3.3 says. The home portal's Indexes panel reads it with the user's own bearer. Deliberately **not** `authorizeConsole` (§5.4): this is a read on the SAME plane as every other `/api/v1/cluster/namespaces` route, not the console-credential-only bulk-move surface.
+
+  **The read-only cluster token (`CLUSTER_READ_TOKEN`) does NOT reach this route**, and that is the consistent answer rather than an oversight: it passes `authorizeRead` and is then refused, because it is neither the operator nor a tenant bearer. The same happens on the operator LISTING (presenting it with `?tenant=` never reaches `findNamespacesOperator`; the caller falls through to the tenant-shaped search). This route was reviewed again as part of §5.6 (SR-30) and deliberately left as is: dashboards that hold the read token still don't reach it, because the operator's answer names every member of every group holding a namespace — operator detail, not the aggregate a dashboard needs. If a dashboard ever needs index state, the right move is an aggregate on the telemetry plane, not widening this gate.
 
 ### 5.6 The operator read plane — routes that don't narrow by tenant (SR-30, 2026-09-20)
 

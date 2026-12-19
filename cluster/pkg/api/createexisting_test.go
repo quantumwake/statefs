@@ -1,0 +1,231 @@
+package api_test
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/quantumwake/statefs/cluster/pkg/postgres"
+)
+
+// A create that names an EXISTING namespace answers what the record route
+// (GET /api/v1/cluster/namespaces/{ns}) answers: the record to a caller
+// that may read it, and the create path's plain 403 with no record to
+// anyone else (namespaces.go reuseExistingNamespace; PERMISSIONS §5.1,
+// matrix finding MX-1). Before this rule a member of the same tenant with
+// no grant got 200 with the scope, display name and placement of a
+// namespace the record route hides from it.
+
+// createWorld is trashWorld (acme: alice admin, bob owner, carol peer,
+// dave read-granted; other: mallory) plus two sponsors and one more owner:
+//
+//	bobs     owned by bob; dave holds a read grant; sam sponsors bob with `own`
+//	tinas    owned by tina; rita sponsors tina with `read`
+//	opmade   made by the operator for acme: no owner, no creator
+type createWorld struct {
+	*trashWorld
+	ownSponsor, readSponsor, tina string
+	nodeID                        string
+}
+
+const (
+	createSecretName  = "Zephyr Board Minutes"
+	createSecretScope = "zephyr-scope-value"
+)
+
+func newCreateWorld(t *testing.T) *createWorld {
+	t.Helper()
+	w := &createWorld{trashWorld: newTrashWorld(t)}
+	for _, u := range []string{"sam", "rita", "tina"} {
+		wantStatus(t, call(t, w.ts, http.MethodPost, "/api/v1/tenant/members", w.admin, `{"username":"`+u+`","password":"`+u+`"}`), http.StatusOK, "seat "+u)
+	}
+
+	w.ownSponsor, _ = exchange(t, w.ts, `{"username":"sam","password":"sam"}`, http.StatusOK)
+	w.readSponsor, _ = exchange(t, w.ts, `{"username":"rita","password":"rita"}`, http.StatusOK)
+	w.tina, _ = exchange(t, w.ts, `{"username":"tina","password":"tina"}`, http.StatusOK)
+
+	resp := call(t, w.ts, http.MethodPost, "/api/v1/cluster/namespaces", w.owner,
+		`{"namespace":"bobs","display_name":"`+createSecretName+`","scope":{"project":"`+createSecretScope+`"}}`)
+	wantStatus(t, resp, http.StatusOK, "bob creates bobs")
+	var born struct {
+		NodeID string `json:"node_id"`
+	}
+	decode(t, resp, &born)
+	if born.NodeID == "" {
+		t.Fatal("create answer carries no node_id")
+	}
+
+	w.nodeID = born.NodeID
+	w.grant(t, w.owner, `{"username":"dave","namespace":"bobs","access":"read"}`)
+	wantStatus(t, call(t, w.ts, http.MethodPost, "/api/v1/cluster/namespaces", w.tina, `{"namespace":"tinas"}`), http.StatusOK, "tina creates tinas")
+	wantStatus(t, opCall(t, w.ts, http.MethodPost, "/api/v1/cluster/namespaces?tenant=acme", `{"namespace":"opmade","scope":{"tenant":"acme"}}`), http.StatusOK, "operator creates opmade")
+
+	w.sponsor(t, "bob", "sam", "")
+	w.sponsor(t, "tina", "rita", "read")
+	return w
+}
+
+// sponsor makes sponsorUser the sponsor of ownerUser. access "" leaves no
+// invitation, which SponsorOf answers as `own` (as the store does).
+func (w *createWorld) sponsor(t *testing.T, ownerUser, sponsorUser, access string) {
+	t.Helper()
+	ownerID, sponsorID := w.seatID(t, ownerUser), w.seatID(t, sponsorUser)
+	seat := w.ids.memberships[ownerID]
+	seat.SponsorID = &sponsorID
+	seat.InvitedBy = nil
+	if access != "" {
+		invID := "inv-" + ownerUser + "-" + access
+		w.ids.invites["hash-"+invID] = fakeInvite{Invitation: postgres.Invitation{ID: invID, SponsorAccess: access}, hash: "hash-" + invID}
+		seat.InvitedBy = &invID
+	}
+
+	w.ids.memberships[ownerID] = seat
+}
+
+// createAs posts the idempotent create of ns as one actor ("OP" = the
+// cluster token) and answers the status and body.
+func (w *createWorld) createAs(t *testing.T, tok, ns string) (int, string) {
+	t.Helper()
+	if tok == "OP" {
+		resp := opCall(t, w.ts, http.MethodPost, "/api/v1/cluster/namespaces", `{"namespace":"`+ns+`"}`)
+		return resp.StatusCode, bodyOf(t, resp)
+	}
+
+	resp := call(t, w.ts, http.MethodPost, "/api/v1/cluster/namespaces", tok, `{"namespace":"`+ns+`"}`)
+	return resp.StatusCode, bodyOf(t, resp)
+}
+
+// recordAs reads ns's record as one actor and answers the status.
+func (w *createWorld) recordAs(t *testing.T, tok, ns string) int {
+	t.Helper()
+	if tok == "OP" {
+		return opCall(t, w.ts, http.MethodGet, "/api/v1/cluster/namespaces/"+ns, "").StatusCode
+	}
+
+	return call(t, w.ts, http.MethodGet, "/api/v1/cluster/namespaces/"+ns, tok, "").StatusCode
+}
+
+func (w *createWorld) actors() []struct{ name, tok string } {
+	return []struct{ name, tok string }{
+		{"owner", w.owner}, {"admin", w.admin}, {"grantee", w.grantee},
+		{"ownSponsor", w.ownSponsor}, {"readSponsor", w.readSponsor},
+		{"peer", w.peer}, {"foreign", w.alien}, {"operator", "OP"},
+	}
+}
+
+// TestCreateExistingAnswersLikeTheRecord is the table: who gets the
+// record back from a create of an existing name, and who gets 403.
+func TestCreateExistingAnswersLikeTheRecord(t *testing.T) {
+	w := newCreateWorld(t)
+	for _, tc := range []struct {
+		name, tok, ns string
+		want          int
+	}{
+		{"owner", w.owner, "bobs", http.StatusOK},
+		{"admin", w.admin, "bobs", http.StatusOK},
+		{"grantee (read)", w.grantee, "bobs", http.StatusOK},
+		{"own sponsor", w.ownSponsor, "bobs", http.StatusOK},
+		{"peer, no path", w.peer, "bobs", http.StatusForbidden},
+		{"read sponsor of another owner, no path", w.readSponsor, "bobs", http.StatusForbidden},
+		{"foreign tenant", w.alien, "bobs", http.StatusForbidden},
+		{"operator", "OP", "bobs", http.StatusOK},
+	} {
+		got, body := w.createAs(t, tc.tok, tc.ns)
+		if got != tc.want {
+			t.Fatalf("%s: create of existing %s = %d %s, want %d", tc.name, tc.ns, got, body, tc.want)
+		}
+
+		if got == http.StatusOK && (!strings.Contains(body, createSecretScope) || !strings.Contains(body, `"existing":true`)) {
+			t.Fatalf("%s: 200 without the record: %s", tc.name, body)
+		}
+
+		if got == http.StatusOK {
+			continue
+		}
+
+		for _, secret := range []string{createSecretName, createSecretScope, `"` + w.nodeID + `"`, "node_id", "base_url", "display_name", "scope"} {
+			if strings.Contains(body, secret) {
+				t.Fatalf("%s: the refusal carries %q: %s", tc.name, secret, body)
+			}
+		}
+	}
+
+	// The read sponsor of tina's namespace: whatever the record route says.
+	got, body := w.createAs(t, w.readSponsor, "tinas")
+	record := w.recordAs(t, w.readSponsor, "tinas")
+	if (got == http.StatusOK) != (record == http.StatusOK) {
+		t.Fatalf("read sponsor: create %d %s, record %d — they must agree", got, body, record)
+	}
+
+	// MX-2: an operator-made pin of acme is tenant-wide, as the record is.
+	for _, who := range []struct{ name, tok string }{{"peer", w.peer}, {"owner", w.owner}} {
+		if got, body := w.createAs(t, who.tok, "opmade"); got != http.StatusOK {
+			t.Fatalf("%s: create of the operator's acme pin = %d %s, want 200 (the record is tenant-wide)", who.name, got, body)
+		}
+	}
+
+	if got, _ := w.createAs(t, w.alien, "opmade"); got != http.StatusForbidden {
+		t.Fatalf("foreign tenant: create of acme's operator pin = %d, want 403", got)
+	}
+}
+
+// TestCreateExistingMatchesRecordForEveryActor is the property: for each
+// actor and each namespace, the create of the existing name answers 200
+// exactly when the record route answers 200. Every actor here holds
+// write; a read-only key is refused the create by its caps first.
+func TestCreateExistingMatchesRecordForEveryActor(t *testing.T) {
+	w := newCreateWorld(t)
+	for _, ns := range []string{"bobs", "tinas", "opmade"} {
+		for _, a := range w.actors() {
+			record := w.recordAs(t, a.tok, ns)
+			got, body := w.createAs(t, a.tok, ns)
+			if (got == http.StatusOK) != (record == http.StatusOK) {
+				t.Errorf("%s on %s: create %d %s, record %d — create must answer 200 iff the record does", a.name, ns, got, body, record)
+			}
+		}
+	}
+}
+
+// TestCreateExistingTrashedNameStaysQuiet: a seat with no path to a
+// trashed namespace learns nothing about it from a create — not that the
+// name is in the trash, and not the purge date. The owner still gets the
+// 409 with the date.
+func TestCreateExistingTrashedNameStaysQuiet(t *testing.T) {
+	w := newCreateWorld(t)
+	deleted := w.del(t, w.owner, "bobs")
+	for _, who := range []struct{ name, tok string }{{"peer", w.peer}, {"grantee", w.grantee}} {
+		got, body := w.createAs(t, who.tok, "bobs")
+		if got != http.StatusForbidden || strings.Contains(body, "namespace_deleted") || strings.Contains(body, "purge_after") {
+			t.Fatalf("%s: create of a trashed name it cannot see = %d %s, want a plain 403", who.name, got, body)
+		}
+	}
+
+	got, body := w.createAs(t, w.owner, "bobs")
+	if got != http.StatusConflict || !strings.Contains(body, "namespace_deleted") || !strings.Contains(body, deleted.PurgeAfter.UTC().Format("2006-01-02")) {
+		t.Fatalf("owner: create of its trashed name = %d %s, want 409 namespace_deleted with the date", got, body)
+	}
+}
+
+// TestTrashListFollowsTheTrashedRecord: the trash list shows a namespace
+// to exactly the seats that may read its trashed record. An `own` sponsor
+// sees it in both; a `read` sponsor in neither (trashVisibleTo).
+func TestTrashListFollowsTheTrashedRecord(t *testing.T) {
+	w := newCreateWorld(t)
+	w.del(t, w.owner, "bobs")
+	w.del(t, w.tina, "tinas")
+	for _, tc := range []struct {
+		name, tok, ns string
+		want          bool
+	}{
+		{"own sponsor", w.ownSponsor, "bobs", true},
+		{"read sponsor", w.readSponsor, "tinas", false},
+		{"owner", w.owner, "bobs", true},
+		{"grantee", w.grantee, "bobs", false},
+	} {
+		inList := listed(w.trashList(t, tc.tok), tc.ns)
+		record := w.recordAs(t, tc.tok, tc.ns) == http.StatusOK
+		if inList != tc.want || record != tc.want {
+			t.Fatalf("%s on trashed %s: listed=%v record=%v, want both %v", tc.name, tc.ns, inList, record, tc.want)
+		}
+	}
+}
