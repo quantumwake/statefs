@@ -223,12 +223,13 @@ func (w *mxWorld) oLifecycle(a *mxActor, n *mxNS) bool {
 }
 
 // oCreateExistingToday is what the create route answers on the base
-// commit for a seat naming an existing namespace: 200 with the record
-// to any seat of an owner's tenant, 403 otherwise, 409 in the trash.
-// It is NOT an expectation: it only marks which cells the fix on
-// fix/create-existing-record-wall changes (mxKnownDefect).
+// commit for a seat naming an existing namespace: 403 without write,
+// 200 with the record to any seat of the namespace's tenant, 403
+// outside it or for an application-made one, 409 in the trash. It is NOT
+// an expectation: it only marks which cells fix/create-existing-record-wall
+// changes (mxKnownDefect).
 func (w *mxWorld) oCreateExistingToday(a *mxActor, n *mxNS) int {
-	if !w.oSameTenant(a, n) || n.creator != "" {
+	if !a.can("write") || !w.oSameTenant(a, n) || n.creator != "" {
 		return http.StatusForbidden
 	}
 
@@ -356,6 +357,12 @@ func (w *mxWorld) oMeta(a *mxActor, n *mxNS, op string) mxWant {
 		return want(http.StatusNotFound, "§5.3.1 closed to a cluster seat")
 	}
 
+	if !a.can("read") {
+		// fix/create-existing-record-wall: the record, the columns and the
+		// index detail take cap read, as a ticket for read does (§1a).
+		return want(http.StatusForbidden, "§1a caps: a key without read reads no record")
+	}
+
 	visible := false
 	switch {
 	case !w.oSameTenant(a, n):
@@ -378,6 +385,14 @@ func (w *mxWorld) oMeta(a *mxActor, n *mxNS, op string) mxWant {
 }
 
 func (w *mxWorld) oListing(a *mxActor, n *mxNS, op string) mxWant {
+	// §2 table: find by name runs on cap read. The trash list does too.
+	// rule from code: cluster/pkg/api/trash.go listTrash (tenantActorCap(read)). The scope search
+	// (op list.scope) checks no cap: it answers a key without read the
+	// seat's own view; PERMISSIONS.md names no cap for it.
+	if !a.op && !a.app && op != "list.scope" && !a.can("read") {
+		return want(http.StatusForbidden, "§2 find by name: cap read")
+	}
+
 	if op == "list.trash" {
 		if a.app {
 			return want(http.StatusForbidden, "§5.3.1 closed to a cluster seat")
@@ -691,10 +706,13 @@ func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 
 		return wantOK("§3 tenant wall only")
 	case "create.existing":
-		// §5.1 (being aligned): naming an existing namespace in a create
-		// is never a takeover, and it answers exactly what the record
-		// route answers to that caller. The operator's create is
-		// idempotent; a cluster seat is never a namespace tenant (§5.3).
+		// §5.1 (fix/create-existing-record-wall): naming an existing
+		// namespace in a create is never a takeover. A bearer that may not
+		// read its record gets 403 with no record; then a name in the
+		// trash is 409; an application-made namespace is 403 to every
+		// bearer; else 200 with the record unchanged. The operator's
+		// create is idempotent; a cluster seat is never a namespace
+		// tenant (§5.3).
 		if a.op {
 			if n.trashed {
 				// rule from code: cluster/pkg/api/namespaces.go:641, trash.go:266 refuseDeletedName.
@@ -708,9 +726,23 @@ func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 			return want(http.StatusForbidden, "§5.3 a cluster seat is never a namespace tenant")
 		}
 
-		m := w.oMeta(a, n, "record")
-		m.rule = "§5.1: the same answer as GET record (" + m.rule + ")"
-		return m
+		if !a.can("write") {
+			return want(http.StatusForbidden, "§2 create takes cap write")
+		}
+
+		if !w.oMeta(a, n, "record").allowed() {
+			return want(http.StatusForbidden, "§5.1 the record is hidden from this caller")
+		}
+
+		if n.trashed {
+			return want(http.StatusConflict, "§5.1 the name of a namespace in the trash stays taken")
+		}
+
+		if n.creator != "" {
+			return want(http.StatusForbidden, "§5.1 an application-made namespace is never handed back")
+		}
+
+		return wantOK("§5.1 the record, unchanged")
 	}
 
 	// resolve and repin: the operator plane (authorizeCluster, §5.3 "every

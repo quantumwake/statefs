@@ -270,6 +270,9 @@ var mxActorNames = []string{
 	"op", "adm", "admNoMg", "owner", "spOwn", "spRead", "peer", "dRead", "dWrite", "dWriteK", "dNone",
 	"tRead", "tWriteK", "t2", "dLessRead", "dLessNone", "dMore", "agent", "service", "app", "actAdm", "actMem",
 	"foreign", "retired",
+	// Two narrowed keys (beyond the audit's 24): a seat's key that holds
+	// only write, and an admin seat's key that holds only manage.
+	"wOnly", "mgOnly",
 }
 
 // buildMatrixWorld builds the fixture on one backend. Tenant acme is
@@ -374,6 +377,8 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 		seat(n.name, n.user, "acme", false, rwo, "person")
 	}
 
+	seat("wOnly", "mx-dwrite", "acme", false, []string{auth.CapWrite}, "person")
+	seat("mgOnly", "mx-admb", "acme", true, []string{auth.CapManage}, "person")
 	agent := seat("agent", "mx-agent", "acme", false, rw, "agent")
 	seat("service", "mx-service", "acme", false, rw, "service")
 
@@ -418,7 +423,15 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 			continue
 		}
 
-		a.situation["mine"] = w.newNS("mine-"+a.name, "seat", a.token, a.tenant, a.seat, true).id
+		// A key with no write cannot create: its seat's other key does.
+		tok := a.token
+		for _, o := range w.actors {
+			if !a.can(auth.CapWrite) && o.seat == a.seat && o.can(auth.CapWrite) {
+				tok = o.token
+			}
+		}
+
+		a.situation["mine"] = w.newNS("mine-"+a.name, "seat", tok, a.tenant, a.seat, true).id
 	}
 
 	for _, a := range w.actors {

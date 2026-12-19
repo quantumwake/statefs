@@ -482,6 +482,12 @@ func (w *mxWorld) mxKnownDefect(a *mxActor, n *mxNS, op string) string {
 		return "MX-4, fixed by fix/create-existing-record-wall"
 	}
 
+	// MX-6: the record, the columns and the index detail answer a key
+	// without read as they answer its seat.
+	if mxOpGroup(op) == "meta" && !a.op && !a.app && !a.can("read") {
+		return "MX-6, fixed by fix/create-existing-record-wall"
+	}
+
 	if op != "create.existing" || a.op || a.app {
 		return ""
 	}
@@ -492,9 +498,7 @@ func (w *mxWorld) mxKnownDefect(a *mxActor, n *mxNS, op string) string {
 	// outside it, 409 in the trash. The rule is the record route's
 	// answer (§5.1 aligned; §5.3.3). Every cell where the two differ is
 	// known. namespaces.go reuseExistingNamespace / mayReuseNamespace.
-	got := w.oCreateExistingToday(a, n)
-	exp := w.oMeta(a, n, "record")
-	if got != exp.status {
+	if w.oCreateExistingToday(a, n) != w.mxExpect(a, n, op).status {
 		return "MX-1, fixed by fix/create-existing-record-wall"
 	}
 
