@@ -65,7 +65,7 @@ func TestMigrateIsSafeAgainstAConcurrentMigrator(t *testing.T) {
 	for range migrators {
 		s, err := New(ctx, dsn, Options{})
 		if err != nil || s.Ping(ctx) != nil {
-			t.Skip("no test Postgres reachable (docker compose up postgres, or TEST_PG_DSN)")
+			noTestPostgres(t)
 		}
 
 		t.Cleanup(func() { _ = s.Close() })

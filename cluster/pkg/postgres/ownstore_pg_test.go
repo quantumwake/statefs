@@ -66,7 +66,7 @@ func pgOwnDSN(t *testing.T) string {
 
 	admin, err := sql.Open("postgres", withDatabase(u, "postgres"))
 	if err != nil || admin.PingContext(ctx) != nil {
-		t.Skip("no test Postgres reachable (docker compose up postgres, or TEST_PG_DSN)")
+		noTestPostgres(t)
 	}
 
 	name := "statefs_t_" + randomHex(t, 8)
@@ -85,6 +85,21 @@ func pgOwnDSN(t *testing.T) string {
 	})
 
 	return withDatabase(u, name)
+}
+
+// noTestPostgres answers a test that cannot reach the test database. With
+// TEST_PG_DSN unset (no database asked for) the test skips. With it set,
+// the database was asked for, so not reaching it is a failure: a skip
+// there let the package pass with its Postgres tests not run (303 of them
+// skipped against a wrong port, and the package still "ok"). A connect
+// slower than the timeout on a busy machine can do the same, so the
+// timeout is 30 s.
+func noTestPostgres(t *testing.T) {
+	t.Helper()
+	if os.Getenv("TEST_PG_DSN") == "" {
+		t.Skip("no test Postgres reachable (docker compose up postgres, or TEST_PG_DSN)")
+	}
+	t.Fatal("TEST_PG_DSN is set, but the database does not answer")
 }
 
 // withDatabase is the DSN u with its database replaced by name.
