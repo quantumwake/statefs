@@ -823,15 +823,10 @@ func (s *Server) handleNamespaceMeta(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The tenant wall applies to the record itself, not only to routing:
-	// a bearer sees the metadata of its own tenant's namespaces only.
-	if s.scopeAuth != nil {
-		if permitted, ok := s.scopeAuth.PermittedScope(r); ok && permitted != nil && !scopeContainsClaims(meta.Scope, permitted) {
-			writeError(w, http.StatusNotFound, "namespace not pinned")
-			return
-		}
-	}
-
-	if !s.metaVisibleTo(r, meta) {
+	// a bearer sees the metadata of its own tenant's namespaces only, and
+	// inside the tenant only what metaVisibleTo allows. The create of an
+	// existing name and the index detail route use the same walls.
+	if !s.namespaceReadableByBearer(r, meta) {
 		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return
 	}

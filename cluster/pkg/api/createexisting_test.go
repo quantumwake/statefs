@@ -208,24 +208,78 @@ func TestCreateExistingTrashedNameStaysQuiet(t *testing.T) {
 
 // TestTrashListFollowsTheTrashedRecord: the trash list shows a namespace
 // to exactly the seats that may read its trashed record. An `own` sponsor
-// sees it in both; a `read` sponsor in neither (trashVisibleTo).
+// sees it in both; a `read` sponsor in neither (trashVisibleTo). It runs
+// twice: with the fake store narrowing as the real store does, and with a
+// store that answers the whole tenant's trash, so the API's own filter
+// (trashVisibleOnly) is proven to hold the wall alone.
 func TestTrashListFollowsTheTrashedRecord(t *testing.T) {
+	for _, storeNarrows := range []bool{true, false} {
+		w := newCreateWorld(t)
+		w.ids.trash.ignoreViewer = !storeNarrows
+		w.del(t, w.owner, "bobs")
+		w.del(t, w.tina, "tinas")
+		for _, tc := range []struct {
+			name, tok, ns string
+			want          bool
+		}{
+			{"own sponsor", w.ownSponsor, "bobs", true},
+			{"read sponsor", w.readSponsor, "tinas", false},
+			{"owner", w.owner, "bobs", true},
+			{"grantee", w.grantee, "bobs", false},
+			{"peer", w.peer, "bobs", false},
+		} {
+			inList := listed(w.trashList(t, tc.tok), tc.ns)
+			record := w.recordAs(t, tc.tok, tc.ns) == http.StatusOK
+			if inList != tc.want || record != tc.want {
+				t.Fatalf("store narrows=%v, %s on trashed %s: listed=%v record=%v, want both %v", storeNarrows, tc.name, tc.ns, inList, record, tc.want)
+			}
+		}
+	}
+}
+
+// TestOperatorTenantPinWithNoScope: the operator makes a pin with
+// ?tenant=acme and no scope, so the scope blob does not name the tenant.
+// The pin's tenant_id does. The ticket, the record and the create of the
+// existing name agree for every actor: 200 inside acme (the pin has no
+// owner and no creator, so it is tenant-wide), refused outside it. A pin
+// with no tenant at all stays refused to every bearer on all three.
+func TestOperatorTenantPinWithNoScope(t *testing.T) {
 	w := newCreateWorld(t)
-	w.del(t, w.owner, "bobs")
-	w.del(t, w.tina, "tinas")
+	wantStatus(t, opCall(t, w.ts, http.MethodPost, "/api/v1/cluster/namespaces?tenant=acme", `{"namespace":"opnoscope"}`), http.StatusOK, "operator pin for acme, no scope")
+	wantStatus(t, opCall(t, w.ts, http.MethodPost, "/api/v1/cluster/namespaces", `{"namespace":"opnotenant"}`), http.StatusOK, "operator pin, no tenant")
+	// The store has ONE pin row: it exists for NamespaceOwner and for
+	// NamespaceMetaOf (scope NULL) as soon as the namespace is pinned. The
+	// fakes keep the identity and the scope facts apart and record them
+	// only when a value is written, so the test plants what the row holds.
+	// TestOperatorTenantPinWithNoScopePG checks the same on Postgres.
+	w.ids.scopes.scopes["opnoscope"] = nil
+	w.ids.scopes.scopes["opnotenant"] = nil
+	w.ids.owners["opnotenant"] = [2]string{"", ""}
+	ticket := func(tok, ns string) int {
+		t.Helper()
+		return call(t, w.ts, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=read", tok, "").StatusCode
+	}
+
 	for _, tc := range []struct {
 		name, tok, ns string
 		want          bool
 	}{
-		{"own sponsor", w.ownSponsor, "bobs", true},
-		{"read sponsor", w.readSponsor, "tinas", false},
-		{"owner", w.owner, "bobs", true},
-		{"grantee", w.grantee, "bobs", false},
+		{"admin", w.admin, "opnoscope", true},
+		{"member (bob)", w.owner, "opnoscope", true},
+		{"peer (carol)", w.peer, "opnoscope", true},
+		{"grantee (dave)", w.grantee, "opnoscope", true},
+		{"foreign", w.alien, "opnoscope", false},
+		{"admin", w.admin, "opnotenant", false},
+		{"member (bob)", w.owner, "opnotenant", false},
+		{"foreign", w.alien, "opnotenant", false},
 	} {
-		inList := listed(w.trashList(t, tc.tok), tc.ns)
-		record := w.recordAs(t, tc.tok, tc.ns) == http.StatusOK
-		if inList != tc.want || record != tc.want {
-			t.Fatalf("%s on trashed %s: listed=%v record=%v, want both %v", tc.name, tc.ns, inList, record, tc.want)
+		tk, rec := ticket(tc.tok, tc.ns), w.recordAs(t, tc.tok, tc.ns)
+		created, body := w.createAs(t, tc.tok, tc.ns)
+		got := []bool{tk == http.StatusOK, rec == http.StatusOK, created == http.StatusOK}
+		for i, what := range []string{"ticket", "record", "create"} {
+			if got[i] != tc.want {
+				t.Errorf("%s on %s: ticket %d, record %d, create %d %s — %s should be 200=%v", tc.name, tc.ns, tk, rec, created, body, what, tc.want)
+			}
 		}
 	}
 }

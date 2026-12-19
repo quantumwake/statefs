@@ -185,17 +185,60 @@ func (s *Server) isTenantBearer(r *http.Request) bool {
 }
 
 // namespaceReadableByBearer is the record-read wall of handleNamespaceMeta
-// for one bearer: the namespace's scope contains the caller's claims, and
-// metaVisibleTo lets this seat see it (owner, grant, sponsor, admin, or a
-// tenant-wide namespace).
+// for one bearer: the namespace is inside the caller's tenant wall
+// (insideScopeWall), and metaVisibleTo lets this seat see it (owner,
+// grant, sponsor, admin, or a tenant-wide namespace).
 func (s *Server) namespaceReadableByBearer(r *http.Request, meta postgres.NamespaceMeta) bool {
-	if s.scopeAuth != nil {
-		if permitted, ok := s.scopeAuth.PermittedScope(r); ok && permitted != nil && !scopeContainsClaims(meta.Scope, permitted) {
-			return false
-		}
+	return s.insideScopeWall(r, meta) && s.metaVisibleTo(r, meta)
+}
+
+// insideScopeWall answers whether the namespace is inside the caller's
+// permitted scope (P12). The operator and the read token have no scope
+// constraint. The ordinary test: the namespace's scope blob contains the
+// caller's scoping claims.
+//
+// One more way in, for an identity bearer whose only scoping claim is its
+// own tenant: the pin's tenant_id column names that tenant. The pin's
+// column is the source of truth for the tenant (PERMISSIONS §5.3.3), and
+// it is what the ticket route checks. Without this, a pin the operator
+// made with ?tenant= and no scope gave the tenant's members a ticket, but
+// a 404 on the record and a 403 on the create of its name. A pin with
+// no tenant_id still needs the scope blob, as before; a bearer with
+// narrower scoping claims than its tenant still needs the blob too.
+func (s *Server) insideScopeWall(r *http.Request, meta postgres.NamespaceMeta) bool {
+	if s.scopeAuth == nil {
+		return true
 	}
 
-	return s.metaVisibleTo(r, meta)
+	permitted, ok := s.scopeAuth.PermittedScope(r)
+	if !ok || permitted == nil || scopeContainsClaims(meta.Scope, permitted) {
+		return true
+	}
+
+	return s.pinInBearersOwnTenant(r, meta.Namespace, permitted)
+}
+
+// pinInBearersOwnTenant answers whether the bearer is an identity whose
+// only scoping claim is its own tenant, and the pin's tenant_id is that
+// tenant. Ownership is read from the identity store, as metaVisibleTo and
+// the ticket route read it. A lookup error answers false (fails closed).
+func (s *Server) pinInBearersOwnTenant(r *http.Request, namespace string, permitted map[string]any) bool {
+	if s.identity == nil || len(permitted) != 1 {
+		return false
+	}
+
+	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
+	if !ok || id.TenantID == "" || !jsonEqual(permitted["tenant"], id.TenantSlug) {
+		return false
+	}
+
+	nsTenant, _, found, err := s.identity.NamespaceOwner(r.Context(), namespace)
+	if err != nil {
+		s.log.Error("ownership lookup failed on the scope wall", "namespace", namespace, "error", err)
+		return false
+	}
+
+	return found && nsTenant == id.TenantID
 }
 
 // redactFleetCounts removes what a tenant must not read from the detail
