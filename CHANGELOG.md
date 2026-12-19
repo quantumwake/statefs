@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Stream proxy: when every viewer of a namespace uses one identity (one
+  user in many tabs, or an application), the upstream now moves to a newer
+  ticket of that identity before the old one expires. Before, it ended,
+  and every viewer reconnected about every 4.5 minutes. A ticket the
+  member refuses still ends the viewers.
+- Stream proxy: a browser origin must be allowed for the ticket's own
+  tenant, as at a member. Before, any listed origin could present a ticket
+  of any tenant. Set shared origins in `PROXY_CORS_ORIGINS` and each
+  application's origins in the new `PROXY_CORS_ORIGINS_BY_TENANT`
+  (`tenant=origin|origin;tenant=origin`). A wrong origin gets 403.
+- Stream proxy: on SIGTERM each open stream gets an `expired` event, so
+  its client reconnects from its last id. The proxy stops accepting,
+  waits up to `PROXY_SHUTDOWN_GRACE` (default 10s), and exits 0. Before,
+  it waited 10s, cut the streams with no event, and exited 1.
+- Stream proxy: a member that takes the connection and never answers is
+  let go after `PROXY_UPSTREAM_HEADER_TIMEOUT` (default 30s). Before,
+  the viewer waited until it gave up itself.
+- Stream proxy: `PROXY_UPSTREAM_MAX=0` now turns the route off (404), as
+  the chart says, so a client goes to a member. Before, the route was
+  served and every viewer got 503.
+
 ## v0.7.3 (2026-12-19)
 
 ### Changed
