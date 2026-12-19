@@ -137,9 +137,8 @@ func factItem(f postgres.AccessFact) (accessItem, bool) {
 // NUL, is refused with 400: no name can hold it, and the database would
 // answer it with an error.
 func accessPaging(w http.ResponseWriter, r *http.Request) (string, int, bool) {
-	cursor := r.URL.Query().Get("cursor")
-	if !utf8.ValidString(cursor) || strings.ContainsRune(cursor, 0) {
-		writeError(w, http.StatusBadRequest, "cursor is not a name")
+	cursor, ok := nameParam(w, r, "cursor")
+	if !ok {
 		return "", 0, false
 	}
 
@@ -149,6 +148,20 @@ func accessPaging(w http.ResponseWriter, r *http.Request) (string, int, bool) {
 	}
 
 	return cursor, limit, true
+}
+
+// nameParam reads a query value that names something (a username, a
+// namespace, a cursor). One that is not valid UTF-8, or that holds a NUL,
+// is refused with 400: no name can hold it, and the database would answer
+// it with an error.
+func nameParam(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
+	v := r.URL.Query().Get(key)
+	if !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+		writeError(w, http.StatusBadRequest, key+" is not a name")
+		return "", false
+	}
+
+	return v, true
 }
 
 // noSuchSeat is the one answer for each seat the caller may not read or
@@ -224,7 +237,11 @@ func (s *Server) handleSeatAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username := r.URL.Query().Get("username")
+	username, ok := nameParam(w, r, "username")
+	if !ok {
+		return
+	}
+
 	if username == "" && a.operator {
 		writeError(w, http.StatusBadRequest, "operator calls must name username")
 		return
@@ -266,7 +283,16 @@ func (s *Server) handleNamespaceAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ns := r.URL.Query().Get("namespace")
+	ns, ok := nameParam(w, r, "namespace")
+	if !ok {
+		return
+	}
+
+	only, ok := nameParam(w, r, "username")
+	if !ok {
+		return
+	}
+
 	pin, found, err := s.identity.NamespacePin(r.Context(), ns)
 	if err != nil {
 		s.writeInternal(w, r, err)
@@ -295,7 +321,7 @@ func (s *Server) handleNamespaceAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	page, err := s.identity.NamespaceAccess(r.Context(), a.tenant.ID, ns, r.URL.Query().Get("username"), cursor, limit)
+	page, err := s.identity.NamespaceAccess(r.Context(), a.tenant.ID, ns, only, cursor, limit)
 	if err != nil {
 		s.writeInternal(w, r, err)
 		return
