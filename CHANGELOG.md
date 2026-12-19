@@ -30,6 +30,10 @@
 - The trash list no longer shows a deleted namespace to the owner's
   `read` sponsor. The deleted namespace's record was already hidden from
   that sponsor; now the list and the record agree.
+- Python client: a client that holds a cluster token no longer signs in
+  with the default identity file, `~/.statefs/identity`. An operator script
+  on a person's computer signed a sign-in with that person's key before.
+  The environment variables still apply.
 
 ## v0.7.2 (2026-12-18)
 
