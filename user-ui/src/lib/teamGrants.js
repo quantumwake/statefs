@@ -111,3 +111,58 @@ export function teamHeadline(team, made) {
   const grants = (team?.grants || []).length
   return [plural(seats, 'seat', 'seats'), plural(grants, 'namespace', 'namespaces'), made && `made ${made}`].filter(Boolean).join(' · ')
 }
+
+// ── what a removal leaves ───────────────────────────────────────────────
+
+// afterChange: what a seat has once `change` is made, from its row of the
+// access view (the item of GET /api/v1/tenant/access/namespace, or of the
+// seat view). change is { type: 'team', team } (the team grant goes),
+// { type: 'revoke' } (the direct grant goes) or { type: 'none' } (a direct
+// none takes its place). The rules are the directory's (RFC-0039 §6.3):
+// a direct grant replaces every team grant, owner, administrator, sponsor and
+// the open-to-the-organization routes stay. This only recomputes what the
+// directory already listed, for the words of a confirmation. The directory
+// still decides the real change.
+export function afterChange(item, change) {
+  let routes = (item?.routes || []).filter((r) => !(change.type === 'team' && r.type === 'team' && r.team === change.team) && !((change.type === 'revoke' || change.type === 'none') && r.type === 'direct'))
+  if (change.type === 'none') routes = [...routes, { type: 'direct', access: 'none' }]
+  const direct = routes.some((r) => r.type === 'direct')
+  const counted = routes.filter((r) => (!direct || r.type !== 'team') && levelOf(r.access))
+  const access = highest(counted.map((r) => r.access))
+  const via = [...new Set(counted.filter((r) => levelOf(r.access) === access).map(routeWord))]
+  return { access, via }
+}
+
+// routeWord: one route, as the end of "through …".
+function routeWord(r) {
+  const words = { team: `team ${r.team}`, direct: 'the direct grant', owner: 'ownership', admin: 'administrator rights', sponsor: 'sponsorship', operator_pin: 'open access to the organization', join: 'joining' }
+  return words[r.type] || r.type
+}
+
+// resultWords: the sentence that says what `change` does to one seat. `item`
+// is null when the access view had no row for the seat: then the sentence is
+// empty, and the confirmation says only what the action itself does.
+export function resultWords(who, item, change) {
+  if (!item) return ''
+  const before = levelOf(item.effective?.access)
+  const { access, via } = afterChange(item, change)
+  if (!access) return before ? `${who} loses access.` : `${who} has no access, and still has none.`
+  const through = `through ${Kinds.join(via)}`
+  if (!before) return `${who} gets ${access} access ${through} (more than now).`
+  if (RANK[access] > RANK[before]) return `${who} then has ${access} access ${through} (more than now).`
+  if (access === before) return `${who} keeps ${access} access ${through}.`
+  return `${who} keeps only ${access} access ${through}, not ${before}.`
+}
+
+// LOCKED_OWNER: what an owner who is not an administrator can do on a row that
+// a team reaches: remove the team grant on the owner's own namespace (the
+// directory asks the owner for "own"), and no more.
+export const lockedOwnerWords = (ns, count) => `${LOCKED}. You can remove the team ${count === 1 ? 'grant' : 'grants'} on ${ns}.`
+
+// stateWords: what a seat has now, from its row of the access view (read
+// again after a change). The line that stays on the page after a removal.
+export function stateWords(who, item) {
+  const { access, via } = afterChange(item, { type: 'keep' })
+  if (!access) return `${who} has no access here now.`
+  return `${who} has ${access} access here through ${Kinds.join(via)}.`
+}

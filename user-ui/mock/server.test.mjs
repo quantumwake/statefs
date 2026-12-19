@@ -579,3 +579,43 @@ describe('the owner is the sponsor of the owner (ownsNamespace, sponsorOwns)', (
     expect([r.status, r.body.error]).toEqual([400, 'access must be read or write'])
   })
 })
+
+// The Grants page confirms a removal from the access view, then makes it. These
+// tests pin the two things it reads: the view lists the seats of a team through
+// the team route, and a removal changes the view at once.
+describe('removals that the Grants page makes', () => {
+  const w = mock()
+  beforeAll(w.up); afterAll(w.down)
+  const view = async (as, ns, user = '') => (await w.call(as, 'GET', `/api/v1/tenant/access/namespace?namespace=${ns}${user ? '&username=' + user : ''}`)).body.items
+  const viaTeam = (items, team) => items.filter((it) => it.routes.some((r) => r.type === 'team' && r.team === team)).map((it) => it.username)
+
+  it('the owner of a namespace removes a team grant on it, and the view drops the team route for every seat', async () => {
+    const ns = w.ns['bob-talk']
+    expect((await w.call('alice', 'PUT', `${T}/reviewers/grants`, { namespace: ns, access: 'write' })).status).toBe(200)
+    const before = viaTeam(await view('bob', ns), 'reviewers')
+    expect(before.length).toBeGreaterThan(0)
+    expect((await w.call('carol', 'DELETE', `${T}/reviewers/grants?namespace=${ns}`)).status).toBe(403)
+    expect((await w.call('bob', 'DELETE', `${T}/reviewers/grants?namespace=${ns}`)).status).toBe(200)
+    expect(viaTeam(await view('bob', ns), 'reviewers')).toEqual([])
+  })
+
+  it('a seat leaves a team, and its row of the view loses that team route', async () => {
+    const ns = w.ns['bob-talk']
+    await w.call('alice', 'PUT', `${T}/reviewers/grants`, { namespace: ns, access: 'write' })
+    const member = viaTeam(await view('alice', ns), 'reviewers').find((u) => u !== 'alice')
+    expect(member).toBeTruthy()
+    expect((await w.call('alice', 'DELETE', `${T}/reviewers/members/${member}`)).status).toBe(200)
+    expect(viaTeam(await view('alice', ns, member), 'reviewers')).toEqual([])
+  })
+
+  it('a direct none over a team grant is one POST, and the view says no access with the team route replaced', async () => {
+    const ns = w.ns['bob-talk']
+    await w.call('alice', 'PUT', `${T}/writers/grants`, { namespace: ns, access: 'write' })
+    const member = viaTeam(await view('alice', ns), 'writers').find((u) => !['alice', 'bob'].includes(u))
+    expect(member).toBeTruthy()
+    expect((await w.call('alice', 'POST', '/api/v1/tenant/grants', { username: member, namespace: ns, access: 'none' })).status).toBe(200)
+    const item = (await view('alice', ns, member))[0]
+    expect(item.effective.access).toBe('none')
+    expect(item.routes.find((r) => r.type === 'team' && r.team === 'writers').replaced).toBe(true)
+  })
+})
