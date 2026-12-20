@@ -133,19 +133,27 @@ func TestColumnRuleKeepsEveryValue(t *testing.T) {
 		{"NaN and an int", []any{math.NaN(), int64(1)}, types.ColumnTypeFloat64, []any{math.NaN(), 1.0}},
 		{"small integer kinds", []any{int8(-8), uint16(16), uint64(64), int32(-32), uint(9), int16(-300), uint8(200), uint32(4000000000)},
 			types.ColumnTypeInt64, []any{int64(-8), int64(16), int64(64), int64(-32), int64(9), int64(-300), int64(200), int64(4000000000)}},
-		// A real mix of kinds: JSON (P1).
-		{"number then string (P1)", []any{int64(10), "x"}, types.ColumnTypeJSON, nil},
-		{"string then number (P1)", []any{"007", int64(7)}, types.ColumnTypeJSON, nil},
-		{"number then bool (P1)", []any{int64(10), true}, types.ColumnTypeJSON, nil},
-		{"bool then float (P1)", []any{false, 2.5}, types.ColumnTypeJSON, nil},
-		{"string, bool, int, float (P1)", []any{"a", true, int64(1<<60 + 1), 0.25}, types.ColumnTypeJSON, nil},
+		// Any string: a string column; every other value is its exact JSON
+		// text (P1; the ruling on strings).
+		{"number then string (P1)", []any{int64(10), "x"}, types.ColumnTypeString, []any{"10", "x"}},
+		{"string then number (P1)", []any{"007", int64(7)}, types.ColumnTypeString, []any{"007", "7"}},
+		{"string, bool, int, float (P1)", []any{"a", true, int64(1<<60 + 1), 0.25, 10.0}, types.ColumnTypeString,
+			[]any{"a", "true", "1152921504606846977", "0.25", "10"}},
+		{"special floats beside a string", []any{math.NaN(), math.Inf(1), math.Inf(-1), "s"}, types.ColumnTypeString, []any{"NaN", "+Inf", "-Inf", "s"}},
+		{"vector with NaN beside a string (R-L3)", []any{[]float32{float32(math.NaN()), 1.5}, "s"}, types.ColumnTypeString, []any{"[NaN,1.5]", "s"}},
 		{"strings that look like numbers", []any{"1234567890123456789", "007", "1e5"}, types.ColumnTypeString, nil},
-		{"special floats beside a string", []any{math.NaN(), math.Inf(1), math.Inf(-1), math.Copysign(0, -1), 3.0, "s"}, types.ColumnTypeJSON, nil},
-		{"vector beside a string", []any{[]float32{1, 2.5}, "s"}, types.ColumnTypeJSON, nil},
-		{"vector with NaN beside a string (R-L3)", []any{[]float32{float32(math.NaN()), 1}, "s"}, types.ColumnTypeJSON, nil},
-		{"structured beside a number", []any{map[string]any{"a": json.Number("1234567890123456789")}, int64(5)}, types.ColumnTypeJSON,
-			[]any{`{"a":1234567890123456789}`, int64(5)}},
 		{"structured beside a string", []any{[]any{int64(1), "x"}, "s"}, types.ColumnTypeString, []any{`[1,"x"]`, "s"}},
+		{"objects only", []any{map[string]any{"a": int64(1)}, []any{"x"}}, types.ColumnTypeString, []any{`{"a":1}`, `["x"]`}},
+		// A mix with no string: JSON, every value read back as it was.
+		{"number then bool", []any{int64(10), true}, types.ColumnTypeJSON, nil},
+		{"bool then float", []any{false, 2.5}, types.ColumnTypeJSON, nil},
+		{"bool, wide int, fraction", []any{true, int64(1<<60 + 1), 0.25}, types.ColumnTypeJSON, nil},
+		{"special floats beside a bool", []any{math.NaN(), math.Inf(1), math.Inf(-1), math.Copysign(0, -1), 3.0, true}, types.ColumnTypeJSON, nil},
+		{"vector beside a number", []any{[]float32{1, 2.5, float32(math.NaN())}, int64(4)}, types.ColumnTypeJSON, nil},
+		// T-N6: one shape. An object in a JSON column is an object, the same
+		// shape a WAL-tail row has.
+		{"structured beside a number", []any{map[string]any{"a": json.Number("1234567890123456789")}, int64(5)}, types.ColumnTypeJSON,
+			[]any{map[string]any{"a": json.Number("1234567890123456789")}, int64(5)}},
 		{"nulls only", []any{nil, nil}, types.ColumnTypeString, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -188,7 +196,6 @@ func TestWriterRefusesAValueThatWouldChange(t *testing.T) {
 		{types.ColumnTypeInt64, uint64(math.MaxInt64) + 1},
 		{types.ColumnTypeFloat64, true},
 		{types.ColumnTypeBool, int64(1)},
-		{types.ColumnTypeString, int64(7)},
 		{types.ColumnTypeVector, "x"},
 	} {
 		var out bytes.Buffer
@@ -264,10 +271,11 @@ func TestUnionSchemaKeepsEveryValue(t *testing.T) {
 		{"fraction and an exact int", rows(2.5), rows(int64(1 << 60)), types.ColumnTypeFloat64, false},
 		{"fraction and a wide int rounds", rows(2.5), rows(int64(1<<60 + 1)), types.ColumnTypeFloat64, true},
 		{"-1e19 is whole but outside int64", rows(-1e19), rows(int64(1<<60 + 1)), types.ColumnTypeFloat64, true},
-		{"a string and an int (P1)", rows("007"), rows(int64(7)), types.ColumnTypeJSON, false},
+		{"a string and an int (P1)", rows("007"), rows(int64(7)), types.ColumnTypeString, false},
 		{"a bool and an int (P1)", rows(true), rows(int64(7)), types.ColumnTypeJSON, false},
 		{"an all-null column and an int", rows(nil), rows(int64(7)), types.ColumnTypeInt64, false},
-		{"a JSON block and an int", rows("s", int64(1)), rows(int64(7)), types.ColumnTypeJSON, false},
+		{"a JSON block and an int", rows(true, int64(1)), rows(int64(7)), types.ColumnTypeJSON, false},
+		{"a JSON block and a string", rows(true, int64(1)), rows("s"), types.ColumnTypeString, false},
 	} {
 		for _, order := range [][2][]types.Record{{tc.a, tc.b}, {tc.b, tc.a}} {
 			schemas, probe := probeOver(t, order[0], order[1])
@@ -308,12 +316,12 @@ func TestUnionSchemaChecksEveryBlock(t *testing.T) {
 // The Report names the columns a mix typed; a JSON column that a source
 // held as JSON already is not named again (R- survivor 25).
 func TestReportNamesMixedColumnsOnce(t *testing.T) {
-	_, report := Discover([]types.Record{{"a": int64(1), "b": 0.5, "c": int64(1<<60 + 1)}, {"a": "x", "b": int64(1<<60 + 1), "c": 2.0}})
+	_, report := Discover([]types.Record{{"a": int64(1), "b": 0.5, "c": int64(1<<60 + 1), "d": "x", "e": map[string]any{}}, {"a": "x", "b": int64(1<<60 + 1), "c": 2.0, "d": "y", "e": "s"}})
 	if !slices.Equal(report.Mixed, []string{"a"}) || !slices.Equal(report.Rounded, []string{"b"}) {
 		t.Fatalf("seal report = %+v, want mixed [a], rounded [b]", report)
 	}
 
-	schemas, probe := probeOver(t, []types.Record{{"a": int64(1)}, {"a": "x"}}, []types.Record{{"a": int64(2)}})
+	schemas, probe := probeOver(t, []types.Record{{"a": int64(1)}, {"a": true}}, []types.Record{{"a": int64(2)}})
 	_, report, err := UnionSchema(context.Background(), probe, schemas...)
 	if err != nil || len(report.Mixed) != 0 {
 		t.Fatalf("merge of a JSON block: report %+v (%v), want nothing new", report, err)

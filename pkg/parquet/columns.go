@@ -3,41 +3,48 @@ package parquet
 // columns.go: the one rule for a column's type, and the JSON column.
 //
 // A namespace is schemaless, so one column can hold values of different
-// kinds. The rule gives each column of a block ONE parquet type. Numbers
-// stay numbers, so numeric SQL keeps working; only a real mix of kinds
-// becomes a JSON column, and no value is ever turned into 0 or truncated:
+// kinds. The rule gives each column of a block ONE parquet type, so SQL on
+// it keeps working, and no value is ever turned into 0 or truncated:
 //
 //	kinds in the column                       column type
 //	none (every value null)                   string, as before
-//	one kind                                  that kind's type
+//	any string                                string (VARCHAR); each other
+//	                                          value is stored as its exact
+//	                                          JSON text: 7, true, {"a":1}
+//	objects or arrays only                    string (their JSON text), as before
+//	one other kind                            that kind's type
 //	int64 and float64, every value a whole    int64 (BIGINT)
 //	number inside the int64 range
 //	int64 and float64, any fraction (or a     float64 (DOUBLE)
 //	value outside int64, NaN, an infinity)
-//	a number beside a string, a bool or a     JSON
-//	vector; any other mix
+//	any other mix with no string (a number    JSON
+//	beside a bool, an object or a vector)
+//
+// Strings: a string column that takes a number keeps working for string
+// SQL (=, IN, LIKE, upper), which is what the writer did before for a
+// number after a string; the number reads back as its text.
 //
 // int64 for whole numbers: an old float64 id or nanosecond timestamp keeps
 // its numeric value as an int64, though its printed digits may change
 // (1.2345678901234568e18 prints 1234567890123456800 as a float64 and
 // 1234567890123456768 as an int64; it is the same number).
 //
-// float64 with a fraction: an integer beyond 2^53 that a float64 cannot
-// hold exactly ROUNDS. That is the one value change the rule allows, to keep
-// the column numeric; the writer reports it (Report.Rounded), and the
-// engine and compaction count and log it.
+// float64: an integer beyond 2^53 that a float64 cannot hold exactly ROUNDS
+// (beside a fraction, or beside a whole float outside int64). That is the
+// one value change the rule allows, to keep the column numeric; the writer
+// reports it (Report.Rounded), and the engine and compaction count and log
+// it.
 //
 // A JSON column is a parquet BYTE_ARRAY with the JSON logical type. Each
-// cell holds the value's own JSON, so the kind travels with the value: the
-// string "007" is "007" with its quotes, the number 7 is 7, true is true. The
-// reader decodes each cell back to the Go value it was (decodeJSONCell), so
-// a read answers exactly what the memtable answered. DuckDB reads the column
+// cell holds the value's own JSON (encodeJSONCell), and the reader decodes
+// it back to the Go value it was (decodeJSONCell). DuckDB reads the column
 // as its JSON type. Before this rule the first value's kind won, and a later
 // value of another kind was written as 0 (a string or a bool in a number
 // column) or truncated (1.5 in an int64 column).
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -58,15 +65,16 @@ const (
 	kindInt
 	kindFloat
 	kindVector
+	kindObject // a map, or a slice that is not a vector
 )
 
-// kindOfValue answers the kind of v. A structured value (a map, a slice
-// other than a vector) counts as a string: every writer has always stored
-// it as its JSON text, and it reads back as that text.
+// kindOfValue answers the kind of v.
 func kindOfValue(v any) valueKind {
 	switch v.(type) {
 	case nil:
 		return kindNull
+	case string:
+		return kindString
 	case bool:
 		return kindBool
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
@@ -77,7 +85,7 @@ func kindOfValue(v any) valueKind {
 		return kindVector
 	}
 
-	return kindString
+	return kindObject
 }
 
 // columnMix records what one column holds across a set of records.
@@ -115,24 +123,35 @@ func (m *columnMix) add(v any) {
 // columnType answers the column type for the mix (the table in the file
 // comment).
 func (m columnMix) columnType() types.ColumnType {
-	switch m.kinds {
-	case 0:
+	switch {
+	case m.kinds == 0, m.kinds&(1<<kindString) != 0, m.kinds == 1<<kindObject:
 		return types.ColumnTypeString
-	case 1 << kindString:
-		return types.ColumnTypeString
-	case 1 << kindBool:
+	case m.kinds == 1<<kindBool:
 		return types.ColumnTypeBool
-	case 1 << kindInt:
+	case m.kinds == 1<<kindInt:
 		return types.ColumnTypeInt64
-	case 1 << kindFloat:
+	case m.kinds == 1<<kindFloat:
 		return types.ColumnTypeFloat64
-	case 1 << kindVector:
+	case m.kinds == 1<<kindVector:
 		return types.ColumnTypeVector
-	case 1<<kindInt | 1<<kindFloat:
+	case m.kinds == 1<<kindInt|1<<kindFloat:
 		return numericType(!m.fractional)
 	}
 
 	return types.ColumnTypeJSON
+}
+
+// mixed reports whether the column holds more than one kind and is not a
+// plain number column: a string column that holds a number, a bool or a
+// vector, or a JSON column. Report.Mixed names it.
+func (m columnMix) mixed() bool {
+	switch m.kinds {
+	case 0, 1 << kindString, 1 << kindBool, 1 << kindInt, 1 << kindFloat, 1 << kindVector, 1 << kindObject,
+		1<<kindString | 1<<kindObject, 1<<kindInt | 1<<kindFloat:
+		return false
+	}
+
+	return true
 }
 
 // rounds reports whether the column, typed by columnType, rounds a value:
@@ -228,28 +247,30 @@ func asFloat64(val any) (float64, bool) {
 // isInteger reports whether val is of an integer kind.
 func isInteger(val any) bool { return kindOfValue(val) == kindInt }
 
-// jsonFloatKey is the one object a JSON cell uses, for a float64 that JSON
-// cannot write (NaN, an infinity). A structured value is never an object
-// in a JSON cell (encodeJSONCell writes it as a string), so the object
-// cannot be mistaken for one.
-const jsonFloatKey = "float"
+// A JSON column holds no string: a column with any string is a string
+// column. So a JSON string in a cell is free to carry what JSON cannot:
+//
+//	"NaN", "+Inf", "-Inf"   a float64 NaN or infinity
+//	"vector:<base64>"       a vector, its raw little-endian float32 bytes
+const vectorCellPrefix = "vector:"
 
 // encodeJSONCell answers the JSON of one value of a JSON column. The kind
 // travels with the value, so decodeJSONCell answers the same Go value:
 //
-//	string            a JSON string
 //	bool              true or false
 //	integer kinds     the integer's digits (an int64, exactly)
 //	float64, float32  a JSON number with a '.' or an exponent, so it reads
 //	                  back as a float64 (3.0, not 3); NaN and the
-//	                  infinities as {"float":"NaN"} and so on
-//	[]float32         a JSON array (a vector)
-//	anything else     a JSON string holding the value's JSON text: the
-//	                  value a string column has always stored for it
+//	                  infinities as the strings above
+//	[]float32         the "vector:" string above
+//	a map or a slice  its own JSON (an object or an array), the same shape
+//	                  a WAL-tail row has
+//
+// A string is refused: the column rule never gives a string a JSON column.
 func encodeJSONCell(v any) ([]byte, error) {
 	switch n := v.(type) {
 	case string:
-		return json.Marshal(n)
+		return nil, errValueChange{v, types.ColumnTypeJSON}
 	case bool:
 		return json.Marshal(n)
 	case float64:
@@ -257,7 +278,7 @@ func encodeJSONCell(v any) ([]byte, error) {
 	case float32:
 		return floatCell(float64(n)), nil
 	case []float32:
-		return vectorCell(n), nil
+		return json.Marshal(vectorCellPrefix + base64.StdEncoding.EncodeToString(VectorBytes(n)))
 	}
 
 	if isInteger(v) {
@@ -269,32 +290,23 @@ func encodeJSONCell(v any) ([]byte, error) {
 		return strconv.AppendInt(nil, i, 10), nil
 	}
 
-	return json.Marshal(structuredText(v))
-}
-
-// vectorCell writes a vector as a JSON array of floatCell elements, so a
-// NaN element is written too (json.Marshal refuses it).
-func vectorCell(vector []float32) []byte {
-	cell := []byte{'['}
-	for i, element := range vector {
-		if i > 0 {
-			cell = append(cell, ',')
-		}
-		cell = append(cell, floatCell(float64(element))...)
+	cell, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("a %T value has no JSON: %w", v, err)
 	}
 
-	return append(cell, ']')
+	return cell, nil
 }
 
 // floatCell writes f as a JSON number that keeps its float kind.
 func floatCell(f float64) []byte {
 	switch {
 	case math.IsNaN(f):
-		return []byte(`{"float":"NaN"}`)
+		return []byte(`"NaN"`)
 	case math.IsInf(f, 1):
-		return []byte(`{"float":"+Inf"}`)
+		return []byte(`"+Inf"`)
 	case math.IsInf(f, -1):
-		return []byte(`{"float":"-Inf"}`)
+		return []byte(`"-Inf"`)
 	}
 
 	text := strconv.FormatFloat(f, 'g', -1, 64)
@@ -306,8 +318,8 @@ func floatCell(f float64) []byte {
 }
 
 // decodeJSONCell is encodeJSONCell's inverse. A cell that does not decode
-// (it was not written by encodeJSONCell) answers its text, so a read never
-// fails on it.
+// answers its text, so a read never fails on it. A nested number stays a
+// json.Number, as the append route keeps it.
 func decodeJSONCell(cell []byte) any {
 	decoder := json.NewDecoder(bytes.NewReader(cell))
 	decoder.UseNumber()
@@ -320,10 +332,8 @@ func decodeJSONCell(cell []byte) any {
 	switch v := value.(type) {
 	case json.Number:
 		return cellNumber(v)
-	case []any:
-		return cellVector(v)
-	case map[string]any:
-		return cellFloat(v, cell)
+	case string:
+		return cellString(v)
 	}
 
 	return value
@@ -343,28 +353,9 @@ func cellNumber(number json.Number) any {
 	return f
 }
 
-// cellVector reads a JSON cell's array: the vector it was written from.
-func cellVector(elements []any) []float32 {
-	vector := make([]float32, len(elements))
-	for i, element := range elements {
-		switch e := element.(type) {
-		case json.Number:
-			f, _ := e.Float64()
-			vector[i] = float32(f)
-		case map[string]any:
-			if f, ok := cellFloat(e, nil).(float64); ok {
-				vector[i] = float32(f)
-			}
-		}
-	}
-
-	return vector
-}
-
-// cellFloat reads a JSON cell's {"float": ...} object; any other object
-// answers the cell's text.
-func cellFloat(object map[string]any, cell []byte) any {
-	switch object[jsonFloatKey] {
+// cellString reads a JSON cell's string: a special float or a vector.
+func cellString(text string) any {
+	switch text {
 	case "NaN":
 		return math.NaN()
 	case "+Inf":
@@ -373,7 +364,56 @@ func cellFloat(object map[string]any, cell []byte) any {
 		return math.Inf(-1)
 	}
 
-	return string(cell)
+	if raw, ok := strings.CutPrefix(text, vectorCellPrefix); ok {
+		if bytes, err := base64.StdEncoding.DecodeString(raw); err == nil {
+			return VectorFromBytes(bytes)
+		}
+	}
+
+	return text
+}
+
+// textOf answers the text a string column stores for a value that is not
+// a string: its exact JSON (7, 2.5, true, {"a":1}, [1,2]). NaN and the
+// infinities, which JSON cannot write, are NaN, +Inf, -Inf.
+func textOf(v any) string {
+	switch n := v.(type) {
+	case string:
+		return n
+	case float64:
+		return floatText(n)
+	case float32:
+		return floatText(float64(n))
+	case []float32:
+		parts := make([]string, len(n))
+		for i, element := range n {
+			parts[i] = floatText(float64(element))
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	}
+
+	if isInteger(v) {
+		if i, ok := asInt64(v); ok {
+			return strconv.FormatInt(i, 10)
+		}
+	}
+
+	return structuredText(v)
+}
+
+// floatText writes f the way encoding/json does, and NaN, +Inf, -Inf.
+func floatText(f float64) string {
+	switch {
+	case math.IsNaN(f):
+		return "NaN"
+	case math.IsInf(f, 1):
+		return "+Inf"
+	case math.IsInf(f, -1):
+		return "-Inf"
+	}
+
+	b, _ := json.Marshal(f)
+	return string(b)
 }
 
 // structuredText answers the JSON text a string column stores for a

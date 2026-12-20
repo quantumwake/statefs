@@ -710,7 +710,7 @@ func (s *Service) runUnfilteredAccess(
 		allowedDir: s.Access.Root,
 		readable:   viewFiles(view),
 		viewSQL:    bindViewSQL(view, casts),
-		tailJSON:   casts.tailJSON,
+		tailTypes:  casts.tailTypes,
 		userSQL:    userSQL,
 		kind:       kind,
 		scanned:    view.AsOfHead,
@@ -766,7 +766,7 @@ func (s *Service) runFilteredAccess(
 		preSQL:        filtered.preSQL,
 		keepScanOrder: true,
 		viewSQL:       filtered.viewSQL,
-		tailJSON:      casts.tailJSON,
+		tailTypes:     casts.tailTypes,
 		userSQL:       userSQL,
 		kind:          kind,
 		scanned:       view.AsOfHead,
@@ -920,8 +920,9 @@ type execution struct {
 	// query uses it to create and fill the `postings` table the view joins.
 	preSQL []string
 
-	// tailJSON names (folded) the tail columns read as JSON (numeric.go).
-	tailJSON map[string]bool
+	// tailTypes names (folded) the tail columns read as a given type
+	// (numeric.go).
+	tailTypes map[string]string
 
 	// viewSQL binds `rows`; userSQL is the caller's text. The gate may
 	// append the row cap to it (checkStatement) and never changes it
@@ -1205,7 +1206,7 @@ func lockDown(ctx context.Context, conn *sql.Conn, plan execution) error {
 
 	// A JSON string the reader would type as UUID, DATE, … is read as the
 	// string it is (jsontypes.go), so the tail unions with the blocks.
-	viewSQL, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailJSON)
+	viewSQL, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailTypes)
 	if err != nil {
 		return &callerError{public: "the query's data view could not be bound", cause: fmt.Errorf("type view json: %w", err)}
 	}

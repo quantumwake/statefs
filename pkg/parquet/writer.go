@@ -303,15 +303,11 @@ func makeValue(val any, colType types.ColumnType, colIndex int) (goparquet.Value
 		return goparquet.ByteArrayValue(cell).Level(0, 1, colIndex), nil
 	}
 
-	// A string column. Strings pass through raw; structured values (maps,
-	// slices) persist as JSON — fmt.Sprint's Go syntax was an irreversible
-	// mangle (see the WAL codec's identical fallback). A number or a bool
-	// here would change kind, so it is refused.
-	if kind := kindOfValue(val); kind != kindString {
-		return goparquet.Value{}, errValueChange{val, colType}
-	}
-
-	return goparquet.ByteArrayValue([]byte(structuredText(val))).Level(0, 1, colIndex), nil
+	// A string column. Strings pass through raw; every other value is
+	// stored as its exact JSON text (textOf): a number, a bool, a vector,
+	// and a structured value (fmt.Sprint's Go syntax was an irreversible
+	// mangle; see the WAL codec's identical fallback).
+	return goparquet.ByteArrayValue([]byte(textOf(val))).Level(0, 1, colIndex), nil
 }
 
 // discoverColumns inspects all records and builds a sorted list of columns,
@@ -322,7 +318,8 @@ func discoverColumns(records []types.Record) []types.ColumnInfo {
 }
 
 // Report names the columns of a write that the column rule (columns.go)
-// typed because of a mix of kinds: Mixed are JSON columns, Rounded are
+// typed because of a mix of kinds: Mixed are JSON columns and string
+// columns that hold a non-string (stored as its JSON text), Rounded are
 // float64 columns that round an integer with no exact float64 (the one
 // value change the rule allows). The engine and compaction count and log
 // them.
@@ -371,7 +368,7 @@ func (c *ColumnTyper) Columns() ([]types.ColumnInfo, Report) {
 	for key, mix := range c.mixes {
 		columnType := mix.columnType()
 		cols = append(cols, types.ColumnInfo{Name: key, Type: columnType, Nullable: true})
-		if columnType == types.ColumnTypeJSON {
+		if mix.mixed() {
 			report.Mixed = append(report.Mixed, key)
 		}
 		if mix.rounds() {

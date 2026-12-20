@@ -122,9 +122,9 @@ func sampleColumns(r *http.Request, eng *engine.Engine, ns string) ([]schemaColu
 }
 
 // resolveSampleType answers one column's type from the set of its values'
-// types: none is "" (only nulls), one is that type, int64 with float64 is
-// what a seal would store (parquet.DiscoverColumns over the values), and
-// any other mix is json.
+// types: none is "" (only nulls), one is that type, any string is string,
+// int64 with float64 is what a seal would store (parquet.DiscoverColumns
+// over the values), and any other mix is json.
 func resolveSampleType(set map[string]bool, values []types.Record) string {
 	switch {
 	case len(set) == 0:
@@ -133,6 +133,8 @@ func resolveSampleType(set map[string]bool, values []types.Record) string {
 		for kind := range set {
 			return kind
 		}
+	case set[string(types.ColumnTypeString)]:
+		return string(types.ColumnTypeString) // any string: a string column
 	case len(set) == 2 && set[string(types.ColumnTypeInt64)] && set[string(types.ColumnTypeFloat64)]:
 		return string(parquet.DiscoverColumns(values)[0].Type)
 	}

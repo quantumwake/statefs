@@ -37,42 +37,60 @@
   read back `10, 0` once sealed), a fraction after an integer was
   truncated, and compaction of a `"007"` block with a `7` block stored
   `0, 7`. This was silent data loss through HTTP. Values already stored as
-  `0` cannot be recovered. The rule now, at the seal, at compaction and in
-  the query service:
+  `0` cannot be recovered. The rule now, the same at the seal, at
+  compaction, in the query service (blocks and WAL tail) and in
+  `statefs export`:
+  - Any string makes the column a string column (VARCHAR). Each value
+    that is not a string is stored as its exact JSON text: `7`, `2.5`,
+    `true`, `{"a":1}`, `[1,2]`. String SQL (`=`, `IN`, `LIKE`, `upper`)
+    keeps working, and the number `7` reads back as the text `"7"`. This
+    is what the writer already did for a number after a string. A column
+    of objects or arrays only is a string column of their JSON text, as
+    before.
   - Numbers stay numbers. A column of integers and whole floats inside the
     int64 range is int64 (BIGINT); an old float64 id keeps its numeric
     value, and its printed digits can change (`1234567890123456800` prints
-    as `1234567890123456768`, the same number). A column with any fraction
-    is float64 (DOUBLE). An integer beyond 2^53 that a float64 cannot hold
-    exactly, in a column that also holds a fraction, rounds: this is the
-    one value change left, and it is logged and counted.
-  - A number beside a string, a bool or an object is a JSON column
-    (parquet's JSON type). The member reads every value back as it was
-    written. In SQL the column is DuckDB's JSON type: `sum()`, numeric
-    comparisons and numeric order do not work on it directly. Cast it:
-    `TRY_CAST(col AS BIGINT)`, `TRY_CAST(col AS DOUBLE)`, `col->>'$'` for
-    the text, `json_type(col)` for the kind. The query service answers a
-    JSON value with every digit.
-  - A seal or a merge that makes a JSON column, or rounds, logs a warning
-    and counts it: `MixedColumns` in the engine's Go metrics
-    (`Engine.Metrics()`; not yet in the stats feed) and `mixed_columns` in
-    the compaction stats.
+    as `1234567890123456768`, the same number). A column with any
+    fraction, or a whole float outside int64, is float64 (DOUBLE): an
+    integer in it that a float64 cannot hold exactly rounds. That is the
+    one value change left; it is logged at the seal, at compaction, in the
+    query service and in `statefs export`, and counted at the seal and at
+    compaction.
+  - A mix with no string (a number beside a bool, an object or a vector)
+    is a JSON column (parquet's JSON type). The member reads every value
+    back as it was written. In SQL the column is DuckDB's JSON type:
+    `sum()`, numeric comparisons and numeric order do not work on it
+    directly. Cast it: `TRY_CAST(col AS BIGINT)`, `TRY_CAST(col AS
+    DOUBLE)`, `col->>'$'` for the text, `json_type(col)` for the kind. The
+    query service answers a JSON value with every digit (a JSON value
+    inside a LIST or a STRUCT result is still decoded as a float64).
+  - Signals: each seal or merge that makes such a column logs a warning.
+    `MixedColumns` in the engine's Go metrics (`Engine.Metrics()`; not
+    yet in the stats feed) counts the seals; `mixed_columns` in the
+    compaction stats counts the merges.
 - An embedder's int8, int16 and unsigned values are stored exactly; they
   were stored as `0`. A uint64 above the int64 range is refused.
 - The query service reads a column whose blocks and WAL tail differ in
   type by the same rule, so it answers what the member's read answers. A
-  column named `position`, `file_row_number` or `__statefs_position` works
-  in a filtered query. `statefs export --format parquet` types each column
-  from every page.
-- **Rollout and rollback (step 1 of 2 of exact integers).** Upgrade the
-  replicas first and the leader last: a v0.7.4 member that takes a block
-  sealed by this release (a bootstrap, a namespace move) misreads a JSON
-  column as text, and its compaction then stores every value of that
-  column as `0`. For the same reason, do not roll back to v0.7.4 once a
-  seal has made a JSON column (the seal warning, `MixedColumns`); if a
-  rollback is needed anyway, stop compaction on every member first. The
-  append route still decodes as before. Deploy this release to every
-  member before step 2.
+  numbers or bools column whose tail rows hold only nulls stays numeric or
+  boolean. A column named `position`, `file_row_number` or
+  `__statefs_position` works in a filtered query.
+- `statefs export --format parquet` types each column from every page; it
+  reads the range twice to do so.
+- **Rollout and rollback (step 1 of 2 of exact integers):**
+  1. Upgrade the query service first, before any member, and never roll
+     it back alone. A v0.7.4 query service fails every query that touches
+     a column with a VARCHAR block beside a JSON block.
+  2. Then the replicas, and the leader last. A v0.7.4 member that takes a
+     block sealed or merged by this release (a bootstrap, a namespace
+     move) misreads a JSON column as text, and its compaction then stores
+     every value of that column as `0`.
+  3. Do not roll a member back to v0.7.4 once a seal or a compaction has
+     made a JSON column (the warning in the log; `MixedColumns` for a
+     seal, `mixed_columns` for a merge). If a rollback is needed anyway,
+     stop compaction on every member first.
+  4. The append route still decodes as before. Deploy this release to
+     every member before step 2.
 
 ## v0.7.4 (2026-12-19)
 

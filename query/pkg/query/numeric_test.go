@@ -1,9 +1,11 @@
 package query
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -79,7 +81,7 @@ func oldAndNewBlocks(t *testing.T, oldID float64) *accesspkg.View {
 // runView runs the view the way executeLocked does (pinJSONStrings, then
 // the view) and answers typeof(probe) of the first row and the rows of
 // SELECT columns FROM rows ORDER BY f, each cell as text.
-func runView(t *testing.T, preSQL []string, viewSQL string, tailJSON map[string]bool, probe, columns string) (string, [][]string) {
+func runView(t *testing.T, preSQL []string, viewSQL string, tailTypes map[string]string, probe, columns string) (string, [][]string) {
 	t.Helper()
 
 	db, err := sql.Open("duckdb", "")
@@ -100,7 +102,7 @@ func runView(t *testing.T, preSQL []string, viewSQL string, tailJSON map[string]
 		}
 	}
 
-	pinned, err := pinJSONStrings(context.Background(), conn, viewSQL, tailJSON)
+	pinned, err := pinJSONStrings(context.Background(), conn, viewSQL, tailTypes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +156,7 @@ func both(t *testing.T, view *accesspkg.View, probe, columns, wantType string, w
 		t.Fatal(err)
 	}
 
-	typ, got := runView(t, nil, bindViewSQL(view, plan), plan.tailJSON, probe, columns)
+	typ, got := runView(t, nil, bindViewSQL(view, plan), plan.tailTypes, probe, columns)
 	if typ != wantType || !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("unfiltered: %s %v, want %s %v", typ, got, wantType, want)
 	}
@@ -170,7 +172,7 @@ func both(t *testing.T, view *accesspkg.View, probe, columns, wantType string, w
 	}
 	defer filtered.cleanup()
 
-	typ, got = runView(t, filtered.preSQL, filtered.viewSQL, plan.tailJSON, probe, columns)
+	typ, got = runView(t, filtered.preSQL, filtered.viewSQL, plan.tailTypes, probe, columns)
 	if typ != wantType || !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("filtered: %s %v, want %s %v", typ, got, wantType, want)
 	}
@@ -376,7 +378,7 @@ func TestQueryAnswersBigIntegersExactlyAcrossOldAndNewBlocks(t *testing.T) {
 		allowedDir: filepath.Dir(view.BlockFiles[0]),
 		readable:   view.BlockFiles,
 		viewSQL:    bindViewSQL(view, plan),
-		tailJSON:   plan.tailJSON,
+		tailTypes:  plan.tailTypes,
 		userSQL:    "SELECT id FROM rows ORDER BY f",
 		started:    time.Now(),
 	})
@@ -475,23 +477,123 @@ func mixedBlocks(t *testing.T, blocks ...[]any) *accesspkg.View {
 	return blocksView(t, sets...)
 }
 
-// R-B1 and R-D3: a column with a JSON block beside VARCHAR, DOUBLE,
-// BIGINT and BOOLEAN blocks, and beside a string tail. Every non-JSON
-// block is read with to_json, so the query answers, a string stays a JSON
-// string (the string "7" is not the number 7), and a number stays a
-// number.
-func TestViewReadsEveryKindBesideAJSONBlockAsJSON(t *testing.T) {
+// R-B1, R-D3 and the ruling on strings: a column that holds any string is
+// VARCHAR. Every other block (DOUBLE, BIGINT, BOOLEAN, JSON) is read as
+// each value's JSON text, and the tail column as VARCHAR, so the query
+// answers, string SQL works, and the string "7" stays the string "7".
+func TestViewReadsEveryKindBesideAStringAsText(t *testing.T) {
 	view := mixedBlocks(t,
-		[]any{"str", "7"},           // VARCHAR
-		[]any{int64(10), "x", true}, // JSON
-		[]any{2.5},                  // DOUBLE
-		[]any{int64(1<<60 + 1)},     // BIGINT
-		[]any{false},                // BOOLEAN
-		[]any{`{"a":1}`})            // VARCHAR holding JSON text
+		[]any{"str", "7"},       // VARCHAR
+		[]any{int64(10), true},  // JSON (a number beside a bool)
+		[]any{2.5},              // DOUBLE
+		[]any{int64(1<<60 + 1)}, // BIGINT
+		[]any{false},            // BOOLEAN
+		[]any{`{"a":1}`})        // VARCHAR holding JSON text
 	withTail(t, view, `{"id":"tail","f":20.0}`, `{"id":8,"f":21.0}`)
-	both(t, view, "id", "CAST(id AS VARCHAR)", "JSON", [][]string{
-		{`"str"`}, {`"7"`}, {"10"}, {`"x"`}, {"true"}, {"2.5"}, {"1152921504606846977"}, {"false"}, {`"{\"a\":1}"`}, {`"tail"`}, {"8"},
+	both(t, view, "id", "id", "VARCHAR", [][]string{
+		{"str"}, {"7"}, {"10"}, {"true"}, {"2.5"}, {"1152921504606846977"}, {"false"}, {`{"a":1}`}, {"tail"}, {"8"},
 	})
+
+	plan, err := planCasts(context.Background(), view.BlockFiles, view.TailFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, got := runView(t, nil, bindViewSQL(view, plan), plan.tailTypes, "id",
+		"CAST(count(*) AS VARCHAR) FROM rows WHERE id = 'str' OR id IN ('7', 'tail') OR id LIKE 'tr%' --")
+	if len(got) != 1 || got[0][0] != "4" {
+		t.Fatalf("string SQL answered %v, want 4 rows (str, 7, tail, true)", got)
+	}
+}
+
+// T-N7 (mutation 14): a string block and a number block, with no JSON
+// block, are planned too: the number block is read as text.
+// The text is the value's JSON (to_json), as the member's writer stores
+// it: 1e-7 and NaN, where DuckDB's own cast writes 1e-07 and nan.
+func TestViewReadsANumberBlockBesideAStringBlockAsText(t *testing.T) {
+	view := mixedBlocks(t, []any{"a", "b"}, []any{int64(7)}, []any{1e-7, math.NaN()})
+	both(t, view, "id", "id", "VARCHAR", [][]string{{"a"}, {"b"}, {"7"}, {"1e-7"}, {"NaN"}})
+}
+
+// A mix with no string: JSON. Every non-JSON block is read with to_json,
+// and the tail column as JSON.
+func TestViewReadsANumberAndBoolMixAsJSON(t *testing.T) {
+	view := mixedBlocks(t,
+		[]any{int64(10), true},  // JSON
+		[]any{2.5},              // DOUBLE
+		[]any{int64(1<<60 + 1)}, // BIGINT
+		[]any{false})            // BOOLEAN
+	withTail(t, view, `{"id":true,"f":20.0}`, `{"id":8,"f":21.0}`)
+	both(t, view, "id", "CAST(id AS VARCHAR)", "JSON", [][]string{
+		{"10"}, {"true"}, {"2.5"}, {"1152921504606846977"}, {"false"}, {"true"}, {"8"},
+	})
+}
+
+// T-B1: an object or array column (parley's record shape: content, an
+// object; tags, a list of strings) answers as main does whether or not
+// the tail holds a row. A block stores such a value as its JSON text; the
+// tail holds the object itself; they are one kind, so DuckDB's own union
+// runs, and JSON paths, len and list_contains work on every row.
+func TestViewKeepsObjectAndArrayColumnsWithATailRow(t *testing.T) {
+	view := blocksView(t,
+		[]types.Record{
+			{"content": map[string]any{"text": "hello"}, "tags": []any{"a"}, "f": 1.0},
+			{"content": map[string]any{"text": "two"}, "tags": []any{}, "f": 2.0},
+		})
+	withTail(t, view, `{"content":{"text":"bye"},"tags":["a","b"],"f":3.0}`)
+
+	plan, err := planCasts(context.Background(), view.BlockFiles, view.TailFile)
+	if err != nil || len(plan.files) != 0 || len(plan.tailTypes) != 0 {
+		t.Fatalf("plan = %+v (%v), want none", plan, err)
+	}
+
+	_, got := runView(t, nil, bindViewSQL(view, plan), plan.tailTypes, "content",
+		"content->>'text', CAST(len(tags) AS VARCHAR), CAST(list_contains(tags, 'a') AS VARCHAR)")
+	want := [][]string{{"hello", "1", "true"}, {"two", "0", "false"}, {"bye", "2", "true"}}
+	if !slices.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("answered %v, want %v", got, want)
+	}
+
+	filtered, err := bindFilteredView(view, []int64{0, 2}, t.TempDir(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer filtered.cleanup()
+
+	_, got = runView(t, filtered.preSQL, filtered.viewSQL, plan.tailTypes, "content", "content->>'text'")
+	if !slices.EqualFunc(got, [][]string{{"hello"}, {"bye"}}, slices.Equal) {
+		t.Fatalf("filtered answered %v", got)
+	}
+}
+
+// T-N2: a numbers column whose tail rows hold only nulls stays numeric
+// (DuckDB would type the all-null tail column JSON).
+func TestViewKeepsANumberColumnWithAnAllNullTail(t *testing.T) {
+	view := mixedBlocks(t, []any{2.5, 3.5})
+	withTail(t, view, `{"id":null,"f":9.0}`)
+	both(t, view, "id", "CAST(id AS VARCHAR)", "DOUBLE", [][]string{{"2.5"}, {"3.5"}, {""}})
+}
+
+// T-N3: an all-null VARCHAR block and an all-null tail beside BOOLEAN
+// blocks stay BOOLEAN.
+func TestViewKeepsABoolColumnWithAllNullSources(t *testing.T) {
+	view := blocksView(t, []types.Record{{"id": nil, "f": 1.0}}, []types.Record{{"id": true, "f": 2.0}})
+	withTail(t, view, `{"id":null,"f":9.0}`)
+	both(t, view, "id", "CAST(id AS VARCHAR)", "BOOLEAN", [][]string{{""}, {"true"}, {""}})
+}
+
+// T-N1: the tail pin folds names as the plan does (ASCII): "É" is not
+// "é" to DuckDB. A mixed "É" column with a string in the tail answers, and
+// a number "É" column whose tail rows are null stays DOUBLE (the pin is
+// what keeps it from JSON).
+func TestViewPinsANonASCIITailColumn(t *testing.T) {
+	view := blocksView(t, []types.Record{{"É": int64(7), "f": 1.0}})
+	withTail(t, view, `{"É":"x","f":2.0}`)
+	both(t, view, `"É"`, `"É"`, "VARCHAR", [][]string{{"7"}, {"x"}})
+
+	view = blocksView(t, []types.Record{{"É": 2.5, "f": 1.0}})
+	withTail(t, view, `{"É":null,"f":2.0}`)
+	both(t, view, `"É"`, `CAST("É" AS VARCHAR)`, "DOUBLE", [][]string{{"2.5"}, {""}})
 }
 
 // R-B1: a VARCHAR block and a string tail alone stay VARCHAR (no JSON).
@@ -529,7 +631,7 @@ func TestViewKeepsADoubleColumnWhenTheTailHoldsFloatSpelledIntegers(t *testing.T
 	withTail(t, view, string(line))
 	rememberTailKinds(view.TailFile, recorded)
 	plan, err := planCasts(context.Background(), view.BlockFiles, view.TailFile)
-	if err != nil || len(plan.files) != 0 || len(plan.tailJSON) != 0 {
+	if err != nil || len(plan.files) != 0 || len(plan.tailTypes) != 0 {
 		t.Fatalf("plan = %+v (%v), want no cast", plan, err)
 	}
 
@@ -552,14 +654,14 @@ func TestViewCastsAnAllNullVarcharBlockToTheNumberType(t *testing.T) {
 // service's result path, as raw JSON (go-duckdb would decode it to a
 // float64 and round it).
 func TestQueryAnswersAJSONColumnWithItsDigits(t *testing.T) {
-	view := mixedBlocks(t, []any{int64(1<<60 + 1), "x", true, 2.5})
+	view := mixedBlocks(t, []any{int64(1<<60 + 1), true, 2.5})
 	plan := viewCastPlan(context.Background(), view)
 	svc := &Service{MaxRows: 10, MaxResultBytes: 1 << 20}
 	out, err := svc.executeLocked(context.Background(), execution{
 		allowedDir: filepath.Dir(view.BlockFiles[0]),
 		readable:   view.BlockFiles,
 		viewSQL:    bindViewSQL(view, plan),
-		tailJSON:   plan.tailJSON,
+		tailTypes:  plan.tailTypes,
 		userSQL:    "SELECT id FROM rows ORDER BY f",
 		started:    time.Now(),
 	})
@@ -572,7 +674,7 @@ func TestQueryAnswersAJSONColumnWithItsDigits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if string(encoded) != `[[1152921504606846977],["x"],[true],[2.5]]` {
+	if string(encoded) != `[[1152921504606846977],[true],[2.5]]` {
 		t.Fatalf("rows = %s, want the JSON values with every digit", encoded)
 	}
 }
@@ -596,5 +698,26 @@ func TestFilteredViewWithAColumnNamedLikeTheHelper(t *testing.T) {
 	_, got := runView(t, filtered.preSQL, filtered.viewSQL, nil, "f", "CAST(f AS VARCHAR)")
 	if !slices.EqualFunc(got, [][]string{{"1.0"}, {"3.0"}}, slices.Equal) {
 		t.Fatalf("rows = %v, want positions 0 and 2", got)
+	}
+}
+
+// T-N5: the query plan logs a column that DuckDB reads as DOUBLE with an
+// integer beyond 2^53 in it (the rounding the seal and compaction log).
+func TestPlanLogsARoundingColumn(t *testing.T) {
+	var logged bytes.Buffer
+	ctx := withLogger(context.Background(), slog.New(slog.NewTextHandler(&logged, nil)))
+	view := mixedBlocks(t, []any{0.5}, []any{int64(1<<60 + 1)})
+	if _, err := planCasts(ctx, view.BlockFiles, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(logged.String(), "rounds those integers") {
+		t.Fatalf("log = %q, want the rounding warning", logged.String())
+	}
+
+	logged.Reset()
+	view = mixedBlocks(t, []any{0.5}, []any{int64(1 << 52)})
+	if _, err := planCasts(ctx, view.BlockFiles, ""); err != nil || logged.Len() != 0 {
+		t.Fatalf("log = %q (%v), want nothing for integers a float64 holds", logged.String(), err)
 	}
 }

@@ -193,7 +193,8 @@ func runExport(
 	// whole price before 10.5, a number beside a string). So a Parquet
 	// export reads the range twice: once to type every column from every
 	// page, by the seal's own rule (parquet.ColumnTyper), and once to write.
-	// The second read is pinned to the end the first one reached.
+	// The second read is pinned to the end the first one reached. The cost
+	// is a second read of the range.
 	var columns []types.ColumnInfo
 	if format == "parquet" {
 		typer := parquet.NewColumnTyper()
@@ -205,9 +206,20 @@ func runExport(
 			return err
 		}
 
-		columns, _ = typer.Columns()
+		var report parquet.Report
+		columns, report = typer.Columns()
+		for _, column := range report.Rounded {
+			fmt.Fprintf(os.Stderr, "column %q holds fractions and integers beyond 2^53: the Parquet column is DOUBLE and those integers round\n", column)
+		}
+		for _, column := range report.Mixed {
+			fmt.Fprintf(os.Stderr, "column %q holds values of different kinds: written as text (with a string) or JSON\n", column)
+		}
+
 		opts.End = opts.Start + typed
 		if typed == 0 {
+			if progress {
+				fmt.Fprintf(os.Stderr, "0 rows exported in %s\n", time.Since(started).Round(time.Millisecond))
+			}
 			return nil
 		}
 	}

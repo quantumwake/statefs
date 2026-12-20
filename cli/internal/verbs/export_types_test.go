@@ -46,8 +46,9 @@ func TestExportParquetTypesColumnsFromEveryPage(t *testing.T) {
 	}{
 		{"null, then a number", []any{nil, json.Number("7")}, []any{nil, int64(7)}},
 		{"a whole price, then 10.5", []any{json.Number("10"), json.Number("10.5")}, []any{10.0, 10.5}},
-		{"a string, then a number", []any{"x", json.Number("7")}, []any{"x", int64(7)}},
-		{"a number, then a string", []any{json.Number("7"), "x"}, []any{int64(7), "x"}},
+		{"a string, then a number", []any{"x", json.Number("7")}, []any{"x", "7"}},
+		{"a number, then a string", []any{json.Number("7"), "x"}, []any{"7", "x"}},
+		{"a number, then a bool", []any{json.Number("7"), true}, []any{int64(7), true}},
 		{"a fraction, then a wide integer", []any{json.Number("0.5"), json.Number("1152921504606846977")}, []any{0.5, float64(1152921504606846977)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,5 +78,42 @@ func TestExportParquetTypesColumnsFromEveryPage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// T-N7 (mutation 12): the writing read is pinned to the end the typing
+// read reached, so a row appended between the two reads is not exported
+// (its kind was never typed).
+func TestExportParquetPinsTheSecondReadToTheFirst(t *testing.T) {
+	rows := []map[string]any{{"a": json.Number("1")}, {"a": json.Number("2")}}
+	scans := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+		limit, _ := strconv.ParseInt(r.URL.Query().Get("limit"), 10, 64)
+		if limit == 0 { // the head request of a scan
+			scans++
+			if scans == 2 {
+				rows = append(rows, map[string]any{"a": "x"}) // a row of another kind arrives
+			}
+		}
+
+		end := min(offset+limit, int64(len(rows)))
+		page := []map[string]any{}
+		if offset < end {
+			page = rows[offset:end]
+		}
+
+		_ = json.NewEncoder(w).Encode(map[string]any{"records": page, "total_rows": len(rows), "has_more": end < int64(len(rows)), "next_offset": end})
+	}))
+	defer srv.Close()
+
+	var out bytes.Buffer
+	if err := runExport(context.Background(), client.New(srv.URL, "", nil), srv.URL, "ns", client.ScanOptions{Page: 1}, "parquet", &out, false); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+
+	got, err := parquet.NewReader().ReadBlock(out.Bytes(), 0, 10)
+	if err != nil || len(got) != 2 || got[0]["a"] != int64(1) || got[1]["a"] != int64(2) {
+		t.Fatalf("exported %v (%v), want the 2 rows the typing read saw", got, err)
 	}
 }

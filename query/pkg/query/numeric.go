@@ -13,13 +13,23 @@ package query
 // planCasts applies the member's rule to the blocks AND the tail, per
 // column, so a query answers what a read of the same rows answers:
 //
-//	the kinds really mix (a number beside a     every non-JSON block read
-//	string, a bool or an object; or a JSON      with to_json(column); the
-//	block)                                      tail column read as JSON
+//	any string (a non-null VARCHAR block, a     VARCHAR: every other block
+//	string, object or array in the tail)        read as each value's JSON
+//	                                            text; the tail column as
+//	                                            VARCHAR (nothing to do when
+//	                                            every source is a string)
+//	a mix with no string (a number beside a     every non-JSON block read
+//	bool; or a JSON block)                      with to_json; the tail
+//	                                            column read as JSON
 //	numbers only, a real int64 among them, and  DOUBLE blocks read as BIGINT
 //	every value a whole number inside int64
 //	numbers only, otherwise                     nothing: DuckDB's own union
-//	                                            (DOUBLE with a fraction)
+//	                                            (DOUBLE; a wide integer
+//	                                            rounds, and is logged)
+//
+// A block stores an object or an array as its JSON text in a VARCHAR
+// column, so a tail object counts with the strings: an object column keeps
+// DuckDB's own union, and JSON paths work on every row.
 //
 // A "real int64" is a BIGINT block, or a tail integer whose float64 prints
 // other digits. The member writes a float64 such as 1.785086675490693e18 as
@@ -29,7 +39,8 @@ package query
 //
 // A block that holds a VARCHAR column with only nulls (a block types an
 // all-null column as a string) does not count as a string; it is cast to
-// the column's number type, so it does not make DuckDB's union VARCHAR.
+// the column's number or bool type, and so is a tail column whose rows hold
+// only nulls (DuckDB types it JSON).
 //
 // Names are folded as DuckDB folds them (ASCII lower case). A file that
 // holds two columns of one folded name ("ID" and "id") leaves that name
@@ -91,8 +102,10 @@ type probeKey struct {
 type castPlan struct {
 	// files names, per block file, the columns to read in another type.
 	files map[string][]columnCast
-	// tailJSON names (folded) the tail columns to read as JSON.
-	tailJSON map[string]bool
+	// tailTypes names (folded) the tail columns to read as a given type:
+	// JSON or VARCHAR for a mixed column, a number or BOOLEAN for a column
+	// whose tail rows hold only nulls (DuckDB would type those JSON).
+	tailTypes map[string]string
 	// rowNumbered names the block files that hold a column named
 	// file_row_number, which read_parquet's own file_row_number cannot be
 	// added beside (P2): a filtered view numbers their rows another way.
@@ -111,9 +124,9 @@ func (p castPlan) positionName() string {
 	return p.position
 }
 
-// columnCast is one column read as another type: "BIGINT" or "DOUBLE" (a
-// CAST), or "JSON" (to_json, which writes a string as a JSON string rather
-// than parsing it).
+// columnCast is one column read as another type: "BIGINT", "DOUBLE" or
+// "BOOLEAN" (a CAST), "JSON" (to_json), or "VARCHAR" (the value's JSON
+// text, through to_json).
 type columnCast struct {
 	name string
 	to   string
@@ -124,19 +137,30 @@ func (p castPlan) castsOf(file string) []columnCast { return p.files[file] }
 
 // sourceKind is what the tail holds in one column.
 type sourceKind struct {
+	// seen: the tail holds the column, even if only as nulls.
+	seen    bool
 	numbers bool
 	// realInts: an integer whose float64 prints other digits; only an int64
 	// writes it (see the file comment).
 	realInts bool
+	// inexact: an integer with no exact float64 (it rounds in DOUBLE).
+	inexact bool
 	// fractional: a number that is not a whole number inside int64.
-	fractional             bool
-	strings, bools, others bool
+	fractional bool
+	// strings: a string, or an object or array. A block stores an object
+	// or an array as its JSON text in a VARCHAR column, so in the tail it
+	// counts with the strings (T-B1).
+	strings bool
+	bools   bool
 }
+
+// values reports whether the tail holds a value in the column.
+func (k sourceKind) values() bool { return k.numbers || k.strings || k.bools }
 
 // planCasts answers the cast plan for a view's block files and tail (see
 // the file comment).
 func planCasts(ctx context.Context, files []string, tailFile string) (castPlan, error) {
-	plan := castPlan{files: map[string][]columnCast{}, tailJSON: map[string]bool{}, rowNumbered: map[string]bool{}}
+	plan := castPlan{files: map[string][]columnCast{}, tailTypes: map[string]string{}, rowNumbered: map[string]bool{}}
 
 	keys := make([]fileKey, len(files))
 	columns := map[string]map[int][]types.ColumnInfo{} // folded name → file → columns
@@ -220,8 +244,9 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 		return nil // a vector column is not planned
 	}
 
-	others := len(blocks.doubles) + len(blocks.bigints) + len(blocks.bools) + len(blocks.jsons)
-	if others == 0 && !tail.numbers && !tail.bools && !tail.others {
+	numbers := len(blocks.doubles) > 0 || len(blocks.bigints) > 0 || tail.numbers
+	bools := len(blocks.bools) > 0 || tail.bools
+	if !numbers && !bools && len(blocks.jsons) == 0 && !tail.seen {
 		return nil // strings only (or nothing): no plan, and no probe
 	}
 
@@ -241,27 +266,43 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 		strs = append(strs, i)
 	}
 
-	numbers := len(blocks.doubles) > 0 || len(blocks.bigints) > 0 || tail.numbers
-	kinds := 0
-	for _, present := range []bool{numbers, len(strs) > 0 || tail.strings, len(blocks.bools) > 0 || tail.bools, tail.others} {
-		if present {
-			kinds++
+	nonString := append(append(append([]int{}, blocks.doubles...), blocks.bigints...), blocks.bools...)
+	nonString = append(nonString, blocks.jsons...)
+
+	switch {
+	case len(strs) > 0 || tail.strings:
+		// Any string: VARCHAR, every other value as its JSON text.
+		if len(nonString) == 0 && !tail.numbers && !tail.bools {
+			return nil // strings, objects and arrays only: DuckDB's own union
+		}
+		addCasts(plan, nonString, byFile, files, "VARCHAR")
+		if tail.values() {
+			plan.tailTypes[folded] = "VARCHAR"
+		}
+	case len(blocks.jsons) > 0 || numbers && bools:
+		// A mix with no string: JSON.
+		jsonCasts := append(append(append(append([]int{}, blocks.doubles...), blocks.bigints...), blocks.bools...), nulls...)
+		addCasts(plan, jsonCasts, byFile, files, "JSON")
+		if tail.values() {
+			plan.tailTypes[folded] = "JSON"
+		}
+	case numbers:
+		return planNumbers(ctx, plan, folded, blocks, nulls, tail, byFile, files, keys)
+	case bools:
+		addCasts(plan, nulls, byFile, files, "BOOLEAN")
+		if tail.seen && !tail.values() {
+			plan.tailTypes[folded] = "BOOLEAN"
 		}
 	}
 
-	if len(blocks.jsons) > 0 || kinds > 1 {
-		mixed := append(append(append(append([]int{}, blocks.doubles...), blocks.bigints...), strs...), blocks.bools...)
-		addCasts(plan, mixed, byFile, files, "JSON")
-		if tail.numbers || tail.strings || tail.bools || tail.others {
-			plan.tailJSON[folded] = true
-		}
-		return nil
-	}
+	return nil
+}
 
-	if !numbers {
-		return nil
-	}
-
+// planNumbers is planColumn for a column of numbers only: the DOUBLE
+// blocks read as BIGINT when the column is BIGINT, an all-null VARCHAR
+// block and an all-null tail read as the column's type. A DOUBLE column
+// that rounds an integer is logged, as the seal and compaction log it.
+func planNumbers(ctx context.Context, plan *castPlan, folded string, blocks blockKinds, nulls []int, tail sourceKind, byFile map[int][]types.ColumnInfo, files []string, keys []fileKey) error {
 	target, err := numberTarget(ctx, blocks, tail, byFile, keys)
 	if err != nil {
 		return err
@@ -271,8 +312,23 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 		addCasts(plan, blocks.doubles, byFile, files, "BIGINT")
 	}
 
-	if target != "" {
-		addCasts(plan, nulls, byFile, files, target)
+	addCasts(plan, nulls, byFile, files, target)
+	if tail.seen && !tail.values() {
+		plan.tailTypes[folded] = target
+	}
+
+	if target != "DOUBLE" || len(blocks.bigints) == 0 && !tail.inexact {
+		return nil
+	}
+
+	narrow, err := allFiles(ctx, blocks.bigints, byFile, keys, "narrow")
+	if err != nil {
+		return err
+	}
+
+	if !narrow || tail.inexact {
+		queryLogger(ctx).Warn("query: a column holds fractions and integers beyond 2^53; DuckDB reads it as DOUBLE and rounds those integers",
+			"column", folded)
 	}
 
 	return nil
@@ -351,8 +407,14 @@ func castReplace(casts []columnCast) string {
 	parts := make([]string, len(casts))
 	for i, cast := range casts {
 		quoted := quoteIdent(cast.name)
-		if cast.to == "JSON" {
+		switch cast.to {
+		case "JSON":
 			parts[i] = fmt.Sprintf("to_json(%s) AS %s", quoted, quoted)
+			continue
+		case "VARCHAR":
+			// Each value's exact JSON text (7, true, {"a":1}), as the
+			// member's writer stores a non-string in a string column.
+			parts[i] = fmt.Sprintf("CAST(to_json(%s) AS VARCHAR) AS %s", quoted, quoted)
 			continue
 		}
 		parts[i] = fmt.Sprintf("CAST(%s AS %s) AS %s", quoted, cast.to, quoted)
@@ -378,20 +440,20 @@ func (s tailKindSet) observe(rec types.Record) {
 // observe records one tail value from its Go type (the Go client's read:
 // an integer literal is an int64, a fraction a float64).
 func (k *sourceKind) observe(value any) {
+	k.seen = true
 	switch v := value.(type) {
 	case nil:
 	case int64:
 		k.numbers = true
 		k.realInts = k.realInts || !floatSpelled(v)
+		k.inexact = k.inexact || float64(v) >= 1<<63 || int64(float64(v)) != v
 	case float64:
 		k.numbers = true
 		k.fractional = k.fractional || !parquet.IntegralFloat(v)
-	case string:
-		k.strings = true
 	case bool:
 		k.bools = true
 	default:
-		k.others = true
+		k.strings = true // a string, an object or an array
 	}
 }
 

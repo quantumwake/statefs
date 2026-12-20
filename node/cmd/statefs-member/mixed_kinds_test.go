@@ -76,8 +76,10 @@ func readExact(t *testing.T, eng *engine.Engine, ns string) []map[string]any {
 }
 
 // P1 through the append route: a string or a bool in a column whose first
-// value is a number reads back as itself after the seal, not as 0. At
-// v0.7.4 the member answered 10, 0, 0 here once the tail sealed.
+// value is a number is kept after the seal, not stored as 0. The column
+// holds a string, so it is a string column and each other value reads back
+// as its JSON text. At v0.7.4 the member answered 10, 0, 0 here once the
+// tail sealed.
 func TestAppendKeepsMixedKindsAfterTheSeal(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -95,7 +97,7 @@ func TestAppendKeepsMixedKindsAfterTheSeal(t *testing.T) {
 
 	rows := readExact(t, eng, "mix-ns")
 	got, _ := json.Marshal(rows)
-	if string(got) != `[{"p":10},{"p":"x"},{"p":true},{"p":"007"},{"p":1.5}]` {
+	if string(got) != `[{"p":"10"},{"p":"x"},{"p":"true"},{"p":"007"},{"p":"1.5"}]` {
 		t.Fatalf("after the seal: %s", got)
 	}
 }
@@ -112,7 +114,8 @@ func TestSampleColumnsUseTheSealRule(t *testing.T) {
 		{[]any{int8(1), uint64(2)}, "int64"},
 		{[]any{int64(1<<60 + 1), 0.5}, "float64"},
 		{[]any{int64(1<<60 + 1), 2.0}, "int64"},
-		{[]any{int64(10), "x"}, "json"},
+		{[]any{int64(10), "x"}, "string"},
+		{[]any{int64(10), true}, "json"},
 		{[]any{"a", "b"}, "string"},
 		{[]any{nil}, ""},
 	} {

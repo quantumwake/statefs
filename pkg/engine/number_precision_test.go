@@ -426,7 +426,8 @@ func sameNumber(got, want any) bool {
 }
 
 // P1, at the seal and at compaction: a string or a bool in a number column
-// is kept, never stored as 0. The rows come through the pre-step-2 route
+// is kept, never stored as 0: a string column holds each other value as its
+// JSON text, and a number beside a bool is a JSON column. The rows come through the pre-step-2 route
 // (every number a float64), which is how they reach the engine at main.
 func TestMixedKindsKeepEveryValueAtSealAndCompaction(t *testing.T) {
 	cfg := walConfig(t.TempDir())
@@ -440,7 +441,10 @@ func TestMixedKindsKeepEveryValueAtSealAndCompaction(t *testing.T) {
 		{`{"p":2.5}`, `{"q":7}`, `{"r":true}`},
 		{`{"r":7}`},
 	}
-	want := []any{float64(10), "x", true, "007", 2.5, float64(7), true, float64(7)}
+	// Any string makes a string column, each other value its JSON text; a
+	// number beside a bool is a JSON column. Nothing is 0.
+	sealed := []any{"10", "x", "true", "007", 2.5, float64(7), true, float64(7)}
+	compacted := []any{"10", "x", "true", "007", "2.5", "7", true, float64(7)}
 	field := []string{"p", "p", "p", "q", "p", "q", "r", "r"}
 
 	for _, segment := range segments {
@@ -458,7 +462,7 @@ func TestMixedKindsKeepEveryValueAtSealAndCompaction(t *testing.T) {
 		}
 	}
 
-	check := func(stage string) {
+	check := func(stage string, want []any) {
 		t.Helper()
 		rows := readAll(t, e, "ns", len(want))
 		for i, w := range want {
@@ -468,7 +472,7 @@ func TestMixedKindsKeepEveryValueAtSealAndCompaction(t *testing.T) {
 		}
 	}
 
-	check("sealed")
+	check("sealed", sealed)
 	if err := e.Compact(ctx, "ns"); err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +481,7 @@ func TestMixedKindsKeepEveryValueAtSealAndCompaction(t *testing.T) {
 		t.Fatalf("blocks after compaction = %d, want 1", len(blocks))
 	}
 
-	check("compacted")
+	check("compacted", compacted)
 	if e.Metrics().MixedColumns == 0 || e.CompactionStats().MixedColumns == 0 {
 		t.Errorf("mixed columns not counted: seal %d, compaction %d", e.Metrics().MixedColumns, e.CompactionStats().MixedColumns)
 	}

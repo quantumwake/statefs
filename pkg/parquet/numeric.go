@@ -50,8 +50,10 @@ type ColumnProbe interface {
 //     float64. A float64 merge of an int64 block whose integers have no
 //     exact float64 (probe.IntsNarrow false) rounds them; the Report names
 //     the column (Rounded).
-//   - Any other mix, or a JSON column in any block: JSON (Report.Mixed,
-//     when no source block held it as JSON already).
+//   - A string block (not all null) beside any other type: string; the
+//     other blocks' values are written as their JSON text (Report.Mixed).
+//   - Any other mix, or a JSON column in any block with no string block:
+//     JSON (Report.Mixed, when no source block held it as JSON already).
 //
 // The probe is asked only about a column whose blocks disagree.
 func UnionSchema(ctx context.Context, probe ColumnProbe, schemas ...[]types.ColumnInfo) ([]types.ColumnInfo, Report, error) {
@@ -74,7 +76,7 @@ func UnionSchema(ctx context.Context, probe ColumnProbe, schemas ...[]types.Colu
 		if rounded {
 			report.Rounded = append(report.Rounded, name)
 		}
-		if columnType == types.ColumnTypeJSON && !anyJSON(sources) {
+		if newlyMixed(columnType, sources) {
 			report.Mixed = append(report.Mixed, name)
 		}
 	}
@@ -85,11 +87,24 @@ func UnionSchema(ctx context.Context, probe ColumnProbe, schemas ...[]types.Colu
 	return merged, report, nil
 }
 
-// anyJSON reports whether a source block held the column as JSON already.
-func anyJSON(sources []typedIn) bool {
-	for _, source := range sources {
-		if source.columnType == types.ColumnTypeJSON {
-			return true
+// newlyMixed reports whether the merge made the column hold a mix of kinds
+// that no source block held: a JSON column where no block was JSON, or a
+// string column that takes a block of another type (the merge types a
+// column as a string only when a block holds a string that is not null).
+func newlyMixed(columnType types.ColumnType, sources []typedIn) bool {
+	switch columnType {
+	case types.ColumnTypeJSON:
+		for _, source := range sources {
+			if source.columnType == types.ColumnTypeJSON {
+				return false
+			}
+		}
+		return true
+	case types.ColumnTypeString:
+		for _, source := range sources {
+			if source.columnType != types.ColumnTypeString {
+				return true
+			}
 		}
 	}
 
@@ -124,6 +139,10 @@ func unionType(ctx context.Context, probe ColumnProbe, name string, sources []ty
 		return types.ColumnTypeString, false, nil
 	case len(kinds) == 1:
 		return present[0].columnType, false, nil
+	case len(kinds[types.ColumnTypeString]) > 0:
+		// Any string: a string column; every other block's values are
+		// written as their JSON text (the column rule).
+		return types.ColumnTypeString, false, nil
 	case len(kinds) == 2 && len(kinds[types.ColumnTypeInt64]) > 0 && len(kinds[types.ColumnTypeFloat64]) > 0:
 		return numericUnion(ctx, probe, name, kinds[types.ColumnTypeFloat64], kinds[types.ColumnTypeInt64])
 	default:
