@@ -22,15 +22,15 @@
 // credentials are counted from the identity graph, which carries every seat
 // for an admin and only their own seat for a member: a member sees '—' in
 // those counts for everyone else.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { TerminalButton, TerminalInput, TerminalSelect, ListRow, ListRows, ListGroup, PersonBadge, FilterChips, SortControl, groupKeys, initialsOf } from '@quantumwake/terminal-ux-components'
 import { UserPlus, MailPlus } from 'lucide-react'
 import { session } from '../../api'
 import { Page, Tag, Hint } from '../../ui/bits'
 import { personParts, personName, onBehalfOf } from '../../lib/people'
-import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
+import { useOpenRows, useReveal, rowId, OpenNonce } from '../../lib/openRows'
 import { useSearch, setSearch, useQueryText } from '../../lib/router'
-import { filtersFrom, anyFilter, sortFrom, chips, sponsored, sponsorOptions, memberTree, sponsorChain, NO_FILTERS, SORT_WORD } from '../../lib/memberList'
+import { filtersFrom, anyFilter, sortFrom, chips, sponsored, sponsorOptions, memberTree, sponsorChain, sponsorOf, NO_FILTERS, SORT_WORD } from '../../lib/memberList'
 import { MemberDetails, PersonDetails } from '../inspect/inspect'
 
 const KIND_WORD = { person: 'Person', service: 'Service', agent: 'Agent', application: 'Application' }
@@ -62,31 +62,48 @@ export default function Members({ ctx }) {
   const { open, toggle } = useOpenRows(linked ? keyOf(linked) : '')
 
   // groups: the sponsors whose seats show under them. A link to a seat opens
-  // the groups it sits in, once per link: a refresh of the list never opens a
-  // group again that the person closed.
+  // the groups it sits in: when the link comes (again), and when the seat is
+  // picked again (the nonce). A refresh of the list changes neither, so it
+  // never opens a group again that the person closed.
+  const nonce = useContext(OpenNonce)
   const chain = linked ? sponsorChain(all, linked.username) : []
   const [groups, setGroups] = useState(() => new Set(chain))
-  const openedFor = useRef('')
   useEffect(() => {
-    if (!linked || openedFor.current === linked.username) return
-    openedFor.current = linked.username
-    if (chain.length) setGroups((s) => (chain.every((u) => s.has(u)) ? s : new Set([...s, ...chain])))
-  }, [linked?.username]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (!linked || !chain.length) return
+    setGroups((s) => (chain.every((u) => s.has(u)) ? s : new Set([...s, ...chain])))
+  }, [linked?.username, nonce]) // eslint-disable-line react-hooks/exhaustive-deps
   const toggleGroup = (u) => setGroups((s) => { const n = new Set(s); if (!n.delete(u)) n.add(u); return n })
   const parents = groupKeys(roots)
   const allOpen = parents.length > 0 && parents.every((u) => groups.has(u))
 
   // A linked seat that the filters hide is not drawn: say so (below). One that
   // is drawn scrolls into view once its groups are open and its row is there.
+  // Once the row was brought into view, a group opened by hand later does not
+  // scroll back to it (`revealed` keeps `ready` up); a new pick does (the nonce).
   const linkedHidden = !!linked && !rows.includes(linked)
-  useReveal('member', linked ? keyOf(linked) : '', !!linked && !linkedHidden && chain.every((u) => groups.has(u)))
+  // The latch is for one link and one pick: it clears when the link goes, and a
+  // new pick (the nonce) waits for its groups to open again.
+  const revealed = useRef('')
+  const pick = linked ? `${keyOf(linked)}#${nonce}` : ''
+  if (!linked) revealed.current = ''
+  const readyNow = !!linked && !linkedHidden && chain.every((u) => groups.has(u))
+  if (readyNow) revealed.current = pick
+  useReveal('member', linked ? keyOf(linked) : '', readyNow || (!!linked && revealed.current === pick))
 
   const seated = (m) => !!m.id // a graph row: counts and the full view apply
   const creds = (m) => (seated(m) ? g.authenticators.filter((a) => a.identity_id === m.identity_id).length : null)
   const live = (m) => (seated(m) ? g.session_counts?.[m.id] || 0 : null)
   const note = (m, depth) => [m.username === session.username() ? '(you)' : '', depth === 0 && onBehalfOf(m, all) ? '· ' + onBehalfOf(m, all) : ''].filter(Boolean).join(' ')
   // What a sponsor sponsors comes first, so a narrow row never cuts it off.
-  const sponsors = (m) => (counts[m.username] ? `sponsors ${plural(counts[m.username], 'seat', 'seats')}` : '')
+  // An administrator it sponsors is a row of its own (never in the group), so
+  // the line says why the group holds fewer seats than the sponsor sponsors.
+  const admins = useMemo(() => all.reduce((c, m) => (m.is_admin && sponsorOf(m) ? { ...c, [sponsorOf(m)]: (c[sponsorOf(m)] || 0) + 1 } : c), Object.create(null)), [all])
+  const sponsors = (m) => {
+    const n = counts[m.username]
+    if (!n) return ''
+    const a = admins[m.username] || 0
+    return `sponsors ${plural(n, 'seat', 'seats')}${a ? ` (${plural(a, 'administrator', 'administrators')} listed on ${a === 1 ? 'its' : 'their'} own)` : ''}`
+  }
   const facts = (m) => (seated(m) ? `${plural(live(m), 'session', 'sessions')} · ${plural(creds(m), 'credential', 'credentials')}` : '')
 
   const rowOf = (m, depth) => {

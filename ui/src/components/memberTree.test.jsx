@@ -146,3 +146,56 @@ describe('the review of #73 in the operator console (B2, B3, B8, admin)', () => 
     expect(row.hasAttribute('data-depth')).toBe(false)
   })
 })
+
+describe('the re-check of #73 in the operator console (N-B1)', () => {
+  const tenants = [{ id: 't1', slug: 'acme', display_name: 'Acme', created_at: '2026-01-01T00:00:00Z' }, { id: 't2', slug: 'pilot', display_name: 'Pilot', created_at: '2026-01-02T00:00:00Z' }]
+  beforeEach(() => {
+    vi.spyOn(api, 'tenants').mockResolvedValue({ tenants })
+    vi.spyOn(api, 'members').mockImplementation(async (slug) => ({ members: slug === 'acme' ? MEMBERS : [{ id: 'p1', username: 'pat', kind: 'person' }] }))
+    vi.spyOn(api, 'authenticators').mockResolvedValue({ authenticators: [] })
+  })
+  afterEach(() => { cleanup(); vi.restoreAllMocks() })
+  const panel = (link) => <ThemeProvider theme={defaultTheme}><TenantsPanel onToast={vi.fn()} link={link} /></ThemeProvider>
+
+  it('a link opens its groups again after another tenant and Back, and scrolls again', async () => {
+    const seen = []
+    const was = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function scroll() { seen.push(this.id) }
+    try {
+      const view = render(panel({ id: 'acme', sub: 'sub' }))
+      await waitFor(() => expect(seen).toContain('member-acme_sub'))
+      fireEvent.click(await screen.findByRole('button', { name: '2 seats sponsored by alice' }))
+      view.rerender(panel({ id: 'pilot', sub: '' }))
+      await screen.findByText('pat')
+      seen.length = 0
+      view.rerender(panel({ id: 'acme', sub: 'sub' }))
+      await waitFor(() => expect(seen).toContain('member-acme_sub'))
+      expect((await screen.findByRole('button', { name: '2 seats sponsored by alice' })).getAttribute('aria-expanded')).toBe('true')
+    } finally { Element.prototype.scrollIntoView = was }
+  })
+})
+
+describe('the operator scroll latch', () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'tenants').mockResolvedValue({ tenants: [{ id: 't1', slug: 'acme', display_name: 'Acme', created_at: '2026-01-01T00:00:00Z' }] })
+    vi.spyOn(api, 'members').mockResolvedValue({ members: MEMBERS })
+    vi.spyOn(api, 'authenticators').mockResolvedValue({ authenticators: [] })
+  })
+  afterEach(() => { cleanup(); vi.restoreAllMocks() })
+
+  it('opening a group again by hand does not scroll back to the linked seat', async () => {
+    const seen = []
+    const was = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function scroll() { seen.push(this.id) }
+    try {
+      render(<ThemeProvider theme={defaultTheme}><TenantsPanel onToast={vi.fn()} link={{ id: 'acme', sub: 'sub' }} /></ThemeProvider>)
+      await waitFor(() => expect(seen).toContain('member-acme_sub'))
+      const n = seen.filter((x) => x === 'member-acme_sub').length
+      const toggle = await screen.findByRole('button', { name: '2 seats sponsored by alice' })
+      fireEvent.click(toggle)
+      fireEvent.click(await screen.findByRole('button', { name: '2 seats sponsored by alice' }))
+      await new Promise((r) => setTimeout(r, 20))
+      expect(seen.filter((x) => x === 'member-acme_sub').length).toBe(n)
+    } finally { Element.prototype.scrollIntoView = was }
+  })
+})

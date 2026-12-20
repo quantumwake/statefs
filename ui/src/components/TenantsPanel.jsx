@@ -561,21 +561,27 @@ function TenantView({ tenant, members, rows, linkedMember, details, onSeat, onRe
   // groups: the sponsors whose seats show under them; a link opens the groups its seat sits in.
   const [groups, setGroups] = useState(() => new Set())
   useEffect(() => { setKind(''); setGroups(new Set()) }, [tenant.slug])
-  // A link opens the groups its seat sits in once, when the seat is first
-  // found: a refresh of the members never opens again a group that was closed.
+  // A link opens the groups its seat sits in when the link comes (again) and
+  // the seat is found. A refresh of the members changes none of that, so it
+  // never opens again a group that was closed.
   const linked = members.find((m) => m.username === linkedMember)
   const chain = linked ? sponsorChain(members, linkedMember) : []
-  const openedFor = useRef('')
   useEffect(() => {
-    const at = linked ? `${tenant.slug}/${linkedMember}` : ''
-    if (!at || openedFor.current === at) return
-    openedFor.current = at
-    if (chain.length) setGroups((g) => (chain.every((u) => g.has(u)) ? g : new Set([...g, ...chain])))
+    if (!linked || !chain.length) return
+    setGroups((g) => (chain.every((u) => g.has(u)) ? g : new Set([...g, ...chain])))
   }, [tenant.slug, linkedMember, !!linked]) // eslint-disable-line react-hooks/exhaustive-deps
   const tree = useMemo(() => memberRows(members, kind, (u) => groups.has(u)), [members, kind, groups])
   // The scroll waits until the row is drawn: its groups open and no filter hiding it.
+  // Once the row was brought into view, a group opened by hand later does not
+  // scroll back to it.
   const linkedHidden = !!linked && !tree.rows.includes(linked)
-  useReveal('member', linkedMember && `${tenant.slug}/${linkedMember}`, !!linked && !linkedHidden && chain.every((u) => groups.has(u)))
+  const revealed = useRef('')
+  const linkKey = linkedMember ? `${tenant.slug}/${linkedMember}` : ''
+  const readyNow = !!linked && !linkedHidden && chain.every((u) => groups.has(u))
+  // The latch is for one link: it clears when the link goes (another tenant).
+  if (!linked) revealed.current = ''
+  if (readyNow) revealed.current = linkKey
+  useReveal('member', linkKey, readyNow || (!!linked && revealed.current === linkKey))
   const toggleGroup = (u) => setGroups((g) => { const n = new Set(g); if (!n.delete(u)) n.add(u); return n })
   const allOpen = tree.parents.length > 0 && tree.parents.every((u) => groups.has(u))
   const kindChips = [{ key: 'all', name: 'every kind', count: members.length }, ...TENANT_KINDS.filter((k) => counts[k] || k === kind).map((k) => ({ key: k, name: k, count: counts[k] || 0 }))]

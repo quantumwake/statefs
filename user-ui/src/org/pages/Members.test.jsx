@@ -7,6 +7,7 @@ import { signOut } from '../../api'
 import { clear } from '../../lib/cache'
 import { login, wrap, revealed } from '../../test/directory'
 import Members from './Members'
+import { OpenNonce } from '../../lib/openRows'
 
 const MEMBERS = [
   { id: 'm-alice', identity_id: 'i-alice', username: 'alice', kind: 'person', is_admin: true, display_name: 'Alice Moreau', created_at: '2026-12-01T00:00:00Z' },
@@ -271,5 +272,61 @@ describe('the review of #73 (B2, B3, B7, B8)', () => {
     fireEvent.click(within(screen.getByRole('note')).getByRole('button', { name: 'Clear filters' }))
     expect(screen.queryByRole('note')).toBeNull()
     expect(row('coder').getAttribute('aria-expanded')).toBe('true')
+  })
+})
+
+describe('the re-check of #73 (N-B1, the scroll latch, B7, the counts)', () => {
+  const toggle = () => screen.getByRole('button', { name: '1 seat sponsored by Alice Moreau' })
+  const page = (c, n = 0) => wrap(<OpenNonce.Provider value={n}><Members ctx={c} /></OpenNonce.Provider>)
+
+  it('N-B1: a link opens its groups again after the person went elsewhere and came back', async () => {
+    const seen = await revealed(async (seen) => {
+      await login('alice', { routes })
+      const r = render(page(ctx({ routeId: 'coder' })))
+      await waitFor(() => expect(seen).toContain('member-m-coder'))
+      fireEvent.click(toggle())
+      r.rerender(page(ctx({ routeId: '' })))
+      expect(toggle().getAttribute('aria-expanded')).toBe('false')
+      seen.length = 0
+      r.rerender(page(ctx({ routeId: 'coder' })))
+      await waitFor(() => expect(seen).toContain('member-m-coder'))
+      expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    })
+    expect(seen).toContain('member-m-coder')
+  })
+
+  it('N-B1: picking the same seat again (the nonce) opens its group and scrolls again', async () => {
+    await revealed(async (seen) => {
+      await login('alice', { routes })
+      const r = render(page(ctx({ routeId: 'coder' }), 1))
+      await waitFor(() => expect(seen).toContain('member-m-coder'))
+      fireEvent.click(toggle())
+      seen.length = 0
+      r.rerender(page(ctx({ routeId: 'coder' }), 2))
+      await waitFor(() => expect(seen).toContain('member-m-coder'))
+      expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    })
+  })
+
+  it('opening the group again by hand does not scroll back to the linked seat', async () => {
+    await revealed(async (seen) => {
+      await login('alice', { routes })
+      render(page(ctx({ routeId: 'coder' })))
+      await waitFor(() => expect(seen).toContain('member-m-coder'))
+      const n = seen.length
+      fireEvent.click(toggle())
+      fireEvent.click(toggle())
+      await new Promise((r) => setTimeout(r, 20))
+      expect(seen.length).toBe(n)
+    })
+  })
+
+  it('B7: an administrator that is not a person shows the Admin tag; the sponsor line says why it is not in the group', async () => {
+    const admin = { id: 'm-ops', identity_id: 'i-ops', username: 'ops-bot', kind: 'agent', sponsor: 'alice', is_admin: true, created_at: '2026-12-04T00:00:00Z' }
+    await show('alice', { people: [...MEMBERS, admin, OTHER], g: { ...graph, members: [...MEMBERS, admin] } })
+    expect(row('ops-bot').textContent).toContain('Admin')
+    expect(row('ops-bot').textContent).toContain('Agent')
+    expect(row('Alice Moreau').textContent).toContain('sponsors 2 seats (1 administrator listed on its own)')
+    expect(toggle().textContent).toBe('1 sponsored')
   })
 })
