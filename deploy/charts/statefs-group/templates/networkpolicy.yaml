@@ -1,0 +1,127 @@
+{{- /* Defense in depth: limit who can reach each member port.
+
+     One NetworkPolicy per group, over that group's member pods (app:
+     <group>). Ingress only: it says who may OPEN a connection to a member;
+     the member's own outbound calls (to the directory, to its leader's
+     feed, to S3) are not touched.
+
+     The replica feed (feedPort) takes no credential, by design, so this
+     policy is the gate on it:
+       - members of this group (followers stream from the leader, a new
+         member bootstraps from it, a switchover drains to the candidate);
+       - members of the other groups named in networkPolicy.feedFromGroups,
+         and of every group in this release: a move between groups copies
+         the namespace from the source leader's feed into the target
+         leader;
+       - the query service, when networkPolicy.query.feed is on (its
+         block-cache access layer fetches manifests and blocks here);
+       - networkPolicy.extraFeedPeers.
+     The HTTP port (httpPort):
+       - the ingress controller's namespace (the public data plane and
+         /health, when ingress.enabled);
+       - the directory (the /admin fanout: delete, cordon, durability,
+         indexes, schema, switchover, transfer);
+       - the query service (tail scans and index reads by pod DNS);
+       - networkPolicy.extraHttpPeers (the stream proxy, for one).
+     Nothing else. The kubelet's readiness probe comes from the node, which
+     a NetworkPolicy does not block. values.yaml lists each peer with the
+     code that needs it.
+
+     Off by default (networkPolicy.enabled): it needs a CNI that enforces
+     NetworkPolicy, and a wrong peer value cuts a member off. */ -}}
+{{- $groups := .Values.groups | default list }}
+{{- $base := omit .Values "groups" }}
+{{- if $groups }}{{ $base = omit $base "groupId" }}{{ end }}
+{{- $names := list }}
+{{- range $entry := $groups }}{{ $names = append $names $entry.name }}{{ end }}
+{{- if not $groups }}{{ $groups = list (dict) }}{{ end }}
+{{- $first := true }}
+{{- range $entry := $groups }}
+{{- $v := mergeOverwrite (deepCopy $base) (omit $entry "name") }}
+{{- $app := $entry.name | default $.Release.Name }}
+{{- $np := $v.networkPolicy | default dict }}
+{{- if $np.enabled }}
+{{- $feedGroups := concat (list $app) $names ($np.feedFromGroups | default list) | uniq }}
+{{- $query := $np.query | default dict }}
+{{- $directory := $np.directory | default dict }}
+{{- /* An empty pod selector selects EVERY pod of the namespace: refuse it
+       rather than open the port to all of them. */ -}}
+{{- if not $directory.podSelector }}
+{{- fail "networkPolicy.directory.podSelector must name the directory's pod labels (an empty selector would admit every pod)" }}
+{{- end }}
+{{- if and $query.enabled (not $query.podSelector) }}
+{{- fail "networkPolicy.query.podSelector must name the query service's pod labels (an empty selector would admit every pod)" }}
+{{- end }}
+{{- if not $first }}
+---
+{{- end }}
+{{- $first = false }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $app }}-members
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $app }}
+  policyTypes: [Ingress]
+  ingress:
+    # The replica feed: no credential, so only these peers.
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  {{- range $feedGroups }}
+                  - {{ . | quote }}
+                  {{- end }}
+        {{- if and $query.enabled $query.feed }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml $query.podSelector | nindent 14 }}
+          {{- with $query.namespace }}
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+          {{- end }}
+        {{- end }}
+        {{- with $np.extraFeedPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ $v.feedPort }}
+          protocol: TCP
+    # The HTTP port: the data plane, /health, /status and /admin.
+    - from:
+        {{- if and $v.ingress.enabled $np.ingressNamespace }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.ingressNamespace | quote }}
+        {{- end }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml $directory.podSelector | nindent 14 }}
+          {{- with $directory.namespace }}
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+          {{- end }}
+        {{- if $query.enabled }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml $query.podSelector | nindent 14 }}
+          {{- with $query.namespace }}
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+          {{- end }}
+        {{- end }}
+        {{- with $np.extraHttpPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ $v.httpPort }}
+          protocol: TCP
+{{- end }}
+{{- end }}

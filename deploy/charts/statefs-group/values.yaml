@@ -214,6 +214,86 @@ ingress:
     enabled: false
     secretName: statefs-wildcard-tls
 
+# NetworkPolicy (templates/networkpolicy.yaml): defense in depth, limit who
+# can reach each member port. One policy per group, ingress only (the
+# members' own outbound calls are not limited). OFF by default: it needs a
+# CNI that enforces NetworkPolicy (kind's default CNI does not; Cilium on
+# DigitalOcean does), and a wrong peer below cuts a member off from a
+# caller it needs.
+#
+# The replica feed (feedPort) takes no credential, by design. With the
+# policy on, only these may open it:
+#   - members of this group: a follower streams from its leader
+#     (node/loops.go followOnce), a new member bootstraps blocks from it
+#     (node/bootstrap.go dialFeed), a switchover drains to the candidate
+#     (node/loops.go drainTo). Always allowed.
+#   - members of every group in this release, and of the groups in
+#     feedFromGroups: a move between groups copies the namespace from the
+#     source leader's feed into the target leader (the directory sends
+#     the source's feed address, cluster/pkg/api/transferworker.go; the
+#     target dials it, node/bootstrap.go ImportNamespace).
+#   - the query service, when query.feed is on: its block-cache access
+#     layer (QUERY_CACHE_DIR set) fetches manifests and blocks over the
+#     feed (query/pkg/access/feedsource.go).
+#   - extraFeedPeers.
+# The HTTP port (httpPort: data plane, /health, /status, /admin):
+#   - the ingress controller (ingressNamespace), when ingress.enabled: the
+#     public data plane and /health go through it (templates/ingress.yaml).
+#     An in-cluster caller that uses a member's PUBLIC host comes in
+#     through the ingress controller too.
+#   - the directory: the /admin fanout (delete, cordon, durability,
+#     indexes, schema, switchover, transfer) to each member's control URL
+#     (cluster/pkg/api/namespaces.go, indexes.go, indexmanage.go,
+#     groups.go, transfermembers.go).
+#   - the query service: tail scans and index reads by pod DNS
+#     (query/pkg/query/service.go; query/cmd/statefs-query/main.go
+#     sets its client InCluster).
+#   - extraHttpPeers (the stream proxy with inCluster on, an operator's
+#     tool pod, a metrics scraper).
+# Members do not call each other over HTTP, and nothing in this repo reads
+# /status from another pod. kubectl port-forward and the kubelet's
+# readiness probe are not stopped by a NetworkPolicy.
+networkPolicy:
+  enabled: false
+  # The namespace of the ingress controller's pods (matched by the
+  # kubernetes.io/metadata.name label). "" = no ingress controller rule.
+  ingressNamespace: ingress-nginx
+  # The directory's pods. The directory chart labels them app: <fullname>
+  # ("directory" for a release named directory, and in the umbrella chart).
+  # namespace: "" = this release's namespace. Helm merges a podSelector
+  # given in your values over this default: set a default label to null
+  # to drop it. A selector left with no labels fails the render (it would
+  # admit every pod).
+  directory:
+    podSelector:
+      app: directory
+    namespace: ""
+  # The query service's pods. The directory chart labels every query
+  # Deployment (shared and per-tenant) component: query.
+  query:
+    enabled: true
+    podSelector:
+      component: query
+    namespace: ""
+    # Also the feed port: needed when the query service runs its access
+    # layer (directory chart query.cacheDir set). false = HTTP only.
+    feed: true
+  # Other groups' release names (their pods' app label), in this
+  # namespace, whose members may open this group's feed: a namespace moves
+  # between any two groups, so list every group the directory may move a
+  # namespace from. This group, and every group of this release's groups
+  # list, are always in.
+  feedFromGroups: []
+  # More callers, as NetworkPolicyPeer objects (podSelector,
+  # namespaceSelector, ipBlock), for each port. For the stream proxy
+  # (deploy/charts/statefs-proxy, inCluster on):
+  #   extraHttpPeers:
+  #     - podSelector:
+  #         matchLabels:
+  #           component: stream-proxy
+  extraHttpPeers: []
+  extraFeedPeers: []
+
 # Coverage of the running binaries (make coverage-integration). A node
 # directory, mounted into every Go container at /coverage with GOCOVERDIR
 # pointing at it: a binary built with `go build -cover` writes its

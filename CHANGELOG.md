@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- statefs-group chart: `networkPolicy.enabled` (default `false`) renders
+  one NetworkPolicy per group. It limits who can reach each member port:
+  the replica feed only from members of the group, the groups listed in
+  `networkPolicy.feedFromGroups` (for moves between groups) and the query
+  service; the HTTP port only from the ingress controller, the directory
+  and the query service. More peers go in `extraHttpPeers` /
+  `extraFeedPeers`.
+
 ### Fixed
 
 - `POST /api/v1/tenant/grants` accepts a direct grant of `none`, with no
