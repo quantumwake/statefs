@@ -169,6 +169,11 @@ export default function Grants({ ctx }) {
           <div className="flex flex-col gap-2" role="search" aria-label="Filter the grants">
             <div className="flex flex-wrap items-center gap-2"><span className="w-14 text-xs text-studio-faint">Source</span><FilterChips label="Source" items={sourceChips} value={filters.source || 'all'} onChange={(k) => setFilter('source')(k === 'all' ? '' : k)} /></div>
             <div className="flex flex-wrap items-center gap-2"><span className="w-14 text-xs text-studio-faint">Access</span><FilterChips label="Access" items={accessChips} value={filters.access || 'all'} onChange={(k) => setFilter('access')(k === 'all' ? '' : k)} /></div>
+            <div className="hidden items-center gap-2 max-sm:flex">
+              {/* The table stacks each row on a phone, and a stacked table has no header to sort by. */}
+              <label className="flex-1"><span className="sr-only">Sort by</span><TerminalSelect size="small" value={sort.key} onChange={(key) => onSort({ key, direction: sort.direction })} options={columns.filter((c) => c.sortable).map((c) => ({ value: c.key, label: `Sort by ${c.label.toLowerCase()}` }))} /></label>
+              <TerminalButton size="small" variant="ghost" onClick={() => onSort({ key: sort.key, direction: sort.direction === 'asc' ? 'desc' : 'asc' })}>{sort.direction === 'asc' ? 'Ascending' : 'Descending'}</TerminalButton>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <label className="w-56 max-sm:w-full"><span className="sr-only">Member</span><TerminalSelect size="small" value={filters.member} onChange={setFilter('member')} options={memberOptions} /></label>
               <label className="w-56 max-sm:w-full"><span className="sr-only">Namespace</span><TerminalSelect size="small" value={filters.namespace} onChange={setFilter('namespace')} options={nsOptions} /></label>
