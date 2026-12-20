@@ -232,7 +232,9 @@ export function effectiveGrants(rows) {
     if (direct) return { ...direct, source: DIRECT, teams: [], replaces: names }
     const writes = teams.filter((g) => g.access === 'write')
     const kinds = [...new Set(writes.flatMap((g) => strings(g.kinds)))]
-    return { ...teams[0], access: writes.length ? 'write' : 'read', kinds, source: names.join(', '), teams: names, replaces: [] }
+    // `last_used_at`, when the directory sends it, is the latest of the team rows (null when none was used).
+    const used = teams.some((g) => 'last_used_at' in g) ? { last_used_at: teams.map((g) => g.last_used_at).filter(Boolean).sort().pop() ?? null } : {}
+    return { ...teams[0], ...used, access: writes.length ? 'write' : 'read', kinds, source: names.join(', '), teams: names, replaces: [] }
   })
 }
 

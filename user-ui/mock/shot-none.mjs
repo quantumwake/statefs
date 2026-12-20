@@ -49,7 +49,7 @@ async function fresh(page) {
   await page.getByText('Connected').first().waitFor({ state: 'attached' })
 }
 
-const grantRow = (page, who, ns) => page.getByRole('button', { name: new RegExp('^' + who) }).filter({ hasText: ns }).first()
+const grantRow = (page, who, ns) => page.getByRole('button', { name: new RegExp('^' + who + ' on ' + ns) }).first()
 
 async function changeGrant(page, who, ns) {
   await fresh(page)
@@ -81,7 +81,7 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await section(page, 'Grants')
     await grantRow(page, 'coder', 'Clickstream').waitFor()
     await grantRow(page, 'coder', 'Clickstream').click()
-    await page.getByText('Direct, replaces team reviewers').first().waitFor()
+    await page.getByText('No access · overrides team reviewers').first().waitFor()
     await shot('10-none-grants-page')
     // the window, opened on the none that coder has
     await changeGrant(page, 'coder', 'Clickstream')

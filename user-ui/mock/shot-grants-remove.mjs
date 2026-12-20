@@ -62,7 +62,7 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await signIn(page, 'alice')
     await section(page, 'Grants')
     // a row that a team gives (carol, team reviewers, not on release-notes)
-    const teamRow = page.getByRole('button', { name: /^carol/ }).filter({ hasText: /Team reviewers/ }).filter({ hasNotText: 'release-notes' }).first()
+    const teamRow = page.getByRole('row').filter({ hasText: /^carol/ }).filter({ hasText: /Team reviewers/ }).filter({ hasNotText: 'release-notes' }).first().getByRole('button', { name: /^carol on / })
     await teamRow.waitFor()
     await teamRow.click()
     await button(page, 'No access for carol here').waitFor()
@@ -85,7 +85,7 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await shot('23-remove-confirm-seat')
     await page.keyboard.press('Escape')
     // a direct grant over a team grant (carol, release-notes): before and after Revoke
-    const direct = page.getByRole('button', { name: /^carol/ }).filter({ hasText: 'release-notes' }).first()
+    const direct = page.getByRole('row').filter({ hasText: /^carol/ }).filter({ hasText: 'release-notes' }).first().getByRole('button', { name: /^carol on / })
     await direct.click()
     await button(page, 'Revoke').last().waitFor()
     await shot('24-remove-direct-over-team-row')

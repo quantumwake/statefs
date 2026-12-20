@@ -7,14 +7,36 @@
 import * as Kinds from './allowedKinds'
 import { sponsorsOwner } from './access'
 
-// sourceWords: where an effective grant comes from. "Direct", or the
-// teams. A direct grant over a team grant says so.
+// sourceParts: where an effective grant comes from, in parts, so a screen can
+// make each team a link. { lead, tie, teams }: the lead ("Direct",
+// "No-access grant", "Team", "Teams"), then the tie ("replaces team",
+// "overrides team") and the team names. A direct none always leads with
+// "No-access grant": it names the grant, not what the seat has in the end (an
+// administrator or an owner keeps access through a none; see keptWords), and
+// the none rows sort together.
+//   Team reviewers                    Teams a, b
+//   Direct                            Direct · replaces team reviewers
+//   No-access grant                   No-access grant · overrides team reviewers
+// An older directory says only that a team is replaced: the names are empty
+// and the tie says "a team".
+export function sourceParts(g) {
+  if (g && !Kinds.isDirect(g) && g.teams?.length) return { lead: g.teams.length === 1 ? 'Team' : 'Teams', tie: '', teams: g.teams }
+  const names = g?.replaces || []
+  const none = g?.access === 'none'
+  const verb = none ? 'overrides' : 'replaces'
+  const lead = none ? NONE_GRANT : 'Direct'
+  if (names.length) return { lead, tie: `${verb} ${names.length === 1 ? 'team' : 'teams'}`, teams: names }
+  if (g?.replaces_team) return { lead, tie: `${verb} a team`, teams: [] }
+  return { lead, tie: '', teams: [] }
+}
+
+export const NONE_GRANT = 'No-access grant'
+
+// sourceWords: the same, as one line of text.
 export function sourceWords(g) {
-  if (!g || Kinds.isDirect(g) || !g.teams?.length) {
-    if (!g?.replaces?.length) return g?.replaces_team ? 'Direct, replaces a team' : 'Direct'
-    return `Direct, replaces ${g.replaces.length === 1 ? 'team' : 'teams'} ${g.replaces.join(', ')}`
-  }
-  return `${g.teams.length === 1 ? 'Team' : 'Teams'} ${g.teams.join(', ')}`
+  const { lead, tie, teams } = sourceParts(g)
+  if (!tie) return `${lead}${teams.length ? ` ${teams.join(', ')}` : ''}`
+  return `${lead} \u00b7 ${tie}${teams.length ? ` ${teams.join(', ')}` : ''}`
 }
 
 // underTeam: a team also reaches this pair, so a direct grant replaces it
@@ -192,16 +214,36 @@ export function noneItem(rows, kept = []) {
 // owner, a namespace open to all, the sponsor of the owner. A sponsor reads
 // for sure and may write (the invitation decides, the console cannot see it),
 // so its route says read and `atLeast`. null: the member or the record is not
-// known, so no route can be named.
+// known, so no route can be named, except an administrator's: that one needs
+// no record.
 export function keptRoutes(member, meta, members) {
+  if (!member) return null
   // A record that failed to load is only { namespace }: it says nothing about the owner.
-  if (!member || !(meta?.pinned_at || meta?.owner_membership_id || meta?.created_by_membership_id || meta?.display_name)) return null
+  if (!(meta?.pinned_at || meta?.owner_membership_id || meta?.created_by_membership_id || meta?.display_name)) {
+    return member.is_admin ? [{ type: 'admin', access: 'write', replaced: false }] : null
+  }
   const routes = []
   if (member.is_admin) routes.push({ type: 'admin', access: 'write', replaced: false })
   if (member.id && meta.owner_membership_id === member.id) routes.push({ type: 'owner', access: 'write', replaced: false })
   if (!meta.owner_membership_id && !meta.created_by_membership_id) routes.push({ type: 'operator_pin', access: 'write', replaced: false })
   if (sponsorsOwner(member, meta, members)) routes.push({ type: 'sponsor', access: 'read', atLeast: true, replaced: false })
   return routes
+}
+
+// keptWords: what a seat with a direct none still has, from keptRoutes, in a
+// few words: the strongest route first ("still writes as administrator"). ''
+// when no route is kept, or when the routes are not known (null).
+const KEPT_WORDS = {
+  admin: 'still writes as administrator',
+  owner: 'still writes as owner',
+  operator_pin: 'still writes: the namespace is open to its organization',
+  // A sponsor reads for sure, and with sponsor_access own (the default) acts as the owner.
+  sponsor: 'still at least reads as sponsor of the owner',
+}
+export function keptWords(routes) {
+  if (!routes?.length) return ''
+  const first = [...routes].sort((a, b) => (b.access === 'write') - (a.access === 'write'))[0]
+  return KEPT_WORDS[first.type] || `still has ${first.access} access`
 }
 
 // LOCKED_OWNER: what an owner who is not an administrator can do on a row that

@@ -170,17 +170,23 @@ export function OwnsList({ member, canShare, shared, onSelect, onShare }) {
   )
 }
 
+// useSeatGrants: the rows of the Granted list of a seat. An administrator reads
+// the seat's effective grants (the graph holds the direct ones only, so it
+// cannot show a team grant, nor a direct grant that replaces one). Any other
+// seat reads the graph. `source` is undefined until the rows are read.
+export function useSeatGrants(member, graph) {
+  const admin = session.isAdmin()
+  const seatGrants = useResource(`grants:seat:${member.id}`, () => (admin ? api.grants('', member.username) : Promise.resolve(null)))
+  const source = admin ? seatGrants.data?.grants : graph.grants.filter((g) => g.membership_id === member.id)
+  return { source, grants: effectiveGrants(source) }
+}
+
 // GrantedList: the namespaces other members shared with this seat — the
 // access, the owner (a link), and the actions of the Grants page for the owner
 // or an admin (RowActions: the same rules and confirmations; the line that
 // says what is left shows above the list, and the row stays in view).
 export function GrantedList({ member, graph, onSelect, onRefresh, onChangeGrant, log }) {
-  // An administrator reads the seat's effective grants (the graph holds the direct ones only, so it
-  // cannot show a team grant, nor a direct grant that replaces one). Any other seat reads the graph.
-  const admin = session.isAdmin()
-  const seatGrants = useResource(`grants:seat:${member.id}`, () => (admin ? api.grants('', member.username) : Promise.resolve(null)))
-  const source = admin ? seatGrants.data?.grants : graph.grants.filter((g) => g.membership_id === member.id)
-  const grants = effectiveGrants(source)
+  const { source, grants } = useSeatGrants(member, graph)
   const metas = useNamespaceMetas(grants.map((g) => g.namespace))
   const me = session.claims().membership
   const manage = session.canSetKinds()
@@ -280,6 +286,9 @@ export function MemberDetails({ member, graph, grantsTick, onCredential, onGrant
   const live = graph.session_counts?.[member.id] || 0
   const owns = graph.owned_counts?.[member.id] || 0
   const granted = graph.granted_counts?.[member.id] || {}
+  // The heading counts the rows of the list under it: every namespace the seat is granted,
+  // a none and a team grant too (granted_counts has only the read and write grants).
+  const rowsOfGranted = useSeatGrants(member, graph)
   const canShare = self || session.isAdmin()
   const shared = useSharedCounts(canShare, `${grantsTick}:${graph.grants.length}`)
   const act = async (fn, msg) => { try { await fn(); log(msg); onRefresh() } catch (e) { log(msg + ' failed: ' + (e.message || e)) } }
@@ -307,7 +316,7 @@ export function MemberDetails({ member, graph, grantsTick, onCredential, onGrant
       <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Owns · ${owns.toLocaleString()}`} depth={1} items={{
         list: { content: <div className="flex max-h-72 flex-col"><OwnsList member={member} canShare={canShare} shared={shared} onSelect={onSelect} onShare={onShare} /></div> },
       }} /></div>
-      <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={`Granted · ${(granted.read || 0) + (granted.write || 0)} direct`} depth={1} items={{
+      <div className="bg-studio-card"><TerminalTabViewSection look="studio" title={rowsOfGranted.source ? `Granted · ${rowsOfGranted.grants.length}` : 'Granted'} depth={1} items={{
         list: { content: <GrantedList member={member} graph={graph} onSelect={onSelect} onRefresh={onRefresh} onChangeGrant={onChangeGrant} log={log} /> },
       }} /></div>
       {(self || session.isAdmin()) && (

@@ -2,7 +2,7 @@
 // grant takes from an account that its team gives access to (RFC-0039
 // example 4: dee loses post.decision).
 import { describe, it, expect } from 'vitest'
-import { accessCounts, directLoss, keptRoutes, noneItem, resultWords, sourceWords, teamHeadline, teamLine, underTeam } from './teamGrants'
+import { accessCounts, directLoss, keptRoutes, keptWords, noneItem, resultWords, sourceWords, teamHeadline, teamLine, underTeam } from './teamGrants'
 import { noneKept, noneLine } from './access'
 import { effectiveGrants } from './allowedKinds'
 
@@ -34,17 +34,18 @@ describe('effectiveGrants', () => {
 
 describe('sourceWords for a direct none', () => {
   it('names the teams it replaces, or says a team when only replaces_team is known', () => {
-    expect(sourceWords({ source: 'direct', access: 'none', replaces: ['reviewers'] })).toBe('Direct, replaces team reviewers')
-    expect(sourceWords({ source: 'direct', access: 'none', replaces: [], replaces_team: true })).toBe('Direct, replaces a team')
-    expect(sourceWords({ source: 'direct', access: 'none', replaces: [] })).toBe('Direct')
+    expect(sourceWords({ source: 'direct', access: 'none', replaces: ['reviewers'] })).toBe('No-access grant \u00b7 overrides team reviewers')
+    expect(sourceWords({ source: 'direct', access: 'none', replaces: [], replaces_team: true })).toBe('No-access grant \u00b7 overrides a team')
+    // a none names the grant, so all the none rows read (and sort) alike
+    expect(sourceWords({ source: 'direct', access: 'none', replaces: [] })).toBe('No-access grant')
   })
 })
 
 describe('sourceWords', () => {
   it('says direct, the teams, or what a direct grant replaces', () => {
     expect(sourceWords({ source: 'direct', replaces: [] })).toBe('Direct')
-    expect(sourceWords({ source: 'direct', replaces: ['reviewers'] })).toBe('Direct, replaces team reviewers')
-    expect(sourceWords({ source: 'direct', replaces: ['a', 'b'] })).toBe('Direct, replaces teams a, b')
+    expect(sourceWords({ source: 'direct', replaces: ['reviewers'] })).toBe('Direct \u00b7 replaces team reviewers')
+    expect(sourceWords({ source: 'direct', replaces: ['a', 'b'] })).toBe('Direct \u00b7 replaces teams a, b')
     expect(sourceWords({ source: 'reviewers', teams: ['reviewers'] })).toBe('Team reviewers')
     expect(sourceWords({ source: 'a, b', teams: ['a', 'b'] })).toBe('Teams a, b')
   })
@@ -217,5 +218,20 @@ describe('the words for a direct none', () => {
     expect(noneKept('Bob', { id: 'm-bob' }, meta, [])).toBe('Bob keeps write access through ownership. What the teams give does not count.')
     expect(noneKept('Kay', { id: 'm-kay', username: 'kay' }, { owner_membership_id: 'm-bot' }, [{ id: 'm-bot', sponsor: 'kay' }])).toBe('Kay keeps at least read access through sponsorship. What the teams give does not count.')
     expect(noneKept('Dee', { id: 'm-dee' }, meta, [])).toBe('')
+  })
+})
+
+describe('keptWords and keptRoutes (re-check N2, N8, write first)', () => {
+  const meta = { namespace: 'n', display_name: 'n', owner_membership_id: 'm-bob' }
+  it('a write route leads: an administrator who also sponsors the owner still writes', () => {
+    expect(keptWords([{ type: 'sponsor', access: 'read', atLeast: true }, { type: 'admin', access: 'write' }])).toBe('still writes as administrator')
+  })
+  it('a sponsor at least reads (with sponsor_access own it acts as the owner)', () => {
+    expect(keptWords([{ type: 'sponsor', access: 'read', atLeast: true }])).toBe('still at least reads as sponsor of the owner')
+  })
+  it('an administrator keeps write even when the record of the namespace did not load', () => {
+    expect(keptRoutes({ username: 'kay', is_admin: true }, { namespace: 'n' }, [])).toEqual([{ type: 'admin', access: 'write', replaced: false }])
+    expect(keptRoutes({ username: 'kay' }, { namespace: 'n' }, [])).toBeNull()
+    expect(keptRoutes({ username: 'kay', id: 'm-kay' }, meta, [])).toEqual([])
   })
 })
