@@ -206,12 +206,20 @@ func prepareAppend(w http.ResponseWriter, r *http.Request, member *node.Node, ga
 		}
 	}
 
-	records := make([]types.Record, len(raw))
-	for i, r := range raw {
-		if err := json.Unmarshal(r, &records[i]); err != nil {
-			writeCapError(w, http.StatusBadRequest, "body must be a JSON array of records", "bad_body")
-			return nil, false
-		}
+	// types.DecodeRecords keeps every number exact: an integer is an
+	// int64, so one beyond 2^53 is not rounded to a float64. A number with
+	// no exact int64 or float64 form is refused, not rounded (400
+	// bad_number). It decodes the same bytes the caps above measured.
+	records, index, err := types.DecodeRecords(body, len(raw))
+	if errors.Is(err, types.ErrNumberOutOfRange) {
+		writeCapError(w, http.StatusBadRequest,
+			fmt.Sprintf("record %d: %v; send it as a string", index, err), "bad_number")
+		return nil, false
+	}
+
+	if err != nil {
+		writeCapError(w, http.StatusBadRequest, "body must be a JSON array of records", "bad_body")
+		return nil, false
 	}
 
 	// The allowed kinds (RFC-0035, kinds.go): one refused row refuses the
