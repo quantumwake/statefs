@@ -125,6 +125,17 @@ seat('acme', 'nightly-etl')
 seat('acme', 'scout')
 const aCoder = seat('acme', 'coder')
 const aGateway = seat('acme', 'slack-gateway')
+// MOCK_FLEET=<n> seats n more agent and service seats in acme, sponsored in
+// turn by alice, bob and carol, with a few agents under the agent coder: an
+// organization of many machine seats, for the Members screenshots. Off by
+// default, so the tests see the plain set.
+for (let k = 0; k < Number(process.env.MOCK_FLEET || 0); k++) {
+  const kind = k % 3 === 2 ? 'service' : 'agent'
+  const by = k % 7 === 6 ? 'coder' : ['alice', 'bob', 'carol'][k % 3]
+  const name = `${kind === 'agent' ? 'agent' : 'svc'}-${String(k + 1).padStart(3, '0')}`
+  identity(name, kind, { sponsor: by })
+  seat('acme', name, false, 200 - k)
+}
 const lAlice = seat('lab', 'alice', true)
 seat('lab', 'lab-bot')
 tenant('app-made', 'Made by an application', 100).application = true
