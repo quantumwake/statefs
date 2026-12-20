@@ -439,11 +439,14 @@ function Links({ d, url, answer, reload, log }) {
     setRemoving(null); setErr('')
     try {
       const m = await memberName(d)
-      const channelId = m && d.links.remove?.revoke ? await P.channelIdOf(d, item, deps()) : ''
-      await P.removeLink(d, url, item, channelId, m, items, deps())
+      const found = m && d.links.remove?.revoke ? await P.resolveChannel(d, item, deps()) : {}
+      await P.removeLink(d, url, item, found, m, items, deps())
       log(`${d.title}: link removed`)
       reload()
-    } catch (e) { setErr(P.errorWords(d, e)) }
+    } catch (e) {
+      setErr(P.errorWords(d, e))
+      if (e?.code === 'channel_unknown') reload() // the link itself is gone
+    }
   }
 
   return (

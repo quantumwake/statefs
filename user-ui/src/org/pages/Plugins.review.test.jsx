@@ -332,3 +332,28 @@ describe('Plugins page: review fixes', () => {
     })
   })
 })
+
+describe('Plugins page: a link to a channel that home cannot name for sure', () => {
+  beforeEach(() => { signOut(); clear(); log.mockClear(); P.clearReturn(); P.clearPending?.() })
+  afterEach(cleanup)
+
+  it('the link goes from the list, the grant stays, and the page names the two channels', async () => {
+    let links = [{ conversation: 'support', channel: 'C1', channel_name: '#support', state: 'running' }]
+    const member = 'acme.bridge-acme'
+    const calls = await signIn(base({
+      [`GET ${CHAT_URL}/v1/chat`]: () => [200, { connected: true, team_name: 'acme.chat.example.com', links }],
+      'GET /api/v1/tenant/members': [200, { members: [{ username: member, kind: 'service' }] }],
+      'GET /api/v1/cluster/namespaces': [200, { namespaces: [ns('ns-1', 'support'), ns('ns-2', 'support')] }],
+      'GET /api/v1/tenant/grants': [200, { grants: [{ username: member, namespace: 'ns-2', access: 'write', source: 'direct' }] }],
+      [`DELETE ${CHAT_URL}/v1/chat/links/support`]: () => { links = []; return [204, null] },
+    }))
+    show([CHAT_URL])
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
+    await screen.findByText('support → #support')
+    fireEvent.click(screen.getByRole('button', { name: CHAT.link_actions.remove.label || 'Remove' }))
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    expect(await screen.findByText(/may still have access to the channel: 2 channels are named “support” \(ns-1, ns-2\)/)).toBeTruthy()
+    await waitFor(() => expect(screen.queryByText('support → #support')).toBeNull())
+    expect(calls.some((c) => c.key === 'DELETE /api/v1/tenant/grants')).toBe(false)
+  })
+})
