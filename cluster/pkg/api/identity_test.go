@@ -98,7 +98,10 @@ type fakeIdentity struct {
 	upsertGrantErr error
 	ownerErr       error
 	creatorErr     error
-	accessErr      error // SeatAccess and NamespaceAccess (access_fake_test.go)
+	// tenantsCreatedErr makes TenantsCreatedBy fail (the route's
+	// application check refuses then).
+	tenantsCreatedErr error
+	accessErr         error // SeatAccess and NamespaceAccess (access_fake_test.go)
 	// identityErr and membershipErr fail the lookup of one named seat
 	// (by username, by identity id), so a handler's store error answer
 	// can be reached without failing the rest of the request.
@@ -400,6 +403,10 @@ func (f *fakeIdentity) ListTenants(context.Context) ([]postgres.Tenant, error) {
 }
 
 func (f *fakeIdentity) TenantsCreatedBy(_ context.Context, membershipID string) ([]postgres.Tenant, error) {
+	if f.tenantsCreatedErr != nil {
+		return nil, f.tenantsCreatedErr
+	}
+
 	var out []postgres.Tenant
 	for _, t := range f.tenants {
 		if t.CreatedByMembershipID != nil && *t.CreatedByMembershipID == membershipID {

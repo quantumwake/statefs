@@ -223,9 +223,12 @@ A namespace's `scope` is a JSON object. Two mechanisms use it:
    /api/v1/cluster/route/{id}` names a namespace's group and member, so
    it answers a seat only for a namespace that seat may open, by the
    rule of a read ticket: the owner, an administrator, the owner's
-   sponsor, a direct or team grant, or an operator-created pin. An
-   application routes only the namespaces of the tenants it created
-   (D-A3). The operator routes every namespace. Every other caller gets
+   sponsor, a direct or team grant, or an operator-created pin. The key
+   must hold the `read` cap, as for a read ticket. A pin with no tenant
+   routes for no seat. An application (a `_cluster` seat without
+   `manage`) routes only the namespaces of the tenants it created
+   (D-A3). The operator routes every namespace, except that a namespace
+   in the trash still follows the trash wall. Every other caller gets
    the 404 of a name that does not exist. A grant ticket for that
    namespace still routes it. Code: `tenantMayRoute`, `seatMayOpen`,
    `applicationMayRoute` (`server.go`).

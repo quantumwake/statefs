@@ -17,7 +17,8 @@
 - `GET /api/v1/cluster/route/{id}` answers only for a namespace that the
   caller may open. A seat needs the access of a read ticket (owner,
   administrator, sponsor, a direct or team grant, or an operator-created
-  pin). An application routes only the namespaces of the tenants it
+  pin) and a key with the `read` cap. A pin with no tenant routes for no
+  seat. An application routes only the namespaces of the tenants it
   created. Every other caller gets the same 404 as a name that does not
   exist.
 - `POST /api/v1/tenant/grants` accepts a direct grant of `none`, with no

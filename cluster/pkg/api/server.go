@@ -767,11 +767,15 @@ func (s *Server) tenantMayRoute(r *http.Request, namespace string) bool {
 		return false
 	}
 
-	if !found || nsTenant == "" {
-		return true
+	// A pin with no tenant is no seat's: the record route and the ticket
+	// refuse it too.
+	if !found || nsTenant == "" || nsTenant != id.TenantID {
+		return false
 	}
 
-	if nsTenant != id.TenantID {
+	// The route serves a read: a key without the read cap gets no ticket,
+	// so it gets no route either.
+	if !id.Can(auth.CapRead) {
 		return false
 	}
 

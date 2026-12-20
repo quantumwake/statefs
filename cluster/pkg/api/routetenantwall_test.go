@@ -9,6 +9,7 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +28,7 @@ import (
 // records "mine" as tenant t-a's operator-created namespace, "owned" as
 // t-a's namespace owned by the seat m-owner (m-grantee holds read on it),
 // and t-a as a tenant that the application seat app-m1 created.
-func tenantWallHarness(t *testing.T) (*httptest.Server, *auth.JWT) {
+func tenantWallHarness(t *testing.T) (*httptest.Server, *auth.JWT, *fakeIdentity) {
 	t.Helper()
 	dir := inmem.NewDirectory()
 	reg := inmem.NewRegistry()
@@ -67,11 +68,11 @@ func tenantWallHarness(t *testing.T) (*httptest.Server, *auth.JWT) {
 	srv.ChosenIDs = api.ChosenIDsAny // this rig predates the chosen-id rule
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return ts, minter
+	return ts, minter, ids
 }
 
 func TestRouteAnswer_TenantWall(t *testing.T) {
-	ts, minter := tenantWallHarness(t)
+	ts, minter, _ := tenantWallHarness(t)
 	mint := func(claims auth.Claims) string {
 		t.Helper()
 		tok, err := minter.Mint(claims, time.Hour)
@@ -89,7 +90,7 @@ func TestRouteAnswer_TenantWall(t *testing.T) {
 	}
 
 	// The namespace's own tenant resolves it.
-	if code, body := get("/api/v1/cluster/route/mine", mint(auth.Claims{"sub": "a-reader", "tenant_id": "t-a"})); code != http.StatusOK {
+	if code, body := get("/api/v1/cluster/route/mine", mint(auth.Claims{"sub": "a-reader", "tenant_id": "t-a", "caps": []string{"read"}})); code != http.StatusOK {
 		t.Fatalf("own tenant: %d %s, want 200", code, body)
 	}
 
@@ -112,7 +113,7 @@ func TestRouteAnswer_TenantWall(t *testing.T) {
 	// a grantee and an administrator get the answer; another seat gets
 	// the 404 of an unpinned name.
 	seat := func(membership string, admin bool) string {
-		return mint(auth.Claims{"sub": membership, "identity": "i-" + membership, "tenant": "acme", "tenant_id": "t-a", "membership": membership, "is_admin": admin})
+		return mint(auth.Claims{"sub": membership, "identity": "i-" + membership, "tenant": "acme", "tenant_id": "t-a", "membership": membership, "is_admin": admin, "caps": []string{"read"}})
 	}
 	for _, c := range []struct {
 		who   string
@@ -130,8 +131,8 @@ func TestRouteAnswer_TenantWall(t *testing.T) {
 
 	// Another tenant is refused — with exactly the body an unpinned
 	// namespace gets, so the route says nothing about existence.
-	codeB, bodyB := get("/api/v1/cluster/route/mine", mint(auth.Claims{"sub": "b-reader", "tenant_id": "t-b"}))
-	codeNone, bodyNone := get("/api/v1/cluster/route/nowhere", mint(auth.Claims{"sub": "b-reader", "tenant_id": "t-b"}))
+	codeB, bodyB := get("/api/v1/cluster/route/mine", mint(auth.Claims{"sub": "b-reader", "tenant_id": "t-b", "caps": []string{"read"}}))
+	codeNone, bodyNone := get("/api/v1/cluster/route/nowhere", mint(auth.Claims{"sub": "b-reader", "tenant_id": "t-b", "caps": []string{"read"}}))
 	if codeB != http.StatusNotFound {
 		t.Fatalf("another tenant resolving mine: %d %s, want 404 (the route answer is an existence oracle plus that tenant's position)", codeB, bodyB)
 	}
@@ -155,5 +156,77 @@ func TestRouteAnswer_TenantWall(t *testing.T) {
 	// A legacy bearer with no tenant_id keeps working, as on the named route.
 	if code, body := get("/api/v1/cluster/route/mine", mint(auth.Claims{"sub": "legacy"})); code != http.StatusOK {
 		t.Fatalf("tenant-less bearer: %d %s, want 200", code, body)
+	}
+}
+
+// TestRouteAnswer_FailsClosed: every lookup the route's wall makes refuses
+// when it fails, and a pin with no tenant, or a key without read, routes
+// for no seat and no application. Each refusal is the 404 of an unpinned
+// name.
+func TestRouteAnswer_FailsClosed(t *testing.T) {
+	ts, minter, ids := tenantWallHarness(t)
+	mint := func(claims auth.Claims) string {
+		t.Helper()
+		tok, err := minter.Mint(claims, time.Hour)
+		if err != nil {
+			t.Fatalf("mint: %v", err)
+		}
+		return tok
+	}
+	route := func(ns, tok string) int {
+		t.Helper()
+		resp := call(t, ts, http.MethodGet, "/api/v1/cluster/route/"+ns, tok, "")
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	seat := func(membership string, caps ...string) string {
+		return mint(auth.Claims{"sub": membership, "identity": "i-" + membership, "tenant": "acme", "tenant_id": "t-a", "membership": membership, "caps": caps})
+	}
+	app := mint(auth.Claims{"sub": "app", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-cluster", "membership": "app-m1"})
+	boom := errors.New("store down")
+
+	// The baseline: each of these routes when nothing fails.
+	if code := route("owned", seat("m-grantee", "read")); code != http.StatusOK {
+		t.Fatalf("grantee baseline: %d, want 200", code)
+	}
+	if code := route("mine", seat("m-peer", "read")); code != http.StatusOK {
+		t.Fatalf("operator-created pin baseline: %d, want 200", code)
+	}
+	if code := route("mine", app); code != http.StatusOK {
+		t.Fatalf("application baseline: %d, want 200", code)
+	}
+
+	// A key without the read cap gets no ticket, so it gets no route.
+	if code := route("owned", seat("m-owner", "own", "write")); code != http.StatusNotFound {
+		t.Fatalf("a key without read: %d, want 404", code)
+	}
+
+	// A pin with no tenant routes for no seat and no application.
+	ids.owners["mine"] = [2]string{"", ""}
+	if code := route("mine", seat("m-peer", "read")); code != http.StatusNotFound {
+		t.Fatalf("a seat routing a pin with no tenant: %d, want 404", code)
+	}
+	if code := route("mine", app); code != http.StatusNotFound {
+		t.Fatalf("an application routing a pin with no tenant: %d, want 404", code)
+	}
+	ids.owners["mine"] = [2]string{"t-a", ""}
+
+	for _, c := range []struct {
+		name string
+		set  func(error)
+		tok  string
+		ns   string
+	}{
+		{"owner read, seat", func(e error) { ids.ownerErr = e }, seat("m-grantee", "read"), "owned"},
+		{"owner read, application", func(e error) { ids.ownerErr = e }, app, "mine"},
+		{"creator read (grant gate)", func(e error) { ids.creatorErr = e }, seat("m-peer", "read"), "mine"},
+		{"grant read", func(e error) { ids.grantErr = e }, seat("m-grantee", "read"), "owned"},
+		{"tenants of the application", func(e error) { ids.tenantsCreatedErr = e }, app, "mine"},
+	} {
+		c.set(boom)
+		if code := route(c.ns, c.tok); code != http.StatusNotFound {
+			t.Errorf("%s fails: %d, want 404", c.name, code)
+		}
+		c.set(nil)
 	}
 }

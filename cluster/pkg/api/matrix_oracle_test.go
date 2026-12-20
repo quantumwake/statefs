@@ -731,6 +731,10 @@ func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 			return want(http.StatusNotFound, "§3 tenant wall")
 		}
 
+		if !a.can("read") {
+			return want(http.StatusNotFound, "§3 the route serves a read: a key without read gets none")
+		}
+
 		if n.trashed && !w.oTrashSees(a, n) {
 			return want(http.StatusNotFound, "trash wall")
 		}
