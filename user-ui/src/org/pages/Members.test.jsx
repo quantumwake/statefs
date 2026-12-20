@@ -2,7 +2,7 @@
 // it, the keyboard does the same, a link opens one, and the actions work from
 // the open row.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
 import { signOut } from '../../api'
 import { clear } from '../../lib/cache'
 import { login, wrap, revealed } from '../../test/directory'
@@ -225,5 +225,51 @@ describe('the sort control and the search write the address', () => {
     fireEvent.change(screen.getByLabelText('Search the members'), { target: { value: 'car' } })
     await waitFor(() => expect(new URLSearchParams(window.location.search).get('q')).toBe('car'))
     expect(screen.getByRole('status').textContent).toBe('1 of 4 members')
+  })
+})
+
+describe('the review of #73 (B2, B3, B7, B8)', () => {
+  it('B2: a link to a seat inside a group scrolls to it on a cold load, once the group is open', async () => {
+    const seen = await revealed(async (seen) => {
+      await login('alice', { routes })
+      // the first render has no members yet (a cold load); they arrive later
+      const r = render(wrap(<Members ctx={ctx({ routeId: 'coder', people: [], g: { ...graph, members: [] }, loaded: false })} />))
+      expect(seen).toEqual([])
+      r.rerender(wrap(<Members ctx={ctx({ routeId: 'coder' })} />))
+      await waitFor(() => expect(seen).toContain('member-m-coder'))
+    })
+    expect(seen).toContain('member-m-coder')
+    expect(screen.getByRole('button', { name: '1 seat sponsored by Alice Moreau' }).getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('B3: a refresh of the list does not open again a group that the person closed', async () => {
+    await login('alice', { routes })
+    const r = render(wrap(<Members ctx={ctx({ routeId: 'coder' })} />))
+    const toggle = () => screen.getByRole('button', { name: '1 seat sponsored by Alice Moreau' })
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(toggle())
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    // the 30-second refresh: a new list with the same members
+    r.rerender(wrap(<Members ctx={ctx({ routeId: 'coder', people: [...MEMBERS.map((m) => ({ ...m })), { ...OTHER }] })} />))
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('B7: each row shows its role tag and its kind', async () => {
+    await show()
+    openGroup()
+    expect(row('Alice Moreau').textContent).toContain('Admin')
+    expect(row('Alice Moreau').textContent).toContain('Person')
+    expect(row('Carol Diaz').textContent).toContain('Member')
+    expect(row('Carol Diaz').textContent).not.toContain('Admin')
+    expect(row('coder').textContent).toContain('Agent')
+  })
+
+  it('B8: a link to a seat that the filters hide says so, and Clear filters shows it', async () => {
+    window.history.replaceState(null, '', '/?kind=person')
+    await show('alice', { routeId: 'coder' })
+    expect(screen.getByRole('note').textContent).toContain('coder is hidden by the filters.')
+    fireEvent.click(within(screen.getByRole('note')).getByRole('button', { name: 'Clear filters' }))
+    expect(screen.queryByRole('note')).toBeNull()
+    expect(row('coder').getAttribute('aria-expanded')).toBe('true')
   })
 })

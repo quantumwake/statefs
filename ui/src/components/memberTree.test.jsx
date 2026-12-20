@@ -4,9 +4,9 @@
 // kind chips filter the table, and a seat whose sponsor they hide is a
 // top-level row with its sponsor named. A link to a seat opens its groups.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
-import TenantsPanel, { memberRows, sponsorChain, sponsorOf } from './TenantsPanel'
+import TenantsPanel, { memberRows, sponsorChain, sponsorOf, parentOf } from './TenantsPanel'
 import { api } from '../api'
 
 const MEMBERS = [
@@ -30,10 +30,16 @@ describe('memberRows', () => {
 
   it('an administrator is never hidden in a closed group: it is a top-level row', () => {
     const admin = { id: 'm9', username: 'ops-bot', kind: 'agent', sponsor: 'alice', is_admin: true }
-    expect(sponsorOf(admin)).toBe('')
+    expect(parentOf(admin)).toBe('')
+    expect(sponsorOf(admin)).toBe('alice')
     const closed = memberRows([...MEMBERS, admin], '', () => false)
     expect(names(closed)).toContain('ops-bot:0')
     expect(closed.count.get('alice')).toBe(2)
+  })
+
+  it('people come first, then the seats, each by username (B4)', () => {
+    const list = [{ username: 'zoe', kind: 'person' }, { username: 'a-svc', kind: 'service' }, { username: 'amy', kind: 'person' }]
+    expect(memberRows(list, '', () => false).rows.map((m) => m.username)).toEqual(['amy', 'zoe', 'a-svc'])
   })
 
   it('a kind filter keeps a seat whose sponsor it hides, as a top-level row', () => {
@@ -86,5 +92,57 @@ describe('the member table groups seats under their sponsor', () => {
     page({ id: 'acme', sub: 'sub' })
     await screen.findAllByText('sub')
     expect(document.getElementById('member-acme_sub').getAttribute('data-depth')).toBe('2')
+  })
+})
+
+describe('the review of #73 in the operator console (B2, B3, B8, admin)', () => {
+  const tenants = [{ id: 't1', slug: 'acme', display_name: 'Acme', created_at: '2026-01-01T00:00:00Z' }]
+  beforeEach(() => {
+    vi.spyOn(api, 'tenants').mockResolvedValue({ tenants })
+    vi.spyOn(api, 'members').mockResolvedValue({ members: MEMBERS })
+    vi.spyOn(api, 'authenticators').mockResolvedValue({ authenticators: [] })
+  })
+  afterEach(() => { cleanup(); vi.restoreAllMocks() })
+  const page = (link) => render(<ThemeProvider theme={defaultTheme}><TenantsPanel onToast={vi.fn()} link={link} /></ThemeProvider>)
+
+  it('B2: a link to a nested seat scrolls to its row once the groups are open', async () => {
+    const seen = []
+    const was = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function scroll() { seen.push(this.id) }
+    try {
+      page({ id: 'acme', sub: 'sub' })
+      await waitFor(() => expect(seen).toContain('member-acme_sub'))
+    } finally { Element.prototype.scrollIntoView = was }
+  })
+
+  it('B3: a refresh of the members does not open again a group that was closed', async () => {
+    const view = page({ id: 'acme', sub: 'sub' })
+    const toggle = async () => screen.findByRole('button', { name: '2 seats sponsored by alice' })
+    // the link opens the group in an effect after the first draw
+    await waitFor(async () => expect((await toggle()).getAttribute('aria-expanded')).toBe('true'))
+    fireEvent.click(await toggle())
+    expect((await toggle()).getAttribute('aria-expanded')).toBe('false')
+    api.members.mockResolvedValue({ members: MEMBERS.map((m) => ({ ...m })) })
+    view.rerender(<ThemeProvider theme={defaultTheme}><TenantsPanel onToast={vi.fn()} link={{ id: 'acme', sub: 'sub' }} /></ThemeProvider>)
+    await new Promise((r) => setTimeout(r, 50))
+    expect((await toggle()).getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('B8: a linked seat that the kind filter hides says so; "show every kind" shows it', async () => {
+    page({ id: 'acme', sub: 'zed-bot' })
+    await screen.findAllByText('zed-bot')
+    fireEvent.click(screen.getByRole('button', { name: /^person/ }))
+    expect(screen.getByRole('note').textContent).toContain('zed-bot is hidden by the kind filter.')
+    fireEvent.click(screen.getByRole('button', { name: 'show every kind' }))
+    expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  it('shows the admin chip for an admin seat of any kind, not only a person', async () => {
+    api.members.mockResolvedValue({ members: [...MEMBERS, { id: 'm9', username: 'ops-bot', kind: 'agent', sponsor: 'alice', is_admin: true }] })
+    page()
+    fireEvent.click(await screen.findByText('acme'))
+    const row = (await screen.findByText('ops-bot')).closest('tr')
+    expect(row.textContent).toContain('admin')
+    expect(row.hasAttribute('data-depth')).toBe(false)
   })
 })

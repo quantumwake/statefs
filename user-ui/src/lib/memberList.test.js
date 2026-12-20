@@ -78,9 +78,31 @@ describe('the sort', () => {
     const order = (sort) => [...M].sort(compare(sort, sponsored(M))).map((m) => m.username)
     expect(order({ key: 'seated', direction: 'asc' }).slice(2, 4)).toEqual(['coder', 'scout'])
     // the tie-break is by username, ascending, in both directions
-    expect(order({ key: 'seated', direction: 'desc' }).slice(4, 6)).toEqual(['coder', 'scout'])
+    expect(order({ key: 'seated', direction: 'desc' }).slice(6, 8)).toEqual(['coder', 'scout'])
     expect(order({ key: 'kind', direction: 'asc' })).toEqual(['alice', 'bob', 'coder', 'scout', 'sub', 'etl', 'ingest', 'app'])
     expect(order({ key: 'sponsored', direction: 'desc' })[0]).toBe('alice')
+  })
+})
+
+describe('people first (B4)', () => {
+  it('a person sorts before every seat, by name and by any other key; sorted by kind, the kind decides', () => {
+    const list = [{ username: 'zoe', kind: 'person', display_name: 'Zoe' }, { username: 'a-svc', kind: 'service' }, { username: 'amy', kind: 'person', display_name: 'Amy' }]
+    const order = (sort) => [...list].sort(compare(sort)).map((m) => m.username)
+    expect(order({ key: 'name', direction: 'asc' })).toEqual(['amy', 'zoe', 'a-svc'])
+    expect(order({ key: 'name', direction: 'desc' })).toEqual(['zoe', 'amy', 'a-svc'])
+    expect(order({ key: 'kind', direction: 'desc' })[0]).toBe('a-svc')
+  })
+})
+
+describe('names that are words of JavaScript (B5)', () => {
+  it('a member named constructor or __proto__ counts as any other', () => {
+    const list = [{ username: 'constructor', kind: 'person' }, { username: '__proto__', kind: 'person' }, { username: 'b1', kind: 'agent', sponsor: 'constructor' }]
+    const counts = sponsored(list)
+    expect(counts.constructor).toBe(1)
+    expect(counts.__proto__).toBeUndefined()
+    expect(counts.toString).toBeUndefined()
+    expect(sponsorOptions(list, f({ sponsor: '__proto__' })).map((o) => o.label)).toEqual(['Every sponsor', '__proto__ (0)', 'constructor (1)'])
+    expect(memberTree(list, f({ sponsor: '__proto__' }), { key: 'name', direction: 'asc' }).rows).toEqual([])
   })
 })
 
@@ -88,7 +110,7 @@ describe('memberTree', () => {
   it('puts each seat under its sponsor; a seat whose sponsor is not listed is top-level', () => {
     const { rows, roots } = memberTree(M, f(), { key: 'name', direction: 'asc' })
     expect(rows.length).toBe(8)
-    expect(shape(roots)).toBe('alice(coder(sub),scout),app,bob(ingest),etl')
+    expect(shape(roots)).toBe('alice(coder(sub),scout),bob(ingest),app,etl')
   })
 
   it('builds the tree from what the filters leave', () => {

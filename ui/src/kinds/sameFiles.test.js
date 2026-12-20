@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
-const files = ['lib/allowedKinds.js', ...readdirSync(new URL('../../../user-ui/src/kinds/', import.meta.url)).map((f) => 'kinds/' + f)]
+const files = ['lib/allowedKinds.js', 'lib/sponsors.js', ...readdirSync(new URL('../../../user-ui/src/kinds/', import.meta.url)).map((f) => 'kinds/' + f)]
 
 describe('the files that the two consoles share', () => {
   it('are the same', () => {

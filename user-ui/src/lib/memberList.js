@@ -15,8 +15,9 @@
 // A seat whose sponsor a filter hid is a top-level row, never dropped
 // (groupTree). Each level is sorted by the chosen key, then by username, so
 // equal rows never trade places.
-import { groupTree } from '@quantumwake/terminal-ux-components'
+import { groupTree, ancestorKeys } from '@quantumwake/terminal-ux-components'
 import { personName, matchesMember } from './people'
+import { sponsorOf, parentOf } from './sponsors'
 
 export const KINDS = ['person', 'agent', 'service', 'application']
 export const KIND_PLURAL = { person: 'People', agent: 'Agents', service: 'Services', application: 'Applications' }
@@ -41,18 +42,7 @@ export function sortFrom(search) {
   return { key: SORTS.includes(search.sort) ? search.sort : 'name', direction: search.dir === 'desc' ? 'desc' : 'asc' }
 }
 
-// sponsorOf: the member that sponsors a seat, for the counts, the sponsor
-// filter and "on behalf of". A person has no sponsor here; a seat that names
-// itself has none.
-export function sponsorOf(m) {
-  if (!m || m.kind === 'person' || !m.sponsor || m.sponsor === m.username) return ''
-  return m.sponsor
-}
-
-// parentOf: the row a seat sits under in the tree: its sponsor, except for an
-// administrator. A seat with admin rights is never hidden in a closed group: it
-// is a top-level row and says "on behalf of …", and its sponsor still counts it.
-export const parentOf = (m) => (m?.is_admin ? '' : sponsorOf(m))
+export { sponsorOf, parentOf }
 
 // matches: one member against the filters. `skip` leaves one filter out, for
 // the counts on that filter's own chips.
@@ -78,8 +68,9 @@ export function chips(all, f, filter) {
 }
 
 // sponsored: how many seats each member sponsors, in the whole organization.
+// No prototype: a member named "constructor" or "__proto__" counts as any other.
 export function sponsored(all) {
-  const out = {}
+  const out = Object.create(null)
   for (const m of all) {
     const s = sponsorOf(m)
     if (s) out[s] = (out[s] || 0) + 1
@@ -100,16 +91,20 @@ export function sponsorOptions(all, f) {
 const text = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 const KIND_RANK = Object.fromEntries(KINDS.map((k, i) => [k, i]))
 
-// compare: the order of two members by the sort, then by username.
-export function compare(sort, counts = {}) {
+// compare: the order of two members: people first (the list is about people;
+// their seats sit under them), then the sort, then the username. Sorted by kind,
+// the kind itself decides.
+export function compare(sort, counts = Object.create(null)) {
   const sign = sort.direction === 'desc' ? -1 : 1
+  const people = (m) => (m.kind === 'person' ? 0 : 1)
   const by = {
     name: (a, b) => text(personName(a).toLowerCase(), personName(b).toLowerCase()),
     kind: (a, b) => (KIND_RANK[a.kind] ?? KINDS.length) - (KIND_RANK[b.kind] ?? KINDS.length),
     seated: (a, b) => text(a.created_at || '', b.created_at || ''),
     sponsored: (a, b) => (counts[a.username] || 0) - (counts[b.username] || 0),
   }[sort.key]
-  return (a, b) => sign * by(a, b) || text(a.username, b.username)
+  const first = sort.key === 'kind' ? () => 0 : (a, b) => people(a) - people(b)
+  return (a, b) => first(a, b) || sign * by(a, b) || text(a.username, b.username)
 }
 
 // memberTree: the rows the filters leave, as a tree under their sponsors.
@@ -120,14 +115,5 @@ export function memberTree(all, f, sort) {
 }
 
 // sponsorChain: the usernames above a member, nearest first, so a link to a
-// seat can open the groups it sits in.
-export function sponsorChain(all, username) {
-  const out = []
-  const byName = new Map(all.map((m) => [m.username, m]))
-  let at = byName.get(username)
-  while (at && parentOf(at) && !out.includes(parentOf(at)) && parentOf(at) !== username) {
-    out.push(parentOf(at))
-    at = byName.get(parentOf(at))
-  }
-  return out
-}
+// seat can open the groups it sits in (the library's ancestorKeys).
+export const sponsorChain = (all, username) => ancestorKeys(all, { key: (m) => m.username, parent: parentOf }, username)

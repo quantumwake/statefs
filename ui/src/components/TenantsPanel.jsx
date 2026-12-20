@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   TerminalButton, TerminalInput, TerminalSelect, TerminalTable, TerminalToggle,
   TerminalDialog, TerminalDialogConfirmation, TerminalSecretReveal, TerminalTabViewSection, FilterChips,
-  groupTree, flattenTree,
+  groupTree, flattenTree, groupKeys, ancestorKeys,
 } from '@quantumwake/terminal-ux-components'
+import { sponsorOf, parentOf } from '../lib/sponsors'
 import { Building2, User, Cog, Bot, AppWindow, KeyRound, Fingerprint, Lock, Plus, Trash2, Search, SquarePen } from 'lucide-react'
 import { api } from '../api'
 import { useOpenRows, useReveal, rowId } from '../lib/openRows'
@@ -533,52 +534,48 @@ function TenantGroup({ groupName, tenants, totalCount, filterText, open, onSetOp
 
 // ── the centre: one tenant ──────────────────────────────────────────────
 
-// sponsorOf: the username a seat sits under. A person never sits under
-// another seat; a seat that names itself has no sponsor. An administrator never
-// sits under another seat: a seat with admin rights is never hidden in a closed
-// group (it is a top-level row; the sponsor column still names its sponsor).
-export const sponsorOf = (m) => (m && m.kind !== 'person' && !m.is_admin && m.sponsor && m.sponsor !== m.username ? m.sponsor : '')
+// The sponsor rules are shared with the home console (lib/sponsors.js):
+// sponsorOf names a seat's sponsor; parentOf the row it sits under (never for
+// an administrator, so a seat with admin rights is never in a closed group).
+export { sponsorOf, parentOf }
 
 // memberRows: the table's rows for one kind ('' for all), in tree order:
-// each seat under its sponsor, a level sorted by username. Only the open
+// each seat under its sponsor; people first, then by username. Only the open
 // groups (`isOpen(username)`) show their seats. `depth` and `count` are by
 // username, for the table's rowDepth and rowGroup.
+const byPeopleThenName = (a, b) => ((a.kind === 'person' ? 0 : 1) - (b.kind === 'person' ? 0 : 1)) || (a.username < b.username ? -1 : a.username > b.username ? 1 : 0)
 export function memberRows(members, kind, isOpen) {
   const shown = members.filter((m) => !kind || m.kind === kind)
-  const roots = groupTree(shown, { key: (m) => m.username, parent: sponsorOf, compare: (a, b) => (a.username < b.username ? -1 : a.username > b.username ? 1 : 0) })
+  const roots = groupTree(shown, { key: (m) => m.username, parent: parentOf, compare: byPeopleThenName })
   const flat = flattenTree(roots, isOpen)
-  const parents = []
-  const walk = (ns) => ns.forEach((n) => { if (n.children.length) parents.push(n.key); walk(n.children) })
-  walk(roots)
-  return { rows: flat.map((r) => r.item), depth: new Map(flat.map((r) => [r.key, r.depth])), count: new Map(flat.map((r) => [r.key, r.count])), parents, shown: shown.length }
+  return { rows: flat.map((r) => r.item), depth: new Map(flat.map((r) => [r.key, r.depth])), count: new Map(flat.map((r) => [r.key, r.count])), parents: groupKeys(roots), shown: shown.length }
 }
 
 // sponsorChain: the usernames above a seat, nearest first, so a link to a
-// seat opens the groups it sits in.
-export function sponsorChain(members, username) {
-  const byName = new Map(members.map((m) => [m.username, m]))
-  const out = []
-  let at = byName.get(username)
-  while (at && sponsorOf(at) && !out.includes(sponsorOf(at)) && sponsorOf(at) !== username) {
-    out.push(sponsorOf(at))
-    at = byName.get(sponsorOf(at))
-  }
-  return out
-}
+// seat opens the groups it sits in (the library's ancestorKeys).
+export const sponsorChain = (members, username) => ancestorKeys(members, { key: (m) => m.username, parent: parentOf }, username)
 
 function TenantView({ tenant, members, rows, linkedMember, details, onSeat, onRemoveMember, onDeleteTenant, onRename }) {
-  useReveal('member', linkedMember && `${tenant.slug}/${linkedMember}`, members.some((m) => m.username === linkedMember))
   const counts = useMemo(() => members.reduce((c, m) => ({ ...c, [m.kind]: (c[m.kind] || 0) + 1 }), {}), [members])
   const [kind, setKind] = useState('')
   // groups: the sponsors whose seats show under them; a link opens the groups its seat sits in.
   const [groups, setGroups] = useState(() => new Set())
   useEffect(() => { setKind(''); setGroups(new Set()) }, [tenant.slug])
+  // A link opens the groups its seat sits in once, when the seat is first
+  // found: a refresh of the members never opens again a group that was closed.
+  const linked = members.find((m) => m.username === linkedMember)
+  const chain = linked ? sponsorChain(members, linkedMember) : []
+  const openedFor = useRef('')
   useEffect(() => {
-    if (!linkedMember) return
-    const chain = sponsorChain(members, linkedMember)
+    const at = linked ? `${tenant.slug}/${linkedMember}` : ''
+    if (!at || openedFor.current === at) return
+    openedFor.current = at
     if (chain.length) setGroups((g) => (chain.every((u) => g.has(u)) ? g : new Set([...g, ...chain])))
-  }, [linkedMember, members])
+  }, [tenant.slug, linkedMember, !!linked]) // eslint-disable-line react-hooks/exhaustive-deps
   const tree = useMemo(() => memberRows(members, kind, (u) => groups.has(u)), [members, kind, groups])
+  // The scroll waits until the row is drawn: its groups open and no filter hiding it.
+  const linkedHidden = !!linked && !tree.rows.includes(linked)
+  useReveal('member', linkedMember && `${tenant.slug}/${linkedMember}`, !!linked && !linkedHidden && chain.every((u) => groups.has(u)))
   const toggleGroup = (u) => setGroups((g) => { const n = new Set(g); if (!n.delete(u)) n.add(u); return n })
   const allOpen = tree.parents.length > 0 && tree.parents.every((u) => groups.has(u))
   const kindChips = [{ key: 'all', name: 'every kind', count: members.length }, ...TENANT_KINDS.filter((k) => counts[k] || k === kind).map((k) => ({ key: k, name: k, count: counts[k] || 0 }))]
@@ -608,12 +605,18 @@ function TenantView({ tenant, members, rows, linkedMember, details, onSeat, onRe
         {members.length === 0 ? <Empty>no members — seat the first one</Empty> : (
           <>
           <div className="border-b border-studio-line px-3 py-2"><FilterChips label="Kind" items={kindChips} value={kind || 'all'} onChange={(k) => setKind(k === 'all' ? '' : k)} /></div>
+          {linkedHidden && (
+            <div role="note" className="flex items-center gap-3 border-b border-studio-line px-3 py-2 text-[12px] text-midnight-text-body">
+              <span>{linkedMember} is hidden by the kind filter.</span>
+              <TerminalButton size="small" variant="ghost" onClick={() => setKind('')}>show every kind</TerminalButton>
+            </div>
+          )}
           <TerminalTable
             columns={[
               { key: 'username', render: (m) => <span className="text-midnight-text-primary">{m.username}</span> },
               { key: 'kind', render: (m) => <KindChip kind={m.kind} /> },
               { key: 'sponsor', label: 'sponsor', render: (m) => (m.kind !== 'person' && m.sponsor && m.sponsor !== m.username ? <span className="text-midnight-text-body">{m.sponsor}</span> : <span className="text-midnight-text-subdued">—</span>) },
-              { key: 'is_admin', label: 'admin', render: (m) => m.kind === 'person' && m.is_admin ? <Chip color="#a78bfa">admin</Chip> : <span className="text-midnight-text-subdued">—</span> },
+              { key: 'is_admin', label: 'admin', render: (m) => m.is_admin ? <Chip color="#a78bfa">admin</Chip> : <span className="text-midnight-text-subdued">—</span> },
               { key: 'created_at', label: 'seated', render: (m) => <span className="text-midnight-text-body">{fmtDate(m.created_at)}</span> },
               { key: 'act', label: '', align: 'right', render: (m) => <button onClick={(e) => { e.stopPropagation(); onRemoveMember(m.username) }} className="text-midnight-text-subdued hover:text-midnight-danger-bright" title="remove"><Trash2 size={12} /></button> },
             ]}

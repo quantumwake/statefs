@@ -22,8 +22,8 @@
 // credentials are counted from the identity graph, which carries every seat
 // for an admin and only their own seat for a member: a member sees '—' in
 // those counts for everyone else.
-import { useEffect, useMemo, useState } from 'react'
-import { TerminalButton, TerminalInput, TerminalSelect, ListRow, ListRows, ListGroup, PersonBadge, FilterChips, SortControl, initialsOf } from '@quantumwake/terminal-ux-components'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { TerminalButton, TerminalInput, TerminalSelect, ListRow, ListRows, ListGroup, PersonBadge, FilterChips, SortControl, groupKeys, initialsOf } from '@quantumwake/terminal-ux-components'
 import { UserPlus, MailPlus } from 'lucide-react'
 import { session } from '../../api'
 import { Page, Tag, Hint } from '../../ui/bits'
@@ -60,21 +60,26 @@ export default function Members({ ctx }) {
 
   const linked = routeId ? all.find((m) => m.id === routeId || m.username === routeId) : null
   const { open, toggle } = useOpenRows(linked ? keyOf(linked) : '')
-  useReveal('member', linked ? keyOf(linked) : '', !!linked)
 
   // groups: the sponsors whose seats show under them. A link to a seat opens
-  // the groups it sits in.
-  const [groups, setGroups] = useState(() => new Set(linked ? sponsorChain(all, linked.username) : []))
+  // the groups it sits in, once per link: a refresh of the list never opens a
+  // group again that the person closed.
+  const chain = linked ? sponsorChain(all, linked.username) : []
+  const [groups, setGroups] = useState(() => new Set(chain))
+  const openedFor = useRef('')
   useEffect(() => {
-    if (!linked) return
-    const chain = sponsorChain(all, linked.username)
+    if (!linked || openedFor.current === linked.username) return
+    openedFor.current = linked.username
     if (chain.length) setGroups((s) => (chain.every((u) => s.has(u)) ? s : new Set([...s, ...chain])))
-  }, [linked?.username, all]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [linked?.username]) // eslint-disable-line react-hooks/exhaustive-deps
   const toggleGroup = (u) => setGroups((s) => { const n = new Set(s); if (!n.delete(u)) n.add(u); return n })
-  const parents = []
-  const walk = (ns) => ns.forEach((n) => { if (n.children.length) parents.push(n.key); walk(n.children) })
-  walk(roots)
+  const parents = groupKeys(roots)
   const allOpen = parents.length > 0 && parents.every((u) => groups.has(u))
+
+  // A linked seat that the filters hide is not drawn: say so (below). One that
+  // is drawn scrolls into view once its groups are open and its row is there.
+  const linkedHidden = !!linked && !rows.includes(linked)
+  useReveal('member', linked ? keyOf(linked) : '', !!linked && !linkedHidden && chain.every((u) => groups.has(u)))
 
   const seated = (m) => !!m.id // a graph row: counts and the full view apply
   const creds = (m) => (seated(m) ? g.authenticators.filter((a) => a.identity_id === m.identity_id).length : null)
@@ -139,6 +144,12 @@ export default function Members({ ctx }) {
           {filtered && <TerminalButton size="small" variant="ghost" onClick={clear}>Clear filters</TerminalButton>}
         </div>
       </div>
+      {linkedHidden && (
+        <div role="note" className="flex flex-wrap items-center gap-3 border border-studio-rule bg-studio-card px-4 py-2 text-[13px] text-studio-text">
+          <span>{personName(linked)} is hidden by the filters.</span>
+          <TerminalButton size="small" variant="ghost" onClick={clear}>Clear filters</TerminalButton>
+        </div>
+      )}
       {rows.length === 0 ? <Hint>{!loaded ? 'Loading…' : filtered ? 'No member matches these filters.' : 'No members.'}</Hint> : (
         <ListRows label="Members">{roots.map(draw)}</ListRows>
       )}
