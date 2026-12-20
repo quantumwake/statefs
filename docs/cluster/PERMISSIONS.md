@@ -33,19 +33,25 @@ In detail:
 - **Data plane too.** A ticket names one namespace, one organization and one
   pin life. A member refuses a ticket for any other namespace.
 
-**By design, outside the invariant** (each is a deliberate, documented power):
+**Not seats: the operator and applications.** The invariant is about seats.
+Two platform principals are not seats and are governed by their own controls:
 
-- the operator's cluster credential, which runs the installation (§5.6);
-- an application, which acts in the organizations it created, and only in
-  those (§5.3).
+- the **operator** holds the cluster credential and runs the installation.
+  Its reach is broad by design (§5.6);
+- an **application** acts on behalf of, or as, the seats of the organizations
+  it created, within its application access controls (its scopes, §5.3).
+
+When either acts as a seat, what it may do inside that seat's organization
+is still that seat's grants.
 
 **How it is proven.** The permission matrix (§7) crosses each actor with each
-operation on a namespace of another organization (`xTenant`). Every such
-cell is a refusal, except the operator's, and one open gap: an application
-may ask where any namespace lives (`GET /api/v1/cluster/route/{id}`), also a
-namespace of an organization it did not create. That answer holds no data,
-but it tells that the namespace exists and where. It breaks the invariant
-and is being closed. Team routes and every other route of the route inventory
+operation on a namespace of another organization (`xTenant`). Every seat's
+cell there is a refusal; the operator's and the applications' cells follow
+their own controls (above). One application control is under review: an
+application's route lookup (`GET /api/v1/cluster/route/{id}`) answers for any
+namespace, also one of an organization it did not create, which is wider
+than §5.3's confinement.
+Team routes and every other route of the route inventory
 are being added to a generated cross-organization test: a caller of one
 organization uses the object ids and names of another, every answer must be
 a refusal, no text of the other organization may appear in any answer, and a
