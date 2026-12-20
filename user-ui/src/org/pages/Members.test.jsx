@@ -214,3 +214,16 @@ describe('the filters live in the address, and the line counts what they show', 
     expect(names).toEqual(['Dee', 'Carol', 'Alice'])
   })
 })
+
+describe('the sort control and the search write the address', () => {
+  it('the library sort control sets sort and dir; the search writes q after typing stops', async () => {
+    await show()
+    fireEvent.change(screen.getByLabelText('Sort by').querySelector('select') || screen.getByLabelText('Sort by'), { target: { value: 'seated' } })
+    expect(new URLSearchParams(window.location.search).get('sort')).toBe('seated')
+    fireEvent.click(screen.getByRole('button', { name: 'Ascending' }))
+    expect(new URLSearchParams(window.location.search).get('dir')).toBe('desc')
+    fireEvent.change(screen.getByLabelText('Search the members'), { target: { value: 'car' } })
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('q')).toBe('car'))
+    expect(screen.getByRole('status').textContent).toBe('1 of 4 members')
+  })
+})

@@ -23,13 +23,13 @@
 // for an admin and only their own seat for a member: a member sees '—' in
 // those counts for everyone else.
 import { useEffect, useMemo, useState } from 'react'
-import { TerminalButton, TerminalInput, TerminalSelect, ListRow, ListRows, ListGroup, PersonBadge, FilterChips, initialsOf } from '@quantumwake/terminal-ux-components'
+import { TerminalButton, TerminalInput, TerminalSelect, ListRow, ListRows, ListGroup, PersonBadge, FilterChips, SortControl, initialsOf } from '@quantumwake/terminal-ux-components'
 import { UserPlus, MailPlus } from 'lucide-react'
 import { session } from '../../api'
 import { Page, Tag, Hint } from '../../ui/bits'
 import { personParts, personName, onBehalfOf } from '../../lib/people'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
-import { useSearch, setSearch } from '../../lib/router'
+import { useSearch, setSearch, useQueryText } from '../../lib/router'
 import { filtersFrom, anyFilter, sortFrom, chips, sponsored, sponsorOptions, memberTree, sponsorChain, NO_FILTERS, SORT_WORD } from '../../lib/memberList'
 import { MemberDetails, PersonDetails } from '../inspect/inspect'
 
@@ -50,7 +50,8 @@ export default function Members({ ctx }) {
   const filters = filtersFrom(search)
   const sort = sortFrom(search)
   const put = (patch, replace = false) => setSearch({ ...search, ...patch }, { replace })
-  const setFilter = (k) => (v) => put({ [k]: v }, k === 'q')
+  const setFilter = (k) => (v) => put({ [k]: v })
+  const [qText, setQText] = useQueryText(filters.q, (q) => put({ q }, true))
   const clear = () => put({ ...NO_FILTERS })
   const filtered = anyFilter(filters)
 
@@ -79,10 +80,9 @@ export default function Members({ ctx }) {
   const creds = (m) => (seated(m) ? g.authenticators.filter((a) => a.identity_id === m.identity_id).length : null)
   const live = (m) => (seated(m) ? g.session_counts?.[m.id] || 0 : null)
   const note = (m, depth) => [m.username === session.username() ? '(you)' : '', depth === 0 && onBehalfOf(m, all) ? '· ' + onBehalfOf(m, all) : ''].filter(Boolean).join(' ')
-  const facts = (m) => [
-    seated(m) ? `${plural(live(m), 'session', 'sessions')} · ${plural(creds(m), 'credential', 'credentials')}` : '',
-    counts[m.username] ? `sponsors ${plural(counts[m.username], 'seat', 'seats')}` : '',
-  ].filter(Boolean).join(' · ')
+  // What a sponsor sponsors comes first, so a narrow row never cuts it off.
+  const sponsors = (m) => (counts[m.username] ? `sponsors ${plural(counts[m.username], 'seat', 'seats')}` : '')
+  const facts = (m) => (seated(m) ? `${plural(live(m), 'session', 'sessions')} · ${plural(creds(m), 'credential', 'credentials')}` : '')
 
   const rowOf = (m, depth) => {
     const { name, email, username } = personParts(m)
@@ -90,7 +90,7 @@ export default function Members({ ctx }) {
       id: rowId('member', keyOf(m)),
       leading: <PersonBadge glyph={initialsOf(name)} size={32} />,
       title: <>{name}{note(m, depth) && <span className="font-normal text-studio-faint"> {note(m, depth)}</span>}</>,
-      subtitle: [email, username, facts(m)].filter(Boolean).join(' · '),
+      subtitle: [sponsors(m), email, username, facts(m)].filter(Boolean).join(' · '),
       meta: <span className="flex items-center gap-3">{m.is_admin ? <Tag tone="info">Admin</Tag> : <Tag>Member</Tag>}<span className="max-sm:hidden">{KIND_WORD[m.kind] || m.kind}</span></span>,
       expanded: open.has(keyOf(m)),
       onClick: () => toggle(keyOf(m)),
@@ -112,7 +112,7 @@ export default function Members({ ctx }) {
     )
   }
 
-  const sortOptions = Object.entries(SORT_WORD).map(([value, label]) => ({ value, label: `Sort by ${label.toLowerCase()}` }))
+  const sortOptions = Object.entries(SORT_WORD).map(([key, label]) => ({ key, label }))
   return (
     <Page title="Members"
       description={isAdmin
@@ -129,9 +129,9 @@ export default function Members({ ctx }) {
         <div className="flex flex-wrap items-center gap-2"><span className="w-14 text-xs text-studio-faint">Role</span><FilterChips label="Role" items={chips(all, filters, 'role')} value={filters.role || 'all'} onChange={(k) => setFilter('role')(k === 'all' ? '' : k)} /></div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="w-56 max-sm:w-full"><span className="sr-only">Sponsor</span><TerminalSelect size="small" value={filters.sponsor} onChange={setFilter('sponsor')} options={sponsorOptions(all, filters)} /></label>
-          <label className="w-56 max-sm:w-full"><span className="sr-only">Search the members</span><TerminalInput size="small" name="members-search" placeholder="Name, email or username" value={filters.q} onChange={(e) => setFilter('q')(e.target.value)} /></label>
-          <label className="w-48 max-sm:flex-1"><span className="sr-only">Sort by</span><TerminalSelect size="small" value={sort.key} onChange={(key) => put({ sort: key === 'name' ? '' : key })} options={sortOptions} /></label>
-          <TerminalButton size="small" variant="ghost" onClick={() => put({ dir: sort.direction === 'asc' ? 'desc' : '' })}>{sort.direction === 'asc' ? 'Ascending' : 'Descending'}</TerminalButton>
+          <label className="w-56 max-sm:w-full"><span className="sr-only">Search the members</span><TerminalInput size="small" name="members-search" placeholder="Name, email or username" value={qText} onChange={(e) => setQText(e.target.value)} /></label>
+          {/* A list of cards has no column headers: the library's sort control. */}
+          <SortControl className="w-80 max-sm:w-full" options={sortOptions} value={sort} onChange={({ key, direction }) => put({ sort: key === 'name' ? '' : key, dir: direction === 'desc' ? 'desc' : '' })} />
         </div>
         <div className="flex flex-wrap items-center gap-3 text-[13px] text-studio-faint">
           <span role="status">{filtered ? `${rows.length} of ${plural(all.length, 'member', 'members')}` : plural(all.length, 'member', 'members')}</span>
