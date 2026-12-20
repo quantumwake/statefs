@@ -65,7 +65,10 @@
     (`1e-07`, `0` for `-0`, `1e+20`) until it seals, where it is
     encoding/json's (`1e-7`, `-0`, `100000000000000000000`). A string
     column whose tail holds an object or an array and no string answers
-    with an error until the row seals, as before.
+    with an error until the row seals, as before. A column of objects or
+    arrays whose tail rows hold it only as nulls reads as VARCHAR in SQL
+    (`typeof`), where it read as JSON before; its values and JSON paths
+    answer the same.
   - Numbers stay numbers. A column of integers and whole floats inside the
     int64 range is int64 (BIGINT); an old float64 id keeps its numeric
     value, and its printed digits can change (`1234567890123456800` prints
@@ -84,7 +87,8 @@
     query service answers a JSON value with every digit (a JSON value
     inside a LIST or a STRUCT result is still decoded as a float64).
   - Signals: a seal or a merge that makes such a column logs a warning,
-    once per column and process.
+    once per column and process (a namespace deleted and made again
+    logs again).
     `MixedColumns` in the engine's Go metrics (`Engine.Metrics()`; not
     yet in the stats feed) counts the seals; `mixed_columns` in the
     compaction stats counts the merges.

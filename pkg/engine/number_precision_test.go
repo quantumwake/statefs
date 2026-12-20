@@ -707,3 +707,88 @@ func TestSealLogsAMixedColumnOnce(t *testing.T) {
 		t.Fatalf("MixedColumns = %d, want 3 (each seal counts)", e.Metrics().MixedColumns)
 	}
 }
+
+// W15: two mixed columns of one namespace are each logged once (the log
+// key holds the column).
+func TestSealLogsEachMixedColumnOnce(t *testing.T) {
+	var logged bytes.Buffer
+	e, err := NewEngine(walConfig(t.TempDir()), slog.New(slog.NewTextHandler(&logged, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx := context.Background()
+
+	for i := 0; i < 2; i++ {
+		if _, err := e.Append(ctx, "ns", []types.Record{{"a": "x", "b": "y"}, {"a": int64(i), "b": true}}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := e.forceRotate(ctx, "ns"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	text := logged.String()
+	if strings.Count(text, "seal: a column holds values of different kinds") != 2 ||
+		!strings.Contains(text, "column=a") || !strings.Contains(text, "column=b") {
+		t.Fatalf("log = %q, want one line for a and one for b", text)
+	}
+}
+
+// W17, W18: compaction logs a column it makes mixed once per process,
+// though every such merge counts it; a namespace deleted and made again
+// under the same name logs again (its keys are dropped with it).
+func TestCompactionLogsAMixedColumnOnce(t *testing.T) {
+	var logged bytes.Buffer
+	cfg := walConfig(t.TempDir())
+	cfg.Compaction.MinBlocksToCompact = 2
+	e, err := NewEngine(cfg, slog.New(slog.NewTextHandler(&logged, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx := context.Background()
+
+	// Each merge joins a string block and a number block: a string column
+	// that takes a number block (no source held it mixed).
+	merge := func(n int64) {
+		t.Helper()
+		for _, rec := range []types.Record{{"v": "x"}, {"v": n}} {
+			if _, err := e.Append(ctx, "ns", []types.Record{rec}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := e.forceRotate(ctx, "ns"); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := e.Compact(ctx, "ns"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	merge(1)
+	merge(2) // merges the first merged block, a string block and a number block
+	lines := func() int {
+		return strings.Count(logged.String(), "compaction: a column holds values of different kinds")
+	}
+
+	if lines() != 1 {
+		t.Fatalf("logged %d times after two merges, want once:\n%s", lines(), logged.String())
+	}
+
+	if counted := e.CompactionStats().MixedColumns; counted < 2 {
+		t.Fatalf("mixed_columns = %d, want each merge counted", counted)
+	}
+
+	if err := e.DeleteNamespace(ctx, "ns"); err != nil {
+		t.Fatal(err)
+	}
+
+	merge(3)
+	if lines() != 2 {
+		t.Fatalf("logged %d times after the namespace was made again, want 2", lines())
+	}
+}

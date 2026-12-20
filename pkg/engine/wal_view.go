@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -482,4 +483,27 @@ func (e *Engine) noteMixedColumns(namespace, path string, report parquet.Report)
 				"namespace", namespace, "block", path, "column", column)
 		}
 	}
+}
+
+// forgetMixedColumns drops the namespace's noteMixedColumns keys, here and
+// in the compactor, so the log-once map holds keys only for namespaces that
+// exist: a deleted namespace's keys go, and a namespace made again under
+// the same name logs its mixed columns again.
+func (e *Engine) forgetMixedColumns(namespace string) {
+	forgetNamespaceKeys(&e.mixedLogged, namespace)
+	if e.compactor != nil {
+		e.compactor.ForgetNamespace(namespace)
+	}
+}
+
+// forgetNamespaceKeys deletes every key of keys that starts with the
+// namespace and the separator noteMixedColumns writes after it.
+func forgetNamespaceKeys(keys *sync.Map, namespace string) {
+	prefix := namespace + "\x00"
+	keys.Range(func(key, _ any) bool {
+		if strings.HasPrefix(key.(string), prefix) {
+			keys.Delete(key)
+		}
+		return true
+	})
 }

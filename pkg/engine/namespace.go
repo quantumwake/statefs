@@ -99,6 +99,8 @@ func (e *Engine) DeleteNamespace(ctx context.Context, namespace string) error {
 	defer lock.Unlock()
 	e.frozen.Delete(namespace)
 	e.importing.Delete(namespace)
+	// A namespace made again under this name logs its mixed columns again.
+	e.forgetMixedColumns(namespace)
 
 	// RFC-0029 C3 steps 8 and 9. Begin the delete generation FIRST, under
 	// the lock and before anything is removed, and end it only after the
