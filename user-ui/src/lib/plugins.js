@@ -925,6 +925,9 @@ const NO_MEMBER = ['The member of this plugin was not found, so its access was n
 // the description names a revoke, no other link of this plugin (`links`, the
 // state answer's) is on the same channel, and the member's grant there is the
 // access home grants (endAccess).
+// `links` is what the page shows, and another tab can have changed it. So
+// deps.readLinks (when given) reads the links again after the unlink; if it
+// fails, nothing is taken back, because another link could need it.
 export async function removeLink(desc, base, item, memberName, links, deps) {
   const a = desc.links.remove
   if (!a) throw new StepError('This plugin does not offer that.', 'not_offered', 'link')
@@ -933,8 +936,12 @@ export async function removeLink(desc, base, item, memberName, links, deps) {
   await deps.api.plugin.call(base, a.method, actionPath(a, vars))
   if (!a.revoke || !desc.member) return
   if (!memberName) throw accessLeft('The link is removed', NO_MEMBER, 'link')
+  let now = list(links)
+  if (deps.readLinks) {
+    try { now = list(await deps.readLinks()) } catch { throw accessLeft('The link is removed', ['The links of this plugin could not be read again, so nothing was taken back.'], 'link') }
+  }
   // The list may be a newer answer than `item`: the same link is not "another" one.
-  const stay = list(links).filter((l) => l !== item && !(sameLink(desc, l, item) && linkedId(desc, l) === linkedId(desc, item)))
+  const stay = now.filter((l) => l !== item && !(sameLink(desc, l, item) && linkedId(desc, l) === linkedId(desc, item)))
   const said = await endAccess(desc, [item], stay, memberName, a.revoke, deps)
   if (said.length) throw accessLeft('The link is removed', said, 'link')
 }
@@ -943,14 +950,18 @@ export async function removeLink(desc, base, item, memberName, links, deps) {
 // says disconnect.revoke: false) takes back the member's grants that home
 // made for the plugin's links. A failure on one channel does not stop the
 // others; every failure, and all access that may be left, is reported at the
-// end.
+// end. The links are read again first (deps.readLinks): the plugin forgets them
+// when it disconnects, and another tab can have made one. If that read fails,
+// the links of the page are what home knows.
 export async function disconnect(desc, base, links, memberName, deps) {
   const d = desc.disconnect
   if (!d) throw new StepError('This plugin does not offer that.', 'not_offered', 'disconnect')
-  await deps.api.plugin.call(base, d.method, actionPath(d, { tenant: deps.tenant }))
   const access = desc.links.add?.grant
-  if (!d.revoke || !desc.member || !access || list(links).length === 0) return
+  const all = [...list(links)]
+  if (deps.readLinks && d.revoke && access) { try { all.push(...list(await deps.readLinks())) } catch { /* the page's links */ } }
+  await deps.api.plugin.call(base, d.method, actionPath(d, { tenant: deps.tenant }))
+  if (!d.revoke || !desc.member || !access || all.length === 0) return
   if (!memberName) throw accessLeft('Disconnected', NO_MEMBER, 'disconnect')
-  const said = await endAccess(desc, list(links), [], memberName, access, deps)
+  const said = await endAccess(desc, all, [], memberName, access, deps)
   if (said.length) throw accessLeft('Disconnected', said, 'disconnect')
 }

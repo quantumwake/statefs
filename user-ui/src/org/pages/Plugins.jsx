@@ -388,7 +388,7 @@ const pluginDeps = () => ({ api, tenant: session.tenant(), seesAllGrants: sessio
 const memberName = async (d) => (d.member ? P.memberOf(d, (await api.members())?.members, session.tenant())?.username || '' : '')
 
 // Links: what the plugin shows, with Remove, and the "show one" form.
-function Links({ d, url, answer, reload, log }) {
+function Links({ d, url, answer, reload, readLinks, log }) {
   const add = d.links.add
   const conv = P.channelField(d)
   const picker = useChannelPicker(!!add && !!conv)
@@ -403,7 +403,7 @@ function Links({ d, url, answer, reload, log }) {
   // A link opens under its row: its types of posts and its permissions (version 3).
   const rows = useOpenRows()
   const items = Array.isArray(answer?.links) ? answer.links : []
-  const deps = pluginDeps
+  const deps = () => ({ ...pluginDeps(), readLinks })
   const convOf = (it) => (typeof it?.conversation === 'string' ? it.conversation : '')
 
   const loadLists = useCallback(async () => {
@@ -549,11 +549,13 @@ export function PluginScreen({ entry, onBack, log, ret }) {
   const reason = answer?.reason ? P.reasonText(d, answer.reason, answer) : ''
   const canReconnect = up && !!d.reconnect && word.word !== 'connected' && word.word !== 'running'
   const items = Array.isArray(answer?.links) ? answer.links : []
+  // readLinks: the plugin's links as they are now, not as the page last saw them.
+  const readLinks = async () => (await readState())?.links || []
   const doDisconnect = async () => {
     setConfirm(false); setErr('')
     try {
       const m = d.member ? P.memberOf(d, (await api.members())?.members, session.tenant())?.username || '' : ''
-      await P.disconnect(d, url, items, m, pluginDeps())
+      await P.disconnect(d, url, items, m, { ...pluginDeps(), readLinks })
       log(`${d.title}: disconnected`); reload()
     } catch (e) {
       setErr(P.errorWords(d, e))
@@ -601,7 +603,7 @@ export function PluginScreen({ entry, onBack, log, ret }) {
             <Access d={d} url={url} which="connect" onDone={reload} log={log} intro={<Steps d={d} />} />
           </ContentPanel>
         )}
-        {up && <Links d={d} url={url} answer={answer} reload={reload} log={log} />}
+        {up && <Links d={d} url={url} answer={answer} reload={reload} readLinks={readLinks} log={log} />}
         {up && d.people?.list && <PeoplePanel d={d} url={url} log={log} />}
       </PanelGrid>
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title={`${d.disconnect?.label || 'Disconnect'} ${d.title}`}
