@@ -11,6 +11,7 @@
   or the operator, may set it.
 - An administrator key with `manage` and no `read` may now use the team
   routes (403 → 200).
+- A direct grant of `none` logs `grant kinds cleared`.
 
 ## v0.7.4 (2026-12-19)
 

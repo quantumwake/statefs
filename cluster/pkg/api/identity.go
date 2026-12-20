@@ -2926,7 +2926,11 @@ func (s *Server) handleGrants(w http.ResponseWriter, r *http.Request) {
 		}
 
 		s.logChange(r, "grant set", seatChanger(a), "username", m.Username, "namespace", req.Namespace, "access", req.Access)
-		if req.Kinds != nil {
+		if req.Access == cluster.GrantNone {
+			// none stores no kinds. Say so, including when the old grant
+			// had kinds. That change writes no "grant kinds set" line.
+			s.logChange(r, "grant kinds cleared", seatChanger(a), "username", m.Username, "namespace", req.Namespace)
+		} else if req.Kinds != nil {
 			s.logChange(r, "grant kinds set", seatChanger(a), "username", m.Username, "namespace", req.Namespace, "kinds", *req.Kinds)
 		}
 

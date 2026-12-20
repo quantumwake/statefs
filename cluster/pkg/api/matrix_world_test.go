@@ -274,11 +274,12 @@ var mxActorNames = []string{
 	"op", "adm", "admNoMg", "owner", "spOwn", "spRead", "peer", "dRead", "dWrite", "dWriteK", "dNone",
 	"tRead", "tWriteK", "t2", "dLessRead", "dLessNone", "dMore", "agent", "service", "app", "actAdm", "actMem",
 	"foreign", "retired",
-	// Three narrowed keys (beyond the audit's 24). wOnly holds only write.
+	// Four narrowed keys (beyond the audit's 24). wOnly holds only write.
 	// mgOnly is an admin seat that holds only manage. mgMember is a member
 	// seat that holds only manage, so the matrix pins the team door's
-	// is_admin term.
-	"wOnly", "mgOnly", "mgMember",
+	// is_admin term. ownOnly is the owner seat with a key that holds only
+	// own, so a grant of none and a grant of read differ.
+	"wOnly", "mgOnly", "mgMember", "ownOnly",
 }
 
 // buildMatrixWorld builds the fixture on one backend. Tenant acme is
@@ -388,6 +389,9 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 	seat("wOnly", "mx-dwrite", "acme", false, []string{auth.CapWrite}, "person")
 	seat("mgOnly", "mx-admb", "acme", true, []string{auth.CapManage}, "person")
 	seat("mgMember", "mx-dwrite", "acme", false, []string{auth.CapManage}, "person")
+	// Same seat as owner. The key holds own and not read, so grant.none
+	// and grant.create differ on a namespace this seat owns.
+	seat("ownOnly", "mx-oscar", "acme", false, []string{auth.CapOwn}, "person")
 	agent := seat("agent", "mx-agent", "acme", false, rw, "agent")
 	seat("service", "mx-service", "acme", false, rw, "service")
 
@@ -514,8 +518,15 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 	// mxr and mxd: empty, renamed and deleted by the team routes.
 	probes := w.teamOfSeats("acme", "probes", w.probe)
 	mxt := w.teamOfSeats("acme", "mxt")
+	// Rule 8 would hide grant.none on a namespace the probes team reads.
+	// The own-only key's namespace stays out of that team, so the matrix
+	// can show none allowed and a read grant refused.
+	ownMine := w.byName["ownOnly"].situation["mine"]
 	for _, id := range acmeNS {
-		w.teamGrant(probes, id, "read", nil)
+		if id != ownMine {
+			w.teamGrant(probes, id, "read", nil)
+		}
+
 		w.teamGrant(mxt, id, "write", []string{"post.decision"})
 	}
 

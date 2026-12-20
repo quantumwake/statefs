@@ -84,6 +84,17 @@ func TestDirectGrantNone(t *testing.T) {
 		t.Fatal("none kept the kinds")
 	}
 
+	cleared := false
+	for _, line := range logs.lines(t, "grant kinds cleared") {
+		if line["username"] == "dave" && line["namespace"] == "orders" {
+			cleared = true
+		}
+	}
+
+	if !cleared {
+		t.Fatalf("no grant kinds cleared line:\n%s", logs.text())
+	}
+
 	if text := teamCode(t, post(ownOnly, `{"username":"dave","namespace":"orders","access":"none","kinds":["post.decision"]}`), http.StatusBadRequest); !strings.Contains(text, "a grant of none has no kinds") {
 		t.Fatalf("none with kinds: %s", text)
 	}

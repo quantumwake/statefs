@@ -541,6 +541,8 @@ func (w *mxWorld) oGrants(a *mxActor, n *mxNS, op string) mxWant {
 
 	// grant.none uses the same callers as a read or write grant. none
 	// grants nothing, so the owner does not also need read or write.
+	// A grant of read still needs read. That check is below, after the
+	// tenant wall, because ownsNamespace writes its status first.
 	write := op != "grant.delete"
 	withKinds := op == "grant.kinds"
 	// rule from code: cluster/pkg/api/identity.go:2833-2869 (a trashed namespace takes no new grant: 409;
@@ -583,7 +585,7 @@ func (w *mxWorld) oGrants(a *mxActor, n *mxNS, op string) mxWant {
 
 	// The route takes cap own from every caller (§2 table: owner ∧ own,
 	// or admin ∧ manage, and manage implies own).
-	// rule from code: cluster/pkg/api/identity.go:2716 tenantActorCap(own) runs first, for every method.
+	// rule from code: cluster/pkg/api/identity.go:2771 tenantActorCap(own) runs first, for every method.
 	if !a.can("own") {
 		return want(http.StatusForbidden, "§2 cap own")
 	}
@@ -600,6 +602,12 @@ func (w *mxWorld) oGrants(a *mxActor, n *mxNS, op string) mxWant {
 
 		if !(w.oOwner(a, n) || w.oSponsor(a, n) == "own") {
 			return want(http.StatusForbidden, "§2 (owner ∧ own) ∨ (admin ∧ manage) ∨ own sponsor")
+		}
+
+		// grant.create is a grant of read. none does not enter here.
+		// rule from code: cluster/pkg/api/identity.go:2878 !a.Can(req.Access) after ownsNamespace.
+		if op == "grant.create" && !a.can("read") {
+			return want(http.StatusForbidden, "§5.8 a read grant needs read; a grant of none does not")
 		}
 	}
 
@@ -646,7 +654,7 @@ func (w *mxWorld) oGrantList(a *mxActor, n *mxNS) mxWant {
 	}
 
 	if !a.can("own") {
-		// rule from code: cluster/pkg/api/identity.go:2716 tenantActorCap(own).
+		// rule from code: cluster/pkg/api/identity.go:2771 tenantActorCap(own).
 		return want(http.StatusForbidden, "§2 cap own")
 	}
 
