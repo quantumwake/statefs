@@ -19,8 +19,8 @@
     "not_cells": "The matrix test also runs checks that are not cells here: the isolation scan of each answer, the reads of the tenant and operator routes, the graph counts, a failed grant read, the store refusing a grant on a trashed pin, the team-name rules, and three sequences (a repin, a grant change in the trash, and the N2 ruling)."
   },
   "stamp": {
-    "version": "v0.7.4-22-g98936c7",
-    "commit": "98936c72ab30",
+    "version": "v0.7.4-60-ged678f4",
+    "commit": "ed678f4beddc",
     "note": "The statefs commit that was checked out when this file was made. The file itself lands in a later commit."
   },
   "counts": {
@@ -1144,7 +1144,8 @@
       "text": "RFC-0039 §6.3 routes: the owner of the namespace, or an admin with manage",
       "cites": [
         {
-          "ref": "RFC-0039 §6.3"
+          "ref": "RFC-0039 §6.3",
+          "link": "../rfcs/cluster/RFC-0039-teams.md"
         }
       ]
     },
@@ -1265,7 +1266,8 @@
       "text": "RFC-0039 rule 8: a team grants this namespace",
       "cites": [
         {
-          "ref": "RFC-0039 rule 8"
+          "ref": "RFC-0039 rule 8",
+          "link": "../rfcs/cluster/RFC-0039-teams.md"
         }
       ]
     },
@@ -1273,7 +1275,8 @@
       "text": "RFC-0039: an admin with manage sees all teams; a seat sees its own",
       "cites": [
         {
-          "ref": "RFC-0039"
+          "ref": "RFC-0039",
+          "link": "../rfcs/cluster/RFC-0039-teams.md"
         }
       ]
     },
@@ -1362,7 +1365,8 @@
       "text": "RFC-0039: only the operator or an admin with manage sets kinds",
       "cites": [
         {
-          "ref": "RFC-0039"
+          "ref": "RFC-0039",
+          "link": "../rfcs/cluster/RFC-0039-teams.md"
         }
       ]
     },
@@ -1393,7 +1397,8 @@
       "text": "§2 access view: what the seat reaches (RFC-0039 §6.3)",
       "cites": [
         {
-          "ref": "RFC-0039 §6.3"
+          "ref": "RFC-0039 §6.3",
+          "link": "../rfcs/cluster/RFC-0039-teams.md"
         },
         {
           "ref": "PERMISSIONS.md §2",
@@ -1528,7 +1533,8 @@
       "text": "§2 namespace view: every seat that reaches it (RFC-0039 §6.3)",
       "cites": [
         {
-          "ref": "RFC-0039 §6.3"
+          "ref": "RFC-0039 §6.3",
+          "link": "../rfcs/cluster/RFC-0039-teams.md"
         },
         {
           "ref": "PERMISSIONS.md §2",
@@ -1757,7 +1763,8 @@
       "text": "RFC-0039 §6.3 team grant",
       "cites": [
         {
-          "ref": "RFC-0039 §6.3"
+          "ref": "RFC-0039 §6.3",
+          "link": "../rfcs/cluster/RFC-0039-teams.md"
         }
       ]
     },
