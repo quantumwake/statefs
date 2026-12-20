@@ -745,4 +745,46 @@ describe('only a channel ID takes a grant back', () => {
   it('N8: a partial check without an ID says first that nothing was taken back', async () => {
     expect(await remove(world([]), [bare('support')], { seesAllGrants: false })).toBe('The link is removed, but check the access in Grants. The plugin gave no channel ID for “support”, so nothing was taken back for it. Your sign-in shows only a part of the grants (it has no “manage” right), so there may be more.')
   })
+
+  describe('N3: another tab changed the links since this page read them', () => {
+    const now = (links) => ({ readLinks: vi.fn(async () => links) })
+
+    it('remove: a second link on the channel, made in another tab, keeps its access; the links are read after the unlink', async () => {
+      const w = world([own('ns-2')])
+      const order = []
+      w.api.plugin = { call: async () => { order.push('unlink') } }
+      const deps = { readLinks: async () => { order.push('read'); return [withId('support', 'ns-2', 'C2')] } }
+      expect(await remove(w, [withId('support', 'ns-2')], deps)).toBe('')
+      expect(order).toEqual(['unlink', 'read'])
+      expect(revoked(w)).toEqual([])
+    })
+
+    it('remove: a link that another tab removed holds nothing back', async () => {
+      const w = world([own('ns-2')])
+      expect(await remove(w, [withId('support', 'ns-2'), withId('support', 'ns-2', 'C2')], now([]))).toBe('')
+      expect(revoked(w)).toEqual(['ns-2'])
+    })
+
+    it('remove: links that cannot be read again stop the take-back, and it is said', async () => {
+      const w = world([own('ns-2')])
+      const down = { readLinks: async () => { throw new ApiError('down', 503, 'x') } }
+      expect(await remove(w, [withId('support', 'ns-2')], down)).toBe('The link is removed, but check the access in Grants. The links of this plugin could not be read again, so nothing was taken back.')
+      expect(revoked(w)).toEqual([])
+    })
+
+    it('disconnect: takes back the access of a link made in another tab too; the links are read before', async () => {
+      const w = world([own('ns-2'), own('ns-9')])
+      const deps = now([withId('support', 'ns-2'), withId('ops', 'ns-9', 'C2')])
+      const call = vi.spyOn(w.api.plugin, 'call')
+      expect(await leave(w, [withId('support', 'ns-2')], deps)).toBe('')
+      expect(revoked(w)).toEqual(['ns-2', 'ns-9'])
+      expect(deps.readLinks.mock.invocationCallOrder[0]).toBeLessThan(call.mock.invocationCallOrder[0])
+    })
+
+    it('disconnect: goes on with the links of the page when they cannot be read again', async () => {
+      const w = world([own('ns-2')])
+      expect(await leave(w, [withId('support', 'ns-2')], { readLinks: async () => { throw new ApiError('down', 503, 'x') } })).toBe('')
+      expect(revoked(w)).toEqual(['ns-2'])
+    })
+  })
 })

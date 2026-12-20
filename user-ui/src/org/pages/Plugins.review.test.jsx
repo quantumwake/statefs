@@ -390,6 +390,37 @@ describe('Plugins page: a link whose channel ID the plugin does not give', () =>
     expect(screen.queryByText(/check the access in Grants/)).toBeNull()
   })
 
+  it('N3: the page reads the links again after the unlink: a link made in another tab keeps its access', async () => {
+    let unlinked = false
+    const one = { conversation: 'support', conversation_id: 'ns-2', channel: 'C1', channel_name: '#support', state: 'running' }
+    const calls = await open({
+      [`GET ${CHAT_URL}/v1/chat`]: () => [200, { connected: true, team_name: 'acme.chat.example.com', links: unlinked ? [{ ...one, channel: 'C2', channel_name: '#help' }] : [one] }],
+      [`DELETE ${CHAT_URL}/v1/chat/links/support`]: () => { unlinked = true; return [204, null] },
+      'DELETE /api/v1/tenant/grants': [200, {}],
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop showing' }))
+    accept()
+    expect(await screen.findByText('support → #help')).toBeTruthy()
+    await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringMatching(/link removed$/)))
+    expect(calls.some((c) => c.key === 'DELETE /api/v1/tenant/grants')).toBe(false)
+  })
+
+  it('N3: Disconnect takes back the access of a link that another tab made', async () => {
+    const one = { conversation: 'support', conversation_id: 'ns-2', channel: 'C1', channel_name: '#support', state: 'running' }
+    let state = { connected: true, team_name: 'acme.chat.example.com', links: [one] }
+    const calls = await open({
+      [`GET ${CHAT_URL}/v1/chat`]: () => [200, state],
+      [`DELETE ${CHAT_URL}/v1/chat`]: () => { state = { connected: false }; return [204, null] },
+      'GET /api/v1/tenant/grants': (init, url) => [200, { grants: ['ns-2', 'ns-9'].filter((id) => url.includes('namespace=' + id)).map((namespace) => ({ username: member, namespace, access: 'write', source: 'direct' })) }],
+      'DELETE /api/v1/tenant/grants': [200, {}],
+    })
+    state = { ...state, links: [one, { conversation: 'ops', conversation_id: 'ns-9', channel: 'C2', state: 'running' }] } // the other tab
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    accept()
+    const back = () => calls.filter((c) => c.key === 'DELETE /api/v1/tenant/grants').map((c) => new URL(c.url, 'http://x').searchParams.get('namespace'))
+    await waitFor(() => expect(back()).toEqual(['ns-2', 'ns-9']))
+  })
+
   it('F4: Disconnect: the page shows the plugin as disconnected, with the words, and the log has a line', async () => {
     const calls = await open()
     fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
