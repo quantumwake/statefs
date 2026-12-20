@@ -1,0 +1,199 @@
+{{- /* Defense in depth: limit who can reach each member port.
+
+     One NetworkPolicy per group, over that group's member pods (app:
+     <group>). Ingress only: it says who may OPEN a connection to a member;
+     the member's own outbound calls (to the directory, to its leader's
+     feed, to S3) are not touched.
+
+     The replica feed (feedPort) takes no credential, by design, so this
+     policy is the gate on it:
+       - members of this group (followers stream from the leader, a new
+         member bootstraps from it, a switchover drains to the candidate);
+       - members of the other groups named in networkPolicy.feedFromGroups,
+         and of every group in this release: a move between groups copies
+         the namespace from the source leader's feed into the target
+         leader;
+       - the query service, when networkPolicy.query.feed is on (its
+         block-cache access layer fetches manifests and blocks here);
+       - networkPolicy.extraFeedPeers.
+     The HTTP port (httpPort):
+       - the ingress controller's namespace (the public data plane and
+         /health, when ingress.enabled);
+       - the directory (the /admin fanout: delete, cordon, durability,
+         indexes, schema, switchover, transfer);
+       - the query service (tail scans and index reads by pod DNS);
+       - networkPolicy.extraHttpPeers (the stream proxy, for one).
+     Nothing else. The kubelet's readiness probe comes from the node, which
+     a NetworkPolicy does not block. values.yaml lists each peer with the
+     code that needs it.
+
+     Off by default (networkPolicy.enabled): it needs a CNI that enforces
+     NetworkPolicy, and a wrong peer value cuts a member off. */ -}}
+{{- /* statefs-group.networkPolicy.bool: (list <value> <name>) -> "true" or
+       "false". Only a real boolean or the string "true" / "false" counts;
+       unset is false. Anything else fails the render: a non-empty string
+       such as "false" (from --set-string) is TRUE to a plain `if`, and
+       here it must never turn a rule on by accident. */ -}}
+{{- define "statefs-group.networkPolicy.bool" -}}
+{{- $value := index . 0 -}}
+{{- $name := index . 1 -}}
+{{- if kindIs "invalid" $value -}}
+false
+{{- else if kindIs "bool" $value -}}
+{{ $value }}
+{{- else if and (kindIs "string" $value) (has $value (list "true" "false")) -}}
+{{ $value }}
+{{- else -}}
+{{ fail (printf "%s must be true or false, not %v" $name $value) }}
+{{- end -}}
+{{- end -}}
+{{- /* statefs-group.networkPolicy.selector: (list <selector> <name>) ->
+       "" or fails. A label selector must be a map with at least one
+       matchLabels entry or matchExpressions entry: an empty selector
+       admits every pod (or every namespace). */ -}}
+{{- define "statefs-group.networkPolicy.selector" -}}
+{{- $s := index . 0 -}}
+{{- $name := index . 1 -}}
+{{- if not (kindIs "map" $s) -}}
+{{ fail (printf "%s must be a label selector (matchLabels / matchExpressions), not %v" $name $s) }}
+{{- else if and (not (get $s "matchLabels")) (not (get $s "matchExpressions")) -}}
+{{ fail (printf "%s is empty: an empty selector admits every pod; name the labels to admit" $name) }}
+{{- end -}}
+{{- end -}}
+{{- /* statefs-group.networkPolicy.labels: (list <labels> <name>) -> "" or
+       fails. A matchLabels map given in values (directory, query) must be
+       a map with at least one label. */ -}}
+{{- define "statefs-group.networkPolicy.labels" -}}
+{{- $l := index . 0 -}}
+{{- $name := index . 1 -}}
+{{- if or (not (kindIs "map" $l)) (not $l) -}}
+{{ fail (printf "%s must name the pod labels to admit (an empty selector would admit every pod), not %v" $name $l) }}
+{{- end -}}
+{{- end -}}
+{{- $groups := .Values.groups | default list }}
+{{- $base := omit .Values "groups" }}
+{{- if $groups }}{{ $base = omit $base "groupId" }}{{ end }}
+{{- $names := list }}
+{{- range $entry := $groups }}{{ $names = append $names $entry.name }}{{ end }}
+{{- if not $groups }}{{ $groups = list (dict) }}{{ end }}
+{{- $first := true }}
+{{- range $entry := $groups }}
+{{- $v := mergeOverwrite (deepCopy $base) (omit $entry "name") }}
+{{- $app := $entry.name | default $.Release.Name }}
+{{- $np := $v.networkPolicy | default dict }}
+{{- if eq (include "statefs-group.networkPolicy.bool" (list $np.enabled "networkPolicy.enabled")) "true" }}
+{{- $query := $np.query | default dict }}
+{{- $directory := $np.directory | default dict }}
+{{- $queryOn := eq (include "statefs-group.networkPolicy.bool" (list $query.enabled "networkPolicy.query.enabled")) "true" }}
+{{- $queryFeed := and $queryOn (eq (include "statefs-group.networkPolicy.bool" (list $query.feed "networkPolicy.query.feed")) "true") }}
+{{- /* Guards. Each refuses a value that would admit more than it names. */ -}}
+{{- include "statefs-group.networkPolicy.labels" (list $directory.podSelector "networkPolicy.directory.podSelector") }}
+{{- if $queryOn }}
+{{- include "statefs-group.networkPolicy.labels" (list $query.podSelector "networkPolicy.query.podSelector") }}
+{{- end }}
+{{- $extraGroups := $np.feedFromGroups | default list }}
+{{- if not (kindIs "slice" $extraGroups) }}
+{{- fail (printf "networkPolicy.feedFromGroups must be a list of group names, such as [group-b, group-c], not %v" $extraGroups) }}
+{{- end }}
+{{- range $extraGroups }}
+{{- if not (and (kindIs "string" .) (regexMatch "^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$" .)) }}
+{{- fail (printf "networkPolicy.feedFromGroups: %v is not a group name (a label value)" .) }}
+{{- end }}
+{{- end }}
+{{- range $key := list "extraFeedPeers" "extraHttpPeers" }}
+{{- $peers := index $np $key | default list }}
+{{- if not (kindIs "slice" $peers) }}
+{{- fail (printf "networkPolicy.%s must be a list of NetworkPolicyPeer objects" $key) }}
+{{- end }}
+{{- range $i, $peer := $peers }}
+{{- $where := printf "networkPolicy.%s[%d]" $key $i }}
+{{- if not (and (kindIs "map" $peer) (or (hasKey $peer "podSelector") (hasKey $peer "namespaceSelector") (hasKey $peer "ipBlock"))) }}
+{{- fail (printf "%s must be a NetworkPolicyPeer: podSelector, namespaceSelector or ipBlock" $where) }}
+{{- end }}
+{{- range $sel := list "podSelector" "namespaceSelector" }}
+{{- if hasKey $peer $sel }}
+{{- include "statefs-group.networkPolicy.selector" (list (index $peer $sel) (printf "%s.%s" $where $sel)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $feedGroups := concat (list $app) $names $extraGroups | uniq }}
+{{- if not $first }}
+---
+{{- end }}
+{{- $first = false }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $app }}-members
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $app }}
+  policyTypes: [Ingress]
+  ingress:
+    # The replica feed: no credential, so only these peers.
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  {{- range $feedGroups }}
+                  - {{ . | quote }}
+                  {{- end }}
+        {{- if $queryFeed }}
+        - podSelector:
+            matchLabels:
+              {{- range $k, $val := $query.podSelector }}
+              {{ $k }}: {{ $val | toString | quote }}
+              {{- end }}
+          {{- with $query.namespace }}
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+          {{- end }}
+        {{- end }}
+        {{- with $np.extraFeedPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ $v.feedPort }}
+          protocol: TCP
+    # The HTTP port: the data plane, /health, /status and /admin.
+    - from:
+        {{- if and $v.ingress.enabled $np.ingressNamespace }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.ingressNamespace | quote }}
+        {{- end }}
+        - podSelector:
+            matchLabels:
+              {{- range $k, $val := $directory.podSelector }}
+              {{ $k }}: {{ $val | toString | quote }}
+              {{- end }}
+          {{- with $directory.namespace }}
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+          {{- end }}
+        {{- if $queryOn }}
+        - podSelector:
+            matchLabels:
+              {{- range $k, $val := $query.podSelector }}
+              {{ $k }}: {{ $val | toString | quote }}
+              {{- end }}
+          {{- with $query.namespace }}
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+          {{- end }}
+        {{- end }}
+        {{- with $np.extraHttpPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - port: {{ $v.httpPort }}
+          protocol: TCP
+{{- end }}
+{{- end }}
