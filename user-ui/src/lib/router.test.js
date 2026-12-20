@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { parse, orgPath } from './router'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { parse, orgPath, setSearch } from './router'
 
 describe('router', () => {
   it('parses the fixed routes', () => {
@@ -22,5 +22,22 @@ describe('router', () => {
   it('round-trips orgPath', () => {
     const p = orgPath('a b', 'grants', 'x/y')
     expect(parse(p)).toEqual({ name: 'org', org: 'a b', section: 'grants', id: 'x/y' })
+  })
+})
+
+describe('setSearch', () => {
+  afterEach(() => { vi.restoreAllMocks(); window.history.replaceState(null, '', '/') })
+
+  it('keeps the path and the fragment, and leaves out an empty value (F11c)', () => {
+    window.history.replaceState(null, '', '/o/acme/grants#grant-x')
+    setSearch({ source: 'direct', q: '' })
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe('/o/acme/grants?source=direct#grant-x')
+  })
+
+  it('a browser that refuses the history call (a rate limit) does not break the page (F13)', () => {
+    window.history.replaceState(null, '', '/o/acme/grants')
+    vi.spyOn(window.history, 'replaceState').mockImplementation(() => { throw new Error('SecurityError') })
+    expect(() => setSearch({ q: 'x' }, { replace: true })).not.toThrow()
+    expect(window.location.search).toBe('')
   })
 })

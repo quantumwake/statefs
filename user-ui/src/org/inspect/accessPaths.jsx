@@ -73,34 +73,55 @@ export function useAccess(key, fetch, id) {
 // with its routes, not here. A caller who may not read the
 // grants list gets no rows. Never an error: this part is an addition.
 // `label(row)` names the row. The key starts with "access" so a change of grants reads it again.
-export function useNoneRows(key, fetchRows, listed, label) {
+//
+// A view is read in pages. While `more` is true (a page is still to come), a
+// seat that is not in the loaded pages may still be in the view: an
+// administrator, an owner or a sponsor with a direct none reaches the namespace
+// and sits in a later page. So its own row of the view is read
+// (`readOwn(row)`: the item of that seat, or null when it has none). Each row
+// then has `own` (the item), or `pending` (the read has not answered, or
+// failed): the list says "not loaded yet", never "no access".
+export function useNoneRows(key, fetchRows, listed, label, { more = false, readOwn } = {}) {
   const res = useResource(key, async () => {
     try {
       const rows = effectiveGrants((await fetchRows()).grants).filter((g) => g.access === 'none')
       return await Promise.all(rows.map(async (g) => ({ ...g, label: await label(g) })))
     } catch { return [] }
   })
-  return (res.data || []).filter((g) => !listed(g))
+  const rows = (res.data || []).filter((g) => !listed(g))
+  const idOf = (g) => `${g.membership_id}:${g.namespace}`
+  const ask = more && readOwn && rows.length ? rows.map(idOf).join(',') : null
+  const own = useResource(ask && `${key}:own:${ask}`, async () => Object.fromEntries(await Promise.all(rows.map(async (g) => [idOf(g), await readOwn(g).catch(() => undefined)]))))
+  if (!ask) return rows
+  return rows.map((g) => {
+    const item = own.data?.[idOf(g)]
+    return item === undefined ? { ...g, pending: true } : { ...g, own: item && { username: g.username, namespace: g.namespace, display_name: g.label, ...item } }
+  })
 }
 
 // openGrant: the row of the grant on the Grants page.
 const openGrant = (g) => navigate(orgPath(session.tenant(), 'grants', `${g.membership_id}:${g.namespace}`))
 
 // NoneRows: the seats with a direct none, as lines of the list. They have no
-// edge in the graph: the seat reaches nothing.
-function NoneRows({ rows }) {
-  return rows.map((g) => (
-    <div key={`${g.membership_id}:${g.namespace}`} className="border-b border-studio-rule px-4 py-2">
-      <div className="flex items-baseline gap-2">
-        <span className="min-w-0 truncate font-mono text-[13px] text-studio-text">{g.label}</span>
-        <span className="ml-auto flex-none text-[12px] text-studio-faint">no access</span>
+// edge in the graph: the seat reaches nothing. A seat whose own row of the view
+// was read (it reaches the namespace after all) shows with its routes, as the
+// other rows of the view do.
+function NoneRows({ rows, name, onOpen }) {
+  return rows.map((g) => {
+    if (g.own) return <PathRows key={`${g.membership_id}:${g.namespace}`} items={[g.own]} name={name} onOpen={onOpen} />
+    return (
+      <div key={`${g.membership_id}:${g.namespace}`} className="border-b border-studio-rule px-4 py-2">
+        <div className="flex items-baseline gap-2">
+          <span className="min-w-0 truncate font-mono text-[13px] text-studio-text">{g.label}</span>
+          <span className="ml-auto flex-none text-[12px] text-studio-faint">{g.pending ? 'not loaded yet' : 'no access'}</span>
+        </div>
+        <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[12px] text-studio-text">
+          <span><span className="inline-block align-middle"><StatusDot color={noneColor} size={7} /></span> {noneLine(g)}</span>
+          <button type="button" onClick={() => openGrant(g)} className="text-studio-link hover:underline">Open the grant</button>
+        </div>
       </div>
-      <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[12px] text-studio-text">
-        <span><span className="inline-block align-middle"><StatusDot color={noneColor} size={7} /></span> {noneLine(g)}</span>
-        <button type="button" onClick={() => openGrant(g)} className="text-studio-link hover:underline">Open the grant</button>
-      </div>
-    </div>
-  ))
+    )
+  })
 }
 
 // Route: one line of a path: "● team reviewers: write · decision".
@@ -151,7 +172,7 @@ function SectionBody({ access, name, onOpen, emptyText, none = [] }) {
     <div className="flex max-h-80 flex-col overflow-auto">
       {access.items.length === 0 && <Empty>{emptyText}</Empty>}
       <PathRows items={access.items} name={name} onOpen={onOpen} />
-      <NoneRows rows={none} />
+      <NoneRows rows={none} name={name} onOpen={onOpen} />
     </div>
   )
 }
@@ -198,7 +219,7 @@ function AccessSection({ title, access, name, graph, onOpen, emptyText, none = [
           </div>
           <div className="flex max-h-[30vh] min-h-0 flex-col overflow-auto border-studio-line md:max-h-none md:w-96 md:border-l">
             <PathRows items={access.items} name={name} onOpen={(it) => { setOpen(false); onOpen?.(it) }} />
-            <NoneRows rows={none} />
+            <NoneRows rows={none} name={name} onOpen={onOpen} />
             {(access.next || access.moreError) && <Actions><More access={access} /></Actions>}
           </div>
         </div>
@@ -207,13 +228,18 @@ function AccessSection({ title, access, name, graph, onOpen, emptyText, none = [
   )
 }
 
+// ownRow: the row of one seat on one namespace in the access view, or null
+// when the seat has none (it reaches nothing).
+const ownRow = async (g) => ((await api.namespaceAccess(g.namespace, '', g.username)).items || []).find((it) => it.username === g.username) || null
+
 // SeatAccess: view A, on a member's page.
 export function SeatAccess({ member, onSelectNamespace }) {
   const access = useAccess(`access:seat:${member.username}`, (cursor) => api.seatAccess(member.username, cursor), 'namespace')
   const items = useMemo(() => sortItems(access.items, 'namespace'), [access.items])
   const graph = useMemo(() => seatGraph(member.username, items, !!access.next), [member.username, items, access.next])
   const none = useNoneRows(`access:none:seat:${member.username}`, () => api.grants('', member.username), (g) => items.some((it) => it.namespace === g.namespace),
-    async (g) => { const meta = await api.namespaceMeta(g.namespace).catch(() => null); return meta?.display_name || g.namespace })
+    async (g) => { const meta = await api.namespaceMeta(g.namespace).catch(() => null); return meta?.display_name || g.namespace },
+    { more: !!access.next, readOwn: ownRow })
   return <AccessSection title="Access" access={{ ...access, items }} name="namespace" graph={graph} none={none}
     onOpen={(it) => it.namespace && onSelectNamespace?.(it.namespace)} emptyText="Reaches no namespace." />
 }
@@ -223,7 +249,8 @@ export function NamespaceAccess({ ns, onSelectMember }) {
   const access = useAccess(`access:ns:${ns.namespace}`, (cursor) => api.namespaceAccess(ns.namespace, cursor), 'username')
   const items = useMemo(() => sortItems(access.items, 'username'), [access.items])
   const graph = useMemo(() => namespaceGraph(ns.namespace, items, ns.display_name, !!access.next), [ns.namespace, ns.display_name, items, access.next])
-  const none = useNoneRows(`access:none:ns:${ns.namespace}`, () => api.grants(ns.namespace), (g) => items.some((it) => it.username === g.username), (g) => g.username)
+  const none = useNoneRows(`access:none:ns:${ns.namespace}`, () => api.grants(ns.namespace), (g) => items.some((it) => it.username === g.username), (g) => g.username,
+    { more: !!access.next, readOwn: ownRow })
   return <AccessSection title="Who has access" access={{ ...access, items }} name="username" graph={graph} none={none}
     onOpen={(it) => it.username && onSelectMember?.(it.username)} emptyText="No seat reaches it." />
 }

@@ -16,7 +16,7 @@
 //   /o/<org>/<section>[/<id>]      inside one organization
 //
 // parse() is pure (tested); useRoute() re-renders on navigation.
-import { useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 const CONNECT = /^\/plugins\/([a-z0-9][a-z0-9-]{0,63})\/connect$/
 const ORG = /^\/o\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/
@@ -59,6 +59,56 @@ export function navigate(path, { replace = false } = {}) {
 }
 
 const snapshot = () => window.location.pathname
+
+// The query string of the address: a list keeps its filters and its sort here,
+// so Back, Forward and a reload keep them. `useSearch` answers the parameters
+// as an object; `setSearch(values)` writes them (an empty value leaves the
+// parameter out) and keeps the path and the fragment. A push adds a step to the
+// history; `replace` does not (typing in a text box).
+const searchNow = () => window.location.search
+export function useSearch() {
+  const search = useSyncExternalStore(subscribe, searchNow, searchNow)
+  return Object.fromEntries(new URLSearchParams(search))
+}
+
+export function setSearch(values, { replace = false } = {}) {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(values)) if (v) q.set(k, v)
+  const text = q.toString()
+  const path = window.location.pathname + (text ? '?' + text : '') + window.location.hash
+  if (path === window.location.pathname + window.location.search + window.location.hash) return
+  // A browser limits history calls (Safari: 100 in 30 seconds) and throws past
+  // the limit. The address then keeps its old value; the page goes on.
+  try {
+    if (replace) window.history.replaceState(null, '', path)
+    else window.history.pushState(null, '', path)
+  } catch { return }
+  notify()
+}
+
+// useQueryText: a text box whose value lives in the address. Typing updates the
+// box at once and writes the address `wait` ms after the last key (`write`), so
+// a fast typist makes one history call, not one per key. A change of the
+// address from elsewhere (Back, Clear filters) sets the box.
+export function useQueryText(value, write, wait = 250) {
+  const [text, setText] = useState(value)
+  const written = useRef(value)
+  // The timer calls the newest `write`: one made before a chip click would put
+  // the old filters back.
+  const latest = useRef(write)
+  latest.current = write
+  useEffect(() => {
+    if (value === written.current) return
+    written.current = value
+    setText(value)
+  }, [value])
+  useEffect(() => {
+    if (text === written.current) return
+    const t = setTimeout(() => { written.current = text; latest.current(text) }, wait)
+    return () => clearTimeout(t)
+  }, [text]) // eslint-disable-line react-hooks/exhaustive-deps
+  return [text, setText]
+}
 
 // useRoute: the parsed current route.
 export function useRoute() {

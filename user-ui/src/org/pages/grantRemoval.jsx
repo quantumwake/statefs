@@ -60,8 +60,19 @@ async function noneRevokeWords(name, namespace, username, kept) {
   const rows = ((await api.grants(namespace, username)).grants || []).filter((g) => g.username === username && g.namespace === namespace)
   const known = kept?.(username, namespace)
   const words = resultWords(name, noneItem(rows, known || []), { type: 'revoke' })
-  if (known) return words
-  return `${words} Ownership, administrator rights and sponsorship are not counted here: this list does not show them.`
+  // The teams that give access again once the none is gone (a team row that says none gives nothing).
+  const teams = [...new Set(rows.filter((g) => !isDirect(g) && ['read', 'write'].includes(g.access)).map((g) => g.source))].sort()
+  return { words: known ? words : `${words} Ownership, administrator rights and sponsorship are not counted here: this list does not show them.`, teams, kept: known || [] }
+}
+
+// revokedNoneWords: the log line for the revoke of a direct none: whose grant,
+// where, and what applies now: the teams that give access again, or none. A
+// seat that keeps a route that the list cannot show (ownership and the like) is
+// not told "no access".
+export function revokedNoneWords(name, ns, teams, kept = []) {
+  const lead = `${name}'s no-access grant on ${ns} is removed`
+  if (teams.length) return `${lead}; ${teams.length === 1 ? 'team' : 'teams'} ${teams.join(', ')} applies again`
+  return kept.length ? lead : `${lead}; ${name} has no access there now`
 }
 
 // useGrantRemoval: ask(action) reads the access view, then opens the
@@ -69,7 +80,9 @@ async function noneRevokeWords(name, namespace, username, kept) {
 // the list of teams (a seat that leaves one needs the namespaces it grants).
 // `kept(username, namespace)` (optional, see keptFor) names the routes that a
 // direct none does not replace, for the revoke of a none.
-export function useGrantRemoval({ who, nsName, teams, kept, log, onDone = () => {} }) {
+// `onRun(rowKey)` is called just before the change is sent, `onDone(rowKey, line)`
+// after it, with the line that says what the seat has now.
+export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {}, onDone = () => {} }) {
   const [confirm, setConfirm] = useState(null)
   const [notice, setNotice] = useState('')
 
@@ -86,11 +99,12 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onDone = () => 
       }
     }
     if (a.kind === 'revoke') {
-      const result = a.access === 'none' ? await noneRevokeWords(name, a.namespace, a.username, kept) : resultWords(name, await readView(a.namespace, a.username), { type: 'revoke' })
+      const gone = a.access === 'none' ? await noneRevokeWords(name, a.namespace, a.username, kept) : null
+      const result = gone ? gone.words : resultWords(name, await readView(a.namespace, a.username), { type: 'revoke' })
       const lead = a.access === 'none'
         ? `Revoke the no-access grant of ${name}? The grant stops hiding what teams give.`
         : `Revoke the ${a.access} access of ${name}? Tokens already issued keep it until they expire (15 minutes at most).`
-      return { title: 'Revoke grant', content: <Body lead={lead} tail={result} />, run: () => api.revokeGrant(a.username, a.namespace), done: `${a.access} access of ${name} on ${nsName(a.namespace)} revoked`, after: async () => `${name} no longer has a direct grant here. ${stateWords(name, await readView(a.namespace, a.username))}` }
+      return { title: 'Revoke grant', content: <Body lead={lead} tail={result} />, run: () => api.revokeGrant(a.username, a.namespace), done: gone ? revokedNoneWords(name, nsName(a.namespace), gone.teams, gone.kept) : `${a.access} access of ${name} on ${nsName(a.namespace)} revoked`, after: async () => `${name} no longer has a direct grant here. ${stateWords(name, await readView(a.namespace, a.username))}` }
     }
     if (a.kind === 'team-grant') {
       const members = (await readView(a.namespace)).filter((it) => (it.routes || []).some((r) => r.type === 'team' && r.team === a.team))
@@ -128,9 +142,12 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onDone = () => 
     const c = confirm
     setConfirm(null)
     try {
+      onRun(c.rowKey)
       await c.run(); log(c.done); changed()
-      try { setNotice(await c.after()) } catch { setNotice(`${c.done}.`) }
-      onDone(c.rowKey)
+      let line
+      try { line = await c.after() } catch { line = `${c.done}.` }
+      setNotice(line)
+      onDone(c.rowKey, line)
     } catch (e) { log(`${c.done} failed: ${errText(e)}`); setNotice(`${c.done} failed: ${errText(e)}`) }
   }
 
