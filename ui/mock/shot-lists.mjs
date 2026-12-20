@@ -73,6 +73,13 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await tick(page, 700)
     await shot('02b-members-two-open')
 
+    // Sponsored seats sit under their sponsor: alice's group open, and scout's in it.
+    await to(page, '#/tenants/dev.example')
+    await page.getByRole('button', { name: /sponsored by alice/ }).click()
+    await page.getByRole('button', { name: /sponsored by scout/ }).click()
+    await tick(page, 500)
+    await shot('02c-members-sponsored')
+
     // Applications: a list of rows. An application opens under its row.
     await to(page, '#/applications/acme-portal')
     await page.getByText('Delegation').first().waitFor()

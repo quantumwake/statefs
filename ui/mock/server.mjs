@@ -37,8 +37,13 @@ const MEMBERS = {
     { id: 'm-dev-bob', username: 'bob', kind: 'person', is_admin: false },
     { id: 'm-dev-carol', username: 'carol', kind: 'person', is_admin: false },
     { id: 'm-dev-erin', username: 'erin', kind: 'person', is_admin: false },
-    { id: 'm-dev-frank', username: 'frank', kind: 'agent', is_admin: false },
-    { id: 'm-dev-grace', username: 'grace', kind: 'service', is_admin: false },
+    { id: 'm-dev-frank', username: 'frank', kind: 'agent', is_admin: false, sponsor: 'alice' },
+    { id: 'm-dev-grace', username: 'grace', kind: 'service', is_admin: false, sponsor: 'bob' },
+    // seats that sponsors own: the member table lists them under their sponsor
+    { id: 'm-dev-scout', username: 'scout', kind: 'agent', is_admin: false, sponsor: 'alice' },
+    { id: 'm-dev-review', username: 'review-bot', kind: 'agent', is_admin: false, sponsor: 'alice' },
+    { id: 'm-dev-sub', username: 'scout-helper', kind: 'agent', is_admin: false, sponsor: 'scout' },
+    { id: 'm-dev-etl', username: 'nightly-etl', kind: 'service', is_admin: false },
   ],
   't-qw': [
     { id: 'm-qw-alice', username: 'alice', kind: 'person', is_admin: true },
