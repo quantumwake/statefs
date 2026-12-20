@@ -27,6 +27,10 @@
   `GET /auth/ticket` as "this deployment gives no tickets", and then sent
   every request of that process without one. Now only the answer "ticket
   minting not enabled" does that.
+- The Go and the Python client with an API key: one 404 of
+  `POST /auth/token` no longer makes the key itself the bearer for the life
+  of the process. That call fails, and the next one asks again. A directory
+  with no such route still gets the key, and is asked at each call.
 
 ## v0.7.4 (2026-12-19)
 
