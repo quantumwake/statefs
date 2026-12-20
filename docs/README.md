@@ -12,7 +12,7 @@
 | [guides/local-dev-idp.md](guides/local-dev-idp.md) | The development identity provider for local sign-in. |
 | [cluster/ARCHITECTURE-C4.md](cluster/ARCHITECTURE-C4.md) | The platform architecture, from one picture (C0) to code (C4). |
 | [cluster/GETTING-STARTED.md](cluster/GETTING-STARTED.md) | A statefs cluster on your machine, step by step. |
-| [cluster/PERMISSIONS.md](cluster/PERMISSIONS.md) | Who may do what to a namespace, and where the check is. |
+| [cluster/PERMISSIONS.md](cluster/PERMISSIONS.md) | Who may do what to a namespace, and where the check is. Teams and team grants are in §5.8; the design is [RFC-0039](rfcs/cluster/RFC-0039-teams.md). |
 | [Permission matrix](https://statefs.io/developers/security/) | The permission matrix, generated from these tests, on statefs.io: each actor, namespace situation and operation, with the expected answer and its rule. The data is in [cluster/permission-matrix.json](cluster/permission-matrix.json). |
 | [user-console-plugins.md](user-console-plugins.md) | The Plugins section of the user console: the `plugins` setting and the description format for plugin authors. |
 | [cluster/ENROLLMENT.md](cluster/ENROLLMENT.md) | How a service or an agent registers its own public key. |
