@@ -183,8 +183,21 @@ export function RemovalNotice({ removal, sticky = false }) {
 // need read for it, so the buttons are right for a key that holds manage only.
 // The confirmation still reads the access view first, which needs read
 // (cluster/pkg/api/access.go:239, :292): for such a key it says that nothing changed.
-export function RowActions({ x, manage, owner, ns, who, teams, self, canLeave, onChange, ask }) {
+// NO_READ: a key without read (a manage-only administrator key passes the team
+// door, teamDoorCap) cannot read the access views, so no removal can show its
+// result first. Its removal buttons are not offered, and this line says why.
+export const NO_READ = 'This key has no read, so the console cannot show what a removal changes. Use a key with read, or statefs on the command line.'
+
+export function RowActions({ x, manage, owner, ns, who, teams, self, canLeave, onChange, ask, readable = session.canRead() }) {
   const here = { namespace: x.namespace, username: x.username }
+  if (!readable) {
+    return (
+      <div className="flex flex-col gap-2">
+        {onChange && mayChange(x, manage) && <div className="flex flex-wrap gap-2"><TerminalButton size="small" onClick={onChange}>Change</TerminalButton></div>}
+        <span className="text-xs text-studio-faint">{NO_READ}</span>
+      </div>
+    )
+  }
   const noAccess = x.access !== 'none' && underTeam(x)
   const fromTeams = !isDirect(x)
   const teamButtons = (names, leave) => names.flatMap((t) => [

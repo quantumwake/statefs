@@ -120,6 +120,9 @@ export const session = {
   // the allowed kinds (RFC-0035). A credential can have fewer rights than
   // its seat, so the admin flag alone is not enough.
   canSetKinds: () => session.isAdmin() && (!Array.isArray(CLAIMS.caps) || CLAIMS.caps.includes('manage')),
+  // canRead: the credential holds read (no caps listed means a full sign-in).
+  // The access views need it, so an action that shows its result first does too.
+  canRead: () => !Array.isArray(CLAIMS?.caps) || CLAIMS.caps.includes('read'),
   canSwitch: () => !!CREDENTIAL && MEMBERSHIPS.length > 1,
   // hasAccount: signed in through the identity provider — the account
   // screen (organizations, create, join) is open to this person.
