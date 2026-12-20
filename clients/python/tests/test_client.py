@@ -198,6 +198,9 @@ class StubHandler(BaseHTTPRequestHandler):
 
             return self._send(200, {"namespaces": [{"namespace": "ns-1", "scope": {"firm": "acme"}}]})
 
+        if self.path.startswith("/auth/ticket"):
+            return self._send(404, {"error": "ticket minting not enabled"})
+
         self._send(404, {"error": "nope"})
 
     def _handle_index_read(self):

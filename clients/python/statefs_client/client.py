@@ -29,7 +29,7 @@ import requests
 
 from .credentials import Credentials, IdentityFile
 from .query_stream import QueryStreamMixin
-from .tickets import TicketCache, sign_headers
+from .tickets import NO_ROUTE, TicketCache, minting_off, sign_headers
 
 Record = Dict[str, Any]
 
@@ -307,9 +307,15 @@ class Client(QueryStreamMixin):
             return cached
 
         resp = self._request("GET", self.directory, f"/auth/ticket?ns={ns}&verbs={verb}")
-        if resp.status_code == 404:
-            # Minting not enabled: remember and stop asking.
+        if resp.status_code == 404 and minting_off(resp.text):
+            # This deployment mints no tickets: remember and stop asking. Any
+            # other 404 is about this one namespace, and raises below.
             self._tickets.disabled = True
+            return None
+
+        if resp.status_code == 404 and resp.text.strip() == NO_ROUTE:
+            # A directory older than tickets: this request goes out unsigned.
+            # Not remembered, since a wrong turn can give the same answer.
             return None
 
         out = self._json(resp)

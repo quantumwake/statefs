@@ -2,8 +2,10 @@
 // them, every append/scan to a member carries a short-TTL signed ticket
 // plus a request MAC — fetched from the directory once per namespace per
 // TTL, cached, and attached transparently. Deployments without minting
-// (dev rigs) behave exactly as before: the first probe answers 404 and
-// signing stays off for the client's lifetime.
+// (dev rigs) behave exactly as before: the first probe answers 404 with the
+// text "ticket minting not enabled", and signing stays off for the client's
+// lifetime. Any other 404 of the directory is about one namespace, and only
+// that one fails.
 package client
 
 import (
@@ -53,6 +55,27 @@ func (c *Client) signDataPlane(ctx context.Context, req *http.Request, namespace
 	return ticket.SignRequest(req, raw, body, time.Now())
 }
 
+// mintingOffText is the directory's answer when it signs no tickets. The text
+// is part of the contract: a 404 for one namespace has another one.
+const mintingOffText = "ticket minting not enabled"
+
+// noRouteText is what Go's HTTP server answers for a path that it does not
+// have.
+const noRouteText = "404 page not found"
+
+// mintingOff reports that a 404 of the ticket route is about the deployment,
+// not about the namespace that was asked for.
+func mintingOff(body []byte) bool {
+	var answer struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(body, &answer) == nil {
+		return answer.Error == mintingOffText
+	}
+
+	return strings.TrimSpace(string(body)) == mintingOffText
+}
+
 // grantTicket answers a live ticket for a namespace covering ONE verb
 // (asking for exactly what the operation needs is what lets a read-only
 // grant scan), fetching or refreshing (30s before expiry) through the
@@ -97,16 +120,23 @@ func (c *Client) grantTicket(ctx context.Context, namespace, verb string) (strin
 
 	defer resp.Body.Close()
 
-	// 404 = this deployment mints no tickets; remember and stop asking.
-	if resp.StatusCode == http.StatusNotFound {
-		c.tickets.mu.Lock()
-		c.tickets.disabled = true
-		c.tickets.mu.Unlock()
-		return "", nil
-	}
-
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		// This deployment mints no tickets: remember, and stop asking.
+		if resp.StatusCode == http.StatusNotFound && mintingOff(msg) {
+			c.tickets.mu.Lock()
+			c.tickets.disabled = true
+			c.tickets.mu.Unlock()
+			return "", nil
+		}
+
+		// A directory that is older than tickets has no such route. This
+		// request goes out unsigned, as it must there. It is not remembered: a
+		// wrong turn in front of a directory can give the same answer.
+		if resp.StatusCode == http.StatusNotFound && strings.TrimSpace(string(msg)) == noRouteText {
+			return "", nil
+		}
+
 		return "", fmt.Errorf("ticket %s: HTTP %d: %s", namespace, resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 
