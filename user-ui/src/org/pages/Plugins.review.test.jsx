@@ -337,8 +337,8 @@ describe('Plugins page: a link whose channel ID the plugin does not give', () =>
   beforeEach(() => { signOut(); clear(); log.mockClear(); P.clearReturn(); P.clearPending?.() })
   afterEach(cleanup)
   const member = 'acme.bridge-acme'
-  const open = async (over = {}) => {
-    let state = { connected: true, team_name: 'acme.chat.example.com', links: [{ conversation: 'support', channel: 'C1', channel_name: '#support', state: 'running' }] }
+  const open = async (over = {}, link = {}) => {
+    let state = { connected: true, team_name: 'acme.chat.example.com', links: [{ conversation: 'support', channel: 'C1', channel_name: '#support', state: 'running', ...link }] }
     const calls = await signIn(base({
       [`GET ${CHAT_URL}/v1/chat`]: () => [200, state],
       'GET /api/v1/tenant/members': [200, { members: [{ username: member, kind: 'service' }] }],
@@ -378,6 +378,16 @@ describe('Plugins page: a link whose channel ID the plugin does not give', () =>
     fireEvent.click(screen.getByRole('button', { name: 'Stop showing' }))
     accept()
     expect(await screen.findByText(/Your sign-in shows only a part of the grants/)).toBeTruthy()
+  })
+
+  it('N18b: a link with an ID: the question says that the access is taken back, and it is', async () => {
+    const calls = await open({ 'DELETE /api/v1/tenant/grants': [200, {}] }, { conversation_id: 'ns-2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop showing' }))
+    expect(screen.getByText(/access given to the plugin for it is taken back when no other link uses the channel/)).toBeTruthy()
+    accept()
+    await waitFor(() => expect(calls.some((c) => c.key === 'DELETE /api/v1/tenant/grants' && c.url.includes('namespace=ns-2'))).toBe(true))
+    await waitFor(() => expect(screen.queryByText('support → #support')).toBeNull())
+    expect(screen.queryByText(/check the access in Grants/)).toBeNull()
   })
 
   it('F4: Disconnect: the page shows the plugin as disconnected, with the words, and the log has a line', async () => {

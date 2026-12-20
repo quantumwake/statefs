@@ -15,6 +15,8 @@ function fakeApi(over = {}) {
     grants: rec('grants', () => ({ grants: [] })),
     addGrant: rec('addGrant', () => ({})),
     revokeGrant: rec('revokeGrant', () => ({})),
+    namespaceMeta: async (id) => ({ namespace: id }), // live: not in the trash
+    trashedNamespaces: async () => ({ namespaces: [] }),
     plugin: { call: rec('plugin.call', () => ({ connected: true })) },
     ...over,
   }

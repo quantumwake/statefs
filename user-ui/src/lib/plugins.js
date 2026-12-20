@@ -807,7 +807,8 @@ const sameLink = (desc, x, y) => pickerFields(desc).every((f) => own(x, f.name) 
 async function revokeOurs(deps, memberName, namespace, access) {
   const g = await ownGrantOn(deps, memberName, namespace)
   if (!g || g.access !== access) return false
-  await deps.api.revokeGrant(memberName, namespace)
+  // 404: somebody took the grant back since the read. It is gone, as wanted.
+  try { await deps.api.revokeGrant(memberName, namespace) } catch (e) { if (e?.status !== 404) throw e }
   return true
 }
 
@@ -816,20 +817,48 @@ const plainList = (xs) => xs.slice(0, 10).join(', ') + (xs.length > 10 ? ` and $
 const quoted = (names) => plainList([...new Set(names)].map((n) => `“${n || '?'}”`))
 
 // namedChannels: ids as "name (id)"; the ones that have a name of `first` lead.
-// Only the first 50 are looked up; a channel that cannot be read shows its id.
+// Every name is read, 25 at a time, so a name that must lead is never missed; a
+// channel that cannot be read shows its id.
+const withName = (name, id) => (name ? `${name} (${id})` : id)
 async function namedChannels(deps, ids, first) {
-  const named = await Promise.all(ids.map(async (id, i) => {
-    let name = ''
-    try { name = i < 50 ? str((await deps.api.namespaceMeta(id))?.display_name) : '' } catch { /* the id says enough */ }
-    return { text: name ? `${name} (${id})` : id, lead: first.has(name) ? 0 : 1 }
-  }))
+  const named = []
+  for (let i = 0; i < ids.length; i += 25) {
+    named.push(...await Promise.all(ids.slice(i, i + 25).map(async (id) => {
+      let name = ''
+      try { name = str((await deps.api.namespaceMeta(id))?.display_name) } catch { /* the id says enough */ }
+      return { text: withName(name, id), lead: first.has(name) ? 0 : 1 }
+    })))
+  }
   return named.sort((a, b) => a.lead - b.lead).map((c) => c.text)
+}
+
+// inTrash: the channels of gone links that are deleted but can be restored. The
+// directory does not list their grants, and a restore brings the grants back.
+// `ids` are asked for one by one; for a link without an ID, a deleted channel
+// with its name is only shown, like the rest. Answers { ids, unread }.
+async function inTrash(deps, ids, names) {
+  const found = new Map()
+  let unread = false
+  for (const id of ids) {
+    try {
+      const n = await deps.api.namespaceMeta(id)
+      if (n?.deleted_at) found.set(id, withName(str(n.display_name), id))
+    } catch (e) { if (e?.status !== 404) unread = true } // 404: gone for good, its grants too
+  }
+  if (names.size) {
+    try {
+      for (const n of list((await deps.api.trashedNamespaces())?.namespaces)) if (n?.deleted_at && names.has(str(n.display_name))) found.set(n.namespace, withName(str(n.display_name), n.namespace))
+    } catch { unread = true }
+  }
+  return { texts: [...found.values()], unread }
 }
 
 // endAccess takes back what home granted for links that are gone, and answers
 // what is left, as sentences (none: all is well). One rule: only a channel ID
 // from the plugin takes a grant back. A link without one takes nothing back;
-// the person sees what the member still holds, and decides in Grants.
+// the person sees what the member still holds, and decides in Grants. A link
+// that goes on without an ID can be on any channel, under an old name, so while
+// there is one nothing is taken back either.
 //   gone   the links that ended        stay  the plugin's links that go on
 // deps.seesAllGrants false: the directory shows this person only a part of the
 // grants, so "nothing is left" would be a guess, and it is said.
@@ -841,6 +870,7 @@ async function endAccess(desc, gone, stay, memberName, access, deps) {
   const used = new Set(stay.map(idOf).filter(Boolean))
   const vague = stay.filter((l) => !idOf(l)) // goes on, on a channel home does not know
   const seen = new Set()
+  const notHeld = [] // no such grant in the list: none, or the channel is in the trash
   const failed = []
   const maybeUsed = []
   let unseen = false
@@ -848,30 +878,37 @@ async function endAccess(desc, gone, stay, memberName, access, deps) {
     const id = idOf(l)
     if (!id || used.has(id) || seen.has(id)) continue
     seen.add(id)
-    if (vague.some((o) => nameOf(o) === nameOf(l))) { maybeUsed.push(id); continue }
+    if (vague.length) { maybeUsed.push(id); continue }
     try {
-      if (!(await revokeOurs(deps, memberName, id, access)) && deps.seesAllGrants === false) unseen = true
-    } catch { failed.push(nameOf(l) || id) }
+      if (await revokeOurs(deps, memberName, id, access)) continue
+      notHeld.push(id)
+      if (deps.seesAllGrants === false) unseen = true
+    } catch { failed.push(withName(nameOf(l), id)) }
   }
   const said = []
   if (failed.length) said.push(`The access on ${failed.length} ${failed.length === 1 ? 'channel' : 'channels'} could not be taken back: ${plainList(failed)}.`)
   const noId = gone.filter((l) => !idOf(l))
+  const names = new Set(noId.map(nameOf).filter(Boolean))
   if (noId.length || maybeUsed.length) {
     let held = null
     try { held = list((await deps.api.grants('', memberName))?.grants).filter((g) => g.username === memberName && Kinds.isDirect(g) && g.access === access).map((g) => g.namespace) } catch { /* said below */ }
     if (!held) said.push(`The grants of ${memberName} could not be read, so it may still have ${access} access.`)
     else {
       const both = maybeUsed.filter((id) => held.includes(id))
-      if (both.length) said.push(`Another link with the same name has no channel ID and may need the access to ${plainList(await namedChannels(deps, both, new Set()))}, so it stays.`)
+      notHeld.push(...maybeUsed.filter((id) => !held.includes(id)))
+      if (both.length) said.push(`Another link has no channel ID and may need the access to ${plainList(await namedChannels(deps, both, new Set()))}, so it stays.`)
       const left = held.filter((id) => !used.has(id) && !seen.has(id))
+      if (noId.length && (left.length || deps.seesAllGrants === false)) said.push(`The plugin gave no channel ID for ${quoted(noId.map(nameOf))}, so nothing was taken back for it.`)
       if (noId.length && left.length) {
-        const names = new Set(noId.map(nameOf).filter(Boolean))
-        said.push(`The plugin gave no channel ID for ${quoted(noId.map(nameOf))}, so nothing was taken back for it. ${memberName} still has ${access} access to: ${plainList(await namedChannels(deps, left, names))}.`)
+        said.push(`${memberName} still has ${access} access to: ${plainList(await namedChannels(deps, left, names))}.`)
         if (vague.length) said.push('Another link without a channel ID may still need one of them.')
       }
       if (deps.seesAllGrants === false) unseen = true
     }
   }
+  const trash = await inTrash(deps, notHeld, names)
+  if (trash.texts.length) said.push(`In the trash: ${plainList(trash.texts)}. If it is restored, ${memberName} can have access there again: check it in Grants then.`)
+  if (trash.unread) said.push('Home could not check for channels in the trash. A restored channel brings its grants back.')
   if (unseen) said.push('Your sign-in shows only a part of the grants (it has no “manage” right), so there may be more.')
   return said
 }
@@ -879,6 +916,10 @@ async function endAccess(desc, gone, stay, memberName, access, deps) {
 // accessLeft: the step is done at the plugin, and some access may be left. The
 // page reads the state again when it gets this code.
 const accessLeft = (done, said, step) => new StepError(`${done}, but check the access in Grants. ${said.join(' ')}`, 'access_left', step)
+
+// The step wants to take access back, and the plugin's member is not there under
+// its name, kind and role (memberOf). It may hold grants all the same.
+const NO_MEMBER = ['The member of this plugin was not found, so its access was not checked.']
 
 // removeLink ends a link at the plugin, then takes the grant back: only when
 // the description names a revoke, no other link of this plugin (`links`, the
@@ -890,7 +931,8 @@ export async function removeLink(desc, base, item, memberName, links, deps) {
   const vars = { tenant: deps.tenant }
   for (const [k, v] of Object.entries(obj(item))) if (typeof v === 'string') vars[k] = v
   await deps.api.plugin.call(base, a.method, actionPath(a, vars))
-  if (!a.revoke || !memberName) return
+  if (!a.revoke || !desc.member) return
+  if (!memberName) throw accessLeft('The link is removed', NO_MEMBER, 'link')
   // The list may be a newer answer than `item`: the same link is not "another" one.
   const stay = list(links).filter((l) => l !== item && !(sameLink(desc, l, item) && linkedId(desc, l) === linkedId(desc, item)))
   const said = await endAccess(desc, [item], stay, memberName, a.revoke, deps)
@@ -907,7 +949,8 @@ export async function disconnect(desc, base, links, memberName, deps) {
   if (!d) throw new StepError('This plugin does not offer that.', 'not_offered', 'disconnect')
   await deps.api.plugin.call(base, d.method, actionPath(d, { tenant: deps.tenant }))
   const access = desc.links.add?.grant
-  if (!d.revoke || !memberName || !access) return
+  if (!d.revoke || !desc.member || !access || list(links).length === 0) return
+  if (!memberName) throw accessLeft('Disconnected', NO_MEMBER, 'disconnect')
   const said = await endAccess(desc, list(links), [], memberName, access, deps)
   if (said.length) throw accessLeft('Disconnected', said, 'disconnect')
 }

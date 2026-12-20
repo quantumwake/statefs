@@ -26,6 +26,7 @@ function fakeApi(over = {}) {
     revokeGrant: rec('revokeGrant', () => ({})),
     namespaces: rec('namespaces', () => ({ namespaces: [] })),
     namespaceMeta: rec('namespaceMeta', (id) => ({ namespace: id })),
+    trashedNamespaces: rec('trashedNamespaces', () => ({ namespaces: [] })),
     plugin: { call: rec('plugin.call', () => ({ connected: true })) },
   }
   // an override is recorded too (the plugin object is taken as given)
@@ -335,10 +336,10 @@ describe('B5: grants', () => {
     expect(own.names()).toEqual(['plugin.call', 'grants', 'revokeGrant'])
     const other = fakeApi({ grants: async () => ({ grants: [{ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'read' }] }) })
     await P.removeLink(d, BASE, links[0], 'acme.bridge-acme', links, { api: other.api, tenant: 'acme' })
-    expect(other.names()).toEqual(['plugin.call', 'grants'])
+    expect(other.names()).toEqual(['plugin.call', 'grants', 'namespaceMeta']) // no grant of home: is the channel in the trash?
     const none = fakeApi()
     await P.removeLink(d, BASE, links[0], 'acme.bridge-acme', links, { api: none.api, tenant: 'acme' })
-    expect(none.names()).toEqual(['plugin.call', 'grants'])
+    expect(none.names()).toEqual(['plugin.call', 'grants', 'namespaceMeta'])
   })
 
   it('Disconnect revokes the member grants for the plugin links; disconnect.revoke: false keeps them', async () => {
@@ -635,7 +636,7 @@ describe('only a channel ID takes a grant back', () => {
 
   it('F6: a link with an ID beside a same-named link without one: the access stays, and it is said', async () => {
     const w = world([own('ns-2')])
-    expect(await remove(w, [withId('support', 'ns-2'), bare('support', 'C2')])).toBe('The link is removed, but check the access in Grants. Another link with the same name has no channel ID and may need the access to support (ns-2), so it stays.')
+    expect(await remove(w, [withId('support', 'ns-2'), bare('support', 'C2')])).toBe('The link is removed, but check the access in Grants. Another link has no channel ID and may need the access to support (ns-2), so it stays.')
     expect(revoked(w)).toEqual([])
     expect(await remove(world([]), [withId('support', 'ns-2'), bare('support', 'C2')])).toBe('')
   })
@@ -662,7 +663,7 @@ describe('only a channel ID takes a grant back', () => {
   it('says so when the grants cannot be read, and when the take-back fails; the link is gone in both', async () => {
     const down = world([], { grants: async () => { throw new ApiError('down', 503, 'x') } })
     expect(await remove(down, [bare('support')])).toMatch(/grants of acme\.bridge-acme could not be read, so it may still have write access/)
-    expect(await remove(down, [withId('support', 'ns-2')])).toMatch(/access on 1 channel could not be taken back: support\./)
+    expect(await remove(down, [withId('support', 'ns-2')])).toMatch(/access on 1 channel could not be taken back: support \(ns-2\)\./) // N5: the ID too
   })
 
   it('F9: a sign-in that sees only a part of the grants says so, with an ID and without', async () => {
@@ -679,5 +680,69 @@ describe('only a channel ID takes a grant back', () => {
     expect(await leave(w, links)).toBe('Disconnected, but check the access in Grants. The plugin gave no channel ID for “sales”, “support”, so nothing was taken back for it. acme.bridge-acme still has write access to: support-old (ns-1).')
     expect(revoked(w)).toEqual(['ns-9'])
     expect(w.calls.filter((c) => c[0] === 'grants' && !c[1])).toHaveLength(1)
+  })
+
+  describe('a channel in the trash (N1): the directory hides its grants, and a restore brings them back', () => {
+    const TRASH = { namespace: 'ns-1', display_name: 'support', deleted_at: '2026-12-19T00:00:00Z' }
+    const deleted = (over = {}) => world([], { namespaceMeta: async () => TRASH, trashedNamespaces: async () => ({ namespaces: [TRASH, { ...TRASH, namespace: 'ns-8', display_name: 'other' }, { namespace: 'ns-2', display_name: 'support' }] }), ...over })
+    const words = 'In the trash: support (ns-1). If it is restored, acme.bridge-acme can have access there again: check it in Grants then.'
+
+    it('a link with the ID, at remove and at disconnect', async () => {
+      const w = deleted()
+      expect(await remove(w, [withId('support', 'ns-1')])).toBe('The link is removed, but check the access in Grants. ' + words)
+      expect(revoked(w)).toEqual([])
+      expect(w.names()).not.toContain('trashedNamespaces') // the ID is asked for itself
+      expect(await leave(deleted(), [withId('support', 'ns-1')])).toBe('Disconnected, but check the access in Grants. ' + words)
+    })
+
+    it('a link without one: a deleted channel with its name is shown, another is not', async () => {
+      const said = await remove(deleted(), [bare('support')])
+      expect(said).toContain(words)
+      expect(said).not.toContain('ns-8')
+      expect(said).not.toContain('ns-2') // no deleted_at: live
+    })
+
+    it('also beside a link that goes on without an ID', async () => {
+      expect(await remove(deleted(), [withId('support', 'ns-1'), bare('ops', 'C2')])).toContain(words)
+    })
+
+    it('a live channel and one that is gone for good are no news; an answer that fails is', async () => {
+      expect(await remove(world([]), [withId('support', 'ns-2')])).toBe('')
+      expect(await remove(world([]), [withId('support', 'ns-404')])).toBe('') // 404
+      const down = { namespaceMeta: async () => { throw new ApiError('down', 503, 'x') }, trashedNamespaces: async () => { throw new ApiError('down', 503, 'x') } }
+      expect(await remove(world([], down), [withId('support', 'ns-2')])).toMatch(/Home could not check for channels in the trash/)
+      expect(await remove(world([], down), [bare('support')])).toMatch(/Home could not check for channels in the trash/)
+    })
+  })
+
+  it('N2: a link that goes on without an ID, under another name, stops the take-back too', async () => {
+    const w = world([own('ns-1')])
+    expect(await remove(w, [withId('support', 'ns-1'), bare('support-old', 'C2')])).toBe('The link is removed, but check the access in Grants. Another link has no channel ID and may need the access to support-old (ns-1), so it stays.')
+    expect(revoked(w)).toEqual([])
+  })
+
+  it('N4: a grant that somebody took back a moment before is gone, not a failure', async () => {
+    const gone = world([own('ns-2')], { revokeGrant: async () => { throw new ApiError('unknown grant', 404, 'not_found') } })
+    expect(await remove(gone, [withId('support', 'ns-2')])).toBe('')
+  })
+
+  it('N6: the channel with the name of the link leads, also as number 56 of 60', async () => {
+    const w = world(Array.from({ length: 60 }, (_, i) => own('x-' + i)), { namespaceMeta: async (id) => ({ namespace: id, display_name: id === 'x-55' ? 'support' : '' }) })
+    expect(await remove(w, [bare('support')])).toMatch(/access to: support \(x-55\), x-0, .* and 50 more\./)
+  })
+
+  it('N7: says it when the member of the plugin is not found; a plugin without a member has nothing to say', async () => {
+    const { api, names } = fakeApi()
+    const go = (dd, links) => P.removeLink(dd, BASE, links[0], '', links, { api, tenant: 'acme' }).then(() => '', (e) => e.message)
+    expect(await go(d, [withId('support', 'ns-2')])).toBe('The link is removed, but check the access in Grants. The member of this plugin was not found, so its access was not checked.')
+    expect(await go(desc({ ...CHAT, member: undefined }), [withId('support', 'ns-2')])).toBe('')
+    const off = (links) => P.disconnect(d, BASE, links, '', { api, tenant: 'acme' }).then(() => '', (e) => e.message)
+    expect(await off([withId('support', 'ns-2')])).toMatch(/^Disconnected, .*was not found, so its access was not checked/)
+    expect(await off([])).toBe('')
+    expect(names()).not.toContain('grants')
+  })
+
+  it('N8: a partial check without an ID says first that nothing was taken back', async () => {
+    expect(await remove(world([]), [bare('support')], { seesAllGrants: false })).toBe('The link is removed, but check the access in Grants. The plugin gave no channel ID for “support”, so nothing was taken back for it. Your sign-in shows only a part of the grants (it has no “manage” right), so there may be more.')
   })
 })
