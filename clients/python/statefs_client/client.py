@@ -182,7 +182,6 @@ class Client(QueryStreamMixin):
         self._pre_issued = token  # a token handed in from outside is used as-is
         self._acting: Optional[str] = None  # exchanged acting token
         self._acting_exp: float = 0.0
-        self._exchange_disabled = False  # directory without /auth/token (pre-identity)
         self.cluster_token = cluster_token
         self.ingress = ingress
         self.domain = domain
@@ -392,9 +391,6 @@ class Client(QueryStreamMixin):
         if not self.credentials.configured():
             return None
 
-        if self._exchange_disabled:
-            return self.credentials.api_key
-
         if self._acting and time.time() < self._acting_exp - 30:
             return self._acting
 
@@ -405,9 +401,10 @@ class Client(QueryStreamMixin):
         resp = self._request("POST", self.directory, "/auth/token", json=self.credentials.exchange_body())
         # Never when an identity provider token is configured: the key would
         # act as its owner instead of the person the token names.
-        if resp.status_code == 404 and self.credentials.api_key and not self.credentials.uses_id_token():
-            # Pre-identity directory: the key IS the bearer, as before.
-            self._exchange_disabled = True
+        if (resp.status_code == 404 and resp.text.strip() == NO_ROUTE
+                and self.credentials.api_key and not self.credentials.uses_id_token()):
+            # A directory older than the exchange: the key IS the bearer. For
+            # this request only, since a wrong turn can give the same answer.
             return self.credentials.api_key
 
         out = self._json(resp)

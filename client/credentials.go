@@ -91,9 +91,6 @@ type actingToken struct {
 	mu    sync.Mutex
 	token string
 	exp   time.Time
-	// disabled: the directory has no exchange (pre-identity deployment)
-	// — the durable credential is sent as the bearer, as before.
-	disabled bool
 }
 
 // bearer answers the credential to put on Authorization: a pre-issued
@@ -110,10 +107,6 @@ func (c *Client) bearer(ctx context.Context) (string, error) {
 
 	c.acting.mu.Lock()
 	defer c.acting.mu.Unlock()
-	if c.acting.disabled {
-		return c.Credentials.APIKey, nil
-	}
-
 	if c.acting.token != "" && time.Now().Before(c.acting.exp.Add(-30*time.Second)) {
 		return c.acting.token, nil
 	}
@@ -171,15 +164,18 @@ func (c *Client) exchange(ctx context.Context) (string, time.Time, error) {
 
 	defer resp.Body.Close()
 
-	// No exchange on this deployment: fall back to the key-as-bearer
-	// contract for the client's lifetime.
-	if resp.StatusCode == http.StatusNotFound && c.Credentials.APIKey != "" && !c.Credentials.usesIDToken() {
-		c.acting.disabled = true
-		return c.Credentials.APIKey, time.Now().Add(365 * 24 * time.Hour), nil
-	}
-
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		// A directory that is older than the exchange has no such route, and
+		// takes the key itself as the bearer. The key is for this request only
+		// (a zero expiry): a wrong turn in front of a directory can give the
+		// same answer, so the next request asks again. A directory with its
+		// identity turned off answers 503, which is an error like any other.
+		if resp.StatusCode == http.StatusNotFound && strings.TrimSpace(string(msg)) == noRouteText &&
+			c.Credentials.APIKey != "" && !c.Credentials.usesIDToken() {
+			return c.Credentials.APIKey, time.Time{}, nil
+		}
+
 		return "", time.Time{}, fmt.Errorf("token exchange: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 

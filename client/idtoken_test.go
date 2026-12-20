@@ -253,7 +253,7 @@ func TestTheAPIKeyFallbackNeverReplacesAnIDToken(t *testing.T) {
 		t.Fatalf("bearer = %q, want the exchange's 404 as an error", got)
 	}
 
-	if got == "sk_key" || c.acting.disabled {
+	if got == "sk_key" || c.acting.token != "" {
 		t.Fatal("fell back to the api key")
 	}
 }

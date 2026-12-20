@@ -91,8 +91,8 @@ def test_an_id_token_from_the_environment_outranks_an_api_key(monkeypatch):
 class _FakeSession:
     """A requests.Session stand-in that answers /auth/token."""
 
-    def __init__(self, status=200):
-        self.status, self.sent = status, []
+    def __init__(self, status=200, text="{}"):
+        self.status, self.text, self.sent = status, text, []
 
     def request(self, method, url, json=None, **kw):
         self.sent.append(json)
@@ -100,7 +100,7 @@ class _FakeSession:
         class R:
             status_code = self.status
             headers = {}
-            text = "{}"
+            text = self.text
 
             def json(inner):
                 return {"token": "acting", "expires_in": 60}
@@ -120,9 +120,9 @@ def test_the_client_sends_the_id_token_at_the_exchange():
 def test_the_api_key_fallback_never_replaces_an_id_token():
     from statefs_client import Client
 
-    c = Client("http://directory.example", id_token="idp", api_key="sk_key", session=_FakeSession(status=404))
+    c = Client("http://directory.example", id_token="idp", api_key="sk_key", session=_FakeSession(404, "404 page not found\n"))
     try:
         got = c._exchange()
     except Exception:
         got = None
-    assert got != "sk_key" and not c._exchange_disabled
+    assert got != "sk_key" and c._acting is None
