@@ -249,10 +249,9 @@ func TestEngineIngressNormalizesNumbers(t *testing.T) {
 }
 
 // Compaction merges a block sealed before the fix (the column as float64)
-// with one sealed after (int64). Safe whole old values: the merged column
-// is int64 and the new integers stay exact. A big old value or an old
-// fraction: the merged column is a JSON column; every value reads back
-// unchanged, in value and in text.
+// with one sealed after (int64). Whole old values: the merged column is
+// int64 and the new integers stay exact. An old fraction: the merged column
+// is float64, and the new integer beyond 2^53 rounds (counted).
 func TestCompactionResolvesOldFloatAndNewIntColumns(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -262,12 +261,13 @@ func TestCompactionResolvesOldFloatAndNewIntColumns(t *testing.T) {
 	}{
 		{"old safe whole number", float64(5), int64(5), int64(9007199254740993)},
 		// The old row was rounded at write time to 1.2345678901234568e18;
-		// as an int64 it would print other digits, so the merged column is
-		// JSON and the old row reads back as the float64 it was stored as.
-		{"old big whole number", float64(1234567890123456789), float64(1234567890123456789), int64(9007199254740993)},
-		// D1: neither int64 nor float64 holds both, so the merged column is
-		// a JSON column and the new integer stays exact.
-		{"old fraction", 2.5, 2.5, int64(9007199254740993)},
+		// the merged column is int64 (numbers stay numbers), and the old
+		// row keeps its numeric value, printed as an int64.
+		{"old big whole number", float64(1234567890123456789), int64(1234567890123456768), int64(9007199254740993)},
+		// A fraction beside an integer with no exact float64: the merged
+		// column is float64 and that integer rounds, the one value change
+		// the rule allows (counted in mixed_columns).
+		{"old fraction", 2.5, 2.5, float64(9007199254740992)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := walConfig(t.TempDir())
@@ -309,6 +309,12 @@ func TestCompactionResolvesOldFloatAndNewIntColumns(t *testing.T) {
 			if rows[0]["v"] != tc.wantOld || rows[1]["v"] != tc.wantNew {
 				t.Fatalf("after compaction = %v (%T), %v (%T); want %v (%T), %v (%T)",
 					rows[0]["v"], rows[0]["v"], rows[1]["v"], rows[1]["v"], tc.wantOld, tc.wantOld, tc.wantNew, tc.wantNew)
+			}
+
+			// Only the rounding merge is counted.
+			_, rounds := tc.wantNew.(float64)
+			if counted := e.CompactionStats().MixedColumns; (counted == 1) != rounds {
+				t.Fatalf("mixed_columns = %d after the merge, want 1 only when it rounds", counted)
 			}
 		})
 	}
@@ -482,9 +488,10 @@ func TestMixedKindsKeepEveryValueAtSealAndCompaction(t *testing.T) {
 // step-2 primary wrote (int64 values, through the replica feed's WAL
 // payload) beside the rows its own route wrote (float64 values), in one
 // segment and across blocks, and seals and compacts them with every value
-// kept: the price column of 10 and 10.5, and the id column of an integer
-// beyond 2^53 and a fraction. A v0.7.4 member truncated 10.5 to 10 and
-// rounded the id (the reason for step 1).
+// kept: the price column of 10 and 10.5 (float64), and the id column of
+// integers beyond 2^53 beside the old route's whole float64 7 (int64). A
+// v0.7.4 member truncated 10.5 to 10 and rounded the ids (the reason for
+// step 1).
 func TestStepOneMemberStoresStepTwoRows(t *testing.T) {
 	cfg := walConfig(t.TempDir())
 	cfg.Compaction.MinBlocksToCompact = 2
@@ -493,11 +500,11 @@ func TestStepOneMemberStoresStepTwoRows(t *testing.T) {
 	ctx := context.Background()
 
 	fromStepTwo := []types.Record{newRoute(t, `{"price":10,"id":1152921504606846977}`), newRoute(t, `{"price":11,"id":9007199254740993}`)}
-	fromStepOne := []types.Record{oldRoute(t, `{"price":10.5,"id":2.5}`)}
+	fromStepOne := []types.Record{oldRoute(t, `{"price":10.5,"id":7}`)}
 	want := []map[string]any{
 		{"price": float64(10), "id": int64(1152921504606846977)},
 		{"price": float64(11), "id": int64(9007199254740993)},
-		{"price": 10.5, "id": 2.5},
+		{"price": 10.5, "id": int64(7)},
 		{"price": float64(12), "id": int64(1152921504606846979)},
 	}
 
@@ -571,7 +578,7 @@ func TestRollbackFromStepTwoToStepOneKeepsTheWAL(t *testing.T) {
 
 	stepOne := openEngine(t, cfg)
 	defer stepOne.Close()
-	if _, err := stepOne.Append(ctx, "ns", []types.Record{oldRoute(t, `{"n":0.5,"p":3.25}`)}); err != nil {
+	if _, err := stepOne.Append(ctx, "ns", []types.Record{oldRoute(t, `{"n":5,"p":3.25}`)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -594,7 +601,7 @@ func TestRollbackFromStepTwoToStepOneKeepsTheWAL(t *testing.T) {
 	rows := readAll(t, stepOne, "ns", 3)
 	for i, w := range []map[string]any{
 		{"n": int64(1152921504606846977), "p": float64(3)},
-		{"n": 0.5, "p": 3.25},
+		{"n": int64(5), "p": 3.25},
 		{"n": float64(7), "p": float64(4)},
 	} {
 		for field, value := range w {
@@ -636,5 +643,30 @@ func TestProfileAfterCompactionReadsHugeWholeFloats(t *testing.T) {
 
 	if len(profile.SampleRows) != 2 || profile.SampleRows[0]["x"] != 1e19 {
 		t.Fatalf("profile sample = %v, want x = 1e19 as a float64", profile.SampleRows)
+	}
+}
+
+// The one value change the rule allows is counted at the seal: a fraction
+// beside an integer with no exact float64 makes a float64 column that
+// rounds that integer.
+func TestSealCountsARoundingColumn(t *testing.T) {
+	e := openEngine(t, walConfig(t.TempDir()))
+	defer e.Close()
+	ctx := context.Background()
+	if _, err := e.Append(ctx, "ns", []types.Record{{"v": 0.5}, {"v": int64(1<<60 + 1)}, {"w": int64(1<<60 + 1)}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.forceRotate(ctx, "ns"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := e.Metrics().MixedColumns; got != 1 {
+		t.Fatalf("MixedColumns = %d, want 1 (v rounds; w is a plain int64 column)", got)
+	}
+
+	rows := readAll(t, e, "ns", 3)
+	if rows[1]["v"] != float64(1<<60) || rows[2]["w"] != int64(1<<60+1) {
+		t.Fatalf("rows = %v, want v rounded to 2^60 and w exact", rows)
 	}
 }

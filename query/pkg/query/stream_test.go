@@ -227,7 +227,7 @@ func TestSpillSource_Types(t *testing.T) {
 	for typ, want := range map[string]string{
 		"HUGEINT": "cast", "UHUGEINT": "cast", "VARINT": "cast", "BIT": "cast", "TIME WITH TIME ZONE": "cast",
 		"BIGINT": "plain", "VARCHAR": "plain", "DECIMAL(38,10)": "plain", "TIMESTAMP WITH TIME ZONE": "plain",
-		`STRUCT("hugeint" BIGINT, "bit" VARCHAR)`: "plain", "INTEGER[2]": "plain", "JSON": "plain",
+		`STRUCT("hugeint" BIGINT, "bit" VARCHAR)`: "plain", "INTEGER[2]": "plain", "JSON": "raw",
 		`ENUM('HUGEINT', 'UNION')`: "plain", `STRUCT("a'b" VARCHAR)`: "plain",
 		"HUGEINT[]": "refused", `STRUCT("a" HUGEINT)`: "refused", "UNION(k INTEGER)": "refused",
 		`STRUCT("a'b" HUGEINT)`: "refused", `MAP(VARCHAR, TIME WITH TIME ZONE)`: "refused",
@@ -239,11 +239,18 @@ func TestSpillSource_Types(t *testing.T) {
 		// An unquoted field named like a type is a name, not a type.
 		"STRUCT(HUGEINT INTEGER)": "plain", "STRUCT(BIT BIT)": "refused", "STRUCT(\"UNION\" INTEGER, u INTEGER)": "plain",
 	} {
-		source, read, err := spillSource("SELECT 1", []resultColumn{{name: "c", typ: typ}})
+		source, read, rawJSON, err := spillSource("SELECT 1", []resultColumn{{name: "c", typ: typ}})
 		got := "plain"
 		switch {
 		case err != nil:
 			got = "refused"
+		case len(rawJSON) == 1 && rawJSON[0]:
+			// A JSON column is COPYed as its text and read back as text
+			// (answered as raw JSON).
+			got = "raw"
+			if !strings.Contains(source, "CAST(c0 AS VARCHAR)") || read != "c0" {
+				t.Errorf("%s: source %q read %q", typ, source, read)
+			}
 		case read != "*":
 			got = "cast"
 			if !strings.Contains(source, "CAST(c0 AS VARCHAR)") || read != "CAST(c0 AS "+typ+") AS c0" {

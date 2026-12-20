@@ -36,25 +36,43 @@
   string or a bool after a number was stored as `0` (`[{"p":10},{"p":"x"}]`
   read back `10, 0` once sealed), a fraction after an integer was
   truncated, and compaction of a `"007"` block with a `7` block stored
-  `0, 7`. This was silent data loss through HTTP. Now each block column
-  gets one type that keeps every value and its digits: int64 and float64
-  values are float64 when every integer is within ±2^53, int64 when every
-  float is a whole number within ±2^53, and a JSON column otherwise; any
-  other mix of kinds is a JSON column (parquet's JSON type, read back as
-  the original values; DuckDB queries see it as JSON). A seal
-  or a merge that makes a JSON column logs a warning and counts it
-  (`mixed_columns` in the engine metrics and the compaction stats).
-  Values already stored as `0` cannot be recovered.
+  `0, 7`. This was silent data loss through HTTP. Values already stored as
+  `0` cannot be recovered. The rule now, at the seal, at compaction and in
+  the query service:
+  - Numbers stay numbers. A column of integers and whole floats inside the
+    int64 range is int64 (BIGINT); an old float64 id keeps its numeric
+    value, and its printed digits can change (`1234567890123456800` prints
+    as `1234567890123456768`, the same number). A column with any fraction
+    is float64 (DOUBLE). An integer beyond 2^53 that a float64 cannot hold
+    exactly, in a column that also holds a fraction, rounds: this is the
+    one value change left, and it is logged and counted.
+  - A number beside a string, a bool or an object is a JSON column
+    (parquet's JSON type). The member reads every value back as it was
+    written. In SQL the column is DuckDB's JSON type: `sum()`, numeric
+    comparisons and numeric order do not work on it directly. Cast it:
+    `TRY_CAST(col AS BIGINT)`, `TRY_CAST(col AS DOUBLE)`, `col->>'$'` for
+    the text, `json_type(col)` for the kind. The query service answers a
+    JSON value with every digit.
+  - A seal or a merge that makes a JSON column, or rounds, logs a warning
+    and counts it: `MixedColumns` in the engine's Go metrics
+    (`Engine.Metrics()`; not yet in the stats feed) and `mixed_columns` in
+    the compaction stats.
 - An embedder's int8, int16 and unsigned values are stored exactly; they
   were stored as `0`. A uint64 above the int64 range is refused.
-- Compaction and the query service merge a column that is float64 in
-  some blocks and int64 in others by the same rule, so a merge never
-  rounds an integer. The query service also counts the WAL tail, folds
-  column names as DuckDB does, and reads a column named `position` or
-  `file_row_number` correctly in a filtered query.
-- This is step 1 of 2 of exact integers (see the next release). It
-  changes no value stored by v0.7.4, and the append route still decodes
-  as before. Deploy it to every member before step 2.
+- The query service reads a column whose blocks and WAL tail differ in
+  type by the same rule, so it answers what the member's read answers. A
+  column named `position`, `file_row_number` or `__statefs_position` works
+  in a filtered query. `statefs export --format parquet` types each column
+  from every page.
+- **Rollout and rollback (step 1 of 2 of exact integers).** Upgrade the
+  replicas first and the leader last: a v0.7.4 member that takes a block
+  sealed by this release (a bootstrap, a namespace move) misreads a JSON
+  column as text, and its compaction then stores every value of that
+  column as `0`. For the same reason, do not roll back to v0.7.4 once a
+  seal has made a JSON column (the seal warning, `MixedColumns`); if a
+  rollback is needed anyway, stop compaction on every member first. The
+  append route still decodes as before. Deploy this release to every
+  member before step 2.
 
 ## v0.7.4 (2026-12-19)
 

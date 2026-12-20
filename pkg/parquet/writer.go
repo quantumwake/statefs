@@ -317,27 +317,74 @@ func makeValue(val any, colType types.ColumnType, colIndex int) (goparquet.Value
 // discoverColumns inspects all records and builds a sorted list of columns,
 // each typed by the column rule (columns.go) over every value it holds.
 func discoverColumns(records []types.Record) []types.ColumnInfo {
-	mixes := make(map[string]*columnMix)
+	columns, _ := Discover(records)
+	return columns
+}
+
+// Report names the columns of a write that the column rule (columns.go)
+// typed because of a mix of kinds: Mixed are JSON columns, Rounded are
+// float64 columns that round an integer with no exact float64 (the one
+// value change the rule allows). The engine and compaction count and log
+// them.
+type Report struct {
+	Mixed   []string
+	Rounded []string
+}
+
+// Discover is discoverColumns with the Report of the columns a mix typed.
+func Discover(records []types.Record) ([]types.ColumnInfo, Report) {
+	typer := NewColumnTyper()
+	typer.Add(records)
+	return typer.Columns()
+}
+
+// ColumnTyper applies the column rule over records added in parts, so a
+// caller that reads its rows page by page (an export) types each column
+// from every page, the way a seal types it from every row.
+type ColumnTyper struct {
+	mixes map[string]*columnMix
+}
+
+// NewColumnTyper answers an empty ColumnTyper.
+func NewColumnTyper() *ColumnTyper {
+	return &ColumnTyper{mixes: map[string]*columnMix{}}
+}
+
+// Add records every value of records.
+func (c *ColumnTyper) Add(records []types.Record) {
 	for _, rec := range records {
 		for key, val := range rec {
-			mix := mixes[key]
+			mix := c.mixes[key]
 			if mix == nil {
 				mix = &columnMix{}
-				mixes[key] = mix
+				c.mixes[key] = mix
 			}
 			mix.add(val)
 		}
 	}
+}
 
-	cols := make([]types.ColumnInfo, 0, len(mixes))
-	for key, mix := range mixes {
-		cols = append(cols, types.ColumnInfo{Name: key, Type: mix.columnType(), Nullable: true})
+// Columns answers the sorted columns seen so far and the Report.
+func (c *ColumnTyper) Columns() ([]types.ColumnInfo, Report) {
+	var report Report
+	cols := make([]types.ColumnInfo, 0, len(c.mixes))
+	for key, mix := range c.mixes {
+		columnType := mix.columnType()
+		cols = append(cols, types.ColumnInfo{Name: key, Type: columnType, Nullable: true})
+		if columnType == types.ColumnTypeJSON {
+			report.Mixed = append(report.Mixed, key)
+		}
+		if mix.rounds() {
+			report.Rounded = append(report.Rounded, key)
+		}
 	}
 	sort.Slice(cols, func(i, j int) bool {
 		return cols[i].Name < cols[j].Name
 	})
+	sort.Strings(report.Mixed)
+	sort.Strings(report.Rounded)
 
-	return cols
+	return cols, report
 }
 
 // DiscoverColumns derives a sorted, nullable column schema from a sample of

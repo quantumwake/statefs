@@ -70,6 +70,17 @@ func sameValue(a, b any) bool {
 		return math.Float64bits(fa) == math.Float64bits(fb) || (math.IsNaN(fa) && math.IsNaN(fb))
 	}
 
+	va, aok := a.([]float32)
+	vb, bok := b.([]float32)
+	if aok && bok && len(va) == len(vb) {
+		for i := range va {
+			if math.Float32bits(va[i]) != math.Float32bits(vb[i]) {
+				return false
+			}
+		}
+		return true
+	}
+
 	return reflect.DeepEqual(a, b)
 }
 
@@ -94,11 +105,11 @@ func TestNumbersRoundTripExactly(t *testing.T) {
 	}
 }
 
-// The column rule (columns.go), one block at a time: every mix of kinds in
-// one column gets a type that keeps every value, and every value reads
-// back as it was written, whichever row comes first. Before, a string or a
-// bool in a number column was written as 0, 1.5 after an integer as 1, and
-// an integer beyond 2^53 beside a fraction was rounded.
+// The column rule (columns.go), one block at a time: numbers stay
+// numbers, and only a real mix of kinds is a JSON column. Every value reads
+// back as it was written (or as the documented conversion), whichever row
+// comes first. Before, a string or a bool in a number column was written as
+// 0, and 1.5 after an integer as 1.
 func TestColumnRuleKeepsEveryValue(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -106,21 +117,23 @@ func TestColumnRuleKeepsEveryValue(t *testing.T) {
 		wantType types.ColumnType
 		want     []any // nil: the values themselves
 	}{
-		{"safe whole floats and big ints", []any{float64(42), int64(9007199254740993), float64(-3)},
-			types.ColumnTypeInt64, []any{int64(42), int64(9007199254740993), int64(-3)}},
-		// A whole float64 beyond 2^53 prints 1234567890123456800; as an
-		// int64 it would print 1234567890123456768. JSON keeps both texts.
-		{"big whole float and a big int", []any{float64(1234567890123456789), int64(9007199254740993)}, types.ColumnTypeJSON, nil},
+		// Every value whole and inside int64: int64, numeric. An old float64
+		// id keeps its numeric value (its digits print as an int64).
+		{"whole floats and big ints", []any{float64(42), int64(9007199254740993), float64(1234567890123456789)},
+			types.ColumnTypeInt64, []any{int64(42), int64(9007199254740993), int64(1234567890123456768)}},
+		{"safe whole floats and ints (R-N4: int64, not float64)", []any{int64(1), 2.0, int64(3)},
+			types.ColumnTypeInt64, []any{int64(1), int64(2), int64(3)}},
+		// Any fraction: float64, numeric.
 		{"safe ints and a fraction", []any{int64(1 << 53), int64(-5), 0.5}, types.ColumnTypeFloat64, []any{float64(1 << 53), -5.0, 0.5}},
-		// 2^60 is exactly a float64, but prints 1152921504606847000 as one.
-		{"exact but unsafe int and a fraction", []any{int64(1 << 60), 0.5}, types.ColumnTypeJSON, nil},
 		{"int first, then a fraction", []any{int64(1), 1.5}, types.ColumnTypeFloat64, []any{1.0, 1.5}},
 		{"fraction first, then an int", []any{1.5, int64(2)}, types.ColumnTypeFloat64, []any{1.5, 2.0}},
-		{"fraction and a big int (D1)", []any{0.5, int64(9007199254740993)}, types.ColumnTypeJSON, nil},
-		{"big int, fraction, int (D1)", []any{int64(1<<60 + 1), 2.5, int64(3)}, types.ColumnTypeJSON, nil},
+		// The one value change the rule allows (counted, Report.Rounded).
+		{"fraction and a big int rounds", []any{0.5, int64(9007199254740993)}, types.ColumnTypeFloat64, []any{0.5, 9007199254740992.0}},
 		{"float at 2^63 and an int", []any{float64(1 << 63), int64(1)}, types.ColumnTypeFloat64, []any{float64(1 << 63), 1.0}},
+		{"NaN and an int", []any{math.NaN(), int64(1)}, types.ColumnTypeFloat64, []any{math.NaN(), 1.0}},
 		{"small integer kinds", []any{int8(-8), uint16(16), uint64(64), int32(-32), uint(9), int16(-300), uint8(200), uint32(4000000000)},
 			types.ColumnTypeInt64, []any{int64(-8), int64(16), int64(64), int64(-32), int64(9), int64(-300), int64(200), int64(4000000000)}},
+		// A real mix of kinds: JSON (P1).
 		{"number then string (P1)", []any{int64(10), "x"}, types.ColumnTypeJSON, nil},
 		{"string then number (P1)", []any{"007", int64(7)}, types.ColumnTypeJSON, nil},
 		{"number then bool (P1)", []any{int64(10), true}, types.ColumnTypeJSON, nil},
@@ -129,6 +142,7 @@ func TestColumnRuleKeepsEveryValue(t *testing.T) {
 		{"strings that look like numbers", []any{"1234567890123456789", "007", "1e5"}, types.ColumnTypeString, nil},
 		{"special floats beside a string", []any{math.NaN(), math.Inf(1), math.Inf(-1), math.Copysign(0, -1), 3.0, "s"}, types.ColumnTypeJSON, nil},
 		{"vector beside a string", []any{[]float32{1, 2.5}, "s"}, types.ColumnTypeJSON, nil},
+		{"vector with NaN beside a string (R-L3)", []any{[]float32{float32(math.NaN()), 1}, "s"}, types.ColumnTypeJSON, nil},
 		{"structured beside a number", []any{map[string]any{"a": json.Number("1234567890123456789")}, int64(5)}, types.ColumnTypeJSON,
 			[]any{`{"a":1234567890123456789}`, int64(5)}},
 		{"structured beside a string", []any{[]any{int64(1), "x"}, "s"}, types.ColumnTypeString, []any{`[1,"x"]`, "s"}},
@@ -172,7 +186,6 @@ func TestWriterRefusesAValueThatWouldChange(t *testing.T) {
 		{types.ColumnTypeInt64, 1.5},
 		{types.ColumnTypeInt64, "x"},
 		{types.ColumnTypeInt64, uint64(math.MaxInt64) + 1},
-		{types.ColumnTypeFloat64, int64(1<<60 + 1)},
 		{types.ColumnTypeFloat64, true},
 		{types.ColumnTypeBool, int64(1)},
 		{types.ColumnTypeString, int64(7)},
@@ -241,24 +254,24 @@ func TestUnionSchemaKeepsEveryValue(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
-		a, b []types.Record
-		want types.ColumnType
+		name    string
+		a, b    []types.Record
+		want    types.ColumnType
+		rounded bool
 	}{
-		{"safe whole doubles and big ints", rows(float64(5), float64(-1<<53)), rows(int64(1<<60 + 1)), types.ColumnTypeInt64},
-		{"big whole doubles and big ints", rows(float64(5), float64(1234567890123456789)), rows(int64(1<<60 + 1)), types.ColumnTypeJSON},
-		{"fraction and safe ints", rows(2.5), rows(int64(1 << 53)), types.ColumnTypeFloat64},
-		{"fraction and an exact but unsafe int", rows(2.5), rows(int64(1 << 60)), types.ColumnTypeJSON},
-		{"fraction and a wide int", rows(2.5), rows(int64(1<<60 + 1)), types.ColumnTypeJSON},
-		{"a string and an int (P1)", rows("007"), rows(int64(7)), types.ColumnTypeJSON},
-		{"a bool and an int (P1)", rows(true), rows(int64(7)), types.ColumnTypeJSON},
-		{"an all-null column and an int", rows(nil), rows(int64(7)), types.ColumnTypeInt64},
-		{"a JSON block and an int", rows("s", int64(1)), rows(int64(7)), types.ColumnTypeJSON},
-		{"-1e19 is whole but outside int64", rows(-1e19), rows(int64(1<<60 + 1)), types.ColumnTypeJSON},
+		{"whole doubles and big ints", rows(float64(5), float64(1234567890123456789)), rows(int64(1<<60 + 1)), types.ColumnTypeInt64, false},
+		{"fraction and safe ints", rows(2.5), rows(int64(1 << 53)), types.ColumnTypeFloat64, false},
+		{"fraction and an exact int", rows(2.5), rows(int64(1 << 60)), types.ColumnTypeFloat64, false},
+		{"fraction and a wide int rounds", rows(2.5), rows(int64(1<<60 + 1)), types.ColumnTypeFloat64, true},
+		{"-1e19 is whole but outside int64", rows(-1e19), rows(int64(1<<60 + 1)), types.ColumnTypeFloat64, true},
+		{"a string and an int (P1)", rows("007"), rows(int64(7)), types.ColumnTypeJSON, false},
+		{"a bool and an int (P1)", rows(true), rows(int64(7)), types.ColumnTypeJSON, false},
+		{"an all-null column and an int", rows(nil), rows(int64(7)), types.ColumnTypeInt64, false},
+		{"a JSON block and an int", rows("s", int64(1)), rows(int64(7)), types.ColumnTypeJSON, false},
 	} {
 		for _, order := range [][2][]types.Record{{tc.a, tc.b}, {tc.b, tc.a}} {
 			schemas, probe := probeOver(t, order[0], order[1])
-			union, err := UnionSchema(context.Background(), probe, schemas...)
+			union, report, err := UnionSchema(context.Background(), probe, schemas...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -268,20 +281,47 @@ func TestUnionSchemaKeepsEveryValue(t *testing.T) {
 					t.Errorf("%s: v = %s, want %s", tc.name, column.Type, tc.want)
 				}
 			}
+
+			if rounded := slices.Contains(report.Rounded, "v"); rounded != tc.rounded {
+				t.Errorf("%s: rounded = %v, want %v", tc.name, rounded, tc.rounded)
+			}
 		}
 	}
 }
 
-// N5 (3): the merge asks EVERY float64 block, not only the first: two
-// DOUBLE blocks, the second with a fraction, beside a wide int block.
-func TestUnionSchemaChecksEveryFloatBlock(t *testing.T) {
+// N5 (3) and the R- survivor 10: the merge asks EVERY block, not only the
+// first. Two DOUBLE blocks with the fraction only in the second give
+// float64; two INT64 blocks with the wide integer only in the second report
+// the rounding.
+func TestUnionSchemaChecksEveryBlock(t *testing.T) {
 	schemas, probe := probeOver(t,
 		[]types.Record{{"v": float64(5)}},
 		[]types.Record{{"v": 2.5}},
+		[]types.Record{{"v": int64(3)}},
 		[]types.Record{{"v": int64(1<<60 + 1)}})
-	union, err := UnionSchema(context.Background(), probe, schemas...)
-	if err != nil || union[0].Type != types.ColumnTypeJSON {
-		t.Fatalf("union = %+v (%v), want v as json", union, err)
+	union, report, err := UnionSchema(context.Background(), probe, schemas...)
+	if err != nil || union[0].Type != types.ColumnTypeFloat64 || !slices.Equal(report.Rounded, []string{"v"}) {
+		t.Fatalf("union = %+v, report %+v (%v); want v as float64, reported rounded", union, report, err)
+	}
+}
+
+// The Report names the columns a mix typed; a JSON column that a source
+// held as JSON already is not named again (R- survivor 25).
+func TestReportNamesMixedColumnsOnce(t *testing.T) {
+	_, report := Discover([]types.Record{{"a": int64(1), "b": 0.5, "c": int64(1<<60 + 1)}, {"a": "x", "b": int64(1<<60 + 1), "c": 2.0}})
+	if !slices.Equal(report.Mixed, []string{"a"}) || !slices.Equal(report.Rounded, []string{"b"}) {
+		t.Fatalf("seal report = %+v, want mixed [a], rounded [b]", report)
+	}
+
+	schemas, probe := probeOver(t, []types.Record{{"a": int64(1)}, {"a": "x"}}, []types.Record{{"a": int64(2)}})
+	_, report, err := UnionSchema(context.Background(), probe, schemas...)
+	if err != nil || len(report.Mixed) != 0 {
+		t.Fatalf("merge of a JSON block: report %+v (%v), want nothing new", report, err)
+	}
+
+	schemas, probe = probeOver(t, []types.Record{{"a": "x"}}, []types.Record{{"a": int64(2)}})
+	if _, report, err = UnionSchema(context.Background(), probe, schemas...); err != nil || !slices.Equal(report.Mixed, []string{"a"}) {
+		t.Fatalf("merge of a string and a number block: report %+v (%v), want mixed [a]", report, err)
 	}
 }
 
@@ -335,17 +375,16 @@ func TestProbeAnswersScanAndFooterAlike(t *testing.T) {
 		ask     func(context.Context, *bytes.Reader, int64) (bool, error)
 		want    bool
 	}{
-		{"whole", doubles, values(1.0, -3.0, float64(1<<53), float64(-1<<53)), floatsWhole, true},
-		{"whole beyond 2^53", doubles, values(1.0, 1234567890123456768.0), floatsWhole, false},
+		{"whole", doubles, values(1.0, -3.0, 1234567890123456768.0, -9223372036854775808.0), floatsWhole, true},
 		{"whole with nulls", doubles, values(1.0, nil, 2.0), floatsWhole, true},
 		{"fraction", doubles, values(1.0, 2.5), floatsWhole, false},
 		{"2^63", doubles, values(float64(1 << 63)), floatsWhole, false},
 		{"-1e19, below -2^63 (N5 1)", doubles, values(-1e19), floatsWhole, false},
 		{"infinity", doubles, values(math.Inf(1)), floatsWhole, false},
 		{"fraction late in one page (N5 2)", doubles, values(long...), floatsWhole, false},
-		{"narrow", ints, values(int64(-1<<53), int64(-5), int64(1<<53)), intsNarrow, true},
+		{"narrow", ints, values(int64(-1<<53), int64(-5), int64(1<<60)), intsNarrow, true},
 		{"wide", ints, values(int64(1<<53 + 1)), intsNarrow, false},
-		{"exact but unsafe", ints, values(int64(1 << 60)), intsNarrow, false},
+		{"wide and negative", ints, values(int64(-(1<<53 + 1))), intsNarrow, false},
 		{"int64 max", ints, values(int64(math.MaxInt64)), intsNarrow, false},
 		{"all null", doubles, values(nil, nil), allNull, true},
 		{"not all null", doubles, values(nil, 1.0), allNull, false},
@@ -429,15 +468,9 @@ func TestProbeAnswersFromTheFooterWithoutAScan(t *testing.T) {
 	}
 }
 
-// Negative integers beyond -2^53 are as unsafe as positive ones.
-func TestNegativeUnsafeIntegers(t *testing.T) {
-	records := []types.Record{{"v": int64(-(1<<60 + 1))}, {"v": 0.5}}
-	if columns := DiscoverColumns(records); columns[0].Type != types.ColumnTypeJSON {
-		t.Fatalf("columns = %+v, want v as json", columns)
-	}
-
-	data := streamed(t, []types.ColumnInfo{{Name: "v", Type: types.ColumnTypeInt64, Nullable: true}}, 10, []types.Record{{"v": int64(-(1<<53 + 1))}})
-	if got, err := IntColumnNarrow(context.Background(), bytes.NewReader(data), int64(len(data)), "v"); err != nil || got {
-		t.Fatalf("-(2^53+1): narrow %v (%v), want false", got, err)
+// R-N6: names fold as DuckDB folds them, ASCII letters only.
+func TestFoldNameIsASCIIOnly(t *testing.T) {
+	if FoldName("ID") != "id" || FoldName("É") == FoldName("é") || FoldName("Straße") != "straße" {
+		t.Fatalf("FoldName: %q %q %q", FoldName("ID"), FoldName("É"), FoldName("Straße"))
 	}
 }

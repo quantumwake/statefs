@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -99,6 +100,13 @@ type spillFile struct {
 	// per column when a column was COPYed as text (see spillSource).
 	read string
 
+	// rawJSON marks, by position, the JSON columns: COPYed as their text and
+	// answered as raw JSON (json.RawMessage), so a number in a JSON cell
+	// keeps its digits. go-duckdb decodes a JSON value with encoding/json,
+	// which turns every number into a float64 (an integer beyond 2^53
+	// rounds).
+	rawJSON []bool
+
 	memoryLimit int64
 }
 
@@ -126,14 +134,14 @@ func (s *Service) spillRows(ctx context.Context, conn *sql.Conn, checked checked
 		return nil, fmt.Errorf("query: %w", err)
 	}
 
-	source, read, err := spillSource(checked.sql, columns)
+	source, read, rawJSON, err := spillSource(checked.sql, columns)
 	if err != nil {
 		return nil, err
 	}
 
 	// The result directory and file were named before the lock
 	// (executeLocked): the file is in allowed_paths, the directory is not.
-	spill := &spillFile{dir: filepath.Dir(plan.resultFile), file: plan.resultFile, read: read, memoryLimit: plan.memoryLimit}
+	spill := &spillFile{dir: filepath.Dir(plan.resultFile), file: plan.resultFile, read: read, rawJSON: rawJSON, memoryLimit: plan.memoryLimit}
 	budget := s.resultBudget()
 	rows, err := copyBounded(ctx, conn, copyStatement(source, spill.file, spillCopyOptions), spill.file, budget)
 	if err == nil {
@@ -497,22 +505,32 @@ func closingQuote(typ string, from int, quote byte) int {
 // ...; a result may repeat a name), a column of one of textTypes is
 // COPYed as VARCHAR, and the read list casts it back. A column that holds
 // one of unanswerableTypes in any other way is refused.
-func spillSource(text string, columns []resultColumn) (string, string, error) {
+func spillSource(text string, columns []resultColumn) (string, string, []bool, error) {
 	framed := "\n" + text + "\n"
 	cast := false
-	for _, c := range columns {
+	var rawJSON []bool
+	for i, c := range columns {
+		if c.typ == "JSON" {
+			if rawJSON == nil {
+				rawJSON = make([]bool, len(columns))
+			}
+			rawJSON[i] = true
+			cast = true
+			continue
+		}
+
 		if _, ok := textTypes[c.typ]; ok {
 			cast = true
 			continue
 		}
 
 		if unanswerableTypes.MatchString(typeWords(c.typ)) {
-			return "", "", fmt.Errorf("column %q has type %s, which the query service cannot answer exactly; cast it, for example to VARCHAR, DOUBLE or a member type", c.name, c.typ)
+			return "", "", nil, fmt.Errorf("column %q has type %s, which the query service cannot answer exactly; cast it, for example to VARCHAR, DOUBLE or a member type", c.name, c.typ)
 		}
 	}
 
 	if !cast {
-		return framed, "*", nil
+		return framed, "*", nil, nil
 	}
 
 	aliases := make([]string, len(columns))
@@ -521,6 +539,12 @@ func spillSource(text string, columns []resultColumn) (string, string, error) {
 	for i, c := range columns {
 		alias := "c" + strconv.Itoa(i)
 		aliases[i], project[i], read[i] = alias, alias, alias
+		if c.typ == "JSON" {
+			// Its text, read back as text; each() answers it as raw JSON.
+			project[i] = "CAST(" + alias + " AS VARCHAR) AS " + alias
+			continue
+		}
+
 		back, ok := textTypes[c.typ]
 		if !ok {
 			continue
@@ -531,7 +555,7 @@ func spillSource(text string, columns []resultColumn) (string, string, error) {
 	}
 
 	source := "SELECT " + strings.Join(project, ", ") + " FROM (" + framed + ") AS statefs_result(" + strings.Join(aliases, ", ") + ")"
-	return source, strings.Join(read, ", "), nil
+	return source, strings.Join(read, ", "), rawJSON, nil
 }
 
 // eachRow calls fn with every row of the result, in order: from memory
@@ -608,6 +632,12 @@ func (f *spillFile) each(ctx context.Context, fn func([]any) error) error {
 
 		if err := rows.Scan(ptrs...); err != nil {
 			return fmt.Errorf("read row: %w", err)
+		}
+
+		for i, raw := range f.rawJSON {
+			if text, ok := cells[i].(string); raw && ok {
+				cells[i] = json.RawMessage(text)
+			}
 		}
 
 		if err := fn(normalizeCells(cells)); err != nil {

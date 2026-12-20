@@ -1,0 +1,81 @@
+package verbs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+
+	"github.com/quantumwake/statefs/client"
+	"github.com/quantumwake/statefs/pkg/parquet"
+)
+
+// memberStub answers GET /api/v1/state/{ns} over rows, the way a member
+// does (the JSON the client reads with UseNumber).
+func memberStub(t *testing.T, rows []map[string]any) *httptest.Server {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+		limit, _ := strconv.ParseInt(r.URL.Query().Get("limit"), 10, 64)
+		end := min(offset+limit, int64(len(rows)))
+		page := []map[string]any{}
+		if offset < end {
+			page = rows[offset:end]
+		}
+
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"records": page, "total_rows": len(rows), "has_more": end < int64(len(rows)), "next_offset": end,
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// R-D2: a Parquet export types each column from EVERY page, by the seal's
+// rule, so a later page's kind neither fails the export nor changes a
+// value. One row per page, so every case crosses a page.
+func TestExportParquetTypesColumnsFromEveryPage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values []any
+		want   []any
+	}{
+		{"null, then a number", []any{nil, json.Number("7")}, []any{nil, int64(7)}},
+		{"a whole price, then 10.5", []any{json.Number("10"), json.Number("10.5")}, []any{10.0, 10.5}},
+		{"a string, then a number", []any{"x", json.Number("7")}, []any{"x", int64(7)}},
+		{"a number, then a string", []any{json.Number("7"), "x"}, []any{int64(7), "x"}},
+		{"a fraction, then a wide integer", []any{json.Number("0.5"), json.Number("1152921504606846977")}, []any{0.5, float64(1152921504606846977)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := make([]map[string]any, len(tc.values))
+			for i, value := range tc.values {
+				rows[i] = map[string]any{"k": i}
+				if value != nil {
+					rows[i]["a"] = value
+				}
+			}
+
+			srv := memberStub(t, rows)
+			var out bytes.Buffer
+			err := runExport(context.Background(), client.New(srv.URL, "", nil), srv.URL, "ns", client.ScanOptions{Page: 1}, "parquet", &out, false)
+			if err != nil {
+				t.Fatalf("export: %v", err)
+			}
+
+			got, err := parquet.NewReader().ReadBlock(out.Bytes(), 0, 10)
+			if err != nil || len(got) != len(tc.want) {
+				t.Fatalf("read back %v (%v)", got, err)
+			}
+
+			for i, want := range tc.want {
+				if got[i]["a"] != want {
+					t.Errorf("row %d: a = %v (%T), want %v (%T)", i, got[i]["a"], got[i]["a"], want, want)
+				}
+			}
+		})
+	}
+}

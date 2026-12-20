@@ -1,31 +1,43 @@
 package query
 
-// numeric.go: one column, two number types across a namespace's sources.
+// numeric.go: one column, several types across a namespace's sources.
 //
 // The member types each block's columns by pkg/parquet's column rule, so a
-// column can be INT64 in one block and DOUBLE in another. Before statefs
-// kept JSON integers exact, every JSON number was a float64, so every block
-// sealed then holds an integer column as DOUBLE; the WAL tail (JSON lines)
-// holds the new rows' integers as integers. read_parquet(union_by_name) and
-// UNION ALL BY NAME give such a column DOUBLE, and an integer beyond 2^53
-// comes back rounded.
+// column can be BIGINT in one block, DOUBLE in another, VARCHAR or JSON in
+// a third, and the WAL tail (JSON lines) holds the newest rows. DuckDB's
+// read_parquet(union_by_name) and UNION ALL BY NAME pick a type of their
+// own: BIGINT with DOUBLE is DOUBLE (an integer beyond 2^53 rounds), and
+// VARCHAR with JSON parses every string as JSON (a string "str" fails the
+// query, a string "7" becomes the number 7).
 //
-// planCasts applies the member's own merge rule (pkg/parquet UnionSchema)
-// to the blocks AND the tail, per column, so a query answers what a read
-// of the same rows answers:
+// planCasts applies the member's rule to the blocks AND the tail, per
+// column, so a query answers what a read of the same rows answers:
 //
-//	every integer within ±2^53                nothing: DOUBLE is exact
-//	else every DOUBLE whole, within ±2^53     DOUBLE blocks read as BIGINT
-//	else                                      every block read as JSON,
-//	                                          the tail column read as JSON
+//	the kinds really mix (a number beside a     every non-JSON block read
+//	string, a bool or an object; or a JSON      with to_json(column); the
+//	block)                                      tail column read as JSON
+//	numbers only, a real int64 among them, and  DOUBLE blocks read as BIGINT
+//	every value a whole number inside int64
+//	numbers only, otherwise                     nothing: DuckDB's own union
+//	                                            (DOUBLE with a fraction)
 //
-// Names are folded to lower case, as DuckDB unions them. A file that holds
-// two columns of one folded name ("ID" and "id") leaves that name alone:
-// DuckDB itself renames one of them, and a cast list naming both is a bind
-// error.
+// A "real int64" is a BIGINT block, or a tail integer whose float64 prints
+// other digits. The member writes a float64 such as 1.785086675490693e18 as
+// the literal 1785086675490693000, and the Go client reads that literal as
+// an int64; that value is a float64's value, so it does not make the plan
+// BIGINT, and a DOUBLE column stays DOUBLE while its tail holds rows.
 //
-// Cost: a block written from this release on carries the answer in its
-// footer (parquet.NumberColumnsKey); only an older block's column is
+// A block that holds a VARCHAR column with only nulls (a block types an
+// all-null column as a string) does not count as a string; it is cast to
+// the column's number type, so it does not make DuckDB's union VARCHAR.
+//
+// Names are folded as DuckDB folds them (ASCII lower case). A file that
+// holds two columns of one folded name ("ID" and "id") leaves that name
+// alone: DuckDB itself renames one of them, and a cast list naming both is
+// a bind error.
+//
+// Cost: a block written from this release on carries its number answers
+// in its footer (parquet.NumberColumnsKey); only an older block's column is
 // scanned, once per block file and process, and the scan stops when the
 // query's context ends. Footers are cached per file (path, size, mtime);
 // a query stats each block file and opens only the ones not seen before.
@@ -85,9 +97,23 @@ type castPlan struct {
 	// file_row_number, which read_parquet's own file_row_number cannot be
 	// added beside (P2): a filtered view numbers their rows another way.
 	rowNumbered map[string]bool
+	// position is the helper column a filtered view tags rows with: a name
+	// no source column folds to (R-L1). "" means positionColumn.
+	position string
 }
 
-// columnCast is one column read as another type ("BIGINT" or "JSON").
+// positionName answers the plan's helper column name.
+func (p castPlan) positionName() string {
+	if p.position == "" {
+		return positionColumn
+	}
+
+	return p.position
+}
+
+// columnCast is one column read as another type: "BIGINT" or "DOUBLE" (a
+// CAST), or "JSON" (to_json, which writes a string as a JSON string rather
+// than parsing it).
 type columnCast struct {
 	name string
 	to   string
@@ -96,13 +122,15 @@ type columnCast struct {
 // castsOf answers the casts for file (nil when none).
 func (p castPlan) castsOf(file string) []columnCast { return p.files[file] }
 
-// sourceKind is what one source (a block file or the tail) holds in one
-// column.
+// sourceKind is what the tail holds in one column.
 type sourceKind struct {
-	ints, floats, other bool
-	// fractional: a float that is not a safe whole number (SafeWhole).
-	// wide: an integer that is not safe (SafeInt).
-	fractional, wide bool
+	numbers bool
+	// realInts: an integer whose float64 prints other digits; only an int64
+	// writes it (see the file comment).
+	realInts bool
+	// fractional: a number that is not a whole number inside int64.
+	fractional             bool
+	strings, bools, others bool
 }
 
 // planCasts answers the cast plan for a view's block files and tail (see
@@ -150,12 +178,23 @@ func planCasts(ctx context.Context, files []string, tailFile string) (castPlan, 
 		}
 	}
 
+	plan.position = positionColumn
+	for columns[parquet.FoldName(plan.position)] != nil {
+		plan.position += "_"
+	}
+
 	return plan, nil
 }
 
-// planColumn decides one folded column's casts.
+// blockKinds sorts one folded column's block files by type.
+type blockKinds struct {
+	doubles, bigints, varchars, bools, jsons, vectors []int
+}
+
+// planColumn decides one folded column's casts (the table in the file
+// comment).
 func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[int][]types.ColumnInfo, tail sourceKind, files []string, keys []fileKey) error {
-	var doubles, bigints []int
+	var blocks blockKinds
 	for i, cols := range byFile {
 		if len(cols) > 1 || !castableName(cols[0].Name) {
 			return nil // see the file comment: DuckDB renames, a cast would fail
@@ -163,45 +202,109 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 
 		switch cols[0].Type {
 		case types.ColumnTypeFloat64:
-			doubles = append(doubles, i)
+			blocks.doubles = append(blocks.doubles, i)
 		case types.ColumnTypeInt64:
-			bigints = append(bigints, i)
+			blocks.bigints = append(blocks.bigints, i)
+		case types.ColumnTypeBool:
+			blocks.bools = append(blocks.bools, i)
+		case types.ColumnTypeJSON:
+			blocks.jsons = append(blocks.jsons, i)
+		case types.ColumnTypeVector:
+			blocks.vectors = append(blocks.vectors, i)
 		default:
-			tail.other = true // a string, bool or JSON block: DuckDB's own union
+			blocks.varchars = append(blocks.varchars, i)
 		}
 	}
 
-	hasInts := len(bigints) > 0 || tail.ints
-	hasFloats := len(doubles) > 0 || tail.floats
-	if !hasInts || !hasFloats || tail.other {
+	if len(blocks.vectors) > 0 {
+		return nil // a vector column is not planned
+	}
+
+	others := len(blocks.doubles) + len(blocks.bigints) + len(blocks.bools) + len(blocks.jsons)
+	if others == 0 && !tail.numbers && !tail.bools && !tail.others {
+		return nil // strings only (or nothing): no plan, and no probe
+	}
+
+	// A VARCHAR block that holds only nulls is not a string source.
+	var strs, nulls []int
+	for _, i := range blocks.varchars {
+		empty, err := probeFile(ctx, keys[i], byFile[i][0].Name, "allnull")
+		if err != nil {
+			return err
+		}
+
+		if empty {
+			nulls = append(nulls, i)
+			continue
+		}
+
+		strs = append(strs, i)
+	}
+
+	numbers := len(blocks.doubles) > 0 || len(blocks.bigints) > 0 || tail.numbers
+	kinds := 0
+	for _, present := range []bool{numbers, len(strs) > 0 || tail.strings, len(blocks.bools) > 0 || tail.bools, tail.others} {
+		if present {
+			kinds++
+		}
+	}
+
+	if len(blocks.jsons) > 0 || kinds > 1 {
+		mixed := append(append(append(append([]int{}, blocks.doubles...), blocks.bigints...), strs...), blocks.bools...)
+		addCasts(plan, mixed, byFile, files, "JSON")
+		if tail.numbers || tail.strings || tail.bools || tail.others {
+			plan.tailJSON[folded] = true
+		}
 		return nil
 	}
 
-	narrow, err := allFiles(ctx, bigints, byFile, keys, "narrow")
+	if !numbers {
+		return nil
+	}
+
+	target, err := numberTarget(ctx, blocks, tail, byFile, keys)
 	if err != nil {
 		return err
 	}
 
-	if narrow && !tail.wide {
-		return nil
+	if target == "BIGINT" {
+		addCasts(plan, blocks.doubles, byFile, files, "BIGINT")
 	}
 
-	whole, err := allFiles(ctx, doubles, byFile, keys, "whole")
-	if err != nil {
-		return err
-	}
-
-	if whole && !tail.fractional {
-		addCasts(plan, doubles, byFile, files, "BIGINT")
-		return nil
-	}
-
-	addCasts(plan, append(doubles, bigints...), byFile, files, "JSON")
-	if tail.ints || tail.floats {
-		plan.tailJSON[folded] = true
+	if target != "" {
+		addCasts(plan, nulls, byFile, files, target)
 	}
 
 	return nil
+}
+
+// numberTarget answers the type a numbers-only column is read as: BIGINT
+// when a real int64 is among its values and every value is a whole number
+// inside int64; else DOUBLE when a DOUBLE source exists; else BIGINT.
+func numberTarget(ctx context.Context, blocks blockKinds, tail sourceKind, byFile map[int][]types.ColumnInfo, keys []fileKey) (string, error) {
+	hasDouble := len(blocks.doubles) > 0 || tail.fractional
+	realInts := len(blocks.bigints) > 0 || tail.realInts
+	if !realInts {
+		if hasDouble || tail.numbers {
+			return "DOUBLE", nil
+		}
+		return "BIGINT", nil
+	}
+
+	if tail.fractional {
+		return "DOUBLE", nil
+	}
+
+	whole, err := allFiles(ctx, blocks.doubles, byFile, keys, "whole")
+	if err != nil {
+		return "", err
+	}
+
+	if whole {
+		return "BIGINT", nil
+	}
+
+	return "DOUBLE", nil
 }
 
 // addCasts casts the column in each of the files to to.
@@ -248,6 +351,10 @@ func castReplace(casts []columnCast) string {
 	parts := make([]string, len(casts))
 	for i, cast := range casts {
 		quoted := quoteIdent(cast.name)
+		if cast.to == "JSON" {
+			parts[i] = fmt.Sprintf("to_json(%s) AS %s", quoted, quoted)
+			continue
+		}
 		parts[i] = fmt.Sprintf("CAST(%s AS %s) AS %s", quoted, cast.to, quoted)
 	}
 
@@ -263,19 +370,35 @@ func (s tailKindSet) observe(rec types.Record) {
 	for name, value := range rec {
 		folded := parquet.FoldName(name)
 		kind := s[folded]
-		switch v := value.(type) {
-		case nil:
-		case int64:
-			kind.ints = true
-			kind.wide = kind.wide || !parquet.SafeInt(v)
-		case float64:
-			kind.floats = true
-			kind.fractional = kind.fractional || !parquet.SafeWhole(v)
-		default:
-			kind.other = true
-		}
+		kind.observe(value)
 		s[folded] = kind
 	}
+}
+
+// observe records one tail value from its Go type (the Go client's read:
+// an integer literal is an int64, a fraction a float64).
+func (k *sourceKind) observe(value any) {
+	switch v := value.(type) {
+	case nil:
+	case int64:
+		k.numbers = true
+		k.realInts = k.realInts || !floatSpelled(v)
+	case float64:
+		k.numbers = true
+		k.fractional = k.fractional || !parquet.IntegralFloat(v)
+	case string:
+		k.strings = true
+	case bool:
+		k.bools = true
+	default:
+		k.others = true
+	}
+}
+
+// floatSpelled reports whether i's float64 prints i's own digits, so the
+// literal may be a float64's (see the file comment).
+func floatSpelled(i int64) bool {
+	return strconv.FormatFloat(float64(i), 'f', -1, 64) == strconv.FormatInt(i, 10)
 }
 
 // tailKindsByFile holds what SDKTail saw while it wrote each tail file, so
@@ -340,32 +463,15 @@ func tailKinds(tailFile string) (map[string]sourceKind, error) {
 	return kinds, nil
 }
 
-// add records one tail value.
+// add records one tail value read back from the file, by its literal the
+// way the Go client reads it (types.ReadNumber).
 func (k *sourceKind) add(value any) {
-	switch v := value.(type) {
-	case nil:
-	case json.Number:
-		k.addNumber(v.String())
-	default:
-		k.other = true
-	}
-}
-
-// addNumber records one tail number by its literal, the way DuckDB's JSON
-// reader types it: an integer literal inside int64 is an integer, anything
-// else a float.
-func (k *sourceKind) addNumber(text string) {
-	if !strings.ContainsAny(text, ".eE") {
-		if i, err := strconv.ParseInt(text, 10, 64); err == nil {
-			k.ints = true
-			k.wide = k.wide || !parquet.SafeInt(i)
-			return
-		}
+	if number, ok := value.(json.Number); ok {
+		k.observe(types.ReadNumber(number))
+		return
 	}
 
-	f, _ := strconv.ParseFloat(text, 64)
-	k.floats = true
-	k.fractional = k.fractional || !parquet.SafeWhole(f)
+	k.observe(value)
 }
 
 // footerSchema reads file's Parquet footer, through the cache: a stat
@@ -406,7 +512,8 @@ func footerSchema(file string) (fileKey, []types.ColumnInfo, error) {
 }
 
 // probeFile answers one probe question ("whole": parquet.FloatColumnIntegral,
-// "narrow": parquet.IntColumnNarrow) for one column of one file, through
+// "narrow": parquet.IntColumnNarrow, "allnull": parquet.ColumnAllNull) for
+// one column of one file, through
 // the cache. A scan stops when ctx ends; its answer is then not cached.
 func probeFile(ctx context.Context, key fileKey, column, question string) (bool, error) {
 	cacheKey := probeKey{file: key, column: column, question: question}
@@ -424,8 +531,11 @@ func probeFile(ctx context.Context, key fileKey, column, question string) (bool,
 	defer f.Close()
 
 	ask := parquet.FloatColumnIntegral
-	if question == "narrow" {
+	switch question {
+	case "narrow":
 		ask = parquet.IntColumnNarrow
+	case "allnull":
+		ask = parquet.ColumnAllNull
 	}
 
 	answer, err = ask(ctx, f, key.size, column)

@@ -188,12 +188,36 @@ func runExport(
 	progress bool) error {
 	started := time.Now()
 
+	// Parquet needs each column's type before the first row is written, and
+	// a later page can hold a kind the first one did not (a null column, a
+	// whole price before 10.5, a number beside a string). So a Parquet
+	// export reads the range twice: once to type every column from every
+	// page, by the seal's own rule (parquet.ColumnTyper), and once to write.
+	// The second read is pinned to the end the first one reached.
+	var columns []types.ColumnInfo
+	if format == "parquet" {
+		typer := parquet.NewColumnTyper()
+		typed, err := c.Scan(ctx, memberURL, namespace, opts, func(_ int64, records []types.Record) error {
+			typer.Add(records)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+
+		columns, _ = typer.Columns()
+		opts.End = opts.Start + typed
+		if typed == 0 {
+			return nil
+		}
+	}
+
 	var enc rowEncoder
 	rows, err := c.Scan(ctx, memberURL, namespace, opts, func(offset int64, records []types.Record) error {
-		// First page: derive the schema, open the encoder.
+		// First page: open the encoder (CSV takes its header from it).
 		if enc == nil {
 			var eerr error
-			if enc, eerr = newEncoder(format, w, records); eerr != nil {
+			if enc, eerr = newEncoder(format, w, records, columns); eerr != nil {
 				return eerr
 			}
 		}
@@ -232,9 +256,9 @@ type rowEncoder interface {
 	close() error
 }
 
-// newEncoder derives the schema from the first page and opens the sink.
-func newEncoder(format string, w io.Writer, firstPage []types.Record) (rowEncoder, error) {
-	columns := parquet.DiscoverColumns(firstPage)
+// newEncoder opens the sink: Parquet with columns (typed from every page),
+// CSV with a header from the first page.
+func newEncoder(format string, w io.Writer, firstPage []types.Record, columns []types.ColumnInfo) (rowEncoder, error) {
 	if format == "parquet" {
 		sw, err := parquet.NewStreamingWriter(w, columns, 4096)
 		if err != nil {
@@ -245,8 +269,9 @@ func newEncoder(format string, w io.Writer, firstPage []types.Record) (rowEncode
 	}
 
 	cw := csv.NewWriter(w)
-	names := make([]string, len(columns))
-	for i, col := range columns {
+	header := parquet.DiscoverColumns(firstPage)
+	names := make([]string, len(header))
+	for i, col := range header {
 		names[i] = col.Name
 	}
 

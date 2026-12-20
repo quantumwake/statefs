@@ -114,7 +114,7 @@ func TestPinJSONStrings_FilteredTailSource(t *testing.T) {
 	os.WriteFile(f, []byte(`{"to": "25fde3bf-8c08-4b6a-957b-23feaf07ee33"}`+"\n"), 0o644)
 	db, _ := sql.Open("duckdb", "")
 	defer db.Close()
-	stmt, err := pinJSONStrings(context.Background(), db, tailSourceSQL(f, 7), nil)
+	stmt, err := pinJSONStrings(context.Background(), db, tailSourceSQL(f, 7, positionColumn), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

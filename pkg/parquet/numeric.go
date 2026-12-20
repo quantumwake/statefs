@@ -15,15 +15,15 @@ import (
 
 // Merging blocks (compaction, the query service) meets the column rule
 // (columns.go) across blocks: one column can be int64 in one block, float64
-// in another, a string in a third. UnionSchema gives the merged column the
-// type that keeps every value of every block, by the same table, and asks a
-// ColumnProbe the questions only a block's values can answer.
+// in another, a string in a third. UnionSchema gives the merged column one
+// type by the same table as a block, and asks a ColumnProbe the questions
+// only a block's values can answer.
 //
 // Before statefs kept JSON integers exact, every JSON number reached the
 // engine as a float64, so a block sealed then holds an integer column as
-// DOUBLE. A block sealed after holds the same column as INT64. While every
-// integer fits a float64 the merged column stays float64; when one does
-// not and every DOUBLE value is whole, it is int64; both sides stay exact.
+// DOUBLE. A block sealed after holds the same column as INT64. When every
+// DOUBLE value is whole the merged column is int64 (BIGINT), so numeric SQL
+// keeps working and the new integers stay exact.
 
 // ColumnProbe answers what a merge needs to know about one column of one
 // source block, by the block's index in the schemas given to UnionSchema.
@@ -32,26 +32,29 @@ type ColumnProbe interface {
 	// block types a column that holds only nulls as a string column.
 	AllNull(ctx context.Context, block int, column string) (bool, error)
 	// FloatsWhole reports whether every value of the block's float64
-	// column is a safe whole number (SafeWhole).
+	// column is a whole number inside the int64 range (IntegralFloat).
 	FloatsWhole(ctx context.Context, block int, column string) (bool, error)
 	// IntsNarrow reports whether every value of the block's int64 column
-	// is a safe integer (SafeInt).
+	// has an exact float64 (fitsFloat).
 	IntsNarrow(ctx context.Context, block int, column string) (bool, error)
 }
 
 // UnionSchema merges the column lists of several blocks into one sorted,
-// nullable schema whose every column keeps every value of every block:
+// nullable schema, by the column rule (columns.go) across blocks:
 //
 //   - A string column that holds only nulls in a block does not count
 //     (probe.AllNull): a block types an all-null column as a string.
 //   - One type across the blocks: that type.
-//   - int64 and float64: float64 when every int64 block's values fit a
-//     float64 (probe.IntsNarrow), else int64 when every float64 block's
-//     values are whole (probe.FloatsWhole), else JSON.
-//   - Any other mix, or a JSON column in any block: JSON.
+//   - int64 and float64: int64 when every float64 block's values are
+//     whole numbers inside the int64 range (probe.FloatsWhole), else
+//     float64. A float64 merge of an int64 block whose integers have no
+//     exact float64 (probe.IntsNarrow false) rounds them; the Report names
+//     the column (Rounded).
+//   - Any other mix, or a JSON column in any block: JSON (Report.Mixed,
+//     when no source block held it as JSON already).
 //
 // The probe is asked only about a column whose blocks disagree.
-func UnionSchema(ctx context.Context, probe ColumnProbe, schemas ...[]types.ColumnInfo) ([]types.ColumnInfo, error) {
+func UnionSchema(ctx context.Context, probe ColumnProbe, schemas ...[]types.ColumnInfo) ([]types.ColumnInfo, Report, error) {
 	byName := map[string][]typedIn{}
 	for block, columns := range schemas {
 		for _, column := range columns {
@@ -59,18 +62,38 @@ func UnionSchema(ctx context.Context, probe ColumnProbe, schemas ...[]types.Colu
 		}
 	}
 
+	var report Report
 	merged := make([]types.ColumnInfo, 0, len(byName))
 	for name, sources := range byName {
-		columnType, err := unionType(ctx, probe, name, sources)
+		columnType, rounded, err := unionType(ctx, probe, name, sources)
 		if err != nil {
-			return nil, fmt.Errorf("column %q: %w", name, err)
+			return nil, Report{}, fmt.Errorf("column %q: %w", name, err)
 		}
 
 		merged = append(merged, types.ColumnInfo{Name: name, Type: columnType, Nullable: true})
+		if rounded {
+			report.Rounded = append(report.Rounded, name)
+		}
+		if columnType == types.ColumnTypeJSON && !anyJSON(sources) {
+			report.Mixed = append(report.Mixed, name)
+		}
 	}
 
 	sort.Slice(merged, func(i, j int) bool { return merged[i].Name < merged[j].Name })
-	return merged, nil
+	sort.Strings(report.Mixed)
+	sort.Strings(report.Rounded)
+	return merged, report, nil
+}
+
+// anyJSON reports whether a source block held the column as JSON already.
+func anyJSON(sources []typedIn) bool {
+	for _, source := range sources {
+		if source.columnType == types.ColumnTypeJSON {
+			return true
+		}
+	}
+
+	return false
 }
 
 // typedIn is one block's type for a column.
@@ -79,15 +102,16 @@ type typedIn struct {
 	columnType types.ColumnType
 }
 
-// unionType answers the merged type of one column (see UnionSchema).
-func unionType(ctx context.Context, probe ColumnProbe, name string, sources []typedIn) (types.ColumnType, error) {
+// unionType answers the merged type of one column (see UnionSchema), and
+// whether that type rounds a value.
+func unionType(ctx context.Context, probe ColumnProbe, name string, sources []typedIn) (types.ColumnType, bool, error) {
 	if agree(sources) {
-		return sources[0].columnType, nil
+		return sources[0].columnType, false, nil
 	}
 
 	present, err := withoutNullStrings(ctx, probe, name, sources)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 
 	kinds := map[types.ColumnType][]int{}
@@ -97,13 +121,13 @@ func unionType(ctx context.Context, probe ColumnProbe, name string, sources []ty
 
 	switch {
 	case len(kinds) == 0:
-		return types.ColumnTypeString, nil
+		return types.ColumnTypeString, false, nil
 	case len(kinds) == 1:
-		return present[0].columnType, nil
+		return present[0].columnType, false, nil
 	case len(kinds) == 2 && len(kinds[types.ColumnTypeInt64]) > 0 && len(kinds[types.ColumnTypeFloat64]) > 0:
 		return numericUnion(ctx, probe, name, kinds[types.ColumnTypeFloat64], kinds[types.ColumnTypeInt64])
 	default:
-		return types.ColumnTypeJSON, nil
+		return types.ColumnTypeJSON, false, nil
 	}
 }
 
@@ -139,20 +163,21 @@ func withoutNullStrings(ctx context.Context, probe ColumnProbe, name string, sou
 	return present, nil
 }
 
-// numericUnion is unionType for int64 blocks and float64 blocks, by
-// numericType's order: the int blocks are asked first.
-func numericUnion(ctx context.Context, probe ColumnProbe, name string, floatBlocks, intBlocks []int) (types.ColumnType, error) {
-	narrow, err := every(ctx, intBlocks, name, probe.IntsNarrow)
-	if err != nil || narrow {
-		return types.ColumnTypeFloat64, err
-	}
-
+// numericUnion is unionType for int64 blocks and float64 blocks: int64
+// when every float64 block is whole, else float64, which rounds unless
+// every int64 block is narrow.
+func numericUnion(ctx context.Context, probe ColumnProbe, name string, floatBlocks, intBlocks []int) (types.ColumnType, bool, error) {
 	whole, err := every(ctx, floatBlocks, name, probe.FloatsWhole)
-	if err != nil {
-		return "", err
+	if err != nil || whole {
+		return types.ColumnTypeInt64, false, err
 	}
 
-	return numericType(whole, false), nil
+	narrow, err := every(ctx, intBlocks, name, probe.IntsNarrow)
+	if err != nil {
+		return "", false, err
+	}
+
+	return types.ColumnTypeFloat64, !narrow, nil
 }
 
 // every reports whether ask answers true for every block.
@@ -219,22 +244,22 @@ func NumericConflicts(schemas ...[]types.ColumnInfo) []string {
 
 // FloatColumnIntegral reports whether every non-null value of the float64
 // column named column, in the parquet file behind source, is a safe whole
-// number (SafeWhole). A file whose footer carries
+// number inside the int64 range (IntegralFloat). A file whose footer carries
 // NumberColumnsKey is answered from it, with no scan. An older file is
 // scanned: that one column's pages, and no other column, stopping at the
 // first value that is not whole or when ctx ends. A file without the column
 // answers true. A column that is not a DOUBLE leaf is an error.
 func FloatColumnIntegral(ctx context.Context, source io.ReaderAt, size int64, column string) (bool, error) {
 	return scanNumbers(ctx, source, size, column, goparquet.Double, func(n numberColumns) []string { return n.Whole },
-		func(value goparquet.Value) bool { return SafeWhole(value.Double()) })
+		func(value goparquet.Value) bool { return IntegralFloat(value.Double()) })
 }
 
 // IntColumnNarrow reports whether every non-null value of the int64 column
-// named column is a safe integer (SafeInt). It is
+// named column has an exact float64 (fitsFloat). It is
 // FloatColumnIntegral's twin for an INT64 leaf.
 func IntColumnNarrow(ctx context.Context, source io.ReaderAt, size int64, column string) (bool, error) {
 	return scanNumbers(ctx, source, size, column, goparquet.Int64, func(n numberColumns) []string { return n.Narrow },
-		func(value goparquet.Value) bool { return SafeInt(value.Int64()) })
+		func(value goparquet.Value) bool { return fitsFloat(value.Int64()) })
 }
 
 // ColumnAllNull reports whether the column holds no value in the file. It
@@ -362,7 +387,14 @@ func scanPage(page goparquet.Page, values []goparquet.Value, holds func(goparque
 	}
 }
 
-// FoldName answers the name DuckDB unions a column under: its lower case.
-// read_parquet(union_by_name=true) and UNION ALL BY NAME match names
-// without regard to case.
-func FoldName(name string) string { return strings.ToLower(name) }
+// FoldName answers the name DuckDB unions a column under: its lower case,
+// ASCII letters only. DuckDB folds identifiers with an ASCII lower-case, so
+// "É" and "é" are two columns to it, and to this function.
+func FoldName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, name)
+}

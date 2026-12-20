@@ -3,23 +3,29 @@ package parquet
 // columns.go: the one rule for a column's type, and the JSON column.
 //
 // A namespace is schemaless, so one column can hold values of different
-// kinds. The rule here gives each column of a block ONE parquet type that
-// keeps EVERY value, unchanged, with no value turned into 0, truncated or
-// rounded because another row holds a different kind:
+// kinds. The rule gives each column of a block ONE parquet type. Numbers
+// stay numbers, so numeric SQL keeps working; only a real mix of kinds
+// becomes a JSON column, and no value is ever turned into 0 or truncated:
 //
-//	kinds in the column                    column type
-//	none (every value null)                string, as before
-//	one kind                               that kind's type
-//	int64 and float64, every int safe      float64
-//	int64 and float64, else every float a  int64
-//	safe whole number
-//	int64 and float64, neither             JSON
+//	kinds in the column                       column type
+//	none (every value null)                   string, as before
+//	one kind                                  that kind's type
+//	int64 and float64, every value a whole    int64 (BIGINT)
+//	number inside the int64 range
+//	int64 and float64, any fraction (or a     float64 (DOUBLE)
+//	value outside int64, NaN, an infinity)
+//	a number beside a string, a bool or a     JSON
+//	vector; any other mix
 //
-// "Safe" is within ±2^53 (SafeInt, SafeWhole): there a number prints the
-// same digits as an int64 and as a float64, so the conversion changes
-// neither the value nor its text.
-//	any other mix (a string and a number,  JSON
-//	a bool and a number, ...)
+// int64 for whole numbers: an old float64 id or nanosecond timestamp keeps
+// its numeric value as an int64, though its printed digits may change
+// (1.2345678901234568e18 prints 1234567890123456800 as a float64 and
+// 1234567890123456768 as an int64; it is the same number).
+//
+// float64 with a fraction: an integer beyond 2^53 that a float64 cannot
+// hold exactly ROUNDS. That is the one value change the rule allows, to keep
+// the column numeric; the writer reports it (Report.Rounded), and the
+// engine and compaction count and log it.
 //
 // A JSON column is a parquet BYTE_ARRAY with the JSON logical type. Each
 // cell holds the value's own JSON, so the kind travels with the value: the
@@ -28,8 +34,7 @@ package parquet
 // a read answers exactly what the memtable answered. DuckDB reads the column
 // as its JSON type. Before this rule the first value's kind won, and a later
 // value of another kind was written as 0 (a string or a bool in a number
-// column), truncated (1.5 in an int64 column) or rounded (an integer beyond
-// 2^53 in a float64 column).
+// column) or truncated (1.5 in an int64 column).
 
 import (
 	"bytes"
@@ -78,12 +83,12 @@ func kindOfValue(v any) valueKind {
 // columnMix records what one column holds across a set of records.
 type columnMix struct {
 	kinds uint8 // a bit per valueKind
-	// fractional: some float64 is not a safe whole number (SafeWhole), so
-	// an int64 column cannot hold it with the same text.
+	// fractional: some float is not a whole number inside the int64 range
+	// (IntegralFloat), so an int64 column cannot hold it.
 	fractional bool
-	// wide: some integer is not safe (SafeInt), so a float64 column cannot
-	// hold it with the same text.
-	wide bool
+	// inexact: some integer has no exact float64 (fitsFloat), so a float64
+	// column rounds it.
+	inexact bool
 }
 
 // add records one value.
@@ -96,19 +101,16 @@ func (m *columnMix) add(v any) {
 	m.kinds |= 1 << kind
 	switch n := v.(type) {
 	case float64:
-		m.fractional = m.fractional || !SafeWhole(n)
+		m.fractional = m.fractional || !IntegralFloat(n)
 	case float32:
-		m.fractional = m.fractional || !SafeWhole(float64(n))
+		m.fractional = m.fractional || !IntegralFloat(float64(n))
 	default:
 		if kind == kindInt {
 			i, ok := asInt64(v)
-			m.wide = m.wide || !ok || !SafeInt(i)
+			m.inexact = m.inexact || !ok || !fitsFloat(i)
 		}
 	}
 }
-
-// has reports whether the mix holds kind.
-func (m columnMix) has(kind valueKind) bool { return m.kinds&(1<<kind) != 0 }
 
 // columnType answers the column type for the mix (the table in the file
 // comment).
@@ -127,29 +129,28 @@ func (m columnMix) columnType() types.ColumnType {
 	case 1 << kindVector:
 		return types.ColumnTypeVector
 	case 1<<kindInt | 1<<kindFloat:
-		return numericType(!m.fractional, !m.wide)
+		return numericType(!m.fractional)
 	}
 
 	return types.ColumnTypeJSON
 }
 
+// rounds reports whether the column, typed by columnType, rounds a value:
+// a float64 column that holds an integer with no exact float64.
+func (m columnMix) rounds() bool {
+	return m.kinds == 1<<kindInt|1<<kindFloat && m.fractional && m.inexact
+}
+
 // numericType answers the type of a column that holds int64 and float64
-// values: float64 when every int64 is safe (intsNarrow), so a
-// column that has always been float64 stays float64 while no digit is at
-// stake; else int64 when every float64 is a safe whole number
-// (floatsWhole), which keeps
-// integers beyond 2^53 beside floats written before statefs kept integers
-// exact; else JSON. Shared by the block writer (columnMix), the block merge
-// (UnionSchema) and the query service.
-func numericType(floatsWhole, intsNarrow bool) types.ColumnType {
-	switch {
-	case intsNarrow:
-		return types.ColumnTypeFloat64
-	case floatsWhole:
+// values: int64 when every float is a whole number inside the int64 range
+// (floatsWhole), else float64. Shared by the block writer (columnMix), the
+// block merge (UnionSchema) and the query service.
+func numericType(floatsWhole bool) types.ColumnType {
+	if floatsWhole {
 		return types.ColumnTypeInt64
-	default:
-		return types.ColumnTypeJSON
 	}
+
+	return types.ColumnTypeFloat64
 }
 
 // IntegralFloat reports whether f is a whole number that converts to an
@@ -160,23 +161,14 @@ func IntegralFloat(f float64) bool {
 	return f == math.Trunc(f) && f >= -twoTo63 && f < twoTo63
 }
 
-// maxSafe is 2^53, the largest magnitude at which every integer is a
-// float64 (JavaScript's Number.MAX_SAFE_INTEGER plus one).
-const maxSafe = 1 << 53
-
-// SafeInt reports whether i is within ±2^53. Such an integer and its
-// float64 are the same number AND print the same digits, so a float64
-// column holds it with no reader able to tell. A larger integer, even one a
-// float64 holds exactly (2^60), prints differently as a float64
-// (1152921504606847000), and a reader that parses that text as an integer
-// (Python, a decimal parser) gets another number.
-func SafeInt(i int64) bool { return i >= -maxSafe && i <= maxSafe }
-
-// SafeWhole reports whether f is a whole number within ±2^53: an int64
-// column holds it with the same digits a float64 prints. A larger whole
-// float64 (1.2345678901234568e18, printed 1234567890123456800) would print
-// every digit as an int64 (1234567890123456768).
-func SafeWhole(f float64) bool { return f == math.Trunc(f) && math.Abs(f) <= maxSafe }
+// fitsFloat reports whether i converts to a float64 and back unchanged:
+// every integer up to 2^53 in magnitude, and the larger ones a float64
+// holds exactly (2^60, 1e18).
+func fitsFloat(i int64) bool {
+	const twoTo63 = float64(1 << 63)
+	f := float64(i)
+	return f < twoTo63 && int64(f) == i
+}
 
 // asInt64 answers an integer value as the int64 an int64 column stores,
 // and a whole float64 (IntegralFloat) as its exact int64. Anything else,
@@ -213,8 +205,10 @@ func asInt64(val any) (int64, bool) {
 	return 0, false
 }
 
-// asFloat64 answers a float value, or a safe integer (SafeInt), as the
-// float64 a float64 column stores. Anything else answers false.
+// asFloat64 answers a float value, or an integer, as the float64 a float64
+// column stores. An integer with no exact float64 rounds: the column rule
+// gives such a column float64 only beside a fraction, and reports it
+// (columnMix.rounds). Anything else answers false.
 func asFloat64(val any) (float64, bool) {
 	switch n := val.(type) {
 	case float64:
@@ -224,7 +218,7 @@ func asFloat64(val any) (float64, bool) {
 	}
 
 	i, ok := asInt64(val)
-	if !ok || !isInteger(val) || !SafeInt(i) {
+	if !ok || !isInteger(val) {
 		return 0, false
 	}
 
@@ -263,7 +257,7 @@ func encodeJSONCell(v any) ([]byte, error) {
 	case float32:
 		return floatCell(float64(n)), nil
 	case []float32:
-		return json.Marshal(n)
+		return vectorCell(n), nil
 	}
 
 	if isInteger(v) {
@@ -276,6 +270,20 @@ func encodeJSONCell(v any) ([]byte, error) {
 	}
 
 	return json.Marshal(structuredText(v))
+}
+
+// vectorCell writes a vector as a JSON array of floatCell elements, so a
+// NaN element is written too (json.Marshal refuses it).
+func vectorCell(vector []float32) []byte {
+	cell := []byte{'['}
+	for i, element := range vector {
+		if i > 0 {
+			cell = append(cell, ',')
+		}
+		cell = append(cell, floatCell(float64(element))...)
+	}
+
+	return append(cell, ']')
 }
 
 // floatCell writes f as a JSON number that keeps its float kind.
@@ -339,9 +347,14 @@ func cellNumber(number json.Number) any {
 func cellVector(elements []any) []float32 {
 	vector := make([]float32, len(elements))
 	for i, element := range elements {
-		if number, ok := element.(json.Number); ok {
-			f, _ := number.Float64()
+		switch e := element.(type) {
+		case json.Number:
+			f, _ := e.Float64()
 			vector[i] = float32(f)
+		case map[string]any:
+			if f, ok := cellFloat(e, nil).(float64); ok {
+				vector[i] = float32(f)
+			}
 		}
 	}
 
@@ -390,8 +403,8 @@ func isJSONLeaf(field goparquet.Field) bool {
 
 // NumberColumnsKey is the parquet file metadata key under which a writer
 // records, as {"whole":[...],"narrow":[...]}, the float64 columns whose
-// every value is a safe whole number (SafeWhole) and the int64 columns
-// whose every value is a safe integer (SafeInt).
+// every value is a whole number inside the int64 range (IntegralFloat) and
+// the int64 columns whose every value has an exact float64 (fitsFloat).
 // A reader that merges blocks (compaction, the query service) answers its
 // question from the footer and never scans such a block's values. A block
 // written before the key existed is scanned (FloatColumnIntegral,
@@ -430,9 +443,9 @@ func (n *numberStats) observe(row goparquet.Row) {
 
 		switch n.types[i] {
 		case types.ColumnTypeFloat64:
-			n.holds[i] = SafeWhole(value.Double())
+			n.holds[i] = IntegralFloat(value.Double())
 		case types.ColumnTypeInt64:
-			n.holds[i] = SafeInt(value.Int64())
+			n.holds[i] = fitsFloat(value.Int64())
 		}
 	}
 }

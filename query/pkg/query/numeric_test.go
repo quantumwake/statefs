@@ -203,23 +203,22 @@ func TestViewKeepsDoubleWhenOldBlockHoldsAFraction(t *testing.T) {
 }
 
 // The v0.7.4 shape: the old block holds an id rounded at write time
-// (1.2345678901234568e18), the new block exact ids. BIGINT would print the
-// old id's every digit, so both are read as JSON: the new id is exact and
-// the old one is the float64 it was stored as.
-func TestViewReadsOldBigDoubleAndNewIntegerAsJSON(t *testing.T) {
+// (1.2345678901234568e18), the new block exact ids. Every value is whole,
+// so the column is BIGINT (numbers stay numbers): the new id is exact, and
+// the old one keeps its numeric value, printed as an int64.
+func TestViewReadsOldBigDoubleAndNewIntegerAsBigint(t *testing.T) {
 	view := oldAndNewBlocks(t, float64(1234567890123456789))
-	both(t, view, "id", "CAST(id AS VARCHAR)", "JSON", [][]string{{"1234567890123456800.0"}, {"9007199254740993"}})
+	both(t, view, "id", "CAST(id AS VARCHAR)", "BIGINT", [][]string{{"1234567890123456768"}, {"9007199254740993"}})
 }
 
-// A fraction and an integer with no exact float64: neither BIGINT nor
-// DOUBLE keeps both, so both blocks are read as JSON and every value comes
-// back as stored, the integer's digits included (the rule the member's
-// compaction applies).
-func TestViewReadsFractionAndWideIntegerAsJSON(t *testing.T) {
+// A fraction beside an integer with no exact float64: the column stays
+// DOUBLE (numeric SQL keeps working) and that integer rounds, the one value
+// change the rule allows, as at the member's own compaction.
+func TestViewReadsFractionAndWideIntegerAsDouble(t *testing.T) {
 	view := blocksView(t,
 		[]types.Record{{"id": 0.5, "f": 1.0}},
 		[]types.Record{{"id": int64(1<<60 + 1), "f": 2.0}})
-	both(t, view, "id", "CAST(id AS VARCHAR)", "JSON", [][]string{{"0.5"}, {"1152921504606846977"}})
+	both(t, view, "id", "CAST(id AS VARCHAR)", "DOUBLE", [][]string{{"0.5"}, {"1.152921504606847e+18"}})
 }
 
 // M2: every block is an old DOUBLE block and the new integers are still
@@ -232,11 +231,11 @@ func TestViewReadsTailIntegersExactlyOverOldDoubleBlocks(t *testing.T) {
 }
 
 // A tail that holds an integer beyond 2^53 and a fraction in one column:
-// DuckDB's reader would type the column DOUBLE. The plan reads it as JSON.
-func TestViewReadsTailWideIntegerAndFractionAsJSON(t *testing.T) {
+// numbers only, so DOUBLE, as the member's seal would store it.
+func TestViewReadsTailWideIntegerAndFractionAsDouble(t *testing.T) {
 	view := blocksView(t, []types.Record{{"id": int64(3), "f": 1.0}})
 	withTail(t, view, `{"id":1152921504606846977,"f":2.0}`, `{"id":2.5,"f":3.0}`)
-	both(t, view, "id", "CAST(id AS VARCHAR)", "JSON", [][]string{{"3"}, {"1152921504606846977"}, {"2.5"}})
+	both(t, view, "id", "CAST(id AS VARCHAR)", "DOUBLE", [][]string{{"3.0"}, {"1.152921504606847e+18"}, {"2.5"}})
 }
 
 // M3: one file holds "ID" and "id". DuckDB renames one of them, and a cast
@@ -454,5 +453,148 @@ func TestTailKindsRecordedEqualTailKindsRead(t *testing.T) {
 	rememberTailKinds(view.TailFile, recorded)
 	if again, _ := tailKinds(view.TailFile); len(again) != len(recorded) {
 		t.Errorf("recorded kinds not used: %+v", again)
+	}
+}
+
+// mixedBlocks writes one block per value of column id, with f ordering
+// the rows.
+func mixedBlocks(t *testing.T, blocks ...[]any) *accesspkg.View {
+	t.Helper()
+
+	var sets [][]types.Record
+	f := 1.0
+	for _, values := range blocks {
+		records := make([]types.Record, len(values))
+		for i, value := range values {
+			records[i] = types.Record{"id": value, "f": f}
+			f++
+		}
+		sets = append(sets, records)
+	}
+
+	return blocksView(t, sets...)
+}
+
+// R-B1 and R-D3: a column with a JSON block beside VARCHAR, DOUBLE,
+// BIGINT and BOOLEAN blocks, and beside a string tail. Every non-JSON
+// block is read with to_json, so the query answers, a string stays a JSON
+// string (the string "7" is not the number 7), and a number stays a
+// number.
+func TestViewReadsEveryKindBesideAJSONBlockAsJSON(t *testing.T) {
+	view := mixedBlocks(t,
+		[]any{"str", "7"},           // VARCHAR
+		[]any{int64(10), "x", true}, // JSON
+		[]any{2.5},                  // DOUBLE
+		[]any{int64(1<<60 + 1)},     // BIGINT
+		[]any{false},                // BOOLEAN
+		[]any{`{"a":1}`})            // VARCHAR holding JSON text
+	withTail(t, view, `{"id":"tail","f":20.0}`, `{"id":8,"f":21.0}`)
+	both(t, view, "id", "CAST(id AS VARCHAR)", "JSON", [][]string{
+		{`"str"`}, {`"7"`}, {"10"}, {`"x"`}, {"true"}, {"2.5"}, {"1152921504606846977"}, {"false"}, {`"{\"a\":1}"`}, {`"tail"`}, {"8"},
+	})
+}
+
+// R-B1: a VARCHAR block and a string tail alone stay VARCHAR (no JSON).
+func TestViewLeavesStringsAlone(t *testing.T) {
+	view := mixedBlocks(t, []any{"str", "7"})
+	withTail(t, view, `{"id":"tail","f":9.0}`)
+	both(t, view, "id", "id", "VARCHAR", [][]string{{"str"}, {"7"}, {"tail"}})
+}
+
+// R-B2: blocks written from float64 values beyond 2^53 (nanosecond
+// timestamps), and a tail written the way SDKTail writes it from rows the
+// Go client read: the member writes the float64 1.785086675490693e18 as
+// 1785086675490693000, and the client reads that as an int64. That value
+// is a float64's, so the column stays DOUBLE and numeric SQL works whether
+// the tail holds a row or not.
+func TestViewKeepsADoubleColumnWhenTheTailHoldsFloatSpelledIntegers(t *testing.T) {
+	view := mixedBlocks(t, []any{1.785086675490691e18, 200.0}, []any{1.785086675490692e18})
+	wire, err := json.Marshal(map[string]any{"id": 1.785086675490693e18, "f": 9.0})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read, err := types.DecodeRecord(wire) // the Go client's read: an int64
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := read["id"].(int64); !ok {
+		t.Fatalf("the client read %T, the case needs an int64", read["id"])
+	}
+
+	recorded := tailKindSet{}
+	recorded.observe(read)
+	line, _ := json.Marshal(tailRecord(read))
+	withTail(t, view, string(line))
+	rememberTailKinds(view.TailFile, recorded)
+	plan, err := planCasts(context.Background(), view.BlockFiles, view.TailFile)
+	if err != nil || len(plan.files) != 0 || len(plan.tailJSON) != 0 {
+		t.Fatalf("plan = %+v (%v), want no cast", plan, err)
+	}
+
+	typ, got := runView(t, nil, bindViewSQL(view, plan), nil, "id", "CAST(count(*) AS VARCHAR), CAST(max(id) AS VARCHAR) FROM rows WHERE id > 1000 --")
+	if typ != "DOUBLE" || len(got) != 1 || got[0][0] != "3" || got[0][1] != "1.785086675490693e+18" {
+		t.Fatalf("%s %v, want DOUBLE, 3 rows over 1000, max 1.785086675490693e+18", typ, got)
+	}
+}
+
+// A VARCHAR block whose column holds only nulls does not make a number
+// column VARCHAR: it is cast to the number type.
+func TestViewCastsAnAllNullVarcharBlockToTheNumberType(t *testing.T) {
+	view := blocksView(t,
+		[]types.Record{{"id": nil, "f": 1.0}},
+		[]types.Record{{"id": int64(1<<60 + 1), "f": 2.0}})
+	both(t, view, "id", "CAST(id AS VARCHAR)", "BIGINT", [][]string{{""}, {"1152921504606846977"}})
+}
+
+// R-M1: a JSON column's integer beyond 2^53 comes back exact from the
+// service's result path, as raw JSON (go-duckdb would decode it to a
+// float64 and round it).
+func TestQueryAnswersAJSONColumnWithItsDigits(t *testing.T) {
+	view := mixedBlocks(t, []any{int64(1<<60 + 1), "x", true, 2.5})
+	plan := viewCastPlan(context.Background(), view)
+	svc := &Service{MaxRows: 10, MaxResultBytes: 1 << 20}
+	out, err := svc.executeLocked(context.Background(), execution{
+		allowedDir: filepath.Dir(view.BlockFiles[0]),
+		readable:   view.BlockFiles,
+		viewSQL:    bindViewSQL(view, plan),
+		tailJSON:   plan.tailJSON,
+		userSQL:    "SELECT id FROM rows ORDER BY f",
+		started:    time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	encoded, err := json.Marshal(resultRows(t, out))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(encoded) != `[[1152921504606846977],["x"],[true],[2.5]]` {
+		t.Fatalf("rows = %s, want the JSON values with every digit", encoded)
+	}
+}
+
+// R-L1: a record column named like the filtered view's helper column gets
+// a helper of another name, and the filtered view answers.
+func TestFilteredViewWithAColumnNamedLikeTheHelper(t *testing.T) {
+	view := blocksView(t, []types.Record{{"__STATEFS_POSITION": "p0", "f": 1.0}, {"__statefs_position_": "p1", "f": 2.0}})
+	withTail(t, view, `{"__statefs_position":"p2","f":3.0}`)
+	plan, err := planCasts(context.Background(), view.BlockFiles, view.TailFile)
+	if err != nil || plan.positionName() != "__statefs_position__" {
+		t.Fatalf("helper = %q (%v), want __statefs_position__", plan.positionName(), err)
+	}
+
+	filtered, err := bindFilteredView(view, []int64{0, 2}, t.TempDir(), plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer filtered.cleanup()
+
+	_, got := runView(t, filtered.preSQL, filtered.viewSQL, nil, "f", "CAST(f AS VARCHAR)")
+	if !slices.EqualFunc(got, [][]string{{"1.0"}, {"3.0"}}, slices.Equal) {
+		t.Fatalf("rows = %v, want positions 0 and 2", got)
 	}
 }

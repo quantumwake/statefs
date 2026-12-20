@@ -370,7 +370,7 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 		probe[i] = parquet.FileSource{ReaderAt: ra, Size: size}
 	}
 
-	unionCols, err := parquet.UnionSchema(ctx, probe, allSchemas...)
+	unionCols, report, err := parquet.UnionSchema(ctx, probe, allSchemas...)
 	if err != nil {
 		return fmt.Errorf("merge schemas: %w", err)
 	}
@@ -379,7 +379,7 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 		return nil
 	}
 
-	c.noteMixedColumns(namespace, unionCols, allSchemas)
+	c.noteMixedColumns(namespace, report)
 
 	targetTier := types.TierLocal
 	targetStorage := c.local
@@ -483,29 +483,22 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 	return nil
 }
 
-// noteMixedColumns logs, and counts, each merged column that is a JSON
-// column although no source block held it as one: its blocks held values
-// of different kinds (a string and a number, or integers beyond 2^53 and
-// fractions), and the JSON column is what keeps every value unchanged.
-// Nothing is lost; the log and the count say that a column's type changed.
-func (c *Compactor) noteMixedColumns(namespace string, unionCols []types.ColumnInfo, schemas [][]types.ColumnInfo) {
-	wasJSON := map[string]bool{}
-	for _, schema := range schemas {
-		for _, column := range schema {
-			if column.Type == types.ColumnTypeJSON {
-				wasJSON[column.Name] = true
-			}
-		}
-	}
-
-	for _, column := range unionCols {
-		if column.Type != types.ColumnTypeJSON || wasJSON[column.Name] {
-			continue
-		}
-
+// noteMixedColumns logs, and counts, each merged column that the column
+// rule typed because its blocks held different kinds (parquet.Report): a
+// JSON column that no source block held as JSON already (every value kept),
+// and a float64 column that rounds an integer with no exact float64 (the
+// one value change the rule allows). A column counts once per merge.
+func (c *Compactor) noteMixedColumns(namespace string, report parquet.Report) {
+	for _, column := range report.Mixed {
 		c.mixedColumns.Add(1)
 		c.logger.Warn("compaction: a column holds values of different kinds across blocks; the merged block stores it as a JSON column, every value unchanged",
-			"namespace", namespace, "column", column.Name)
+			"namespace", namespace, "column", column)
+	}
+
+	for _, column := range report.Rounded {
+		c.mixedColumns.Add(1)
+		c.logger.Warn("compaction: a column holds fractions and integers beyond 2^53; the merged float64 column rounds those integers",
+			"namespace", namespace, "column", column)
 	}
 }
 

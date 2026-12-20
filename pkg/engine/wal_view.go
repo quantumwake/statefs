@@ -355,8 +355,8 @@ func (e *Engine) sealRowGroupBytes() int64 {
 // block's first read instead of at seal time — a colder first read, not a
 // correctness gap.
 func (e *Engine) streamSealBlock(ctx context.Context, path string, records []types.Record) (int64, error) {
-	columns := parquet.DiscoverColumns(records)
-	e.noteMixedColumns(path, columns)
+	columns, report := parquet.Discover(records)
+	e.noteMixedColumns(path, report)
 
 	pr, pw := io.Pipe()
 	encErr := make(chan error, 1)
@@ -458,20 +458,23 @@ func (e *Engine) retireHead(namespace string, h *nsHandle, head *segment) {
 	}
 }
 
-// noteMixedColumns logs, and counts in the engine metrics, each column a
-// seal stores as a JSON column: the segment held values of different kinds
-// in it (a string and a number, a bool and a number, or integers beyond
-// 2^53 and fractions), and the JSON column keeps every value unchanged
-// (pkg/parquet columns.go). Before, such a value was stored as 0, truncated
-// or rounded.
-func (e *Engine) noteMixedColumns(path string, columns []types.ColumnInfo) {
-	for _, column := range columns {
-		if column.Type != types.ColumnTypeJSON {
-			continue
-		}
-
+// noteMixedColumns logs, and counts in the engine metrics (MixedColumns),
+// each column a seal typed because the segment held different kinds in it
+// (parquet.Report): a JSON column (a number beside a string, a bool or a
+// vector; every value kept), and a float64 column that rounds an integer
+// with no exact float64 (fractions beside integers beyond 2^53: the one
+// value change the column rule allows). Before, such a value was stored as
+// 0 or truncated.
+func (e *Engine) noteMixedColumns(path string, report parquet.Report) {
+	for _, column := range report.Mixed {
 		e.metrics.MixedColumns.Add(1)
 		e.logger.Warn("seal: a column holds values of different kinds; the block stores it as a JSON column, every value unchanged",
-			"block", path, "column", column.Name)
+			"block", path, "column", column)
+	}
+
+	for _, column := range report.Rounded {
+		e.metrics.MixedColumns.Add(1)
+		e.logger.Warn("seal: a column holds fractions and integers beyond 2^53; the float64 column rounds those integers",
+			"block", path, "column", column)
 	}
 }
