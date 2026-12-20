@@ -58,7 +58,11 @@ If you are not sure, report it anyway.
 
 - The replica feed port (`FEED_PORT`, gRPC between members) has no
   authentication and no TLS. Isolate it with a NetworkPolicy, so that only
-  the members of the same group and the query service can reach it.
+  the members of the same group, the members of the other groups that a
+  namespace can move from (a move between groups copies from the source
+  leader's feed), and the query service can reach it. The `statefs-group`
+  chart renders this policy with `networkPolicy.enabled: true` (list the
+  other groups in `networkPolicy.feedFromGroups`); see its README.
 - In the charts, members call the directory (`DIRECTORY_URL`) over plain HTTP.
   Run that connection on a trusted network, or put TLS on it.
 - The operator console's pod sends the cluster credential on every request

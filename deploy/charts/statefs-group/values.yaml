@@ -253,6 +253,10 @@ ingress:
 # Members do not call each other over HTTP, and nothing in this repo reads
 # /status from another pod. kubectl port-forward and the kubelet's
 # readiness probe are not stopped by a NetworkPolicy.
+# enabled, query.enabled and query.feed take only true or false (a
+# boolean, or that exact string): anything else fails the render, so a
+# --set-string "false" can never turn a rule on. Before you turn it on,
+# read the chart README's "Before you turn it on".
 networkPolicy:
   enabled: false
   # The namespace of the ingress controller's pods (matched by the

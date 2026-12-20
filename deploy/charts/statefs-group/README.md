@@ -56,6 +56,21 @@ networkPolicy:
   feedFromGroups: [group-a, group-b, group-c, group-d]
 ```
 
+`networkPolicy.enabled`, `query.enabled` and `query.feed` take only `true` or `false` (a boolean, or that exact string); any other value fails the render. The guards also refuse an empty `podSelector` or `namespaceSelector` in `extraFeedPeers` / `extraHttpPeers`, a peer with none of `podSelector`, `namespaceSelector` and `ipBlock`, and a `feedFromGroups` that is not a list of group names.
+
+### Before you turn it on
+
+The readiness probe comes from the node, so it passes even when a peer is blocked. A clean `helm upgrade --wait` does not prove the policy is right. Check:
+
+1. **List the Deployments, StatefulSets and pods in the namespace first.** Look for an in-cluster stream proxy, or any pod installed by hand, that calls a member by pod DNS. Add each one to `extraHttpPeers` or `extraFeedPeers`, or accept that it stops working.
+2. **Prove that the directory reaches each member's `/admin` before any promote or switchover.** A directory that cannot reach the leader turns a switchover into a failover against a live leader, which can lose rows. A harmless check is a fanout such as a namespace's columns read (`GET /admin/schema/{ns}` from the directory).
+3. **After the turn-on, check what works, not only what is ready:**
+   - the followers of each group advance (the directory's view of each group's instances);
+   - a write and a read through each group succeed;
+   - a directory fanout works (step 2);
+   - a query works, through the feed (the access layer, with `query.cacheDir` set) and through HTTP (a tail scan).
+4. **Rollback:** set `networkPolicy.enabled: false` and upgrade. Helm deletes the policies.
+
 Check it renders before you apply it:
 
 ```bash
