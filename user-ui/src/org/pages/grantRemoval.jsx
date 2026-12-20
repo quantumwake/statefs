@@ -80,7 +80,9 @@ export function revokedNoneWords(name, ns, teams, kept = []) {
 // the list of teams (a seat that leaves one needs the namespaces it grants).
 // `kept(username, namespace)` (optional, see keptFor) names the routes that a
 // direct none does not replace, for the revoke of a none.
-export function useGrantRemoval({ who, nsName, teams, kept, log, onDone = () => {} }) {
+// `onRun(rowKey)` is called just before the change is sent, `onDone(rowKey, line)`
+// after it, with the line that says what the seat has now.
+export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {}, onDone = () => {} }) {
   const [confirm, setConfirm] = useState(null)
   const [notice, setNotice] = useState('')
 
@@ -140,6 +142,7 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onDone = () => 
     const c = confirm
     setConfirm(null)
     try {
+      onRun(c.rowKey)
       await c.run(); log(c.done); changed()
       let line
       try { line = await c.after() } catch { line = `${c.done}.` }

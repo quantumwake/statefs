@@ -149,16 +149,16 @@ describe('a direct none over a team grant', () => {
     show()
     const kay = await rowOf('kay')
     expect(kay.textContent).toContain('No access')
-    expect(kay.textContent).toContain('No access · overrides team reviewers')
+    expect(kay.textContent).toContain('No-access grant · overrides team reviewers')
     expect(kay.textContent).not.toMatch(/Read/)
     expect(screen.getAllByRole('button', { name: /^kay / })).toHaveLength(1)
   })
 
-  it('a direct none that hides no team says only Direct', async () => {
+  it('a direct none that hides no team says only No-access grant', async () => {
     show()
     const nia = await rowOf('nia')
-    expect(nia.textContent).toContain('Direct')
-    expect(nia.textContent).not.toContain('replaces')
+    expect(nia.textContent).toContain('No-access grant')
+    expect(nia.textContent).not.toContain('overrides')
   })
 
   it('Change opens the dialog for the pair; Revoke says the teams apply again, then removes the row', async () => {

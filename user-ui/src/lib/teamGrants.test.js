@@ -34,9 +34,10 @@ describe('effectiveGrants', () => {
 
 describe('sourceWords for a direct none', () => {
   it('names the teams it replaces, or says a team when only replaces_team is known', () => {
-    expect(sourceWords({ source: 'direct', access: 'none', replaces: ['reviewers'] })).toBe('No access \u00b7 overrides team reviewers')
-    expect(sourceWords({ source: 'direct', access: 'none', replaces: [], replaces_team: true })).toBe('No access \u00b7 overrides a team')
-    expect(sourceWords({ source: 'direct', access: 'none', replaces: [] })).toBe('Direct')
+    expect(sourceWords({ source: 'direct', access: 'none', replaces: ['reviewers'] })).toBe('No-access grant \u00b7 overrides team reviewers')
+    expect(sourceWords({ source: 'direct', access: 'none', replaces: [], replaces_team: true })).toBe('No-access grant \u00b7 overrides a team')
+    // a none names the grant, so all the none rows read (and sort) alike
+    expect(sourceWords({ source: 'direct', access: 'none', replaces: [] })).toBe('No-access grant')
   })
 })
 
