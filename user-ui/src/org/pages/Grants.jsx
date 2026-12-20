@@ -159,7 +159,9 @@ export default function Grants({ ctx }) {
     <Page title="Grants"
       description="A namespace belongs to whoever created it; admins need no grant. Everyone else reads or writes it through a grant."
       actions={<TerminalButton icon={<Share2 className="h-4 w-4" />} onClick={() => grant('', '', '')}>Grant access</TerminalButton>}>
-      <RemovalNotice removal={removal} sticky />
+      {/* Not sticky: the row keeps its place and shows the same result line, so a
+          notice that stuck to the top only covered the filters as the page scrolled. */}
+      <RemovalNotice removal={removal} />
       {res.error ? <Empty title="Grants could not be read">{errText(res.error)}</Empty> : !res.loading && all.length === 0 ? (
         <Empty title="Nothing shared yet" action={<TerminalButton size="small" icon={<Share2 className="h-4 w-4" />} onClick={() => grant('', '', '')}>Grant access</TerminalButton>}>
           Give a member read or write access to a namespace they do not own.
