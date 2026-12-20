@@ -16,9 +16,19 @@ import (
 //
 // Kinds sort bool, then number, then string. Every number becomes a float64
 // (exact for integers up to 2^53, which covers sequence numbers and
-// millisecond timestamps), so a row written as 5 through JSON, which arrives
-// as a float64, and a row written as int64(5) through the Go SDK land under
-// the same key. Strings are escaped so a zero byte inside one cannot be
+// millisecond timestamps), so a row written as 5 and a row written as 5.0
+// land under the same key. That includes a row stored before statefs kept
+// JSON integers exact (every JSON number was then a float64) and a row
+// stored after (an int64): an index built over both stays consistent and
+// needs no rebuild.
+//
+// The record keeps an integer beyond 2^53 exactly; its KEY does not. Two
+// such integers that round to the same float64 share a key, so a lookup or
+// a range answers both positions. It never misses one: the lookup's own key
+// rounds the same way. A caller that needs the exact row compares the
+// value in the row it reads.
+//
+// Strings are escaped so a zero byte inside one cannot be
 // mistaken for the terminator, and terminated so a prefix sorts before its
 // extensions.
 //

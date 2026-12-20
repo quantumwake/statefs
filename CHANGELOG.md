@@ -31,6 +31,92 @@
   `POST /auth/token` no longer makes the key itself the bearer for the life
   of the process. That call fails, and the next one asks again. A directory
   with no such route still gets the key, and is asked at each call.
+- A value in a column that holds another kind of value is stored
+  unchanged. Before, the seal typed a column from its first value: a
+  string or a bool after a number was stored as `0` (`[{"p":10},{"p":"x"}]`
+  read back `10, 0` once sealed), a fraction after an integer was
+  truncated, and compaction of a `"007"` block with a `7` block stored
+  `0, 7`. This was silent data loss through HTTP. Values already stored as
+  `0` cannot be recovered. The rule now, the same at the seal, at
+  compaction, in the query service (blocks and WAL tail) and in
+  `statefs export`:
+  - Any string makes the column a string column (VARCHAR). Each value
+    that is not a string is stored as its exact JSON text: `7`, `2.5`,
+    `true`, `{"a":1}`, `[1,2]`. String SQL (`=`, `IN`, `LIKE`, `upper`)
+    keeps working, and the number `7` reads back as the text `"7"`. This
+    is what the writer already did for a number after a string. A column
+    of objects or arrays only is a string column of their JSON text, as
+    before.
+  - So a numbers column that takes ONE string becomes a string column,
+    for good: from the seal (or the merge) that holds the string, the
+    member reads each number back as its text, and in SQL `sum()`, `avg()`
+    and numeric comparisons fail, while `ORDER BY`, `max()` and `min()`
+    answer in text order with no error. Cast the column for numeric SQL:
+    `TRY_CAST(v AS DOUBLE)`. (Before, the string was stored as `0` and the
+    column stayed numeric.)
+  - "A number beside an object is JSON" holds inside one block. Across
+    blocks, a block that holds the object as text (objects only) makes the
+    merged column a string column. No value is lost, and JSON paths
+    answer either way.
+  - An index keeps the kind each value had when the index was built: a
+    hash index on a string column that took the number `7` finds it by
+    `7` until the index is rebuilt from blocks, and by `"7"` after.
+  - In the WAL tail a number of a string column is DuckDB's text of it
+    (`1e-07`, `0` for `-0`, `1e+20`) until it seals, where it is
+    encoding/json's (`1e-7`, `-0`, `100000000000000000000`). A string
+    column whose tail holds an object or an array and no string answers
+    with an error until the row seals, as before.
+  - Numbers stay numbers. A column of integers and whole floats inside the
+    int64 range is int64 (BIGINT); an old float64 id keeps its numeric
+    value, and its printed digits can change (`1234567890123456800` prints
+    as `1234567890123456768`, the same number). A column with any
+    fraction, or a whole float outside int64, is float64 (DOUBLE): an
+    integer in it that a float64 cannot hold exactly rounds. That is the
+    one value change left; it is logged at the seal, at compaction, in the
+    query service and in `statefs export`, and counted at the seal and at
+    compaction.
+  - A mix with no string (a number beside a bool, an object or a vector)
+    is a JSON column (parquet's JSON type). The member reads every value
+    back as it was written. In SQL the column is DuckDB's JSON type:
+    `sum()`, numeric comparisons and numeric order do not work on it
+    directly. Cast it: `TRY_CAST(col AS BIGINT)`, `TRY_CAST(col AS
+    DOUBLE)`, `col->>'$'` for the text, `json_type(col)` for the kind. The
+    query service answers a JSON value with every digit (a JSON value
+    inside a LIST or a STRUCT result is still decoded as a float64).
+  - Signals: a seal or a merge that makes such a column logs a warning,
+    once per column and process.
+    `MixedColumns` in the engine's Go metrics (`Engine.Metrics()`; not
+    yet in the stats feed) counts the seals; `mixed_columns` in the
+    compaction stats counts the merges.
+- An embedder's int8, int16 and unsigned values are stored exactly; they
+  were stored as `0`. A uint64 above the int64 range is refused.
+- The query service reads a column whose blocks and WAL tail differ in
+  type by the same rule, so it answers what the member's read answers;
+  the text of a number in a string column is the seal's text (`7`, not
+  `7.0`). A string, number or bools column whose tail rows hold only nulls
+  keeps its type. A column named `position`, `file_row_number` or
+  `__statefs_position` works in a filtered query. The plan reads block
+  footers; it opens a block's column only when the column mixes kinds.
+- Embedders only: a float32 in a string column is the text of its float64
+  (`0.10000000149011612`); a nested number in a JSON column reads back as
+  a `json.Number`; in SQL a vector in a JSON column is the string
+  `"vector:<base64>"`.
+- `statefs export --format parquet` types each column from every page; it
+  reads the range twice to do so.
+- **Rollout and rollback (step 1 of 2 of exact integers):**
+  1. Upgrade the query service first, before any member, and never roll
+     it back alone. A v0.7.4 query service fails every query that touches
+     a column with a VARCHAR block beside a JSON block.
+  2. Then the replicas, and the leader last. A v0.7.4 member that takes a
+     block sealed or merged by this release (a bootstrap, a namespace
+     move) misreads a JSON column as text, and its compaction then stores
+     every value of that column as `0`.
+  3. Do not roll a member back to v0.7.4 once a seal or a compaction has
+     made a JSON column (the warning in the log; `MixedColumns` for a
+     seal, `mixed_columns` for a merge). If a rollback is needed anyway,
+     stop compaction on every member first.
+  4. The append route still decodes as before. Deploy this release to
+     every member before step 2.
 
 ## v0.7.4 (2026-12-19)
 

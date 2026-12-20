@@ -224,7 +224,11 @@ func TestReadsBlockWrittenWithPageBoundsOn(t *testing.T) {
 		goparquet.DataPageStatistics(true),
 		goparquet.KeyValueMetadata(VectorColumnsKey, string(names)))
 	for _, record := range records {
-		if _, err := writer.WriteRows([]goparquet.Row{rowFromRecord(record, fields, columnTypes)}); err != nil {
+		row, err := rowFromRecord(record, fields, columnTypes)
+		if err != nil {
+			t.Fatalf("row: %v", err)
+		}
+		if _, err := writer.WriteRows([]goparquet.Row{row}); err != nil {
 			t.Fatalf("write row: %v", err)
 		}
 	}

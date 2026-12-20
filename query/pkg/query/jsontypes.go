@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/quantumwake/statefs/pkg/parquet"
 )
 
 // readJSONAuto matches the read_json_auto('<path>') calls this service
@@ -106,14 +108,19 @@ type describer interface {
 // pinJSONStrings answers stmt with every read_json_auto('<path>') whose
 // detected columns include a string-born type replaced by a read_json with
 // explicit columns. A read with no such column is left as it is.
-func pinJSONStrings(ctx context.Context, conn describer, stmt string) (string, error) {
+//
+// tailTypes names (folded as DuckDB folds, parquet.FoldName) the tail
+// columns to read as a given type whatever DuckDB detects (numeric.go): a
+// mixed column read as JSON or VARCHAR, or an all-null tail column read as
+// its blocks' type.
+func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes map[string]string) (string, error) {
 	var firstErr error
 	out := readJSONAuto.ReplaceAllStringFunc(stmt, func(call string) string {
 		if firstErr != nil {
 			return call
 		}
 		lit := readJSONAuto.FindStringSubmatch(call)[1]
-		columns, changed, err := jsonColumns(ctx, conn, lit)
+		columns, changed, err := jsonColumns(ctx, conn, lit, tailTypes)
 		if err != nil {
 			firstErr = err
 			return call
@@ -132,7 +139,7 @@ func pinJSONStrings(ctx context.Context, conn describer, stmt string) (string, e
 // jsonColumns DESCRIBEs one file as read_json_auto reads it, and answers
 // the columns struct literal with each string-born type read as VARCHAR,
 // and whether any was.
-func jsonColumns(ctx context.Context, conn describer, lit string) (string, bool, error) {
+func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes map[string]string) (string, bool, error) {
 	rows, err := conn.QueryContext(ctx, "DESCRIBE SELECT * FROM read_json_auto('"+lit+"')")
 	if err != nil {
 		return "", false, fmt.Errorf("describe json: %w", err)
@@ -166,6 +173,9 @@ func jsonColumns(ctx context.Context, conn describer, lit string) (string, bool,
 		}
 		seen = append(seen, name)
 		typ, pinned := stringTyped(typ)
+		if pin, ok := tailTypes[parquet.FoldName(name)]; ok {
+			typ, pinned = pin, true
+		}
 		changed = changed || pinned
 		parts = append(parts, fmt.Sprintf("'%s': '%s'", escapeLit(name), escapeLit(typ)))
 	}

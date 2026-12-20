@@ -283,7 +283,7 @@ func (e *Engine) sealSegmentToBlock(ctx context.Context, namespace string, seg *
 
 	blockID := uuid.New().String()
 	path := blockPath(namespace, blockID)
-	written, err := e.streamSealBlock(ctx, path, records)
+	written, err := e.streamSealBlock(ctx, namespace, path, records)
 	if err != nil {
 		return fmt.Errorf("seal: write block: %w", err)
 	}
@@ -354,8 +354,9 @@ func (e *Engine) sealRowGroupBytes() int64 {
 // embedder that DOES enable the in-memory cache simply warms it on the
 // block's first read instead of at seal time — a colder first read, not a
 // correctness gap.
-func (e *Engine) streamSealBlock(ctx context.Context, path string, records []types.Record) (int64, error) {
-	columns := parquet.DiscoverColumns(records)
+func (e *Engine) streamSealBlock(ctx context.Context, namespace, path string, records []types.Record) (int64, error) {
+	columns, report := parquet.Discover(records)
+	e.noteMixedColumns(namespace, path, report)
 
 	pr, pw := io.Pipe()
 	encErr := make(chan error, 1)
@@ -454,5 +455,31 @@ func (e *Engine) retireHead(namespace string, h *nsHandle, head *segment) {
 	}
 	if err := os.Remove(walPath); err != nil && !os.IsNotExist(err) {
 		e.logger.Warn("wal: remove on seal failed", "namespace", namespace, "path", walPath, "error", err)
+	}
+}
+
+// noteMixedColumns counts in the engine metrics (MixedColumns), at each
+// seal, each column the seal typed because the segment held different
+// kinds in it (parquet.Report): a string column that holds a non-string
+// (stored as its JSON text), a JSON column (a number beside a bool, an
+// object or a vector), and a float64 column that rounds an integer with no
+// exact float64 (the one value change the column rule allows). It logs each
+// (namespace, column, case) once per process: a mixed column stays mixed,
+// so a line at every seal would say nothing new.
+func (e *Engine) noteMixedColumns(namespace, path string, report parquet.Report) {
+	for _, column := range report.Mixed {
+		e.metrics.MixedColumns.Add(1)
+		if _, logged := e.mixedLogged.LoadOrStore(namespace+"\x00mixed\x00"+column, true); !logged {
+			e.logger.Warn("seal: a column holds values of different kinds; a string column keeps each other value as its JSON text, otherwise a JSON column keeps every value",
+				"namespace", namespace, "block", path, "column", column)
+		}
+	}
+
+	for _, column := range report.Rounded {
+		e.metrics.MixedColumns.Add(1)
+		if _, logged := e.mixedLogged.LoadOrStore(namespace+"\x00rounded\x00"+column, true); !logged {
+			e.logger.Warn("seal: a column holds fractions and integers beyond 2^53; the float64 column rounds those integers",
+				"namespace", namespace, "block", path, "column", column)
+		}
 	}
 }

@@ -3,7 +3,6 @@ package parquet
 import (
 	"fmt"
 	"io"
-	"sort"
 
 	goparquet "github.com/parquet-go/parquet-go"
 	"github.com/quantumwake/statefs/pkg/types"
@@ -38,6 +37,13 @@ type StreamingWriter struct {
 	// flush reach it (0 = row-count trigger only). See WithMaxRowGroupBytes.
 	maxRowGroupBytes int64
 	sinceFlushBytes  int64
+
+	// numbers records, per numeric column, what NumberColumnsKey reports.
+	numbers numberStats
+
+	// legacy is a test seam: it leaves NumberColumnsKey out, so a test can
+	// write a block the way v0.7.4 and earlier wrote one.
+	legacy bool
 }
 
 // StreamingWriterOption configures a StreamingWriter beyond its required
@@ -55,35 +61,6 @@ type StreamingWriterOption func(*StreamingWriter)
 // row-count trigger alone already bounds its memory (see streamMerge).
 func WithMaxRowGroupBytes(maxBytes int64) StreamingWriterOption {
 	return func(sw *StreamingWriter) { sw.maxRowGroupBytes = maxBytes }
-}
-
-// UnionSchema merges multiple column lists into a single deduplicated, sorted schema.
-// If the same column appears in multiple blocks with different types, the first
-// non-string type wins (string is the fallback/zero value).
-func UnionSchema(schemas ...[]types.ColumnInfo) []types.ColumnInfo {
-	seen := make(map[string]types.ColumnInfo)
-	for _, cols := range schemas {
-		for _, col := range cols {
-			existing, ok := seen[col.Name]
-			if !ok {
-				seen[col.Name] = col
-			} else if existing.Type == types.ColumnTypeString && col.Type != types.ColumnTypeString {
-				// Promote from default string to a more specific type.
-				existing.Type = col.Type
-				seen[col.Name] = existing
-			}
-		}
-	}
-
-	merged := make([]types.ColumnInfo, 0, len(seen))
-	for _, col := range seen {
-		col.Nullable = true // sparse columns are always nullable
-		merged = append(merged, col)
-	}
-	sort.Slice(merged, func(i, j int) bool {
-		return merged[i].Name < merged[j].Name
-	})
-	return merged
 }
 
 // NewStreamingWriter creates a writer with a pre-discovered union schema that
@@ -104,11 +81,13 @@ func NewStreamingWriter(w io.Writer, columns []types.ColumnInfo, rowGroupSize in
 	schema, vectorColumns := buildSchema(columns)
 	fields := schema.Fields()
 
+	columnTypes := columnTypesForFields(fields, vectorColumns)
 	sw := &StreamingWriter{
 		schema:       schema,
 		fields:       fields,
-		columnTypes:  columnTypesForFields(fields, vectorColumns),
+		columnTypes:  columnTypes,
 		rowGroupSize: rowGroupSize,
+		numbers:      newNumberStats(columnTypes),
 	}
 	for _, opt := range opts {
 		opt(sw)
@@ -124,9 +103,16 @@ func NewStreamingWriter(w io.Writer, columns []types.ColumnInfo, rowGroupSize in
 // bounded either way. Can be called multiple times.
 func (sw *StreamingWriter) WriteRecords(records []types.Record) error {
 	for _, rec := range records {
-		if _, err := sw.pw.WriteRows([]goparquet.Row{rowFromRecord(rec, sw.fields, sw.columnTypes)}); err != nil {
+		row, err := rowFromRecord(rec, sw.fields, sw.columnTypes)
+		if err != nil {
+			return fmt.Errorf("write row %d: %w", sw.rows, err)
+		}
+
+		if _, err := sw.pw.WriteRows([]goparquet.Row{row}); err != nil {
 			return fmt.Errorf("write row: %w", err)
 		}
+
+		sw.numbers.observe(row)
 		sw.rows++
 		sw.sinceFlush++
 		if sw.maxRowGroupBytes > 0 {
@@ -216,6 +202,9 @@ func (sw *StreamingWriter) RowCount() int {
 // Close finalizes the parquet file (writes the trailing row group and footer)
 // to the underlying writer. It does not close the underlying writer itself.
 func (sw *StreamingWriter) Close() error {
+	if !sw.legacy {
+		sw.pw.SetKeyValueMetadata(NumberColumnsKey, sw.numbers.metadata(sw.fields))
+	}
 	if err := sw.pw.Close(); err != nil {
 		return fmt.Errorf("close writer: %w", err)
 	}

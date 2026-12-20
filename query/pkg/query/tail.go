@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"os"
+	"strconv"
 
 	"github.com/quantumwake/statefs/client"
 	"github.com/quantumwake/statefs/pkg/types"
@@ -45,9 +48,11 @@ func (t SDKTail) WriteTail(ctx context.Context, m accesspkg.Member, ns string, f
 	// request stamped its bearer on the context (capability flow — the
 	// query service holds no data authority of its own).
 	enc := json.NewEncoder(f)
+	kinds := tailKindSet{}
 	n, err := SDKAs(t.SDK, CallerBearer(ctx)).Scan(ctx, m.ScanURL, ns, client.ScanOptions{Start: from}, func(_ int64, page []types.Record) error {
 		for _, rec := range page {
-			if err := enc.Encode(rec); err != nil {
+			kinds.observe(rec)
+			if err := enc.Encode(tailRecord(rec)); err != nil {
 				return err
 			}
 		}
@@ -63,5 +68,34 @@ func (t SDKTail) WriteTail(ctx context.Context, m accesspkg.Member, ns string, f
 		return 0, err
 	}
 
+	rememberTailKinds(dest, kinds)
 	return from + n, nil
+}
+
+// tailRecord answers rec as the tail file writes it. encoding/json writes a
+// whole float64 below 1e21 with no exponent, so the float64 1e19 is written
+// 10000000000000000000, and DuckDB's JSON reader fails on an integer
+// literal outside BIGINT (P3). Such a float64 (whole, outside the int64
+// range) is written in exponent form instead: the same number, read as a
+// DOUBLE. rec itself is not changed.
+func tailRecord(rec types.Record) types.Record {
+	var out types.Record
+	for key, value := range rec {
+		f, ok := value.(float64)
+		if !ok || f != math.Trunc(f) || math.IsInf(f, 0) || math.Abs(f) < 1<<63 {
+			continue
+		}
+
+		if out == nil {
+			out = maps.Clone(rec)
+		}
+
+		out[key] = json.Number(strconv.FormatFloat(f, 'e', -1, 64))
+	}
+
+	if out == nil {
+		return rec
+	}
+
+	return out
 }

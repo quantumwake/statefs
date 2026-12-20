@@ -7,17 +7,17 @@
 // The columns come from the newest sealed block's Parquet footer
 // (engine.Schema). A namespace whose rows are all still in the unsealed
 // tail has no block yet, so the route reads the newest rows instead and
-// names the top-level fields they carry, with the type of the first
-// non-null value seen. The answer says which source it used.
+// names the top-level fields they carry, each with the type a seal would
+// give it. The answer says which source it used.
 package main
 
 import (
-	"encoding/json"
 	"net/http"
 	"sort"
 
 	"github.com/quantumwake/statefs/pkg/clustercred"
 	"github.com/quantumwake/statefs/pkg/engine"
+	"github.com/quantumwake/statefs/pkg/parquet"
 	"github.com/quantumwake/statefs/pkg/types"
 )
 
@@ -89,13 +89,27 @@ func sampleColumns(r *http.Request, eng *engine.Engine, ns string) ([]schemaColu
 		return nil, err
 	}
 
-	seen := map[string]string{}
+	// Each column's type is the one a seal would give it (pkg/parquet's
+	// column rule) over every sampled value, not the first value's: a column
+	// of 10 and 10.5 is float64, a column of a string and a number is json.
+	kinds := map[string]map[string]bool{}
+	values := map[string][]types.Record{}
 	for _, record := range page.Records {
 		for name, value := range record {
-			if seen[name] == "" {
-				seen[name] = sampleType(value)
+			if kinds[name] == nil {
+				kinds[name] = map[string]bool{}
+			}
+
+			if kind := sampleType(value); kind != "" {
+				kinds[name][kind] = true
+				values[name] = append(values[name], types.Record{name: value})
 			}
 		}
+	}
+
+	seen := make(map[string]string, len(kinds))
+	for name, set := range kinds {
+		seen[name] = resolveSampleType(set, values[name])
 	}
 
 	columns := make([]schemaColumn, 0, len(seen))
@@ -107,23 +121,39 @@ func sampleColumns(r *http.Request, eng *engine.Engine, ns string) ([]schemaColu
 	return columns, nil
 }
 
-// sampleType names a decoded value's type in the schema's own words
-// (types.ColumnType). A null answers "" so a later row can name it.
+// resolveSampleType answers one column's type from the set of its values'
+// types: none is "" (only nulls), one is that type, any string is string,
+// int64 with float64 is what a seal would store (parquet.DiscoverColumns
+// over the values), and any other mix is json.
+func resolveSampleType(set map[string]bool, values []types.Record) string {
+	switch {
+	case len(set) == 0:
+		return ""
+	case len(set) == 1:
+		for kind := range set {
+			return kind
+		}
+	case set[string(types.ColumnTypeString)]:
+		return string(types.ColumnTypeString) // any string: a string column
+	case len(set) == 2 && set[string(types.ColumnTypeInt64)] && set[string(types.ColumnTypeFloat64)]:
+		return string(parquet.DiscoverColumns(values)[0].Type)
+	}
+
+	return string(types.ColumnTypeJSON)
+}
+
+// sampleType names a read value's type in the schema's own words
+// (types.ColumnType). A null answers "" so a later row can name it. A
+// structured value (a map, a slice) is json.
 func sampleType(value any) string {
-	switch v := value.(type) {
+	switch value.(type) {
 	case nil:
 		return ""
 	case string:
 		return string(types.ColumnTypeString)
 	case bool:
 		return string(types.ColumnTypeBool)
-	case json.Number:
-		if _, err := v.Int64(); err == nil {
-			return string(types.ColumnTypeInt64)
-		}
-
-		return string(types.ColumnTypeFloat64)
-	case int, int32, int64:
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 		return string(types.ColumnTypeInt64)
 	case float32, float64:
 		return string(types.ColumnTypeFloat64)

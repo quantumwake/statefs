@@ -615,8 +615,8 @@ func validateKind(kind string) error {
 // parseKeyKind decodes a query-string key using kind ("string" default,
 // "number", "bool"), so "007" or "true" resolves to the same kind of Go
 // value a record's own column would have carried. A number is a float64
-// because that is the only numeric type a JSON record ever carried into
-// the index.
+// because the index keys every number as a float64 (pkg/index/encoding.go):
+// an int64 column value and this key round the same way.
 func parseKeyKind(raw, kind string) (any, error) {
 	if err := validateKind(kind); err != nil {
 		return nil, err

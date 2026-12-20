@@ -51,7 +51,7 @@ func (r *Reader) ReadBlockAt(source io.ReaderAt, size, offset, limit int64) ([]t
 	schema := file.Schema()
 	fields := schema.Fields()
 	numRows := file.NumRows()
-	vectorColumns := vectorColumnsOf(file)
+	kinds := readKindsOf(file, fields)
 
 	if offset >= numRows {
 		return nil, nil
@@ -86,7 +86,7 @@ func (r *Reader) ReadBlockAt(source io.ReaderAt, size, offset, limit int64) ([]t
 			}
 			break
 		}
-		rec := rowToRecord(rowBuf[0], fields, vectorColumns)
+		rec := rowToRecord(rowBuf[0], fields, kinds)
 		records = append(records, rec)
 	}
 
@@ -123,15 +123,43 @@ func (r *Reader) ReadSchemaAt(source io.ReaderAt, size int64) ([]types.ColumnInf
 		if vectorColumns[field.Name()] {
 			col.Type = types.ColumnTypeVector
 		}
+		if isJSONLeaf(field) {
+			col.Type = types.ColumnTypeJSON
+		}
 		columns = append(columns, col)
 	}
 
 	return columns, nil
 }
 
+// readKind says how a column's cells become Go values.
+type readKind uint8
+
+const (
+	readPlain  readKind = iota // by physical type (valueToGo)
+	readVector                 // raw float32 bytes (VectorColumnsKey)
+	readJSON                   // a JSON column's cells (decodeJSONCell)
+)
+
+// readKindsOf answers, in field order, how each column of file is read.
+func readKindsOf(file *goparquet.File, fields []goparquet.Field) []readKind {
+	vectorColumns := vectorColumnsOf(file)
+	kinds := make([]readKind, len(fields))
+	for i, field := range fields {
+		switch {
+		case vectorColumns[field.Name()]:
+			kinds[i] = readVector
+		case isJSONLeaf(field):
+			kinds[i] = readJSON
+		}
+	}
+
+	return kinds
+}
+
 // rowToRecord converts one parquet row into a Record, omitting null values
 // (a missing key stands for null).
-func rowToRecord(row goparquet.Row, fields []goparquet.Field, vectorColumns map[string]bool) types.Record {
+func rowToRecord(row goparquet.Row, fields []goparquet.Field, kinds []readKind) types.Record {
 	rec := make(types.Record, len(fields))
 	for i, field := range fields {
 		if i >= len(row) {
@@ -141,11 +169,14 @@ func rowToRecord(row goparquet.Row, fields []goparquet.Field, vectorColumns map[
 		if val.IsNull() {
 			continue
 		}
-		if vectorColumns[field.Name()] {
+		switch kinds[i] {
+		case readVector:
 			rec[field.Name()] = VectorFromBytes(val.ByteArray())
-			continue
+		case readJSON:
+			rec[field.Name()] = decodeJSONCell(val.ByteArray())
+		default:
+			rec[field.Name()] = valueToGo(val, field)
 		}
-		rec[field.Name()] = valueToGo(val, field)
 	}
 	return rec
 }

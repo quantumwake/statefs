@@ -19,11 +19,11 @@ import (
 // streamMerge read a whole source block whole, one block at a time, purely
 // to re-encode it into a merged file.
 type BlockBatchReader struct {
-	reader        *goparquet.Reader
-	fields        []goparquet.Field
-	vectorColumns map[string]bool
-	cur           int64
-	numRows       int64
+	reader  *goparquet.Reader
+	fields  []goparquet.Field
+	kinds   []readKind
+	cur     int64
+	numRows int64
 }
 
 // NewBlockBatchReader opens source (an *os.File on a sealed block's path, or
@@ -37,10 +37,10 @@ func NewBlockBatchReader(source io.ReaderAt, size int64) (*BlockBatchReader, err
 	}
 
 	return &BlockBatchReader{
-		reader:        goparquet.NewReader(file),
-		fields:        file.Schema().Fields(),
-		vectorColumns: vectorColumnsOf(file),
-		numRows:       file.NumRows(),
+		reader:  goparquet.NewReader(file),
+		fields:  file.Schema().Fields(),
+		kinds:   readKindsOf(file, file.Schema().Fields()),
+		numRows: file.NumRows(),
 	}, nil
 }
 
@@ -78,7 +78,7 @@ func (b *BlockBatchReader) Next(maxRows int, maxBytes int64) ([]types.Record, er
 			break
 		}
 
-		rec := rowToRecord(rowBuf[0], b.fields, b.vectorColumns)
+		rec := rowToRecord(rowBuf[0], b.fields, b.kinds)
 		records = append(records, rec)
 		b.cur++
 

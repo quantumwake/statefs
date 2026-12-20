@@ -40,21 +40,20 @@ func (w *Writer) WriteBlock(records []types.Record) ([]byte, error) {
 		return nil, fmt.Errorf("no columns discovered")
 	}
 
-	schema, vectorColumns := buildSchema(columns)
-	fields := schema.Fields()
-	columnTypes := columnTypesForFields(fields, vectorColumns)
-
+	// One row group: the streaming writer flushes when the row count
+	// reaches len(records), which is at the last record.
 	var buf bytes.Buffer
-	pw := goparquet.NewWriter(&buf, writerOptions(schema, vectorColumns)...)
-
-	for _, rec := range records {
-		if _, err := pw.WriteRows([]goparquet.Row{rowFromRecord(rec, fields, columnTypes)}); err != nil {
-			return nil, fmt.Errorf("write row: %w", err)
-		}
+	sw, err := NewStreamingWriter(&buf, columns, len(records))
+	if err != nil {
+		return nil, err
 	}
 
-	if err := pw.Close(); err != nil {
-		return nil, fmt.Errorf("close writer: %w", err)
+	if err := sw.WriteRecords(records); err != nil {
+		return nil, err
+	}
+
+	if err := sw.Close(); err != nil {
+		return nil, err
 	}
 
 	return buf.Bytes(), nil
@@ -85,6 +84,9 @@ func buildSchema(columns []types.ColumnInfo) (schema *goparquet.Schema, vectorCo
 			// Raw little-endian float32 bytes; see VectorColumnsKey above.
 			node = goparquet.Optional(goparquet.Leaf(goparquet.ByteArrayType))
 			vectorColumns = append(vectorColumns, col.Name)
+		case types.ColumnTypeJSON:
+			// A column of mixed kinds; see columns.go.
+			node = goparquet.Optional(goparquet.JSON())
 		default:
 			node = goparquet.Optional(goparquet.String())
 		}
@@ -206,8 +208,9 @@ func columnTypesForFields(fields []goparquet.Field, vectorColumns []string) []ty
 // ONE record-to-row mapping every writer (WriteBlock's one-row-group path
 // and StreamingWriter's row-group-at-a-time path) encodes through, so a
 // record — vectors included — round-trips identically regardless of which
-// wrote it.
-func rowFromRecord(rec types.Record, fields []goparquet.Field, columnTypes []types.ColumnType) goparquet.Row {
+// wrote it. A value its column cannot hold unchanged is an error, never a
+// changed value (see makeValue).
+func rowFromRecord(rec types.Record, fields []goparquet.Field, columnTypes []types.ColumnType) (goparquet.Row, error) {
 	row := make(goparquet.Row, 0, len(fields))
 	for i, field := range fields {
 		val, exists := rec[field.Name()]
@@ -215,13 +218,24 @@ func rowFromRecord(rec types.Record, fields []goparquet.Field, columnTypes []typ
 			row = append(row, goparquet.Value{}.Level(0, 0, i))
 			continue
 		}
-		row = append(row, makeValue(val, columnTypes[i], i))
+
+		value, err := makeValue(val, columnTypes[i], i)
+		if err != nil {
+			return nil, fmt.Errorf("column %q: %w", field.Name(), err)
+		}
+
+		row = append(row, value)
 	}
-	return row
+	return row, nil
 }
 
-// fieldType returns the ColumnType for a parquet field based on its physical type.
+// fieldType returns the ColumnType for a parquet field: its physical
+// type, and the JSON logical type for a JSON column.
 func fieldType(field goparquet.Field) types.ColumnType {
+	if isJSONLeaf(field) {
+		return types.ColumnTypeJSON
+	}
+
 	if field.Leaf() {
 		node := field.Type()
 		if node != nil {
@@ -238,118 +252,142 @@ func fieldType(field goparquet.Field) types.ColumnType {
 	return types.ColumnTypeString
 }
 
-// makeValue creates a parquet Value from a Go value, converting to the target column type.
-func makeValue(val any, colType types.ColumnType, colIndex int) goparquet.Value {
+// errValueChange is the error of a value its column cannot hold
+// unchanged. The column rule (columns.go) gives every column a type that
+// holds all of its values, so this is a defect if it is ever returned; it
+// fails the write instead of storing 0 or a truncated value, which is what
+// the writer did before.
+type errValueChange struct {
+	value  any
+	column types.ColumnType
+}
+
+func (e errValueChange) Error() string {
+	return fmt.Sprintf("a %T value (%v) does not fit a %s column unchanged", e.value, e.value, e.column)
+}
+
+// makeValue creates a parquet Value from a Go value in the target column
+// type. It never changes a value: one the column cannot hold exactly is an
+// errValueChange.
+func makeValue(val any, colType types.ColumnType, colIndex int) (goparquet.Value, error) {
 	switch colType {
 	case types.ColumnTypeInt64:
-		var v int64
-		switch n := val.(type) {
-		case int64:
-			v = n
-		case int:
-			v = int64(n)
-		case int32:
-			v = int64(n)
-		case float64:
-			v = int64(n)
-		default:
-			v = 0
-		}
-		return goparquet.Int64Value(v).Level(0, 1, colIndex)
-	case types.ColumnTypeFloat64:
-		var v float64
-		switch n := val.(type) {
-		case float64:
-			v = n
-		case float32:
-			v = float64(n)
-		case int64:
-			v = float64(n)
-		case int:
-			v = float64(n)
-		default:
-			v = 0
-		}
-		return goparquet.DoubleValue(v).Level(0, 1, colIndex)
-	case types.ColumnTypeBool:
-		b, _ := val.(bool)
-		return goparquet.BooleanValue(b).Level(0, 1, colIndex)
-	case types.ColumnTypeVector:
-		vector, _ := val.([]float32)
-		return goparquet.ByteArrayValue(VectorBytes(vector)).Level(0, 1, colIndex)
-	default:
-		// Strings pass through raw; structured values (maps, slices)
-		// persist as JSON — fmt.Sprint's Go syntax was an irreversible
-		// mangle (see the WAL codec's identical fallback).
-		s, ok := val.(string)
+		v, ok := asInt64(val)
 		if !ok {
-			if b, err := json.Marshal(val); err == nil {
-				s = string(b)
-			} else {
-				s = fmt.Sprintf("%v", val)
-			}
+			return goparquet.Value{}, errValueChange{val, colType}
 		}
+		return goparquet.Int64Value(v).Level(0, 1, colIndex), nil
+	case types.ColumnTypeFloat64:
+		v, ok := asFloat64(val)
+		if !ok {
+			return goparquet.Value{}, errValueChange{val, colType}
+		}
+		return goparquet.DoubleValue(v).Level(0, 1, colIndex), nil
+	case types.ColumnTypeBool:
+		b, ok := val.(bool)
+		if !ok {
+			return goparquet.Value{}, errValueChange{val, colType}
+		}
+		return goparquet.BooleanValue(b).Level(0, 1, colIndex), nil
+	case types.ColumnTypeVector:
+		vector, ok := val.([]float32)
+		if !ok {
+			return goparquet.Value{}, errValueChange{val, colType}
+		}
+		return goparquet.ByteArrayValue(VectorBytes(vector)).Level(0, 1, colIndex), nil
+	case types.ColumnTypeJSON:
+		cell, err := encodeJSONCell(val)
+		if err != nil {
+			return goparquet.Value{}, err
+		}
+		return goparquet.ByteArrayValue(cell).Level(0, 1, colIndex), nil
+	}
 
-		return goparquet.ByteArrayValue([]byte(s)).Level(0, 1, colIndex)
+	// A string column. Strings pass through raw; every other value is
+	// stored as its exact JSON text (textOf): a number, a bool, a vector,
+	// and a structured value (fmt.Sprint's Go syntax was an irreversible
+	// mangle; see the WAL codec's identical fallback).
+	return goparquet.ByteArrayValue([]byte(textOf(val))).Level(0, 1, colIndex), nil
+}
+
+// discoverColumns inspects all records and builds a sorted list of columns,
+// each typed by the column rule (columns.go) over every value it holds.
+func discoverColumns(records []types.Record) []types.ColumnInfo {
+	columns, _ := Discover(records)
+	return columns
+}
+
+// Report names the columns of a write that the column rule (columns.go)
+// typed because of a mix of kinds: Mixed are JSON columns and string
+// columns that hold a non-string (stored as its JSON text), Rounded are
+// float64 columns that round an integer with no exact float64 (the one
+// value change the rule allows). The engine and compaction count and log
+// them.
+type Report struct {
+	Mixed   []string
+	Rounded []string
+}
+
+// Discover is discoverColumns with the Report of the columns a mix typed.
+func Discover(records []types.Record) ([]types.ColumnInfo, Report) {
+	typer := NewColumnTyper()
+	typer.Add(records)
+	return typer.Columns()
+}
+
+// ColumnTyper applies the column rule over records added in parts, so a
+// caller that reads its rows page by page (an export) types each column
+// from every page, the way a seal types it from every row.
+type ColumnTyper struct {
+	mixes map[string]*columnMix
+}
+
+// NewColumnTyper answers an empty ColumnTyper.
+func NewColumnTyper() *ColumnTyper {
+	return &ColumnTyper{mixes: map[string]*columnMix{}}
+}
+
+// Add records every value of records.
+func (c *ColumnTyper) Add(records []types.Record) {
+	for _, rec := range records {
+		for key, val := range rec {
+			mix := c.mixes[key]
+			if mix == nil {
+				mix = &columnMix{}
+				c.mixes[key] = mix
+			}
+			mix.add(val)
+		}
 	}
 }
 
-// discoverColumns inspects all records and builds a sorted list of columns.
-func discoverColumns(records []types.Record) []types.ColumnInfo {
-	seen := make(map[string]types.ColumnInfo)
-	hasValue := make(map[string]bool)
-
-	for _, rec := range records {
-		for key, val := range rec {
-			if _, exists := seen[key]; !exists {
-				seen[key] = types.ColumnInfo{
-					Name:     key,
-					Type:     types.ColumnTypeString,
-					Nullable: true,
-				}
-			}
-			if val != nil && !hasValue[key] {
-				info := seen[key]
-				info.Type = inferType(val)
-				seen[key] = info
-				hasValue[key] = true
-			}
+// Columns answers the sorted columns seen so far and the Report.
+func (c *ColumnTyper) Columns() ([]types.ColumnInfo, Report) {
+	var report Report
+	cols := make([]types.ColumnInfo, 0, len(c.mixes))
+	for key, mix := range c.mixes {
+		columnType := mix.columnType()
+		cols = append(cols, types.ColumnInfo{Name: key, Type: columnType, Nullable: true})
+		if mix.mixed() {
+			report.Mixed = append(report.Mixed, key)
 		}
-	}
-
-	cols := make([]types.ColumnInfo, 0, len(seen))
-	for _, col := range seen {
-		cols = append(cols, col)
+		if mix.rounds() {
+			report.Rounded = append(report.Rounded, key)
+		}
 	}
 	sort.Slice(cols, func(i, j int) bool {
 		return cols[i].Name < cols[j].Name
 	})
+	sort.Strings(report.Mixed)
+	sort.Strings(report.Rounded)
 
-	return cols
-}
-
-// inferType determines the ColumnType from a Go value's runtime type.
-func inferType(val any) types.ColumnType {
-	switch val.(type) {
-	case int, int8, int16, int32, int64:
-		return types.ColumnTypeInt64
-	case uint, uint8, uint16, uint32, uint64:
-		return types.ColumnTypeInt64
-	case float32, float64:
-		return types.ColumnTypeFloat64
-	case bool:
-		return types.ColumnTypeBool
-	case []float32:
-		return types.ColumnTypeVector
-	default:
-		return types.ColumnTypeString
-	}
+	return cols, report
 }
 
 // DiscoverColumns derives a sorted, nullable column schema from a sample of
 // records (export/streaming callers sample their first page). Types come
-// from the first non-nil value seen per key; never-seen-non-nil keys stay
-// string.
+// from the column rule (columns.go) over every value seen; never-seen-non-nil
+// keys stay string.
 func DiscoverColumns(records []types.Record) []types.ColumnInfo {
 	return discoverColumns(records)
 }
