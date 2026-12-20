@@ -325,8 +325,9 @@ type Team struct {
 	Grants     []TeamGrant `json:"grants"`
 }
 
-// GrantNamespace gives a member read or write on a namespace of the tenant
-// (tenant admin plane: a manage-capable, admin credential).
+// GrantNamespace gives a member read, write, or none on a namespace of the
+// tenant (tenant admin plane: a manage-capable, admin credential). none
+// is a direct grant and it grants no access.
 func (c *Client) GrantNamespace(ctx context.Context, username, namespace, access string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/tenant/grants",
 		map[string]string{"username": username, "namespace": namespace, "access": access}, nil)

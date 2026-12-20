@@ -17,8 +17,10 @@ const GRANTS = [
   row('ana', 'writers', 'write'),
   row('eve', 'direct', 'write', ['post.decision']),
   row('nia', 'direct', 'none'),
+  row('kay', 'direct', 'none', [], { replaces_team: true }),
+  row('kay', 'reviewers', 'read'),
 ]
-const MEMBERS = ['cy', 'ana', 'eve', 'bob', 'nia'].map((u) => ({ id: 'm-' + u, username: u, kind: 'person' }))
+const MEMBERS = ['cy', 'ana', 'eve', 'bob', 'nia', 'kay'].map((u) => ({ id: 'm-' + u, username: u, kind: 'person' }))
 
 let who = 'alice'
 beforeEach(async () => {
@@ -106,7 +108,7 @@ describe('one row for each seat and namespace', () => {
     show()
     const cy = await rowOf('cy')
     fireEvent.click(within(cy).getByRole('button', { name: 'Revoke' }))
-    expect(await screen.findByText(/The seat then has what the team reviewers gives\./)).toBeTruthy()
+    expect(await screen.findByText(/Revoke the read access of cy\?/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => String(u).includes('/tenant/grants?username=cy') && i?.method === 'DELETE')).toBe(true))
   })
@@ -139,6 +141,43 @@ describe('a grant row with access none', () => {
     const nia = await rowOf('nia')
     expect(nia.textContent).toContain('No access')
     expect(nia.textContent).not.toMatch(/Read/)
+  })
+})
+
+describe('a direct none over a team grant', () => {
+  it('shows the No access tag and which team it replaces', async () => {
+    show()
+    const kay = await rowOf('kay')
+    expect(kay.textContent).toContain('No access')
+    expect(kay.textContent).toContain('Direct, replaces team reviewers')
+    expect(kay.textContent).not.toMatch(/Read/)
+    expect(screen.getAllByRole('button', { name: /^kay / })).toHaveLength(1)
+  })
+
+  it('a direct none that hides no team says only Direct', async () => {
+    show()
+    const nia = await rowOf('nia')
+    expect(nia.textContent).toContain('Direct')
+    expect(nia.textContent).not.toContain('replaces')
+  })
+
+  it('Change opens the dialog for the pair; Revoke says the teams apply again, then removes the row', async () => {
+    const ctx = show()
+    const kay = await rowOf('kay')
+    fireEvent.click(within(kay).getByRole('button', { name: 'Change' }))
+    expect(ctx.changeGrant).toHaveBeenCalledWith('kay', 'n-orders', 'orders')
+    fireEvent.click(within(kay).getByRole('button', { name: 'Revoke' }))
+    expect(await screen.findByText(/Revoke the no-access grant of kay\? The grant stops hiding what teams give\./)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => String(u).includes('/tenant/grants?username=kay') && i?.method === 'DELETE')).toBe(true))
+  })
+
+  it('an owner who is not an administrator cannot change or revoke it (rule 8)', async () => {
+    await as('bob')
+    show()
+    const kay = await rowOf('kay')
+    expect(within(kay).queryByRole('button', { name: 'Revoke' })).toBeNull()
+    expect(kay.textContent).toContain('An administrator changes this')
   })
 })
 

@@ -166,6 +166,7 @@ var mxxActorWords = map[string][2]string{
 	"wOnly":     {"write-only key", "The seat of dWrite, with a key that holds only write."},
 	"mgOnly":    {"manage-only key", "The admin seat of admNoMg, with a key that holds only manage."},
 	"mgMember":  {"member manage key", "The seat of dWrite, with a key that holds only manage. The seat is not an administrator, so the team door still asks for read."},
+	"ownOnly":   {"own-only key", "The owner seat (mx-oscar), with a key that holds only own. On its own namespace, a grant of none is allowed and a grant of read is refused."},
 }
 
 var mxxSituationWords = map[string][2]string{
@@ -250,6 +251,7 @@ var mxxOpWords = map[string][2]string{
 	"kinds.put":           {"E", "Set the allowed-kinds rules of the namespace."},
 	"kinds.delete":        {"E", "Remove the allowed-kinds rules of the namespace."},
 	"grant.create":        {"D", "Give the probe seat a direct grant read on the namespace."},
+	"grant.none":          {"D", "Give the probe seat a direct grant of none on the namespace. none grants no access."},
 	"grant.kinds":         {"E", "Give the probe seat a direct grant write with the kind post.decision."},
 	"grant.delete":        {"D", "Remove the direct grant of the probe seat."},
 	"grants.list":         {"F", "List the grants on the namespace. Is this namespace in the answer?"},
@@ -623,7 +625,7 @@ func mxxAboutText() mxxAbout {
 			"Two organizations: acme, which the application made, and other, which the operator made.",
 			"Each namespace of acme has the direct grants and the team grants that the actor names describe.",
 			"Teams of acme: reviewers (write, kind post.decision: tWriteK, t2, service, actMem, retired, dLessRead, dLessNone), readers (read: tRead, t2, dMore), probes (the probe seat), mxt (no seats; write with post.decision on each namespace; the team-grant columns change it), mxm (each seat of acme), mxr and mxd (empty; renamed and deleted by the team columns).",
-			"The probe seat mx-probe is a member of acme. The direct-grant columns change its grant. It is in the team probes, so rule 8 (RFC-0039) applies to each direct grant on it.",
+			"The probe seat mx-probe is a member of acme. The direct-grant columns change its grant. It is in the team probes. That team reads each namespace of acme except the one that the own-only key owns. Rule 8 (RFC-0039) applies where that team grant stands.",
 			"Rules on a namespace with rules: everyone may post post.comment; a grant can add post.decision.",
 		},
 		Regenerate: mxxRegen,

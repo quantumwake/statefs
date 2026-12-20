@@ -74,7 +74,7 @@ flowchart LR
 | caps | `statefs_authenticator.caps` → copied into the acting token | subset of `read, write, own, manage`; default `read,write,own` | the person who mints the key or enrollment token; a password login carries all four |
 | scope | `namespace.scope` (JSON), always containing `tenant` | the tenant wall, plus tags and any keys the creator set | stamped at create (`tenant`), enriched by owner/admin |
 | ownership | `namespace.owner` (a membership id) | the creator, or none (operator-created) | stamped at create |
-| grant | `statefs_grant(membership, namespace, access, incarnation)`, or a team grant (§5.8) | read · write, or `none` on a direct grant | the namespace's owner (cap `own`, ≤ own caps) or a tenant admin (cap `manage`). Team routes are §5.8 |
+| grant | `statefs_grant(membership, namespace, access, incarnation)`, or a team grant (§5.8) | read · write, or `none` on a direct grant | the namespace's owner (cap `own`; a `read` or `write` grant only up to the caps the owner holds; `none` needs no access cap) or a tenant admin (cap `manage`). Team routes are §5.8 |
 
 ### 1a. A credential alone reads nothing
 
@@ -139,7 +139,7 @@ Enforcement points, as built (after 2026-09-07):
 | `PUT/DELETE …/{ns}/allowed-kinds` (RFC-0035) | operator ∨ (is_admin ∧ cap `manage` ∧ the namespace is in the bearer's tenant). **Never the owner, never an application** | `allowedkinds.go` `kindRulesPlane` |
 | `GET /api/v1/cluster/namespaces?q=&owner=` (find by name; `owner` narrows to one seat's) | bearer: cap `read` (results are inside the wall) | `findByName` → `tenantActorCap(read)` |
 | `GET /auth/ticket?ns=&verbs=` | caps ⊇ verbs; scope ∋ tenant; owner ∨ admin ∨ grant (write needs a write grant). A write ticket for a namespace with rules gets `kinds` (§5.7) | `identity.go` `handleTicket`, `ticketKinds` |
-| `POST/DELETE /api/v1/tenant/grants` | (owner of the namespace ∧ cap `own` ∧ grantee seated in the same tenant ∧ access ≤ my caps) ∨ (admin ∧ cap `manage`). With the field `kinds` in the request: operator ∨ (admin ∧ cap `manage`) only | `handleGrants`, `ownsNamespace`, `mayGrantKinds` |
+| `POST/DELETE /api/v1/tenant/grants` | (owner of the namespace ∧ cap `own` ∧ grantee seated in the same tenant ∧ access ≤ my caps) ∨ (admin ∧ cap `manage`). A grant of `none` needs no access cap. With the field `kinds` in the request: operator ∨ (admin ∧ cap `manage`) only | `handleGrants`, `ownsNamespace`, `mayGrantKinds` |
 | `GET /api/v1/tenant/grants?namespace=&username=` | admin ∧ `manage`: all; else grants on namespaces I own — the filters narrow that view after the wall, never widen it | `grantsOnMine`, `filterGrants` |
 | `GET /api/v1/tenant/access/seat?username=&cursor=&limit=` | cap `read` ∧ ((admin ∧ `manage`) ∨ the seat itself). Anything else, an unknown name, a seat of another tenant and a retired seat: 404 `no such seat`. The operator names `username` (400 without). The trash is not listed. Read only | `handleSeatAccess`, `liveSeatNamed`, `AccessFact.Access` |
 | `GET /api/v1/tenant/access/namespace?namespace=&username=&cursor=&limit=` | cap `read` ∧ ((admin ∧ `manage`) ∨ the owner of the namespace). Anything else, another tenant's namespace and the trash: 404. `username` keeps one seat (the grant window); the readers are the same. Read only | `handleNamespaceAccess`, `AccessFact.Access` |
@@ -306,7 +306,7 @@ Enforcement, per route (before → after):
 | Route | Before 2026-09-07 | Now |
 |---|---|---|
 | `PATCH …/{ns}`, `durability`, `DELETE …/{ns}` | `manage` ∧ (owner ∨ admin) | (`own` ∧ owner) ∨ (`manage` ∧ admin) |
-| `POST/DELETE /api/v1/tenant/grants` | admin ∧ `manage` | (`own` ∧ owner of the namespace ∧ same-tenant grantee ∧ access ≤ mine) ∨ (admin ∧ `manage`) |
+| `POST/DELETE /api/v1/tenant/grants` | admin ∧ `manage` | (`own` ∧ owner of the namespace ∧ same-tenant grantee ∧ access ≤ mine) ∨ (admin ∧ `manage`). A grant of `none` needs no access cap |
 | `GET /api/v1/cluster/namespaces?q=` | `manage` | `read` (results already inside the wall) |
 | `POST /auth/enroll`, enrollment mint | default caps `read,write` | default `read,write,own`; `manage` still opt-in |
 | `POST /api/v1/tenant/authenticators` (api key) | default `read,write` (column default `read,write,manage`) | default `read,write,own`; `manage` opt-in |
@@ -420,7 +420,7 @@ Seven rows join the closed `clusterSeatRoutes` table so an application can manag
 | `POST /api/v1/tenant/authenticators?tenant=<t>` | scope `enroll.mint`; body `{username, kind: "public_key", public_key, alg?, label?, caps?, expires_days?}`; `caps` narrow inside the tenant vocabulary (`read`/`write`/`own`) and the four scope names are refused there; stamped `minted_in_tenant_id = <t>` (D-A7); 409 on a key already registered anywhere | `handleAuthenticators`, `normalizeCaps`, `mintedInTenant`, `uq_authenticator_material` |
 | `DELETE /api/v1/tenant/authenticators/{id}?tenant=<t>&username=<u>` | scope `enroll.mint`; 200 `{"revoked"}` | `handleAuthenticatorDelete` |
 | `GET /api/v1/tenant/grants?tenant=<t>[&namespace][&username]` | scope `tenant.read`; answers the tenant's grants (not `grantsOnMine`), with the filters narrowing inside that | `handleGrants`, `tenantAdminPower` |
-| `POST /api/v1/tenant/grants?tenant=<t>` | scope `member.create`; body `{username, namespace, access}` with `access` read or write; the namespace must be owned by `<t>` (404 otherwise); the grantee passes D-A6. A request with the field `kinds` is refused (403): an application cannot set kinds (§5.7) | `handleGrants`, `NamespaceOwner`, `mayGrantKinds` |
+| `POST /api/v1/tenant/grants?tenant=<t>` | scope `member.create`; body `{username, namespace, access}` with `access` read, write, or none; the namespace must be owned by `<t>` (404 otherwise); the grantee passes D-A6. A request with the field `kinds` is refused (403): an application cannot set kinds (§5.7) | `handleGrants`, `NamespaceOwner`, `mayGrantKinds` |
 | `DELETE /api/v1/tenant/grants?tenant=<t>&username=<u>&namespace=<ns>` | scope `member.create` | `handleGrants` |
 | a confined cluster seat acting inside a tenant it created | counts as that tenant's admin for these routes — one predicate `tenantAdminPower` = operator, or an admin seat holding `manage`, or a cluster seat — reached only after `clusterScopeFor` named the scope and `confinedTenant` proved the tenant. D-A6 still bounds *whom* it may name | `tenantAdminPower`, `selfOrAdmin`, `handleGrants` |
 | still closed to a cluster seat | `PATCH /api/v1/tenant/members/{name}`, `POST …/members/{name}/password`, `GET …/graph`, `GET …/sessions`, every `/api/v1/cluster/namespaces*` route, and anything with `?tenant=_cluster`. `?purge=` needs no new rule: it is already 400 on a non-application seat, and `_cluster` is refused here, so an application seat is unreachable | `clusterSeatRoutes`, `confinedTenant`, `removeMember` |
@@ -632,6 +632,8 @@ A team is a named set of seats in one organization. A team grant gives each seat
 
 A direct grant on that seat and namespace wins whole. The team grants are not added to it. Access `none` is a direct grant only. It is no access for that seat. It does not take away access the seat has as owner, as administrator, as sponsor, or on an operator-made pin.
 
+`POST /api/v1/tenant/grants` accepts `access` `none`. The same callers may set it as set `read` or `write`. The door is `own`. `none` grants nothing, so the owner does not need to hold `read` or `write`. `manage` still counts as `own`. A kinds list that is not empty is 400, `a grant of none has no kinds`. An omitted kinds field, or an empty list, stores no kinds. The answer is `{"granted":{"username","namespace","access":"none"}}` with no `kinds` field. The directory logs `grant set` with `access` `none`, and `grant kinds cleared`. The CLI is `statefs grant -n <ns> --to <member> --access none`. Under a team grant, only an administrator with `manage`, or the operator, may set it.
+
 With no direct grant, the team grants combine. Access is `write` if one team grants `write`. Otherwise it is `read`. Kinds come from the `write` team grants only. The order is the team name, then the kinds inside that team. A kind is kept once. A `read` team grant gives no kinds.
 
 The ticket, the namespace record, and the listings use this effective grant. With no team rows, a direct `read` or `write` answers as before. The graph still counts only `read` and `write`. Its edges omit a direct `none` and a team grant that `none` hides. That is also true when the pin is in the trash. Each grant row has `source`: `direct`, or the team name. A direct row has `replaces_team` when it hides a live team grant.
@@ -648,7 +650,7 @@ A move to another organization removes every team grant on that namespace. The a
 
 A sponsor with `read` sees the live namespace record. A sponsor with `own` sees it too. In the trash, a sponsor with `read` does not see the record. The listings show the sponsored namespace.
 
-Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/cluster/teampolicy_test.go`, `cluster/pkg/api/teams_test.go` (`TestTeamSeatRefusalIsThePolicy`), `cluster/pkg/postgres/teams_pg_test.go` (`TestTrashedDirectNoneStaysVisibleToTheGraph`), `cluster/pkg/postgres/teams_life_pg_test.go` (`TestRepinCarriesDirectGrants`, `TestTeamGrantNamesCountsATrashedPin`, `TestSeatTeamListOmitsAHiddenGrant`), `cluster/pkg/postgres/teams_gap_pg_test.go` (`TestStaleDirectGrantGivesNothing`), `cluster/pkg/api/graph_trash_pg_test.go`, and `cluster/pkg/api/repin_grant_pg_test.go`.
+Proof: `cluster/pkg/cluster/teams_test.go`, `cluster/pkg/cluster/teampolicy_test.go`, `cluster/pkg/api/teams_test.go` (`TestTeamSeatRefusalIsThePolicy`), `cluster/pkg/api/grant_none_test.go` (`TestDirectGrantNone`), `cluster/pkg/api/grant_none_pg_test.go` (`TestRouteSetsDirectNoneOverATeamGrant`), `cluster/pkg/postgres/teams_pg_test.go` (`TestTrashedDirectNoneStaysVisibleToTheGraph`), `cluster/pkg/postgres/teams_life_pg_test.go` (`TestRepinCarriesDirectGrants`, `TestTeamGrantNamesCountsATrashedPin`, `TestSeatTeamListOmitsAHiddenGrant`), `cluster/pkg/postgres/teams_gap_pg_test.go` (`TestStaleDirectGrantGivesNothing`), `cluster/pkg/api/graph_trash_pg_test.go`, and `cluster/pkg/api/repin_grant_pg_test.go`.
 
 ## 6. Where it lives (as built)
 

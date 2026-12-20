@@ -8,15 +8,16 @@
 // A click on a row opens the grant under it (who, which namespace, the access,
 // where it comes from, the types, Change and Revoke); a second click closes
 // it; a link /o/<org>/grants/<member id>:<namespace> opens one.
-import { useState } from 'react'
-import { TerminalButton, TerminalDialogConfirmation, ListRow, ListRows } from '@quantumwake/terminal-ux-components'
+import { TerminalButton, ListRow, ListRows } from '@quantumwake/terminal-ux-components'
 import { Share2 } from 'lucide-react'
 import { api, session } from '../../api'
-import { useResource, invalidate } from '../../lib/cache'
+import { useState, useEffect } from 'react'
+import { useResource } from '../../lib/cache'
 import { useNamespaceMetas } from '../inspect/inspect'
 import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf, effectiveGrants, isDirect } from '../../lib/allowedKinds'
-import { sourceWords, mayChange, mayRevoke, LOCKED } from '../../lib/teamGrants'
+import { sourceWords } from '../../lib/teamGrants'
+import { useGrantRemoval, RowActions, RemovalNotice, teamsOf, ownsNamespace, keptFor } from './grantRemoval'
 import { Page, Tag, Empty, Link, Prop, Hint, nsLabel, errText } from '../../ui/bits'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { nameFor, personName } from '../../lib/people'
@@ -33,36 +34,36 @@ function Source({ x, onTeam }) {
 
 const ACCESS_WORD = { write: 'Write', read: 'Read' }
 
-// revokeWords: the question of the revoke window. A direct grant that
-// replaces a team grant gives it back.
-function revokeWords(x, name) {
-  const base = `Revoke ${name}'s ${x?.access} access? Tokens already issued keep it until they expire (15 minutes at most).`
-  if (!x?.replaces?.length) return base
-  const teams = x.replaces.length === 1 ? 'the team' : 'the teams'
-  return `${base} The seat then has what ${teams} ${x.replaces.join(', ')} gives.`
-}
+// AccessTag: a direct none is "No access", in the danger tone: it takes the
+// seat out of what its teams give.
+const AccessTag = ({ x }) => <Tag tone={x.access === 'write' ? 'warn' : x.access === 'none' ? 'bad' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>
 
 export default function Grants({ ctx }) {
   const manage = session.canSetKinds()
-  const { g, people, select, openTeam, grant, changeGrant, log, grantsTick, routeId } = ctx
+  const { g, people, select, openTeam, grant, changeGrant, log, grantsTick, routeId, teams } = ctx
   const who = (username) => nameFor(people || g.members, username)
   const res = useResource('grants:' + grantsTick, () => api.grants())
   const list = effectiveGrants(res.data?.grants)
   const metas = useNamespaceMetas([...new Set(list.map((x) => x.namespace))])
-  const [revoke, setRevoke] = useState(null)
   const keyOf = (x) => x.membership_id + ':' + x.namespace
-  const { open, toggle } = useOpenRows(list.some((x) => keyOf(x) === routeId) ? routeId : '')
+  const { open, toggle, add } = useOpenRows(list.some((x) => keyOf(x) === routeId) ? routeId : '')
   useReveal('grant', routeId, list.some((x) => keyOf(x) === routeId))
 
-  const doRevoke = async (x) => {
-    setRevoke(null)
-    try { await api.revokeGrant(x.username, x.namespace); log(`${who(x.username)}'s ${x.access} on ${nsLabel(metas[x.namespace])} revoked`); invalidate('grants'); invalidate('graph') } catch (e) { log('revoke failed: ' + errText(e)) }
-  }
+  const removal = useGrantRemoval({ who, nsName: (id) => nsLabel(metas[id] || { namespace: id }), teams, kept: keptFor(g.members, (id) => metas[id]), log, onDone: (k) => setFocusKey(k) })
+  // After a change the row stays in view: it opens and scrolls into place once the new list is drawn.
+  const [focusKey, setFocusKey] = useState('')
+  useEffect(() => {
+    if (!focusKey || res.loading || !list.some((x) => keyOf(x) === focusKey)) return
+    add(focusKey)
+    document.getElementById(rowId('grant', focusKey))?.scrollIntoView?.({ block: 'center' })
+    setFocusKey('')
+  }, [focusKey, res.loading, res.data]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <Page title="Grants"
       description="A namespace belongs to whoever created it; admins need no grant. Everyone else reads or writes it through a grant."
       actions={<TerminalButton icon={<Share2 className="h-4 w-4" />} onClick={() => grant('', '', '')}>Grant access</TerminalButton>}>
+      <RemovalNotice removal={removal} sticky />
       {res.error ? <Empty title="Grants could not be read">{errText(res.error)}</Empty> : !res.loading && list.length === 0 ? (
         <Empty title="Nothing shared yet" action={<TerminalButton size="small" icon={<Share2 className="h-4 w-4" />} onClick={() => grant('', '', '')}>Grant access</TerminalButton>}>
           Give a member read or write access to a namespace they do not own.
@@ -77,33 +78,28 @@ export default function Grants({ ctx }) {
               <ListRow key={keyOf(x)} id={rowId('grant', keyOf(x))} leading={<Share2 className="h-4 w-4" />}
                 title={<>{who(x.username)}<span className="font-normal text-studio-faint"> · {nsLabel(meta)}</span></>}
                 subtitle={`${sourceWords(x)}${x.kinds?.length ? ` · ${x.kinds.length} more ${x.kinds.length === 1 ? 'type' : 'types'} of posts` : ''}`}
-                meta={<Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>}
+                meta={<AccessTag x={x} />}
                 expanded={open.has(keyOf(x))} onClick={() => toggle(keyOf(x))}
                 details={(
                   <div className="flex flex-col gap-3">
                     <div className="bg-studio-card">
                       <Prop k="Member" v={<Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link>} />
                       <Prop k="Namespace" v={<Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(meta)}</Link>} />
-                      <Prop k="Access" v={<Tag tone={x.access === 'write' ? 'warn' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>} />
+                      <Prop k="Access" v={<AccessTag x={x} />} />
                       <Prop k="From" v={<Source x={x} onTeam={openTeam} />} />
                       <Prop k="Owner" v={owner ? personName(owner) : '—'} />
                       {x.kinds?.length > 0 && <div className="px-4 py-2"><span className="text-[13px] text-studio-faint">More types of posts</span><GrantKinds kinds={x.kinds} rules={rules} /></div>}
                     </div>
-                    {mayChange(x, manage) ? (
-                      <div className="flex flex-wrap gap-2">
-                        <TerminalButton size="small" onClick={() => changeGrant(x.username, x.namespace, nsLabel(meta))}>Change</TerminalButton>
-                        {mayRevoke(x, manage) && <TerminalButton size="small" variant="ghost" onClick={() => setRevoke(x)}>Revoke</TerminalButton>}
-                      </div>
-                    ) : <span className="text-xs text-studio-faint">{LOCKED}</span>}
+                    <RowActions x={x} manage={manage} owner={ownsNamespace(metas[x.namespace])} ns={nsLabel(meta)} who={who(x.username)} teams={teamsOf(x)} self={x.username === session.username()}
+                      canLeave={(t) => (teams || []).some((tm) => tm.name === t)}
+                      onChange={() => changeGrant(x.username, x.namespace, nsLabel(meta))} ask={(a) => removal.ask({ ...a, rowKey: keyOf(x) })} />
                   </div>
                 )} />
             )
           })}
         </ListRows>
       )}
-      <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke grant"
-        content={revokeWords(revoke, revoke ? who(revoke.username) : '')}
-        onCancel={() => setRevoke(null)} onAccept={() => doRevoke(revoke)} />
+      {removal.dialog}
     </Page>
   )
 }

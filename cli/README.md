@@ -111,7 +111,7 @@ kubeconfig file.
     statefs export -n <ns> -o rows.parquet
     statefs clone --from a --to b
     statefs route -n <ns>
-    statefs grant -n <ns> --to bob --access read     # share what you own (cap own)
+    statefs grant -n <ns> --to bob --access read     # read, write, or none (cap own)
     statefs revoke -n <ns> --from bob
     statefs grants                                   # on what you own; admins see the tenant's
 

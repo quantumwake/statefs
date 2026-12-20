@@ -294,7 +294,7 @@ func mxOpGroup(op string) string {
 		return "indexes"
 	case "kinds.put", "kinds.delete":
 		return "kinds"
-	case "grant.create", "grant.kinds", "grant.delete", "grants.list":
+	case "grant.create", "grant.none", "grant.kinds", "grant.delete", "grants.list":
 		return "grants"
 	case "appns.patch", "appns.delete", "appns.restore", "appns.list":
 		return "appns"
@@ -427,6 +427,9 @@ var mxOps = []mxOp{
 	}},
 	{"grant.create", "POST /api/v1/tenant/grants", true, true, func(a *mxActor, n *mxNS) (string, string, string) {
 		return http.MethodPost, tenantQ(a, "/api/v1/tenant/grants", "acme"), `{"username":"mx-probe","namespace":"` + n.id + `","access":"read"}`
+	}},
+	{"grant.none", "POST /api/v1/tenant/grants", true, true, func(a *mxActor, n *mxNS) (string, string, string) {
+		return http.MethodPost, tenantQ(a, "/api/v1/tenant/grants", "acme"), `{"username":"mx-probe","namespace":"` + n.id + `","access":"none"}`
 	}},
 	{"grant.kinds", "POST /api/v1/tenant/grants", true, true, func(a *mxActor, n *mxNS) (string, string, string) {
 		return http.MethodPost, tenantQ(a, "/api/v1/tenant/grants", "acme"), `{"username":"mx-probe","namespace":"` + n.id + `","access":"write","kinds":["post.decision"]}`
@@ -831,7 +834,7 @@ func (w *mxWorld) reconcile(t *testing.T, n *mxNS, op string, status int) {
 		opdo(http.MethodPatch, nsBase+n.id+"/indexes", `{"indexes":[{"name":"by_seq","type":"btree","column":"seq"}]}`)
 	case "index.add":
 		opdo(http.MethodPatch, nsBase+n.id+"/indexes", `{"indexes":[{"name":"by_seq","type":"btree","column":"seq"}]}`)
-	case "grant.delete", "grant.kinds", "grant.create":
+	case "grant.delete", "grant.kinds", "grant.create", "grant.none":
 		if n.tenant != "acme" {
 			return
 		}

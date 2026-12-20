@@ -1,7 +1,8 @@
 // Grant verbs (statefs): share a namespace you own with a member of your
-// tenant, or take it back. PERMISSIONS.md §5: an owner with cap own
-// grants read or write, never more than their own credential holds; an
-// admin with cap manage grants on any namespace.
+// tenant, or take it back. PERMISSIONS.md §5 and §5.8: an owner with cap
+// own grants read or write, never more than their own credential holds,
+// or none, which grants nothing. An admin with cap manage grants on any
+// namespace.
 package verbs
 
 import (
@@ -12,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// NewGrantCmd: grant read|write on a namespace to a member.
+// NewGrantCmd: grant read|write|none on a namespace to a member.
 func NewGrantCmd() *cobra.Command {
 	var (
 		namespace string
@@ -22,18 +23,23 @@ func NewGrantCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "grant",
-		Short: "Share a namespace you own: grant read or write to a member of your tenant",
+		Short: "Share a namespace you own: grant read, write, or none to a member of your tenant",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if namespace == "" || username == "" {
 				return fmt.Errorf("--namespace and --to are required")
 			}
 
-			if access != "read" && access != "write" {
-				return fmt.Errorf("--access must be read or write")
+			if access != "read" && access != "write" && access != "none" {
+				return fmt.Errorf("--access must be read, write, or none")
 			}
 
 			if err := Client().GrantNamespace(cmd.Context(), username, namespace, access); err != nil {
 				return err
+			}
+
+			if access == "none" {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s has no access to %s\n", username, namespace)
+				return nil
 			}
 
 			fmt.Fprintf(cmd.OutOrStdout(), "%s may now %s %s\n", username, access, namespace)
@@ -43,7 +49,7 @@ func NewGrantCmd() *cobra.Command {
 
 	cmd.Flags().StringVarP(&namespace, "namespace", "n", "", "the namespace you own")
 	cmd.Flags().StringVar(&username, "to", "", "the member to share with")
-	cmd.Flags().StringVar(&access, "access", "read", "read | write")
+	cmd.Flags().StringVar(&access, "access", "read", "read | write | none")
 	return cmd
 }
 

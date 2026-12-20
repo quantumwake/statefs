@@ -7,13 +7,14 @@
 // a hovered card's paths (focusGraph). The shapes come from
 // lib/accessPaths.js. A replaced route is drawn dashed and grey: it does
 // not count, but it says what the seat would get without its direct grant.
+// A direct none is dashed in the danger colour: it counts, and it gives nothing.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { KGraphCanvas } from '@quantumwake/kgraph'
 import { AnimatedEdge, focusGraph } from '@quantumwake/kgraph-extended'
 import { User, Bot, Cog, Users, Crown, ShieldCheck, KeyRound, Globe, Link2, LogIn, Database, CircleHelp } from 'lucide-react'
 import tailwind from '../../tailwind.config.js'
 import { canvasTheme, miniMapTheme, dotColor } from './canvasTheme'
-import { routeColor as tone, replacedColor } from '../lib/accessPaths'
+import { routeColor as tone, replacedColor, noneColor } from '../lib/accessPaths'
 import { Organizer } from '../graphkit/canvas'
 import { edgeEnds } from '../graphkit/layouts'
 
@@ -70,6 +71,8 @@ export function paint(edges, direction = DIRECTION, choice = 'layered') {
   return edges.map((e) => {
     const d = e.data || {}
     const placed = { ...e, ...ends }
+    // a direct none: dashed in the danger colour, with a longer dash than a replaced edge
+    if (d.none) return { ...placed, data: { ...d, color: noneColor, width: 1.75, dash: '9 4' } }
     if (d.replaced) return { ...placed, data: { ...d, color: replacedColor, width: 1, dash: '5 5' } }
     if (!d.label) return { ...placed, data: { ...d, color: c['border-glow'], width: 1 } }
     return { ...placed, data: { ...d, color: tone(d.route), width: 1.75 } }

@@ -10,7 +10,7 @@
 // see that second part, so it does not say "Read" for a sponsor.
 import { personName } from './people'
 
-export const LEVEL = { read: 'Read', write: 'Read and write' }
+export const LEVEL = { read: 'Read', write: 'Read and write', none: 'No access' }
 
 // openToAll: no owner and no application that made it.
 export const openToAll = (n) => !!n && !n.owner_membership_id && !n.created_by_membership_id
@@ -32,18 +32,52 @@ export function sponsorsOwner(member, meta, members) {
 
 const SPONSOR = 'Sponsor of the owner: at least reads'
 
+// noneWords: a direct grant of access `none` takes the seat out of what its
+// teams give (RFC-0039 §6.3 rule 3). `had.replaces` names those teams.
+export function noneWords(had) {
+  const teams = had?.replaces || []
+  if (!teams.length) return had?.replaces_team ? 'No access (a direct none over a team)' : 'No access (a direct none)'
+  return `No access (a direct none over ${teams.length === 1 ? 'team' : 'teams'} ${teams.join(', ')})`
+}
+
+// noneLine: one line for a seat that holds a direct none and reaches
+// nothing, from its row of the grants list: "No access: a direct none over
+// team reviewers". The access views do not list such a seat.
+export function noneLine(had) {
+  const teams = had?.replaces || []
+  if (!teams.length) return had?.replaces_team ? 'No access: a direct none over a team' : 'No access: a direct none'
+  return `No access: a direct none over ${teams.length === 1 ? 'team' : 'teams'} ${teams.join(', ')}`
+}
+
+// noneKept: a direct none does not take away what a seat has as an
+// administrator, an owner, a pin open to all, or a sponsor of the owner
+// (PERMISSIONS.md §5.8). The words for the result of choosing none for such a
+// seat; '' for a seat with no such standing.
+export function noneKept(who, member, meta, members) {
+  const why = standing(member, meta)
+  if (why === 'administrator') return `${who} keeps write access through administrator rights. What the teams give does not count.`
+  if (why === 'owner') return `${who} keeps write access through ownership. What the teams give does not count.`
+  if (why === 'open') return `${who} keeps write access: all members can write here. What the teams give does not count.`
+  if (sponsorsOwner(member, meta, members)) return `${who} keeps at least read access through sponsorship. What the teams give does not count.`
+  return ''
+}
+
 // nowWords: what the account has in this place now. `had` is its grant.
 export function nowWords(member, meta, had, members) {
   const always = STANDING[standing(member, meta)]
   if (always) return always
   if (sponsorsOwner(member, meta, members) && had?.access !== 'write') return SPONSOR
-  // a grant row with access `none` gives nothing, as no row
-  if (!had || had.access === 'none') return 'No access given'
+  if (had?.access === 'none') return noneWords(had)
+  if (!had) return 'No access given'
   return LEVEL[had.access] || had.access
 }
 
 // afterWords: what it has after a save of `access`.
-export const afterWords = (member, meta, access, members) => nowWords(member, meta, { access }, members)
+// A save of `none` says what it does: it overrides the team grants.
+export function afterWords(member, meta, access, members) {
+  const words = nowWords(member, meta, { access }, members)
+  return access === 'none' && words.startsWith('No access (') ? 'No access (overrides team grants)' : words
+}
 
 // byNamespace: the grants of a list, for each namespace.
 export function byNamespace(grants) {

@@ -29,36 +29,41 @@ beforeEach(() => { signOut(); clear() })
 afterEach(cleanup)
 
 describe('the namespace inspector: Shared with', () => {
+  const TEAMS = [{ name: 'reviewers', seats: ['ana', 'cy'], grants: [{ namespace: 'n-orders', access: 'write' }] }]
   const show = (manage) => {
-    const f = { onSelect: vi.fn(), onChangeGrant: vi.fn(), onRevoke: vi.fn() }
-    render(wrap(<SharedWith ns={NS} grants={effectiveGrants(ROWS)} people={PEOPLE} manage={manage} {...f} />))
+    const f = { onSelect: vi.fn(), onChangeGrant: vi.fn(), ask: vi.fn() }
+    render(wrap(<SharedWith ns={NS} grants={effectiveGrants(ROWS)} people={PEOPLE} manage={manage} teams={TEAMS} {...f} />))
     return f
   }
-  const lastButton = (el) => [...el.querySelectorAll('button')].at(-1)
-  const within = (name) => screen.getByRole('button', { name }).closest('div.flex')
+  const within = (name) => screen.getByRole('button', { name }).closest('[id^="shared-"]')
+  const labels = (el) => [...el.querySelectorAll('button')].map((b) => b.textContent)
 
-  it('a team row says its team and has no Revoke; a direct row has it', async () => {
+  it('an administrator: a team row has the same actions as on the Grants page; a direct row has Revoke', async () => {
     await login(true)
     show(true)
     expect(within('ana').textContent).toContain('Team reviewers')
-    expect(lastButton(within('ana')).textContent).toBe('change')
-    expect(within('eve').textContent).toContain('revoke')
+    expect(labels(within('ana')).slice(1)).toEqual(['No access for ana here', 'Change', 'Remove the grant of team reviewers on orders', 'Remove ana from team reviewers'])
+    expect(labels(within('eve'))).toContain('Revoke')
+    expect(labels(within('cy'))).toEqual(expect.arrayContaining(['Revoke', 'No access for cy here']))
   })
 
-  it('an owner who is not an administrator is told, on a pair that a team reaches', async () => {
+  it('an owner who is not an administrator: the locked words, what the owner can do, and only that', async () => {
     await login(false)
     show(false)
-    expect(within('ana').textContent).toContain('An administrator changes this')
-    expect(within('ana').textContent).not.toMatch(/change$|revoke/)
-    expect(within('cy').textContent).toContain('An administrator changes this')
-    expect(within('eve').textContent).toContain('revoke')
+    for (const name of ['ana', 'cy']) {
+      expect(within(name).textContent).toContain('An administrator changes this. You can remove the team grant on orders.')
+      expect(labels(within(name)).slice(1)).toEqual(['Remove the grant of team reviewers on orders'])
+    }
+    expect(labels(within('eve'))).toEqual(expect.arrayContaining(['Change', 'Revoke']))
   })
 
-  it('revokes through the callback, with the row', async () => {
+  it('the buttons ask for the removal, with the row', async () => {
     await login(true)
     const f = show(true)
-    fireEvent.click(lastButton(within('eve')))
-    expect(f.onRevoke).toHaveBeenCalledWith(expect.objectContaining({ username: 'eve' }))
+    fireEvent.click([...within('eve').querySelectorAll('button')].find((b) => b.textContent === 'Revoke'))
+    expect(f.ask).toHaveBeenCalledWith(expect.objectContaining({ kind: 'revoke', username: 'eve', rowKey: 'm-eve' }))
+    fireEvent.click([...within('ana').querySelectorAll('button')].find((b) => b.textContent === 'Remove ana from team reviewers'))
+    expect(f.ask).toHaveBeenLastCalledWith({ kind: 'seat', team: 'reviewers', username: 'ana', rowKey: 'm-ana' })
   })
 })
 
@@ -68,8 +73,8 @@ describe('the seat inspector: Granted', () => {
     const graph = { members: PEOPLE, grants: [row('ana', 'reviewers', 'write'), row('ana', 'direct', 'read', [], { namespace: 'n-two' })] }
     render(wrap(<GrantedList member={PEOPLE[0]} graph={graph} onSelect={vi.fn()} onRefresh={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} />))
     expect(await screen.findAllByText(/write · team reviewers/)).toHaveLength(1)
-    expect(screen.getAllByText('An administrator changes this')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'revoke' })).toBeTruthy() // the direct row on n-two, no team
+    expect(screen.getAllByText(/An administrator changes this/)).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Revoke' })).toBeTruthy() // the direct row on n-two, no team
   })
 })
 

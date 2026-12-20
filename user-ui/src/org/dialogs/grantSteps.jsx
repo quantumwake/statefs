@@ -3,7 +3,7 @@
 //   Steps           the three choices, always in view; click one to change it
 //   NamespaceStep   one namespace: search by name, tag or id, and the groups
 //   PeopleStep      one or more accounts: search, and people/agents/services
-//   AccessChoice    read, or read and write
+//   AccessChoice    read, read and write, or (when it means something) no access
 //   ChangeList      for more than one account: what each has now and after
 import { useEffect, useMemo, useState } from 'react'
 import { TerminalButton, TerminalCheckbox, TerminalInput, TerminalPagedList, FilterChips, ListRow, PersonBadge, initialsOf } from '@quantumwake/terminal-ux-components'
@@ -191,13 +191,17 @@ function PersonChoice({ m, note, now, on, onSet }) {
 }
 
 const ACCESS = [['read', 'Read', 'Open it, search it and query it.'], ['write', 'Read and write', 'Also add to it: posts, rows, files.']]
+// NONE: a direct grant that takes the seat out of its teams' access. The
+// window offers it only when it means something (GrantDialog.jsx, offersNone).
+const NONE = ['none', 'No access (overrides team grants)', "Takes this seat out of what its teams give here. Revoke the grant to give the teams' access back."]
 
 // AccessChoice: the library has no radio button, so this is the browser's
 // own, in the colour of the theme (as kinds/RulesEditor.jsx).
-export function AccessChoice({ value, onChange }) {
+export function AccessChoice({ value, onChange, noneOffered = false }) {
+  const choices = noneOffered ? [...ACCESS, NONE] : ACCESS
   return (
-    <div role="radiogroup" aria-label="Access" className="grid flex-none gap-2 sm:grid-cols-2">
-      {ACCESS.map(([id, name, what]) => (
+    <div role="radiogroup" aria-label="Access" className={`grid flex-none gap-2 ${noneOffered ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+      {choices.map(([id, name, what]) => (
         <label key={id} className={`flex cursor-pointer items-start gap-3 px-3 py-2.5 ${value === id ? 'bg-studio-selected' : 'bg-studio-card hover:bg-studio-selected'}`}>
           <input type="radio" name="grant-access" value={id} checked={value === id} onChange={() => onChange(id)} aria-label={name} className="mt-0.5 h-4 w-4 flex-none cursor-pointer" style={{ accentColor: 'var(--studio-accent)' }} />
           <span className="grid"><span className="text-sm font-medium text-studio-text">{name}</span><span className="text-[13px] text-studio-faint">{what}</span></span>

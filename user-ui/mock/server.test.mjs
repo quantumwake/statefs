@@ -6,6 +6,7 @@
 // for each group of tests, so the state of one group never leaks into the next.
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
+import { readFileSync } from 'node:fs'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 
 const free = () => new Promise((ok) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)) }) })
@@ -421,7 +422,7 @@ describe('rule 8 on the direct grant routes, and the shapes of the grants list',
 
   it.each([
     ['a body with no username', 'alice', { namespace: 'x', access: 'read' }, 400, 'body must be {username, namespace, access, kinds?}'],
-    ['an access that is not read or write', 'alice', { username: 'carol', namespace: 'x', access: 'none' }, 400, 'access must be read or write'],
+    ['an access that is not read, write or none', 'alice', { username: 'carol', namespace: 'x', access: 'maybe' }, 400, 'access must be read, write, or none'],
     ['kinds from a seat that is not an administrator', 'bob', { username: 'carol', namespace: 'x', access: 'write', kinds: [] }, 403, 'only a tenant administrator or the operator may set allowed kinds'],
     ['kinds with read', 'alice', { username: 'carol', namespace: 'x', access: 'read', kinds: ['post.close'] }, 400, 'kinds need access write: a read grant has no kinds'],
     ['a namespace that is not the caller\'s to share', 'carol', { username: 'bob', namespace: 'RN', access: 'read' }, 403, "only the namespace's owner, its sponsor, or a tenant admin may share it"],
@@ -456,6 +457,53 @@ describe('rule 8 on the direct grant routes, and the shapes of the grants list',
     expect(rows.find((g) => g.username === 'coder' && g.source === 'reviewers')).toMatchObject({ access: 'read' })
   })
 
+  it('POST access none: stored with no kinds, listed with replaces_team, absent from the access views; Revoke gives the teams back', async () => {
+    const ns = w.ns.support // writers give it to bob, carol and the admin is free to set a none
+    const post = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: ns, access: 'none' })
+    expect([post.status, post.body]).toEqual([200, { granted: { username: 'carol', namespace: ns, access: 'none' } }])
+    const rows = (await w.call('alice', 'GET', `${DIRECT}?namespace=${ns}`)).body.grants.filter((g) => g.username === 'carol')
+    expect(rows.find((g) => g.source === 'direct')).toMatchObject({ access: 'none', kinds: [], replaces_team: true })
+    // the directory lists only seats that reach the namespace (access.go seatReach): a none is not one
+    const item = (await w.call('alice', 'GET', `/api/v1/tenant/access/seat?username=carol`)).body.items.find((i) => i.namespace === ns)
+    expect(item).toBeUndefined()
+    const del = await w.call('alice', 'DELETE', `${DIRECT}?username=carol&namespace=${ns}`)
+    expect(del.status).toBe(200)
+    const back = (await w.call('alice', 'GET', `/api/v1/tenant/access/seat?username=carol`)).body.items.find((i) => i.namespace === ns)
+    expect(back.routes.some((r) => r.type === 'team' && !r.replaced)).toBe(true)
+  })
+
+  it('POST access none over an existing write grant clears its kinds', async () => {
+    const ns = w.ns['release-notes']
+    await w.call('alice', 'POST', DIRECT, { username: 'bob', namespace: ns, access: 'write', kinds: ['post.decision'] })
+    await w.call('alice', 'POST', DIRECT, { username: 'bob', namespace: ns, access: 'none' })
+    const row = (await w.call('alice', 'GET', `${DIRECT}?namespace=${ns}`)).body.grants.find((g) => g.username === 'bob' && g.source === 'direct')
+    expect(row).toMatchObject({ access: 'none', kinds: [] })
+  })
+
+  it('POST access none with kinds is 400; an omitted or empty kinds list is accepted and the answer has no kinds', async () => {
+    const r = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: w.ns.support, access: 'none', kinds: ['post.close'] })
+    expect([r.status, r.body.error]).toEqual([400, 'a grant of none has no kinds'])
+    const empty = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: w.ns.support, access: 'none', kinds: [] })
+    expect([empty.status, empty.body]).toEqual([200, { granted: { username: 'carol', namespace: w.ns.support, access: 'none' } }])
+    const read = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: w.ns.support, access: 'read', kinds: ['post.close'] })
+    expect([read.status, read.body.error]).toEqual([400, 'kinds need access write: a read grant has no kinds'])
+    await w.call('alice', 'DELETE', `${DIRECT}?username=carol&namespace=${w.ns.support}`)
+  })
+
+  it('rule 8 holds for none: the owner may not set it under a team grant; the owner may where no team reaches', async () => {
+    const ns = w.ns['bob-talk'] // bob owns it; reviewers give it to carol
+    const no = await w.call('bob', 'POST', DIRECT, { username: 'carol', namespace: ns, access: 'none' })
+    expect(no.status).toBe(403)
+    expect(no.body.error).toMatch(/^only an administrator with manage can change this grant\. The teams? reviewers/)
+    const free = await w.call('bob', 'POST', DIRECT, { username: 'alice', namespace: ns, access: 'none' })
+    expect(free.status).toBe(200)
+  })
+
+  it('a seat that does not own the namespace may not set none', async () => {
+    const r = await w.call('carol', 'POST', DIRECT, { username: 'bob', namespace: w.ns['release-notes'], access: 'none' })
+    expect([r.status, r.body.error]).toEqual([403, "only the namespace's owner, its sponsor, or a tenant admin may share it"])
+  })
+
   it('the owner sees the grants on what it owns, and a seat with nothing sees none', async () => {
     const mine = (await w.call('bob', 'GET', DIRECT)).body.grants
     expect(mine.length).toBeGreaterThan(0)
@@ -477,11 +525,11 @@ describe('the access views read the same data', () => {
     expect(route).toBeTruthy()
   })
 
-  it('a seat with a direct grant with access none has no access from that pair, and the team route is replaced', async () => {
-    const items = (await w.call('alice', 'GET', '/api/v1/tenant/access/seat?username=coder')).body.items
-    expect(items.find((i) => i.namespace === w.ns.Clickstream)).toBeUndefined()
-    const ns = (await w.call('alice', 'GET', `/api/v1/tenant/access/namespace?namespace=${w.ns.Clickstream}`)).body.items
-    expect(ns.find((i) => i.username === 'coder')).toBeUndefined()
+  it('a seat with only a direct none is not in either view (the directory lists seats that reach the namespace)', async () => {
+    const seat = (await w.call('alice', 'GET', '/api/v1/tenant/access/seat?username=coder')).body
+    expect(seat.items.find((i) => i.namespace === w.ns.Clickstream)).toBeUndefined()
+    const ns = (await w.call('alice', 'GET', `/api/v1/tenant/access/namespace?namespace=${w.ns.Clickstream}&username=coder`)).body
+    expect(ns).toEqual({ items: [], next: '' })
   })
 
   it('removing a team grant takes it out of the namespace view', async () => {
@@ -528,6 +576,101 @@ describe('the owner is the sponsor of the owner (ownsNamespace, sponsorOwns)', (
 
   it('a direct grant with access null is the access refusal', async () => {
     const r = await w.call('alice', 'POST', DIRECT, { username: 'carol', namespace: w.ns.support, access: null })
-    expect([r.status, r.body.error]).toEqual([400, 'access must be read or write'])
+    expect([r.status, r.body.error]).toEqual([400, 'access must be read, write, or none'])
+  })
+})
+
+// The Grants page confirms a removal from the access view, then makes it. These
+// tests pin the two things it reads: the view lists the seats of a team through
+// the team route, and a removal changes the view at once.
+describe('removals that the Grants page makes', () => {
+  const w = mock()
+  beforeAll(w.up); afterAll(w.down)
+  const view = async (as, ns, user = '') => (await w.call(as, 'GET', `/api/v1/tenant/access/namespace?namespace=${ns}${user ? '&username=' + user : ''}`)).body.items
+  const viaTeam = (items, team) => items.filter((it) => it.routes.some((r) => r.type === 'team' && r.team === team)).map((it) => it.username)
+
+  it('the owner of a namespace removes a team grant on it, and the view drops the team route for every seat', async () => {
+    const ns = w.ns['bob-talk']
+    expect((await w.call('alice', 'PUT', `${T}/reviewers/grants`, { namespace: ns, access: 'write' })).status).toBe(200)
+    const before = viaTeam(await view('bob', ns), 'reviewers')
+    expect(before.length).toBeGreaterThan(0)
+    expect((await w.call('carol', 'DELETE', `${T}/reviewers/grants?namespace=${ns}`)).status).toBe(403)
+    expect((await w.call('bob', 'DELETE', `${T}/reviewers/grants?namespace=${ns}`)).status).toBe(200)
+    expect(viaTeam(await view('bob', ns), 'reviewers')).toEqual([])
+  })
+
+  it('a seat leaves a team, and its row of the view loses that team route', async () => {
+    const ns = w.ns['bob-talk']
+    await w.call('alice', 'PUT', `${T}/reviewers/grants`, { namespace: ns, access: 'write' })
+    const member = viaTeam(await view('alice', ns), 'reviewers').find((u) => u !== 'alice')
+    expect(member).toBeTruthy()
+    expect((await w.call('alice', 'DELETE', `${T}/reviewers/members/${member}`)).status).toBe(200)
+    expect(viaTeam(await view('alice', ns, member), 'reviewers')).toEqual([])
+  })
+
+  it('a direct none over a team grant is one POST, and the view no longer lists the seat', async () => {
+    const ns = w.ns['bob-talk']
+    await w.call('alice', 'PUT', `${T}/writers/grants`, { namespace: ns, access: 'write' })
+    const member = viaTeam(await view('alice', ns), 'writers').find((u) => !['alice', 'bob'].includes(u))
+    expect(member).toBeTruthy()
+    expect((await w.call('alice', 'POST', '/api/v1/tenant/grants', { username: member, namespace: ns, access: 'none' })).status).toBe(200)
+    expect(await view('alice', ns, member)).toEqual([])
+  })
+})
+
+// The contract: the answers of the real directory (cluster/pkg/api, run by
+// TestDirectoryContractDirectNone with the real handlers, which fails when the
+// file is stale) over a direct none. The mock must answer the same. The file
+// names erin, orders and team reviewers; the mock's world has coder, Clickstream
+// and the same team, so the names are mapped. Ids and times are "(set)".
+describe('the mock answers as the directory does (mock/contract/direct-none.json)', () => {
+  const w = mock()
+  beforeAll(w.up); afterAll(w.down)
+  const fixture = JSON.parse(readFileSync(new URL('./contract/direct-none.json', import.meta.url), 'utf8'))
+  const DIRECT = '/api/v1/tenant/grants'
+  const clean = (v) => {
+    if (Array.isArray(v)) return v.map(clean)
+    if (!v || typeof v !== 'object') return v
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, ['membership_id', 'created_at', 'id', 'pinned_at', 'incarnation'].includes(k) ? '(set)' : clean(x)]))
+  }
+  const named = (v) => JSON.parse(JSON.stringify(v).replaceAll(w.ns.Clickstream, 'orders').replaceAll('coder', 'erin'))
+  const get = async (path) => named(clean((await w.call('alice', 'GET', path)).body))
+
+  beforeAll(async () => {
+    // the directory scenario: reviewers give WRITE on the namespace, the seat has a direct none over it
+    expect((await w.call('alice', 'PUT', `${T}/reviewers/grants`, { namespace: w.ns.Clickstream, access: 'write' })).status).toBe(200)
+    expect((await w.call('alice', 'POST', DIRECT, { username: 'coder', namespace: w.ns.Clickstream, access: 'none' })).status).toBe(200)
+    expect((await w.call('alice', 'POST', DIRECT, { username: 'alice', namespace: w.ns.Clickstream, access: 'none' })).status).toBe(200)
+  })
+
+  it('the seat with a direct none is in neither access view', async () => {
+    expect(await get(`/api/v1/tenant/access/namespace?namespace=${w.ns.Clickstream}&username=coder`)).toEqual(fixture.access_namespace_none_seat)
+    expect(await get('/api/v1/tenant/access/seat?username=coder')).toMatchObject({ next: '' })
+    expect((await get('/api/v1/tenant/access/seat?username=coder')).items.some((i) => i.namespace === 'orders')).toBe(false)
+    expect(fixture.access_seat_none_seat).toEqual({ items: [], next: '' })
+  })
+
+  it('the grants list carries the none row and the team row of the seat, with the same fields', async () => {
+    expect(await get(`${DIRECT}?namespace=${w.ns.Clickstream}&username=coder`)).toEqual(fixture.grants_none_seat)
+  })
+
+  it('an administrator with a direct none is listed, with the admin route, the none and the replaced team route (same fields, per type)', async () => {
+    const want = fixture.access_namespace_admin_none.items[0]
+    const got = (await get(`/api/v1/tenant/access/namespace?namespace=${w.ns.Clickstream}&username=alice`)).items[0]
+    expect(Object.keys(got).sort()).toEqual(Object.keys(want).sort())
+    expect(got.effective).toEqual(want.effective)
+    for (const type of ['admin', 'direct']) expect(got.routes.find((r) => r.type === type)).toEqual(want.routes.find((r) => r.type === type))
+    // alice is in no team here: the team route is the fixture's, by its keys
+    const team = want.routes.find((r) => r.type === 'team')
+    expect(Object.keys(team).sort()).toEqual(['access', 'replaced', 'team', 'type'])
+  })
+
+  it('a bad access and an owner none with empty kinds are answered as the directory answers', async () => {
+    const bad = await w.call('bob', 'POST', DIRECT, { username: 'carol', namespace: w.ns['bob-talk'], access: 'admin' })
+    expect({ status: bad.status, body: bad.body }).toEqual(fixture.post_bad_access)
+    const empty = await w.call('bob', 'POST', DIRECT, { username: 'alice', namespace: w.ns['bob-talk'], access: 'none', kinds: [] })
+    // the same answer, for this world's seat and namespace
+    const want = { ...fixture.post_none_empty_kinds_owner.body.granted, username: 'alice', namespace: w.ns['bob-talk'] }
+    expect({ status: empty.status, body: empty.body }).toEqual({ status: fixture.post_none_empty_kinds_owner.status, body: { granted: want } })
   })
 })

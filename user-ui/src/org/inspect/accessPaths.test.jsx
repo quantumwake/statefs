@@ -37,6 +37,83 @@ const show = (ui) => render(<ThemeProvider theme={defaultTheme}>{ui}</ThemeProvi
 beforeEach(() => { signOut(); clear() })
 afterEach(cleanup)
 
+it('view A: an administrator with a direct none is listed, the none stays a route, the team route is struck through', async () => {
+  // The directory lists a seat that reaches the namespace: here as an administrator.
+  answer('/api/v1/tenant/access/seat', 200, { items: [{
+    namespace: 'orders', display_name: 'orders', effective: { access: 'write', kinds: null },
+    routes: [{ type: 'admin', access: 'write', replaced: false }, { type: 'direct', access: 'none', replaced: false }, { type: 'team', team: 'reviewers', access: 'write', kinds: ['post.decision'], replaced: true }],
+  }], next: '' })
+  await api.login('alice', 'x', 'acme')
+  show(<SeatAccess member={{ username: 'kay' }} />)
+  expect(await screen.findByText('Access · 1')).toBeTruthy()
+  expect(screen.getByText('direct grant: no access (overrides teams)')).toBeTruthy()
+  expect(screen.getByText('team reviewers: write · decision').className).toContain('line-through')
+  expect(screen.getByText('(replaced by the direct grant)')).toBeTruthy()
+})
+
+// The real directory lists only the seats that reach the namespace (cluster/pkg/postgres/access.go:147-175),
+// so a seat with a direct none over a team is NOT in the access views. The grants list has it.
+const NONE_ROWS = { grants: [
+  { membership_id: 'm-kay', username: 'kay', namespace: 'orders', source: 'direct', access: 'none', kinds: [], replaces_team: true },
+  { membership_id: 'm-kay', username: 'kay', namespace: 'orders', source: 'reviewers', access: 'write', kinds: [] },
+] }
+function answerNone(listed) {
+  global.fetch = vi.fn(async (url) => {
+    const u = String(url)
+    const ok = (body) => ({ ok: true, status: 200, json: async () => body })
+    if (u.includes('/auth/token')) return ok({ token: 't', tenant: 'acme', claims: { sub: 'alice', tenant: 'acme', membership: 'm-alice', is_admin: true, caps: ['read', 'write', 'own', 'manage'] } })
+    if (u.includes('/api/v1/tenant/access/')) return ok({ items: listed, next: '' })
+    if (u.includes('/api/v1/tenant/grants')) return ok(NONE_ROWS)
+    if (u.includes('/api/v1/cluster/namespaces/')) return ok({ namespace: 'orders', display_name: 'Orders' })
+    return ok({})
+  })
+}
+
+it('view A: a seat with a direct none over a team is not in the view; the list says "No access: a direct none over team reviewers" and links to the grant', async () => {
+  answerNone([])
+  await api.login('alice', 'x', 'acme')
+  show(<SeatAccess member={{ username: 'kay' }} />)
+  expect(await screen.findByText('No access: a direct none over team reviewers')).toBeTruthy()
+  expect(screen.getByText('Orders')).toBeTruthy()
+  expect(screen.getByText('Access · 0')).toBeTruthy()
+  expect(screen.getByText('Reaches no namespace.')).toBeTruthy()
+  // no path, so no graph to show
+  expect(screen.queryByRole('button', { name: 'Show as a graph' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Open the grant' }))
+  expect(window.location.pathname).toBe('/o/acme/grants/m-kay%3Aorders')
+})
+
+it('view C: a seat with a direct none is a line of the list, with the same words and link', async () => {
+  answerNone([])
+  await api.login('alice', 'x', 'acme')
+  show(<NamespaceAccess ns={{ namespace: 'orders', display_name: 'orders' }} />)
+  expect(await screen.findByText('No access: a direct none over team reviewers')).toBeTruthy()
+  expect(screen.getByText('kay')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Open the grant' })).toBeTruthy()
+})
+
+it('a seat that the view lists (an administrator with a none) is not shown twice', async () => {
+  answerNone([{ username: 'kay', member_kind: 'person', is_admin: true, effective: { access: 'write', kinds: null }, routes: [{ type: 'admin', access: 'write', replaced: false }, { type: 'direct', access: 'none', replaced: false }] }])
+  await api.login('alice', 'x', 'acme')
+  show(<NamespaceAccess ns={{ namespace: 'orders', display_name: 'orders' }} />)
+  expect(await screen.findByText('Who has access · 1')).toBeTruthy()
+  await waitFor(() => expect(global.fetch.mock.calls.some(([u]) => String(u).includes('/api/v1/tenant/grants'))).toBe(true))
+  expect(screen.queryByText('No access: a direct none over team reviewers')).toBeNull()
+})
+
+it('a caller who may not read the grants list sees the access view as before', async () => {
+  global.fetch = vi.fn(async (url) => {
+    const u = String(url)
+    if (u.includes('/auth/token')) return { ok: true, status: 200, json: async () => ({ token: 't', tenant: 'acme', claims: { sub: 'alice', tenant: 'acme', membership: 'm-alice', is_admin: true, caps: ['read', 'write', 'own', 'manage'] } }) }
+    if (u.includes('/api/v1/tenant/grants')) return { ok: false, status: 403, json: async () => ({ error: 'no' }) }
+    if (u.includes('/api/v1/tenant/access/')) return { ok: true, status: 200, json: async () => ({ items: [], next: '' }) }
+    return { ok: true, status: 200, json: async () => ({}) }
+  })
+  await api.login('alice', 'x', 'acme')
+  show(<SeatAccess member={{ username: 'kay' }} />)
+  expect(await screen.findByText('Reaches no namespace.')).toBeTruthy()
+})
+
 it('view A lists what a seat gets and every route, with the replaced one marked', async () => {
   answer('/api/v1/tenant/access/seat', 200, dee)
   await api.login('alice', 'x', 'acme')

@@ -1,0 +1,81 @@
+{
+  "access_namespace_admin_none": {
+    "items": [
+      {
+        "effective": {
+          "access": "write",
+          "kinds": null
+        },
+        "is_admin": true,
+        "member_kind": "person",
+        "routes": [
+          {
+            "access": "write",
+            "replaced": false,
+            "type": "admin"
+          },
+          {
+            "access": "none",
+            "replaced": false,
+            "type": "direct"
+          },
+          {
+            "access": "write",
+            "replaced": true,
+            "team": "reviewers",
+            "type": "team"
+          }
+        ],
+        "username": "adm"
+      }
+    ],
+    "next": ""
+  },
+  "access_namespace_none_seat": {
+    "items": [],
+    "next": ""
+  },
+  "access_seat_none_seat": {
+    "items": [],
+    "next": ""
+  },
+  "grants_none_seat": {
+    "grants": [
+      {
+        "access": "none",
+        "created_at": "(set)",
+        "kinds": [],
+        "membership_id": "(set)",
+        "namespace": "orders",
+        "replaces_team": true,
+        "source": "direct",
+        "username": "erin"
+      },
+      {
+        "access": "write",
+        "created_at": "(set)",
+        "kinds": [],
+        "membership_id": "(set)",
+        "namespace": "orders",
+        "source": "reviewers",
+        "username": "erin"
+      }
+    ]
+  },
+  "post_bad_access": {
+    "body": {
+      "error": "access must be read, write, or none"
+    },
+    "status": 400
+  },
+  "post_none_empty_kinds_owner": {
+    "body": {
+      "granted": {
+        "access": "none",
+        "namespace": "solo",
+        "username": "erin"
+      }
+    },
+    "status": 200
+  }
+}
