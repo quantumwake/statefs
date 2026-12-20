@@ -681,3 +681,27 @@ describe('the mock answers as the directory does (mock/contract/direct-none.json
     expect({ status: empty.status, body: empty.body }).toEqual({ status: fixture.post_none_empty_kinds_owner.status, body: { granted: want } })
   })
 })
+
+describe('the namespaces by scope (?scope= without q, FindByScope)', () => {
+  const w = mock()
+  beforeAll(w.up, 30000)
+  afterAll(w.down)
+  const find = (scope, more = '') => w.call('alice', 'GET', '/api/v1/cluster/namespaces?scope=' + encodeURIComponent(typeof scope === 'string' ? scope : JSON.stringify(scope)) + more)
+  const names = (r) => r.body.namespaces.map((n) => n.display_name)
+
+  it('answers the channels only: every pair must hold', async () => {
+    const r = await find({ kind: 'conversation', mode: 'shared' })
+    expect(r.status).toBe(200)
+    expect(names(r)).toContain('bob-talk')
+    expect(r.body.namespaces.every((n) => n.scope.kind === 'conversation' && n.scope.mode === 'shared')).toBe(true)
+    expect((await find({ kind: 'conversation', mode: 'agent' })).body.count).toBe(0) // acme has no agent records
+    expect((await find({})).body.count).toBeGreaterThan(r.body.count) // no pair: every namespace
+  })
+
+  it('a value in a list matches as a list, not as a lone string; the limit cuts; a scope that is no object is refused', async () => {
+    expect((await find({ class: ['shared'] })).body.count).toBeGreaterThan(0)
+    expect((await find({ class: 'shared' })).body.count).toBe(0)
+    expect((await find({ kind: 'conversation' }, '&limit=1')).body.namespaces).toHaveLength(1)
+    expect([(await find('[1]')).status, (await find('[1]')).body.error]).toEqual([400, 'scope must be a JSON object'])
+  })
+})
