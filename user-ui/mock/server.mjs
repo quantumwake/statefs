@@ -519,15 +519,18 @@ async function route(req, res) {
     for (const tg of teamGrantsFor(T, m, n.namespace)) {
       routes.push({ type: 'team', team: tg.team, access: tg.access, kinds: tg.access === 'write' ? tg.kinds : [], replaced: !!direct })
     }
-    if (!routes.length) return null
-    const counted = routes.filter((r) => !r.replaced && r.access !== 'none')
-    // a direct none is listed, with no access in the end; no other seat without a counted route is
-    if (!counted.length) return direct?.access === 'none' ? { effective: { access: 'none', kinds: null }, routes } : null
+    // The directory lists a seat only when it reaches the namespace: a direct row counts
+    // only with read or write, a team route only when no direct row replaces it
+    // (cluster/pkg/postgres/access.go:147-175, seatReach). A seat with only a direct none is NOT listed;
+    // home reads it from the grants list. Every route carries `replaced`, and `kinds` only when it has some (mock/contract/direct-none.json).
+    const listed = routes.map(({ kinds, ...r }) => ({ ...r, ...(kinds?.length ? { kinds } : {}), replaced: !!r.replaced }))
+    const counted = listed.filter((r) => !r.replaced && r.access !== 'none')
+    if (!counted.length) return null
     const access = counted.some((r) => r.access === 'write') ? 'write' : 'read'
     const granted = [...new Set(counted.filter((r) => r.kinds).flatMap((r) => r.kinds))]
     const rules = n.allowed_kinds
     const kinds = rules && access === 'write' ? [...rules.everyone, ...granted.filter((k) => rules.by_grant.includes(k))] : null
-    return { effective: { access, kinds }, routes }
+    return { effective: { access, kinds }, routes: listed }
   }
   if (p === '/api/v1/tenant/access/seat') {
     const m = inTenant(T).find((x) => x.username === url.searchParams.get('username'))
@@ -842,11 +845,13 @@ async function route(req, res) {
       const ok = b && typeof b === 'object' && typeof b.username === 'string' && b.username && typeof b.namespace === 'string' && b.namespace
         && (b.access === undefined || b.access === null || typeof b.access === 'string') && (b.kinds === undefined || b.kinds === null || (Array.isArray(b.kinds) && b.kinds.every((k) => typeof k === 'string')))
       if (!ok) return json(res, 400, { error: 'body must be {username, namespace, access, kinds?}' })
-      if (b.access !== 'read' && b.access !== 'write' && b.access !== 'none') return json(res, 400, { error: 'access must be read or write' })
+      if (b.access !== 'read' && b.access !== 'write' && b.access !== 'none') return json(res, 400, { error: 'access must be read, write, or none' })
+      // A none has no kinds: a list that is not empty is 400, before any other check, and an empty one is no kinds (identity.go).
+      if (b.access === 'none' && b.kinds?.length > 0) return json(res, 400, { error: 'a grant of none has no kinds' })
+      if (b.access === 'none') b.kinds = undefined
       const setKinds = b.kinds !== undefined && b.kinds !== null
       if (setKinds) {
         if (!manage) return json(res, 403, { error: KINDS_ADMIN_ONLY })
-        if (b.access === 'none' && b.kinds.length > 0) return json(res, 400, { error: 'a grant of none has no kinds' })
         if (b.access === 'read' && b.kinds.length > 0) return json(res, 400, { error: 'kinds need access write: a read grant has no kinds' })
         const bad = kindsError(b.kinds)
         if (bad) return json(res, 400, { error: bad })
