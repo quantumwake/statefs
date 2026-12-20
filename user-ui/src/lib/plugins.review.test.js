@@ -25,6 +25,7 @@ function fakeApi(over = {}) {
     addGrant: rec('addGrant', () => ({})),
     revokeGrant: rec('revokeGrant', () => ({})),
     namespaces: rec('namespaces', () => ({ namespaces: [] })),
+    namespaceMeta: rec('namespaceMeta', (id) => ({ namespace: id })),
     plugin: { call: rec('plugin.call', () => ({ connected: true })) },
   }
   // an override is recorded too (the plugin object is taken as given)
@@ -292,33 +293,6 @@ describe('B4: channels by id', () => {
     expect(page.channels.map((c) => c.namespace)).toEqual(['ns-1'])
     expect(page.more).toBe(false)
   })
-
-  it('finds the channel of a link: its _id field, else the one channel with exactly that name', async () => {
-    expect(await P.resolveChannel(d, { conversation: 'support', conversation_id: 'ns-9' }, { api: fakeApi().api })).toMatchObject({ id: 'ns-9', why: '' })
-    const { api } = fakeApi({ namespaces: async () => ({ namespaces: [conv({ namespace: 'ns-x', display_name: 'support-old' }), conv()] }) })
-    expect(await P.resolveChannel(d, { conversation: 'support' }, { api })).toMatchObject({ id: 'ns-1', why: '' })
-    const none = fakeApi({ namespaces: async () => ({ namespaces: [conv({ display_name: 'supportive' }), conv({ scope: { kind: 'data' } })] }) })
-    expect(await P.resolveChannel(d, { conversation: 'support' }, { api: none.api })).toMatchObject({ id: '', why: 'none' })
-    expect(await P.resolveChannel(d, { channel: 'C1' }, { api: none.api })).toMatchObject({ id: '', why: 'unnamed' })
-  })
-
-  // pages: a directory with `all` names, answered a page at a time.
-  const pages = (all) => fakeApi({ namespaces: async (q, limit, offset) => ({ namespaces: all.slice(offset, offset + limit) }) })
-  const near = (n) => Array.from({ length: n }, (_, i) => conv({ namespace: 'near-' + i, display_name: 'support-' + i }))
-
-  it('reads every match of the name: a channel behind 1,200 longer names is found, and a second one is seen', async () => {
-    const far = pages([...near(1200), conv()])
-    expect(await P.resolveChannel(d, { conversation: 'support' }, { api: far.api })).toMatchObject({ id: 'ns-1' })
-    expect(far.calls.map((c) => c.slice(2))).toEqual([[1000, 0], [1000, 1000]])
-    const two = pages([conv(), ...near(1200), conv({ namespace: 'ns-2' })])
-    expect(await P.resolveChannel(d, { conversation: 'support' }, { api: two.api })).toMatchObject({ id: '', why: 'many', same: ['ns-1', 'ns-2'] })
-  })
-
-  it('stops after ten pages and does not trust the one channel it saw', async () => {
-    const huge = pages([conv(), ...near(11000)])
-    expect(await P.resolveChannel(d, { conversation: 'support' }, { api: huge.api })).toMatchObject({ id: '', why: 'unread' })
-    expect(huge.calls).toHaveLength(10)
-  })
 })
 
 describe('B5: grants', () => {
@@ -348,22 +322,22 @@ describe('B5: grants', () => {
   })
 
   it('Stop showing revokes only when no other link of the plugin uses the channel', async () => {
-    const links = [{ conversation: 'support', channel: 'C1' }, { conversation: 'support', channel: 'C2' }]
+    const links = [{ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' }, { conversation: 'support', conversation_id: 'ns-1', channel: 'C2' }]
     const { api, names } = fakeApi({ grants: async () => ({ grants: [{ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'write' }] }) })
-    await P.removeLink(d, BASE, links[0], { id: 'ns-1' }, 'acme.bridge-acme', links, { api, tenant: 'acme', confirmReuse: async () => true })
+    await P.removeLink(d, BASE, links[0], 'acme.bridge-acme', links, { api, tenant: 'acme', confirmReuse: async () => true })
     expect(names()).toEqual(['plugin.call'])
   })
 
   it('Stop showing revokes only a grant home made (the access it granted), after reading it', async () => {
-    const links = [{ conversation: 'support', channel: 'C1' }]
+    const links = [{ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' }]
     const own = fakeApi({ grants: async () => ({ grants: [{ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'write' }] }) })
-    await P.removeLink(d, BASE, links[0], { id: 'ns-1' }, 'acme.bridge-acme', links, { api: own.api, tenant: 'acme' })
+    await P.removeLink(d, BASE, links[0], 'acme.bridge-acme', links, { api: own.api, tenant: 'acme' })
     expect(own.names()).toEqual(['plugin.call', 'grants', 'revokeGrant'])
     const other = fakeApi({ grants: async () => ({ grants: [{ username: 'acme.bridge-acme', namespace: 'ns-1', access: 'read' }] }) })
-    await P.removeLink(d, BASE, links[0], { id: 'ns-1' }, 'acme.bridge-acme', links, { api: other.api, tenant: 'acme' })
+    await P.removeLink(d, BASE, links[0], 'acme.bridge-acme', links, { api: other.api, tenant: 'acme' })
     expect(other.names()).toEqual(['plugin.call', 'grants'])
     const none = fakeApi()
-    await P.removeLink(d, BASE, links[0], { id: 'ns-1' }, 'acme.bridge-acme', links, { api: none.api, tenant: 'acme' })
+    await P.removeLink(d, BASE, links[0], 'acme.bridge-acme', links, { api: none.api, tenant: 'acme' })
     expect(none.names()).toEqual(['plugin.call', 'grants'])
   })
 
@@ -452,7 +426,7 @@ describe('C5: paths', () => {
   it('a filled path with a .. value is refused before any call', async () => {
     const d = desc(CHAT)
     const { api, names } = fakeApi()
-    const err = await P.removeLink(d, BASE, { conversation: '..' }, '', 'm', [], { api, tenant: 'acme', confirmReuse: async () => true }).catch((e) => e)
+    const err = await P.removeLink(d, BASE, { conversation: '..' }, 'm', [], { api, tenant: 'acme', confirmReuse: async () => true }).catch((e) => e)
     expect(err).toBeInstanceOf(P.StepError)
     expect(names()).toEqual([])
   })
@@ -596,62 +570,114 @@ describe('N4', () => {
   })
 })
 
-describe('a channel that home cannot name for sure', () => {
+describe('only a channel ID takes a grant back', () => {
   const d = desc(CHAT)
   const M = 'acme.bridge-acme'
-  const own = (namespace, access = 'write', source = 'direct') => ({ username: M, namespace, access, source })
-  const world = (spaces, grants) => fakeApi({
-    namespaces: async () => ({ namespaces: spaces }),
-    grants: async (ns, user) => ({ grants: grants.filter((g) => (!ns || g.namespace === ns) && g.username === user) }),
+  const NAMES = { 'ns-1': 'support-old', 'ns-2': 'support', 'ns-9': 'ops' }
+  const own = (namespace, over = {}) => ({ username: M, namespace, access: 'write', source: 'direct', ...over })
+  const world = (grants, over = {}) => fakeApi({
+    grants: async (ns) => ({ grants: grants.filter((g) => !ns || g.namespace === ns) }), // not narrowed by user: home checks it too
+    namespaceMeta: async (id) => { if (!NAMES[id]) throw new ApiError('no', 404, 'not_found'); return { namespace: id, display_name: NAMES[id] } },
+    ...over,
   })
-  const two = [conv(), conv({ namespace: 'ns-2' })]
-  const remove = async (w, links) => P.removeLink(d, BASE, links[0], await P.resolveChannel(d, links[0], { api: w.api }), M, links, { api: w.api, tenant: 'acme' }).then(() => null, (e) => e)
+  const bare = (name, channel = 'C1') => ({ conversation: name, channel })
+  const withId = (name, id, channel = 'C1') => ({ conversation: name, conversation_id: id, channel })
+  const remove = (w, links, deps = {}, dd = d) => P.removeLink(dd, BASE, links[0], M, links, { api: w.api, tenant: 'acme', ...deps }).then(() => '', (e) => { expect(e).toBeInstanceOf(P.StepError); expect(e.code).toBe('access_left'); return e.message })
+  const leave = (w, links, deps = {}) => P.disconnect(d, BASE, links, M, { api: w.api, tenant: 'acme', ...deps }).then(() => '', (e) => { expect(e.code).toBe('access_left'); return e.message })
   const revoked = (w) => w.calls.filter((c) => c[0] === 'revokeGrant').map((c) => c[2])
 
-  it('remove a link: two channels of the name, so the link goes, no grant is taken back, and both are named', async () => {
-    const w = world(two, [own('ns-2')])
-    const e = await remove(w, [{ conversation: 'support', channel: 'C1' }])
-    expect(w.names()).toContain('plugin.call')
+  it('F1: the channel was renamed and a new one has the name: nothing is taken back, and the real access is shown', async () => {
+    const w = world([own('ns-1'), own('ns-2')])
+    const said = await remove(w, [bare('support')])
     expect(revoked(w)).toEqual([])
-    expect(e).toBeInstanceOf(P.StepError)
-    expect(e.message).toBe('The link is removed, but acme.bridge-acme may still have access to the channel: 2 channels are named “support” (ns-1, ns-2), so nothing was taken back. Review it in Grants.')
+    // the one with the name of the link leads; both are there with their ids
+    expect(said).toBe('The link is removed, but check the access in Grants. The plugin gave no channel ID for “support”, so nothing was taken back for it. acme.bridge-acme still has write access to: support (ns-2), support-old (ns-1).')
   })
 
-  it('remove a link: no channel of the name is said too', async () => {
-    const e = await remove(world([], [own('ns-7')]), [{ conversation: 'support', channel: 'C1' }])
-    expect(e.message).toMatch(/no channel is named “support”/)
+  it('never searches by name, also when only one channel could match', async () => {
+    const w = world([own('ns-2')])
+    await remove(w, [bare('support')])
+    expect(w.names()).not.toContain('namespaces')
+    expect(revoked(w)).toEqual([])
   })
 
-  it('says nothing when the member holds no grant that home could have made', async () => {
-    const link = [{ conversation: 'support', channel: 'C1' }]
-    expect(await remove(world([], []), link)).toBeNull()
-    expect(await remove(world([], [own('ns-7', 'read'), own('ns-7', 'write', 'reviewers')]), link)).toBeNull()
-    expect(await remove(world(two, [own('ns-7')]), link)).toBeNull() // not on one of the two
+  it('a channel ID in a statefs_channel_id field counts the same (M18)', async () => {
+    const h = desc(HOSTED_ID_FIELD)
+    const w = world([own('ns-2')])
+    expect(await remove(w, [{ conversation: 'support', conversation_id: 'ns-2', channel: 'C1' }], {}, h)).toBe('')
+    expect(revoked(w)).toEqual(['ns-2'])
+    const named = desc(JSON.parse(JSON.stringify(HOSTED_ID_FIELD).replaceAll('conversation_id', 'room_ns')))
+    const v = world([own('ns-2')])
+    expect(await remove(v, [{ conversation: 'support', room_ns: 'ns-2', channel: 'C1' }], {}, named)).toBe('')
+    expect(revoked(v)).toEqual(['ns-2'])
   })
 
-  it('says so when the grants cannot be read', async () => {
-    const w = fakeApi({ namespaces: async () => ({ namespaces: [] }), grants: async () => { throw new ApiError('down', 503, 'x') } })
-    expect((await remove(w, [{ conversation: 'support', channel: 'C1' }])).message).toMatch(/may still have access/)
+  it('says nothing when nothing can be left: no grant, another access, a team row, another member (M22)', async () => {
+    for (const g of [[], [own('ns-1', { access: 'read' })], [own('ns-1', { source: 'reviewers' })], [own('ns-1', { username: 'someone' })]]) {
+      expect(await remove(world(g), [bare('support')])).toBe('')
+      expect(await leave(world(g), [bare('support')])).toBe('') // M14
+    }
   })
 
-  it('two channels of one name, both linked with their ids: removing one takes back its grant only', async () => {
-    const links = [{ conversation: 'support', conversation_id: 'ns-1', channel: 'C1' }, { conversation: 'support', conversation_id: 'ns-2', channel: 'C2' }]
-    const w = world(two, [own('ns-1'), own('ns-2')])
-    expect(await remove(w, links)).toBeNull()
+  it('F7: the access another live link needs is no news', async () => {
+    const w = world([own('ns-9')])
+    expect(await remove(w, [bare('gone'), withId('ops', 'ns-9', 'C2')])).toBe('')
+  })
+
+  it('a link with the same labels but with an ID is another link: its access is no news either', async () => {
+    expect(await remove(world([own('ns-2')]), [bare('support'), withId('support', 'ns-2')])).toBe('')
+  })
+
+  it('a link that stays and has no ID is named as a possible user', async () => {
+    const said = await remove(world([own('ns-1')]), [bare('support'), bare('support', 'C2')])
+    expect(said).toMatch(/still has write access to: support-old \(ns-1\)\. Another link without a channel ID may still need one of them\./)
+  })
+
+  it('F6: a link with an ID beside a same-named link without one: the access stays, and it is said', async () => {
+    const w = world([own('ns-2')])
+    expect(await remove(w, [withId('support', 'ns-2'), bare('support', 'C2')])).toBe('The link is removed, but check the access in Grants. Another link with the same name has no channel ID and may need the access to support (ns-2), so it stays.')
+    expect(revoked(w)).toEqual([])
+    expect(await remove(world([]), [withId('support', 'ns-2'), bare('support', 'C2')])).toBe('')
+  })
+
+  it('two channels of one name, both with IDs: removing one takes back its grant only', async () => {
+    const w = world([own('ns-1'), own('ns-2')])
+    expect(await remove(w, [withId('support', 'ns-1'), withId('support', 'ns-2', 'C1')])).toBe('')
     expect(revoked(w)).toEqual(['ns-1'])
   })
 
-  it('another link with the name does not silence it when two channels have the name; with no such channel it does', async () => {
-    const links = [{ conversation: 'support', channel: 'C1' }, { conversation: 'support', channel: 'C2' }]
-    expect((await remove(world(two, [own('ns-1')]), links)).message).toMatch(/2 channels are named/)
-    expect(await remove(world([], [own('ns-7')]), links)).toBeNull() // the other link still needs the access
+  it('the same link in a newer answer is not another link', async () => {
+    const w = world([own('ns-2')])
+    const item = withId('support', 'ns-2')
+    await P.removeLink(d, BASE, item, M, [{ ...item }], { api: w.api, tenant: 'acme' })
+    expect(revoked(w)).toEqual(['ns-2'])
   })
 
-  it('disconnect: takes back what it knows, and names what it does not', async () => {
-    const links = [{ conversation: 'ops', conversation_id: 'ns-5', channel: 'C0' }, { conversation: 'support', channel: 'C1' }, { conversation: 'support', channel: 'C2' }]
-    const w = world(two, [own('ns-5'), own('ns-1')])
-    const e = await P.disconnect(d, BASE, links, M, { api: w.api, tenant: 'acme' }).catch((x) => x)
-    expect(revoked(w)).toEqual(['ns-5'])
-    expect(e.message).toBe('Disconnected, but acme.bridge-acme may still have access to a channel that was not found: 2 channels are named “support” (ns-1, ns-2). Review it in Grants.')
+  it('F8: shows ten channels, then how many more; a channel it cannot read shows its ID', async () => {
+    const said = await remove(world(Array.from({ length: 40 }, (_, i) => own('x-' + i))), [bare('support')])
+    expect(said).toMatch(/access to: x-0, x-1, .*x-9 and 30 more\./)
+    expect(said.length).toBeLessThan(400)
+  })
+
+  it('says so when the grants cannot be read, and when the take-back fails; the link is gone in both', async () => {
+    const down = world([], { grants: async () => { throw new ApiError('down', 503, 'x') } })
+    expect(await remove(down, [bare('support')])).toMatch(/grants of acme\.bridge-acme could not be read, so it may still have write access/)
+    expect(await remove(down, [withId('support', 'ns-2')])).toMatch(/access on 1 channel could not be taken back: support\./)
+  })
+
+  it('F9: a sign-in that sees only a part of the grants says so, with an ID and without', async () => {
+    const part = { seesAllGrants: false }
+    expect(await remove(world([]), [bare('support')], part)).toMatch(/shows only a part of the grants/)
+    expect(await remove(world([]), [withId('support', 'ns-2')], part)).toMatch(/shows only a part of the grants/)
+    expect(await remove(world([own('ns-2')]), [withId('support', 'ns-2')], part)).toBe('') // seen, and taken back
+    expect(await remove(world([]), [withId('support', 'ns-2')])).toBe('')
+  })
+
+  it('F10: disconnect takes back by ID, reads the grants once for all the rest, and names it all in one message', async () => {
+    const w = world([own('ns-9'), own('ns-1')])
+    const links = [withId('ops', 'ns-9', 'C0'), ...Array.from({ length: 20 }, (_, i) => bare(i % 2 ? 'support' : 'sales', 'C' + i))]
+    expect(await leave(w, links)).toBe('Disconnected, but check the access in Grants. The plugin gave no channel ID for “sales”, “support”, so nothing was taken back for it. acme.bridge-acme still has write access to: support-old (ns-1).')
+    expect(revoked(w)).toEqual(['ns-9'])
+    expect(w.calls.filter((c) => c[0] === 'grants' && !c[1])).toHaveLength(1)
   })
 })
