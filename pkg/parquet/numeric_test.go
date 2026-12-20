@@ -134,12 +134,15 @@ func TestColumnRuleKeepsEveryValue(t *testing.T) {
 		{"small integer kinds", []any{int8(-8), uint16(16), uint64(64), int32(-32), uint(9), int16(-300), uint8(200), uint32(4000000000)},
 			types.ColumnTypeInt64, []any{int64(-8), int64(16), int64(64), int64(-32), int64(9), int64(-300), int64(200), int64(4000000000)}},
 		// Any string: a string column; every other value is its exact JSON
-		// text (P1; the ruling on strings).
+		// text (P1; the string rule).
 		{"number then string (P1)", []any{int64(10), "x"}, types.ColumnTypeString, []any{"10", "x"}},
 		{"string then number (P1)", []any{"007", int64(7)}, types.ColumnTypeString, []any{"007", "7"}},
 		{"string, bool, int, float (P1)", []any{"a", true, int64(1<<60 + 1), 0.25, 10.0}, types.ColumnTypeString,
 			[]any{"a", "true", "1152921504606846977", "0.25", "10"}},
 		{"special floats beside a string", []any{math.NaN(), math.Inf(1), math.Inf(-1), "s"}, types.ColumnTypeString, []any{"NaN", "+Inf", "-Inf", "s"}},
+		// The text is encoding/json's form of each float (T-N7 V03).
+		{"large and small floats beside a string", []any{1e21, 1e-7, 1e20, 0.000001, 7.0, math.Copysign(0, -1), "s"}, types.ColumnTypeString,
+			[]any{"1e+21", "1e-7", "100000000000000000000", "0.000001", "7", "-0", "s"}},
 		{"vector with NaN beside a string (R-L3)", []any{[]float32{float32(math.NaN()), 1.5}, "s"}, types.ColumnTypeString, []any{"[NaN,1.5]", "s"}},
 		{"strings that look like numbers", []any{"1234567890123456789", "007", "1e5"}, types.ColumnTypeString, nil},
 		{"structured beside a string", []any{[]any{int64(1), "x"}, "s"}, types.ColumnTypeString, []any{`[1,"x"]`, "s"}},

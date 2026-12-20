@@ -1,11 +1,14 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/quantumwake/statefs/pkg/index"
@@ -672,5 +675,35 @@ func TestSealCountsARoundingColumn(t *testing.T) {
 	rows := readAll(t, e, "ns", 3)
 	if rows[1]["v"] != float64(1<<60) || rows[2]["w"] != int64(1<<60+1) {
 		t.Fatalf("rows = %v, want v rounded to 2^60 and w exact", rows)
+	}
+}
+
+// Q-N5: a mixed column is logged once per process, though each seal of
+// such a block counts it.
+func TestSealLogsAMixedColumnOnce(t *testing.T) {
+	var logged bytes.Buffer
+	e, err := NewEngine(walConfig(t.TempDir()), slog.New(slog.NewTextHandler(&logged, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ctx := context.Background()
+
+	for i := 0; i < 3; i++ {
+		if _, err := e.Append(ctx, "ns", []types.Record{{"v": "x"}, {"v": int64(i)}}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := e.forceRotate(ctx, "ns"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := strings.Count(logged.String(), "a column holds values of different kinds"); got != 1 {
+		t.Fatalf("logged %d times, want once", got)
+	}
+
+	if e.Metrics().MixedColumns != 3 {
+		t.Fatalf("MixedColumns = %d, want 3 (each seal counts)", e.Metrics().MixedColumns)
 	}
 }

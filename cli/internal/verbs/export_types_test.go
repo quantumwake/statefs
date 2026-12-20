@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/quantumwake/statefs/client"
@@ -115,5 +117,28 @@ func TestExportParquetPinsTheSecondReadToTheFirst(t *testing.T) {
 	got, err := parquet.NewReader().ReadBlock(out.Bytes(), 0, 10)
 	if err != nil || len(got) != 2 || got[0]["a"] != int64(1) || got[1]["a"] != int64(2) {
 		t.Fatalf("exported %v (%v), want the 2 rows the typing read saw", got, err)
+	}
+}
+
+// T-N7 V16: the export names a column it rounds and a column of mixed
+// kinds.
+func TestExportParquetNamesRoundedAndMixedColumns(t *testing.T) {
+	srv := memberStub(t, []map[string]any{
+		{"r": json.Number("0.5"), "m": "x"},
+		{"r": json.Number("1152921504606846977"), "m": json.Number("7")},
+	})
+
+	var warnings bytes.Buffer
+	exportWarnings = &warnings
+	defer func() { exportWarnings = os.Stderr }()
+
+	var out bytes.Buffer
+	if err := runExport(context.Background(), client.New(srv.URL, "", nil), srv.URL, "ns", client.ScanOptions{Page: 1}, "parquet", &out, false); err != nil {
+		t.Fatal(err)
+	}
+
+	text := warnings.String()
+	if !strings.Contains(text, `column "r" holds fractions`) || !strings.Contains(text, `column "m" holds values of different kinds`) {
+		t.Fatalf("warnings = %q, want r rounded and m mixed", text)
 	}
 }

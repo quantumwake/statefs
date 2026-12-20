@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -132,8 +133,10 @@ type Compactor struct {
 	idGen    func() string // produces IDs for merged blocks (the engine passes a UUID generator)
 	logger   *slog.Logger
 
-	// mixedColumns counts noteMixedColumns' columns.
+	// mixedColumns counts noteMixedColumns' columns; mixedLogged holds the
+	// keys it has logged.
 	mixedColumns atomic.Int64
+	mixedLogged  sync.Map
 
 	// beforeCommit is a test seam, called with the merged block written and
 	// the manifest swap about to run — the window in which a delete or
@@ -483,22 +486,27 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 	return nil
 }
 
-// noteMixedColumns logs, and counts, each merged column that the column
-// rule typed because its blocks held different kinds (parquet.Report): a
-// JSON column that no source block held as JSON already (every value kept),
-// and a float64 column that rounds an integer with no exact float64 (the
-// one value change the rule allows). A column counts once per merge.
+// noteMixedColumns counts, at each merge, each merged column that the
+// column rule typed because its blocks held different kinds
+// (parquet.Report): a string or JSON column that no source block held that
+// way, and a float64 column that rounds an integer with no exact float64
+// (the one value change the rule allows). It logs each (namespace, column,
+// case) once per process.
 func (c *Compactor) noteMixedColumns(namespace string, report parquet.Report) {
 	for _, column := range report.Mixed {
 		c.mixedColumns.Add(1)
-		c.logger.Warn("compaction: a column holds values of different kinds across blocks; the merged block stores it as a JSON column, every value unchanged",
-			"namespace", namespace, "column", column)
+		if _, logged := c.mixedLogged.LoadOrStore(namespace+"\x00mixed\x00"+column, true); !logged {
+			c.logger.Warn("compaction: a column holds values of different kinds across blocks; a string column keeps each other value as its JSON text, otherwise a JSON column keeps every value",
+				"namespace", namespace, "column", column)
+		}
 	}
 
 	for _, column := range report.Rounded {
 		c.mixedColumns.Add(1)
-		c.logger.Warn("compaction: a column holds fractions and integers beyond 2^53; the merged float64 column rounds those integers",
-			"namespace", namespace, "column", column)
+		if _, logged := c.mixedLogged.LoadOrStore(namespace+"\x00rounded\x00"+column, true); !logged {
+			c.logger.Warn("compaction: a column holds fractions and integers beyond 2^53; the merged float64 column rounds those integers",
+				"namespace", namespace, "column", column)
+		}
 	}
 }
 

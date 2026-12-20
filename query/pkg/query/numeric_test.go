@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math"
 	"os"
@@ -477,7 +478,7 @@ func mixedBlocks(t *testing.T, blocks ...[]any) *accesspkg.View {
 	return blocksView(t, sets...)
 }
 
-// R-B1, R-D3 and the ruling on strings: a column that holds any string is
+// R-B1, R-D3 and the string rule: a column that holds any string is
 // VARCHAR. Every other block (DOUBLE, BIGINT, BOOLEAN, JSON) is read as
 // each value's JSON text, and the tail column as VARCHAR, so the query
 // answers, string SQL works, and the string "7" stays the string "7".
@@ -720,4 +721,168 @@ func TestPlanLogsARoundingColumn(t *testing.T) {
 	if _, err := planCasts(ctx, view.BlockFiles, ""); err != nil || logged.Len() != 0 {
 		t.Fatalf("log = %q (%v), want nothing for integers a float64 holds", logged.String(), err)
 	}
+}
+
+// stringBlocks writes n blocks of columns string columns each, and a tail
+// row that holds them all: parley's shape (every column a string).
+func stringBlocks(t testing.TB, dir string, n, columns int) ([]string, string) {
+	t.Helper()
+
+	var files []string
+	for b := 0; b < n; b++ {
+		rec := types.Record{}
+		for c := 0; c < columns; c++ {
+			rec[fmt.Sprintf("c%d", c)] = fmt.Sprintf("v%d-%d", b, c)
+		}
+
+		data, err := parquet.NewWriter().WriteBlock([]types.Record{rec})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		file := filepath.Join(dir, fmt.Sprintf("b%d.parquet", b))
+		if err := os.WriteFile(file, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		files = append(files, file)
+	}
+
+	tail := map[string]any{}
+	for c := 0; c < columns; c++ {
+		tail[fmt.Sprintf("c%d", c)] = "tail"
+	}
+
+	line, _ := json.Marshal(tail)
+	tailFile := filepath.Join(dir, "tail.jsonl")
+	if err := os.WriteFile(tailFile, append(line, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	return files, tailFile
+}
+
+// Q-M1: a namespace of string columns with a tail row opens no block file
+// to plan: the plan never probes a column of strings only.
+func TestPlanOpensNoBlockForStringColumns(t *testing.T) {
+	files, tailFile := stringBlocks(t, t.TempDir(), 40, 12)
+	before := probeOpens.Load()
+	plan, err := planCasts(context.Background(), files, tailFile)
+	if err != nil || len(plan.files) != 0 || len(plan.tailTypes) != 0 {
+		t.Fatalf("plan = %+v (%v), want none", plan, err)
+	}
+
+	if opened := probeOpens.Load() - before; opened != 0 {
+		t.Fatalf("the plan opened %d block files for string columns, want 0", opened)
+	}
+}
+
+// BenchmarkPlanCastsStringColumnsWithTail is Q-M1's case at scale: 200
+// blocks of 12 string columns and a tail row, planned cold each time. It
+// fails if the plan opens a block file.
+func BenchmarkPlanCastsStringColumnsWithTail(b *testing.B) {
+	files, tailFile := stringBlocks(b, b.TempDir(), 200, 12)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		numericCache.Lock()
+		clear(numericCache.schemas)
+		clear(numericCache.answers)
+		numericCache.Unlock()
+		before := probeOpens.Load()
+		if _, err := planCasts(context.Background(), files, tailFile); err != nil {
+			b.Fatal(err)
+		}
+
+		if opened := probeOpens.Load() - before; opened != 0 {
+			b.Fatalf("the plan opened %d block files for string columns, want 0", opened)
+		}
+	}
+}
+
+// Q-D1: a string column whose tail rows hold only nulls is read as
+// VARCHAR (DuckDB would type the tail column JSON and parse every string).
+func TestViewKeepsAStringColumnWithAnAllNullTail(t *testing.T) {
+	view := mixedBlocks(t, []any{"a", "b"})
+	withTail(t, view, `{"id":null,"f":9.0}`)
+	both(t, view, "id", "id", "VARCHAR", [][]string{{"a"}, {"b"}, {""}})
+}
+
+// Q-D2: a string column whose tail holds a string and an object is read
+// as VARCHAR, the object as its JSON text.
+func TestViewReadsAStringAndAnObjectInTheTailAsText(t *testing.T) {
+	view := mixedBlocks(t, []any{"a", "b"})
+	withTail(t, view, `{"id":"c","f":9.0}`, `{"id":{"b":1,"a":"x"},"f":10.0}`)
+	plan, err := planCasts(context.Background(), view.BlockFiles, view.TailFile)
+	if err != nil || plan.tailTypes["id"] != "VARCHAR" {
+		t.Fatalf("plan = %+v (%v), want the tail pinned VARCHAR", plan, err)
+	}
+
+	_, got := runView(t, nil, bindViewSQL(view, plan), plan.tailTypes, "id", "id")
+	if len(got) != 4 || got[2][0] != "c" || !strings.Contains(got[3][0], `"a":"x"`) {
+		t.Fatalf("answered %v, want a, b, c and the object's text", got)
+	}
+}
+
+// Q-D3: the plan's text for a number block is the seal's text: Go's JSON
+// form (7, not 7.0; 1e+21; 0.000001; -0), and the same for a JSON block's
+// numbers. Checked against the member's own writer: the same values sealed
+// into a string column.
+func TestViewTextOfNumbersIsTheSealsText(t *testing.T) {
+	values := []any{7.0, 1766180000123.0, 2.5, 1e20, 1e21, 1.5e-7, 0.000001, math.Copysign(0, -1), 1.2345678901234568e18, math.NaN(), math.Inf(-1)}
+	sealed := make([]types.Record, 0, len(values)+1)
+	for _, value := range values {
+		sealed = append(sealed, types.Record{"v": value})
+	}
+	sealed = append(sealed, types.Record{"v": "s"})
+
+	data, err := parquet.NewWriter().WriteBlock(sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := parquet.NewReader().ReadBlock(data, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var want [][]string
+	for _, row := range rows[:len(values)] {
+		want = append(want, []string{row["v"].(string)})
+	}
+	want = append(want, []string{"s"})
+
+	view := mixedBlocks(t, values, []any{"s"})
+	both(t, view, "id", "id", "VARCHAR", want)
+
+	// A JSON block's numbers, beside a string block.
+	view = mixedBlocks(t, []any{5.0, 2.5, true, int64(1<<60 + 1)}, []any{"s"})
+	both(t, view, "id", "id", "VARCHAR", [][]string{{"5"}, {"2.5"}, {"true"}, {"1152921504606846977"}, {"s"}})
+}
+
+// T-N7 V07: a tail object beside number blocks is a string mix: the
+// number blocks are read as text and the tail as VARCHAR.
+func TestViewReadsNumberBlocksBesideATailObjectAsText(t *testing.T) {
+	view := mixedBlocks(t, []any{int64(7), 2.5})
+	withTail(t, view, `{"id":{"a":1},"f":9.0}`)
+	both(t, view, "id", "id", "VARCHAR", [][]string{{"7"}, {"2.5"}, {`{"a":1}`}})
+}
+
+// T-N7 V20: a bool in the tail beside string blocks is a string mix.
+func TestViewReadsATailBoolBesideStringsAsText(t *testing.T) {
+	view := mixedBlocks(t, []any{"a"})
+	withTail(t, view, `{"id":true,"f":9.0}`)
+	plan, err := planCasts(context.Background(), view.BlockFiles, view.TailFile)
+	if err != nil || plan.tailTypes["id"] != "VARCHAR" {
+		t.Fatalf("plan = %+v (%v), want the tail pinned VARCHAR", plan, err)
+	}
+
+	both(t, view, "id", "id", "VARCHAR", [][]string{{"a"}, {"true"}})
+}
+
+// T-N7 V24: a bool block beside a number block, with no JSON block, is a
+// mix with no string: JSON, so true stays true (DuckDB's own union would
+// read it as 1).
+func TestViewReadsABoolBlockBesideANumberBlockAsJSON(t *testing.T) {
+	view := mixedBlocks(t, []any{true}, []any{int64(5)})
+	both(t, view, "id", "CAST(id AS VARCHAR)", "JSON", [][]string{{"true"}, {"5"}})
 }

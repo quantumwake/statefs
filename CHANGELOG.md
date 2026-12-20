@@ -47,6 +47,25 @@
     is what the writer already did for a number after a string. A column
     of objects or arrays only is a string column of their JSON text, as
     before.
+  - So a numbers column that takes ONE string becomes a string column,
+    for good: from the seal (or the merge) that holds the string, the
+    member reads each number back as its text, and in SQL `sum()`, `avg()`
+    and numeric comparisons fail, while `ORDER BY`, `max()` and `min()`
+    answer in text order with no error. Cast the column for numeric SQL:
+    `TRY_CAST(v AS DOUBLE)`. (Before, the string was stored as `0` and the
+    column stayed numeric.)
+  - "A number beside an object is JSON" holds inside one block. Across
+    blocks, a block that holds the object as text (objects only) makes the
+    merged column a string column. No value is lost, and JSON paths
+    answer either way.
+  - An index keeps the kind each value had when the index was built: a
+    hash index on a string column that took the number `7` finds it by
+    `7` until the index is rebuilt from blocks, and by `"7"` after.
+  - In the WAL tail a number of a string column is DuckDB's text of it
+    (`1e-07`, `0` for `-0`, `1e+20`) until it seals, where it is
+    encoding/json's (`1e-7`, `-0`, `100000000000000000000`). A string
+    column whose tail holds an object or an array and no string answers
+    with an error until the row seals, as before.
   - Numbers stay numbers. A column of integers and whole floats inside the
     int64 range is int64 (BIGINT); an old float64 id keeps its numeric
     value, and its printed digits can change (`1234567890123456800` prints
@@ -64,17 +83,24 @@
     DOUBLE)`, `col->>'$'` for the text, `json_type(col)` for the kind. The
     query service answers a JSON value with every digit (a JSON value
     inside a LIST or a STRUCT result is still decoded as a float64).
-  - Signals: each seal or merge that makes such a column logs a warning.
+  - Signals: a seal or a merge that makes such a column logs a warning,
+    once per column and process.
     `MixedColumns` in the engine's Go metrics (`Engine.Metrics()`; not
     yet in the stats feed) counts the seals; `mixed_columns` in the
     compaction stats counts the merges.
 - An embedder's int8, int16 and unsigned values are stored exactly; they
   were stored as `0`. A uint64 above the int64 range is refused.
 - The query service reads a column whose blocks and WAL tail differ in
-  type by the same rule, so it answers what the member's read answers. A
-  numbers or bools column whose tail rows hold only nulls stays numeric or
-  boolean. A column named `position`, `file_row_number` or
-  `__statefs_position` works in a filtered query.
+  type by the same rule, so it answers what the member's read answers;
+  the text of a number in a string column is the seal's text (`7`, not
+  `7.0`). A string, number or bools column whose tail rows hold only nulls
+  keeps its type. A column named `position`, `file_row_number` or
+  `__statefs_position` works in a filtered query. The plan reads block
+  footers; it opens a block's column only when the column mixes kinds.
+- Embedders only: a float32 in a string column is the text of its float64
+  (`0.10000000149011612`); a nested number in a JSON column reads back as
+  a `json.Number`; in SQL a vector in a JSON column is the string
+  `"vector:<base64>"`.
 - `statefs export --format parquet` types each column from every page; it
   reads the range twice to do so.
 - **Rollout and rollback (step 1 of 2 of exact integers):**

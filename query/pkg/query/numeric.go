@@ -64,6 +64,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/quantumwake/statefs/pkg/parquet"
@@ -90,6 +91,10 @@ var numericCache = struct {
 	schemas: map[fileKey][]types.ColumnInfo{},
 	answers: map[probeKey]bool{},
 }
+
+// probeOpens counts the block files probeFile has opened (a cache miss),
+// so a test can hold the plan's cost (Q-M1).
+var probeOpens atomic.Int64
 
 // probeKey names one question about one column of one file.
 type probeKey struct {
@@ -130,6 +135,7 @@ func (p castPlan) positionName() string {
 type columnCast struct {
 	name string
 	to   string
+	from types.ColumnType // the block's own type of the column
 }
 
 // castsOf answers the casts for file (nil when none).
@@ -149,9 +155,11 @@ type sourceKind struct {
 	fractional bool
 	// strings: a string, or an object or array. A block stores an object
 	// or an array as its JSON text in a VARCHAR column, so in the tail it
-	// counts with the strings (T-B1).
-	strings bool
-	bools   bool
+	// counts with the strings (T-B1). texts and objects tell the two apart:
+	// a tail column that holds both is pinned VARCHAR (Q-D2).
+	strings        bool
+	texts, objects bool
+	bools          bool
 }
 
 // values reports whether the tail holds a value in the column.
@@ -246,8 +254,15 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 
 	numbers := len(blocks.doubles) > 0 || len(blocks.bigints) > 0 || tail.numbers
 	bools := len(blocks.bools) > 0 || tail.bools
-	if !numbers && !bools && len(blocks.jsons) == 0 && !tail.seen {
-		return nil // strings only (or nothing): no plan, and no probe
+	// Strings, objects and arrays only, or nothing: no plan, and no probe
+	// (Q-M1: the probe below opens a block file; for such a column its
+	// answer is never used). A tail that holds the column only as nulls
+	// still needs the plan (Q-D1).
+	if !numbers && !bools && len(blocks.jsons) == 0 && (!tail.seen || tail.strings) {
+		if tail.texts && tail.objects {
+			plan.tailTypes[folded] = "VARCHAR" // Q-D2: a string and an object in the tail
+		}
+		return nil
 	}
 
 	// A VARCHAR block that holds only nulls is not a string source.
@@ -273,10 +288,16 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 	case len(strs) > 0 || tail.strings:
 		// Any string: VARCHAR, every other value as its JSON text.
 		if len(nonString) == 0 && !tail.numbers && !tail.bools {
-			return nil // strings, objects and arrays only: DuckDB's own union
+			// Strings, objects and arrays only: DuckDB's own union. A tail
+			// that holds the column only as nulls is read as VARCHAR
+			// (DuckDB would type it JSON and parse every string, Q-D1).
+			if tail.seen && !tail.values() {
+				plan.tailTypes[folded] = "VARCHAR"
+			}
+			return nil
 		}
 		addCasts(plan, nonString, byFile, files, "VARCHAR")
-		if tail.values() {
+		if tail.seen {
 			plan.tailTypes[folded] = "VARCHAR"
 		}
 	case len(blocks.jsons) > 0 || numbers && bools:
@@ -366,7 +387,7 @@ func numberTarget(ctx context.Context, blocks blockKinds, tail sourceKind, byFil
 // addCasts casts the column in each of the files to to.
 func addCasts(plan *castPlan, indexes []int, byFile map[int][]types.ColumnInfo, files []string, to string) {
 	for _, i := range indexes {
-		plan.files[files[i]] = append(plan.files[files[i]], columnCast{name: byFile[i][0].Name, to: to})
+		plan.files[files[i]] = append(plan.files[files[i]], columnCast{name: byFile[i][0].Name, to: to, from: byFile[i][0].Type})
 	}
 }
 
@@ -412,15 +433,42 @@ func castReplace(casts []columnCast) string {
 			parts[i] = fmt.Sprintf("to_json(%s) AS %s", quoted, quoted)
 			continue
 		case "VARCHAR":
-			// Each value's exact JSON text (7, true, {"a":1}), as the
-			// member's writer stores a non-string in a string column.
-			parts[i] = fmt.Sprintf("CAST(to_json(%s) AS VARCHAR) AS %s", quoted, quoted)
+			// Each value's text as the member's writer stores a non-string
+			// in a string column (7, 2.5, true, {"a":1}; see textExpr).
+			parts[i] = fmt.Sprintf("%s AS %s", textExpr(quoted, cast.from), quoted)
 			continue
 		}
 		parts[i] = fmt.Sprintf("CAST(%s AS %s) AS %s", quoted, cast.to, quoted)
 	}
 
 	return " REPLACE (" + strings.Join(parts, ", ") + ")"
+}
+
+// textExpr answers the SQL that reads column (quoted) of a block of type
+// from as the text the member's writer stores for each value in a string
+// column (pkg/parquet textOf): Go's JSON form of a number (7, not 7.0;
+// 1e+21; 0.000001), true or false, an object's or array's JSON text, and
+// NaN, +Inf, -Inf. A vector in a JSON block reads as its "vector:" cell
+// text, where the seal writes its array; vectors beside other kinds are
+// rare and stay so.
+func textExpr(quoted string, from types.ColumnType) string {
+	switch from {
+	case types.ColumnTypeFloat64:
+		return doubleText(quoted)
+	case types.ColumnTypeJSON:
+		return fmt.Sprintf("CASE WHEN json_type(%[1]s) = 'VARCHAR' THEN %[1]s->>'$' WHEN json_type(%[1]s) = 'DOUBLE' THEN %[2]s ELSE CAST(%[1]s AS VARCHAR) END",
+			quoted, doubleText("CAST("+quoted+" AS DOUBLE)"))
+	}
+
+	return "CAST(" + quoted + " AS VARCHAR)"
+}
+
+// doubleText is textExpr for a DOUBLE expression: DuckDB's JSON text of
+// the double, without a trailing .0 and with a signed exponent, which is
+// encoding/json's form (checked value by value in numeric_test.go).
+func doubleText(expr string) string {
+	return fmt.Sprintf("CASE WHEN isnan(%[1]s) THEN 'NaN' WHEN isinf(%[1]s) AND %[1]s > 0 THEN '+Inf' WHEN isinf(%[1]s) THEN '-Inf' "+
+		`ELSE regexp_replace(regexp_replace(CAST(to_json(%[1]s) AS VARCHAR), '\.0$', ''), 'e([0-9])', 'e+\1') END`, expr)
 }
 
 // tailKindSet is, per folded column, what a tail holds.
@@ -452,8 +500,10 @@ func (k *sourceKind) observe(value any) {
 		k.fractional = k.fractional || !parquet.IntegralFloat(v)
 	case bool:
 		k.bools = true
+	case string:
+		k.strings, k.texts = true, true
 	default:
-		k.strings = true // a string, an object or an array
+		k.strings, k.objects = true, true // an object or an array
 	}
 }
 
@@ -586,6 +636,7 @@ func probeFile(ctx context.Context, key fileKey, column, question string) (bool,
 		return answer, nil
 	}
 
+	probeOpens.Add(1)
 	f, err := os.Open(key.path)
 	if err != nil {
 		return false, err

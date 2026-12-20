@@ -102,6 +102,10 @@ type Engine struct {
 	// WAL is disabled.
 	metrics *metrics.State
 
+	// mixedLogged holds the (namespace, column, case) keys noteMixedColumns
+	// has logged, so each is logged once per process.
+	mixedLogged sync.Map
+
 	// beforeSeal, when set (tests only), is invoked at the start of each seal so a
 	// test can deterministically hold segments in the SEALING/pending state.
 	beforeSeal func()

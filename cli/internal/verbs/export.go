@@ -176,6 +176,10 @@ func runBulkExport(cmd *cobra.Command, pairs []string, format, out string, start
 	return nil
 }
 
+// exportWarnings is where a Parquet export names the columns the column
+// rule typed because of a mix of kinds (a test reads it).
+var exportWarnings io.Writer = os.Stderr
+
 // runExport wires a Scan into the chosen encoder.
 func runExport(
 	ctx context.Context,
@@ -209,10 +213,10 @@ func runExport(
 		var report parquet.Report
 		columns, report = typer.Columns()
 		for _, column := range report.Rounded {
-			fmt.Fprintf(os.Stderr, "column %q holds fractions and integers beyond 2^53: the Parquet column is DOUBLE and those integers round\n", column)
+			fmt.Fprintf(exportWarnings, "column %q holds fractions and integers beyond 2^53: the Parquet column is DOUBLE and those integers round\n", column)
 		}
 		for _, column := range report.Mixed {
-			fmt.Fprintf(os.Stderr, "column %q holds values of different kinds: written as text (with a string) or JSON\n", column)
+			fmt.Fprintf(exportWarnings, "column %q holds values of different kinds: written as text (with a string) or JSON\n", column)
 		}
 
 		opts.End = opts.Start + typed
