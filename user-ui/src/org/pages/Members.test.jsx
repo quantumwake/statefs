@@ -29,8 +29,10 @@ const show = async (who = 'alice', over = {}) => {
   return { c, calls, ...r }
 }
 const row = (name) => screen.getByRole('button', { name: new RegExp('^' + name) })
+// openGroup: shows the seats alice sponsors (coder sits under her).
+const openGroup = () => fireEvent.click(screen.getByRole('button', { name: /sponsored by Alice Moreau$/ }))
 
-beforeEach(() => { signOut(); clear() })
+beforeEach(() => { signOut(); clear(); window.history.replaceState(null, '', '/') })
 afterEach(cleanup)
 
 describe('a seat opens under its row', () => {
@@ -55,7 +57,7 @@ describe('a seat opens under its row', () => {
 
   it('several seats are open at once', async () => {
     await show()
-    fireEvent.click(row('Carol Diaz')); fireEvent.click(row('coder'))
+    fireEvent.click(row('Carol Diaz')); openGroup(); fireEvent.click(row('coder'))
     expect(await screen.findAllByRole('button', { name: 'Add a grant' })).toHaveLength(2)
   })
 
@@ -91,7 +93,7 @@ describe('the actions of an open seat', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add a credential' }))
     expect(c.credential).toHaveBeenCalledWith('m-carol')
     expect(screen.queryByRole('button', { name: 'Enrollment URL' })).toBeNull() // a person has none
-    fireEvent.click(row('coder'))
+    openGroup(); fireEvent.click(row('coder'))
     fireEvent.click(await screen.findByRole('button', { name: 'Enrollment URL' }))
     expect(c.enrollment.begin).toHaveBeenCalledWith(expect.objectContaining({ username: 'coder' }))
   })
@@ -125,7 +127,7 @@ describe('the actions of an open seat', () => {
 
   it('a seat that is not an administrator sees no way to remove another seat', async () => {
     await show('carol', { g: { ...graph, members: [MEMBERS[1], MEMBERS[2]] } })
-    fireEvent.click(row('coder'))
+    openGroup(); fireEvent.click(row('coder'))
     expect(await screen.findByRole('button', { name: 'Add a credential' })).toBeTruthy() // the row is open
     expect(screen.queryByRole('button', { name: 'Remove from organization' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Enrollment URL' })).toBeNull()
@@ -139,5 +141,76 @@ describe('a link brings its row into view', () => {
       await waitFor(() => expect(seen).toContain('member-m-carol'))
     })
     expect(seen).toContain('member-m-carol')
+  })
+})
+
+describe('sponsored seats sit under their sponsor', () => {
+  it('lists coder under alice, behind a count button that never opens alice', async () => {
+    await show()
+    expect(screen.queryByRole('button', { name: /^coder/ })).toBeNull()
+    const toggle = screen.getByRole('button', { name: '1 seat sponsored by Alice Moreau' })
+    expect(toggle.textContent).toBe('1 sponsored')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByText(/sponsors 1 seat/)).toBeTruthy()
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    const group = screen.getByRole('list', { name: 'Sponsored by Alice Moreau' })
+    expect(group.textContent).toContain('coder')
+    // under its sponsor, a seat does not repeat "on behalf of"
+    expect(group.textContent).not.toContain('on behalf of')
+    expect(row('Alice Moreau').getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('Open every group, then Close every group', async () => {
+    await show()
+    fireEvent.click(screen.getByRole('button', { name: 'Open every group' }))
+    expect(row('coder')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Close every group' }))
+    expect(screen.queryByRole('button', { name: /^coder/ })).toBeNull()
+  })
+})
+
+describe('the filters live in the address, and the line counts what they show', () => {
+  it('People is one click: only people, kind=person in the address, the count says so', async () => {
+    await show()
+    expect(screen.getByRole('status').textContent).toBe('4 members')
+    fireEvent.click(screen.getByRole('button', { name: /^People/ }))
+    expect(new URLSearchParams(window.location.search).get('kind')).toBe('person')
+    expect(screen.getByRole('status').textContent).toBe('3 of 4 members')
+    expect(screen.queryByRole('button', { name: /sponsored by/ })).toBeNull()
+    // a sponsor still shows what it sponsors
+    expect(screen.getByText(/sponsors 1 seat/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(window.location.search).toBe('')
+  })
+
+  it('Agents: a seat whose sponsor is filtered out is a top-level row and names its sponsor', async () => {
+    await show()
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    expect(row('coder').textContent).toContain('on behalf of Alice')
+    expect(screen.getByRole('status').textContent).toBe('1 of 4 members')
+  })
+
+  it('the chips count under the other filters', async () => {
+    await show()
+    const kinds = screen.getByRole('group', { name: 'Kind' })
+    expect(kinds.textContent).toBe('Every kind 4People 3Agents 1')
+    fireEvent.click(screen.getByRole('button', { name: /^Admins/ }))
+    expect(screen.getByRole('group', { name: 'Kind' }).textContent).toBe('Every kind 1People 1')
+    expect(new URLSearchParams(window.location.search).get('role')).toBe('admin')
+  })
+
+  it('reads the filters and the sort from the address', async () => {
+    window.history.replaceState(null, '', '/?sponsor=alice')
+    await show()
+    expect(row('coder')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Carol Diaz/ })).toBeNull()
+    expect(screen.getByRole('status').textContent).toBe('1 of 4 members')
+    cleanup(); signOut(); clear()
+    window.history.replaceState(null, '', '/?kind=person&sort=name&dir=desc')
+    await show()
+    const names = screen.getAllByRole('button', { name: /^(Alice|Carol|Dee)/ }).map((b) => b.textContent.match(/Dee|Carol|Alice/)[0])
+    expect(names).toEqual(['Dee', 'Carol', 'Alice'])
   })
 })
