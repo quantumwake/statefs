@@ -112,6 +112,8 @@ const sameRow = (a, b) => JSON.stringify({ ...a, last_used_at: 0 }) === JSON.str
 //    more is marked "changed".
 //  - A change of the filters or of the sort (an explicit choice) ends the
 //    hold, as a reload does (a new page starts with no state).
+//  - `hidden` lists the rows that a later answer added but the filters hide,
+//    so the page can say that they are there.
 //  - `gen` counts the choices of filters and sort: it changes when the hold
 //    ends, so what the page said about one hold (a result line) never shows
 //    in the next.
@@ -124,7 +126,7 @@ export function holdOrder(prev, all, fresh, sig) {
   const same = prev && prev.sig === sig
   const gen = !prev ? 1 : same ? prev.gen : prev.gen + 1
   if (!same || !(prev.held || (prev.all !== all && prev.keys.length > 0))) {
-    return { sig, all, keys: freshKeys, last: now, marks: new Map(), held: false, gen }
+    return { sig, all, keys: freshKeys, last: now, marks: new Map(), held: false, gen, hidden: [] }
   }
   if (prev.all === all) return prev
   const added = freshKeys.filter((k) => !prev.keys.includes(k))
@@ -138,7 +140,9 @@ export function holdOrder(prev, all, fresh, sig) {
     if (x && prev.last.has(k) && !sameRow(prev.last.get(k), x)) marks.set(k, 'changed')
   }
   const last = new Map(keys.map((k) => [k, now.get(k) || prev.last.get(k)]))
-  return { sig, all, keys, last, marks, held: true, gen }
+  const before = new Set(prev.all.map(rowKeyOf))
+  const hidden = [...new Set([...(prev.hidden || []), ...[...now.keys()].filter((k) => !before.has(k) && !freshKeys.includes(k))])].filter((k) => now.has(k))
+  return { sig, all, keys, last, marks, held: true, gen, hidden }
 }
 
 // heldRows: the rows of the list, in the held order.
