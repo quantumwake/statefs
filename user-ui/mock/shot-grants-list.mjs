@@ -107,3 +107,4 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
   }
 }
 await browser.close()
+process.exit(0)
