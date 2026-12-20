@@ -2,7 +2,7 @@
 // grant takes from an account that its team gives access to (RFC-0039
 // example 4: dee loses post.decision).
 import { describe, it, expect } from 'vitest'
-import { accessCounts, directLoss, keptRoutes, noneItem, resultWords, sourceWords, teamHeadline, teamLine, underTeam } from './teamGrants'
+import { accessCounts, directLoss, keptRoutes, keptWords, noneItem, resultWords, sourceWords, teamHeadline, teamLine, underTeam } from './teamGrants'
 import { noneKept, noneLine } from './access'
 import { effectiveGrants } from './allowedKinds'
 
@@ -218,5 +218,20 @@ describe('the words for a direct none', () => {
     expect(noneKept('Bob', { id: 'm-bob' }, meta, [])).toBe('Bob keeps write access through ownership. What the teams give does not count.')
     expect(noneKept('Kay', { id: 'm-kay', username: 'kay' }, { owner_membership_id: 'm-bot' }, [{ id: 'm-bot', sponsor: 'kay' }])).toBe('Kay keeps at least read access through sponsorship. What the teams give does not count.')
     expect(noneKept('Dee', { id: 'm-dee' }, meta, [])).toBe('')
+  })
+})
+
+describe('keptWords and keptRoutes (re-check N2, N8, write first)', () => {
+  const meta = { namespace: 'n', display_name: 'n', owner_membership_id: 'm-bob' }
+  it('a write route leads: an administrator who also sponsors the owner still writes', () => {
+    expect(keptWords([{ type: 'sponsor', access: 'read', atLeast: true }, { type: 'admin', access: 'write' }])).toBe('still writes as administrator')
+  })
+  it('a sponsor at least reads (with sponsor_access own it acts as the owner)', () => {
+    expect(keptWords([{ type: 'sponsor', access: 'read', atLeast: true }])).toBe('still at least reads as sponsor of the owner')
+  })
+  it('an administrator keeps write even when the record of the namespace did not load', () => {
+    expect(keptRoutes({ username: 'kay', is_admin: true }, { namespace: 'n' }, [])).toEqual([{ type: 'admin', access: 'write', replaced: false }])
+    expect(keptRoutes({ username: 'kay' }, { namespace: 'n' }, [])).toBeNull()
+    expect(keptRoutes({ username: 'kay', id: 'm-kay' }, meta, [])).toEqual([])
   })
 })

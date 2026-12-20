@@ -73,7 +73,7 @@ afterEach(cleanup)
 const as = async (name) => { signOut(); clear(); who = name; await api.login(name, 'x', 'acme') }
 
 const show = ({ members = MEMBERS } = {}) => {
-  const ctx = { g: { members }, people: MEMBERS, select: vi.fn(), openTeam: vi.fn(), grant: vi.fn(), changeGrant: vi.fn(), log: vi.fn(), grantsTick: 0, routeId: '', teams: dir.teams.map((t) => ({ ...t })) }
+  const ctx = { g: { members }, people: members, select: vi.fn(), openTeam: vi.fn(), grant: vi.fn(), changeGrant: vi.fn(), log: vi.fn(), grantsTick: 0, routeId: '', teams: dir.teams.map((t) => ({ ...t })) }
   render(<ThemeProvider theme={defaultTheme}><Grants ctx={ctx} /></ThemeProvider>)
   return ctx
 }

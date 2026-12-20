@@ -422,7 +422,8 @@ describe('the review of the rework (F1–F4, F8)', () => {
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy(), SLOW)
     expect(line('eve on orders')).toContain('eve no longer has a direct grant here.')
-    G = [...G, row('eve', 'n-orders', 'direct', 'read')]
+    // the same grant again: only the Removed mark tells the rows apart (N22)
+    G = [...G, row('eve', 'n-orders', 'direct', 'write')]
     ctx.reread(1)
     await waitFor(() => expect(within(rowEl('eve on orders')).queryByText('Removed')).toBeNull(), SLOW)
     expect(line('eve on orders')).toBe('')
@@ -483,5 +484,117 @@ describe('the review of the rework (F1–F4, F8)', () => {
     fireEvent.click(team)
     expect(ctx.openTeam).toHaveBeenCalledWith('reviewers')
     expect(screen.getByRole('button', { name: 'ana on orders' }).getAttribute('aria-expanded')).toBe('false')
+  })
+})
+
+describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
+  const accept = async () => fireEvent.click(await screen.findByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+  const open = (name) => { const b = screen.getByRole('button', { name }); if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b); return document.getElementById(b.getAttribute('aria-controls')) }
+  const line = (name) => open(name).querySelector('[data-result]')?.textContent || ''
+  const notice = () => screen.queryAllByRole('status').map((s) => s.textContent).join(' ')
+  const SLOW = { timeout: 4000 }
+
+  it('N1: an owner who is not an administrator sees what an administrator keeps (the graph holds only the viewer)', async () => {
+    const people = MEMBERS.map((m) => (m.username === 'kay' ? { ...m, is_admin: true } : m))
+    show({ g: { members: [MEMBERS.find((m) => m.username === 'bob')] }, people }); await ready()
+    await waitFor(() => expect(within(rowEl('kay on zeta')).getAllByRole('cell')[2].textContent).toContain('still writes as administrator'), SLOW)
+  })
+
+  it('N3, N21: a new action in a row clears the line at once, and its own line then shows', async () => {
+    show(); await ready()
+    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await accept()
+    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
+    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'No access for cy here' }))
+    expect(line('cy on orders')).toBe('')
+    await accept()
+    await waitFor(() => expect(line('cy on orders')).toContain('cy now has a direct no-access grant here.'), SLOW)
+  })
+
+  it('gen: a line of an earlier hold does not come back in a new hold', async () => {
+    show(); await ready()
+    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await accept()
+    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
+    sortBy('Namespace')
+    // a new hold: an action in another row
+    fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
+    await accept()
+    await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy(), SLOW)
+    expect(line('cy on orders')).toBe('')
+  })
+
+  it('N7: a failed action after a success shows in the page notice', async () => {
+    show(); await ready()
+    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await accept()
+    await waitFor(() => expect(notice()).toContain('cy no longer has a direct grant here.'), SLOW)
+    const was = global.fetch
+    global.fetch = vi.fn(async (url, init = {}) => (init.method === 'POST' && String(url).includes('/api/v1/tenant/grants') ? { ok: false, status: 500, json: async () => ({ error: 'boom' }) } : was(url, init)))
+    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'No access for cy here' }))
+    await accept()
+    await waitFor(() => expect(notice()).toContain('failed'), SLOW)
+  })
+
+  it('N4: a new grant that the filters hide is named in a note', async () => {
+    const ctx = show(); await ready()
+    chip('Access', 'Write')
+    G = [...G, row('bob', 'n-zeta', 'direct', 'read')]
+    ctx.reread(1)
+    await waitFor(() => expect(screen.getByRole('note').textContent).toContain('1 new grant does not match the filters.'), SLOW)
+    fireEvent.click(within(screen.getByRole('note')).getByRole('button', { name: 'Clear filters' }))
+    expect(screen.queryByRole('note')).toBeNull()
+    expect(order()).toContain('bob on zeta')
+  })
+
+  it('F12: a link to a grant that the filters hide says so', async () => {
+    window.history.replaceState(null, '', URL0 + '?access=write')
+    show({ routeId: 'm-kay:n-zeta' }); await ready()
+    expect(screen.getByRole('note').textContent).toContain('The linked grant is hidden by the filters.')
+  })
+
+  it('N5, N24: a New row is scrolled to once; a pair granted again in a later hold is scrolled to again', async () => {
+    const ctx = show(); await ready()
+    const calls = () => Element.prototype.scrollIntoView.mock.calls.length
+    G = [...G, row('bob', 'n-zeta', 'direct', 'read')]
+    ctx.reread(1)
+    await waitFor(() => expect(within(rowEl('bob on zeta')).getByText('New')).toBeTruthy(), SLOW)
+    await waitFor(() => expect(calls()).toBeGreaterThan(0), SLOW)
+    const after = calls()
+    // another answer, nothing new: no scroll again
+    G = G.map((g) => (g.username === 'ana' && g.namespace === 'n-alpha' ? { ...g, access: 'write' } : g))
+    ctx.reread(2)
+    await waitFor(() => expect(within(rowEl('ana on alpha')).getByText('Changed')).toBeTruthy(), SLOW)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(calls()).toBe(after)
+    // remove it, end the hold, grant it again: New again, and scrolled to again
+    G = G.filter((g) => !(g.username === 'bob' && g.namespace === 'n-zeta'))
+    ctx.reread(3)
+    await waitFor(() => expect(within(rowEl('bob on zeta')).getByText('Removed')).toBeTruthy(), SLOW)
+    sortBy('Namespace')
+    expect(order()).not.toContain('bob on zeta')
+    G = [...G, row('bob', 'n-zeta', 'direct', 'read')]
+    ctx.reread(4)
+    await waitFor(() => expect(within(rowEl('bob on zeta')).getByText('New')).toBeTruthy(), SLOW)
+    await waitFor(() => expect(calls()).toBeGreaterThan(after), SLOW)
+  })
+
+  it('N6, M25, N16, N25: the search writes once, with replace, keeps a chip clicked meanwhile, and follows Clear', async () => {
+    show(); await ready()
+    const push = vi.spyOn(window.history, 'pushState')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    const box = screen.getByLabelText('Search the grants')
+    for (const v of ['k', 'ka', 'kay']) fireEvent.change(box, { target: { value: v } })
+    expect(replace).not.toHaveBeenCalled()
+    // a chip click before the search is written stays
+    chip('Source', 'Direct')
+    await waitFor(() => expect(new URLSearchParams(search()).get('q')).toBe('kay'))
+    expect(new URLSearchParams(search()).get('source')).toBe('direct')
+    expect(replace).toHaveBeenCalledTimes(1)
+    expect(push).toHaveBeenCalledTimes(1) // the chip only
+    // Clear filters empties the box too
+    fireEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[0])
+    expect(box.value).toBe('')
+    push.mockRestore(); replace.mockRestore()
   })
 })

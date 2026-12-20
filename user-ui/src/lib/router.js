@@ -93,6 +93,10 @@ export function setSearch(values, { replace = false } = {}) {
 export function useQueryText(value, write, wait = 250) {
   const [text, setText] = useState(value)
   const written = useRef(value)
+  // The timer calls the newest `write`: one made before a chip click would put
+  // the old filters back.
+  const latest = useRef(write)
+  latest.current = write
   useEffect(() => {
     if (value === written.current) return
     written.current = value
@@ -100,7 +104,7 @@ export function useQueryText(value, write, wait = 250) {
   }, [value])
   useEffect(() => {
     if (text === written.current) return
-    const t = setTimeout(() => { written.current = text; write(text) }, wait)
+    const t = setTimeout(() => { written.current = text; latest.current(text) }, wait)
     return () => clearTimeout(t)
   }, [text]) // eslint-disable-line react-hooks/exhaustive-deps
   return [text, setText]

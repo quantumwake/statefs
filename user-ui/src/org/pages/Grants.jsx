@@ -100,7 +100,9 @@ export default function Grants({ ctx }) {
   const state = useRef(null)
   state.current = holdOrder(state.current, all, fresh, JSON.stringify([filters, sort]))
   const rows = heldRows(state.current)
-  const kept = keptFor(g.members, (id) => metas[id])
+  // `people` lists every seat with its admin flag; a viewer who is not an
+  // administrator has only its own seat in the graph (g.members).
+  const kept = keptFor(people || g.members, (id) => metas[id])
   const keptOf = (x) => (x.access === 'none' ? keptWords(kept(x.username, x.namespace)) : '')
 
   // The result line under a row (F1 of the review): `base` is the data the
@@ -117,7 +119,6 @@ export default function Grants({ ctx }) {
     const res = results[r.key]
     if (!res || res.gen !== state.current.gen) return ''
     if (all === res.base) return res.text
-    if (!state.current.held) return ''
     const now = { x: r.x, mark: r.mark === 'removed' ? 'removed' : '' }
     if (!bound.current[r.key]) bound.current[r.key] = now
     const was = bound.current[r.key]
@@ -143,21 +144,25 @@ export default function Grants({ ctx }) {
   const noticeRow = rows.find((r) => r.key === noticeKey)
   const noticeShows = !noticeKey || (noticeRow && !!resultOf(noticeRow))
   // ask, change: a new action in a row ends what the page said about the last one.
-  const ask = (a, k) => { forget(k); removal.dismiss(); removal.ask({ ...a, rowKey: k }) }
-  const change = (x, k, ns) => { forget(k); removal.dismiss(); changeGrant(x.username, x.namespace, ns) }
+  // The notice is no longer a row's: a failure of the new action shows in it.
+  const ask = (a, k) => { forget(k); setNoticeKey(''); removal.dismiss(); removal.ask({ ...a, rowKey: k }) }
+  const change = (x, k, ns) => { forget(k); setNoticeKey(''); removal.dismiss(); changeGrant(x.username, x.namespace, ns) }
 
   // A row that a later answer adds (the Grant access dialog) is marked New and
-  // scrolled to, once.
-  const seenNew = useRef(new Set())
+  // scrolled to, once in each hold: a pair granted again later is new again.
+  const seenNew = useRef({ gen: 0, keys: new Set() })
+  if (seenNew.current.gen !== state.current.gen) seenNew.current = { gen: state.current.gen, keys: new Set() }
   useEffect(() => {
-    const fresh = rows.find((r) => r.mark === 'new' && !seenNew.current.has(r.key))
-    rows.forEach((r) => { if (r.mark === 'new') seenNew.current.add(r.key) })
+    const fresh = rows.find((r) => r.mark === 'new' && !seenNew.current.keys.has(r.key))
+    rows.forEach((r) => { if (r.mark === 'new') seenNew.current.keys.add(r.key) })
     if (fresh) setFocusKey(fresh.key)
   }, [rows.map((r) => r.key + r.mark).join()]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!focusKey || res.loading || !rows.some((r) => r.key === focusKey)) return
     add(focusKey)
-    document.getElementById(rowId('grant', focusKey))?.scrollIntoView?.({ block: 'center' })
+    // Scroll once the row is open, so its details count in the place it lands.
+    const id = rowId('grant', focusKey)
+    setTimeout(() => document.getElementById(id)?.scrollIntoView?.({ block: 'center' }), 0)
     setFocusKey('')
   }, [focusKey, res.loading, res.data]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -219,6 +224,10 @@ export default function Grants({ ctx }) {
   }
 
   const filtered = anyFilter(filters)
+  // What the filters hide that the person would look for: a grant a later
+  // answer added (the Grant access dialog), and the grant a link names.
+  const hiddenNew = state.current.hidden.length
+  const linkedHidden = !!routeId && !rows.some((r) => r.key === routeId) && all.some((x) => keyOf(x) === routeId)
   return (
     <Page title="Grants"
       description="A namespace belongs to whoever created it; admins need no grant. Everyone else reads or writes it through a grant."
@@ -242,6 +251,12 @@ export default function Grants({ ctx }) {
               {filtered && rows.length > 0 && <TerminalButton size="small" variant="ghost" onClick={clear}>Clear filters</TerminalButton>}
             </div>
           </div>
+          {(hiddenNew > 0 || linkedHidden) && (
+            <div role="note" className="flex flex-wrap items-center gap-3 border border-studio-rule bg-studio-card px-4 py-2 text-[13px] text-studio-text">
+              <span>{[linkedHidden && 'The linked grant is hidden by the filters.', hiddenNew > 0 && `${hiddenNew} new ${hiddenNew === 1 ? 'grant does' : 'grants do'} not match the filters.`].filter(Boolean).join(' ')}</span>
+              <TerminalButton size="small" variant="ghost" onClick={clear}>Clear filters</TerminalButton>
+            </div>
+          )}
           <TerminalTable look="studio" columns={columns} rows={rows} rowKey={(r) => r.key}
             rowId={(r) => rowId('grant', r.key)} rowLabel={(r) => `${who(r.x.username)} on ${label(r.x).namespace}`}
             rowClassName={(r) => (r.mark === 'removed' ? 'opacity-60' : '')}
