@@ -41,9 +41,6 @@ Two platform principals are not seats and are governed by their own controls:
 - an **application** acts on behalf of, or as, the seats of the organizations
   it created, within its application access controls (its scopes, §5.3).
 
-When either acts as a seat, what it may do inside that seat's organization
-is still that seat's grants.
-
 **How it is proven.** The permission matrix (§7) crosses each actor with each
 operation on a namespace of another organization (`xTenant`). Every seat's
 cell there is a refusal; the operator's and the applications' cells follow
