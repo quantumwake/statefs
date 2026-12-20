@@ -30,7 +30,7 @@ import { Page, Tag, Hint } from '../../ui/bits'
 import { personParts, personName, onBehalfOf } from '../../lib/people'
 import { useOpenRows, useReveal, rowId, OpenNonce } from '../../lib/openRows'
 import { useSearch, setSearch, useQueryText } from '../../lib/router'
-import { filtersFrom, anyFilter, sortFrom, chips, sponsored, sponsorOptions, memberTree, sponsorChain, sponsorOf, NO_FILTERS, SORT_WORD } from '../../lib/memberList'
+import { filtersFrom, anyFilter, sortFrom, chips, sponsored, sponsorOptions, memberTree, sponsorChain, NO_FILTERS, SORT_WORD } from '../../lib/memberList'
 import { MemberDetails, PersonDetails } from '../inspect/inspect'
 
 const KIND_WORD = { person: 'Person', service: 'Service', agent: 'Agent', application: 'Application' }
@@ -97,7 +97,7 @@ export default function Members({ ctx }) {
   // What a sponsor sponsors comes first, so a narrow row never cuts it off.
   // An administrator it sponsors is a row of its own (never in the group), so
   // the line says why the group holds fewer seats than the sponsor sponsors.
-  const admins = useMemo(() => all.reduce((c, m) => (m.is_admin && sponsorOf(m) ? { ...c, [sponsorOf(m)]: (c[sponsorOf(m)] || 0) + 1 } : c), Object.create(null)), [all])
+  const admins = useMemo(() => sponsored(all.filter((m) => m.is_admin)), [all])
   const sponsors = (m) => {
     const n = counts[m.username]
     if (!n) return ''
