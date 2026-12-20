@@ -324,6 +324,8 @@ export const api = {
   // the next page holds. The route has no offset, and it reads `scope` only
   // when q is absent.
   namespacesWithScope: (scope, limit = 100) => get('/api/v1/cluster/namespaces?scope=' + enc(JSON.stringify(scope)) + '&limit=' + limit),
+  // trashedNamespaces: the deleted namespaces that can still be restored.
+  trashedNamespaces: () => get('/api/v1/cluster/namespaces?deleted=true'),
   namespaceMeta: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns)),
   // createNamespace: the scope is built by lib/kinds.js (what the
   // namespace is for); the server takes any labels.
