@@ -388,6 +388,10 @@ describe('the last used column', () => {
   })
 })
 
+// SLOW: these run an action, a read of the access view and a new list; on a
+// loaded machine that takes longer than waitFor's default second.
+const SLOW = { timeout: 4000 }
+
 describe('the review of the rework (F1–F4, F8)', () => {
   const accept = async () => fireEvent.click(await screen.findByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
   const open = (name) => { const b = screen.getByRole('button', { name }); if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b); return document.getElementById(b.getAttribute('aria-controls')) }
@@ -398,7 +402,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
     const ctx = show(); await ready()
     fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'))
+    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
     expect(notice()).toContain('cy no longer has a direct grant here.')
     // Change in the same row: the dialog is the shell's; the line goes at once
     fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Change' }))
@@ -407,7 +411,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
     // the dialog gives cy write: a new answer; the old line stays gone
     G = [...G, row('cy', 'n-orders', 'direct', 'write', { replaces_team: true })]
     ctx.reread(1)
-    await waitFor(() => expect(within(rowEl('cy on orders')).getByText('Write')).toBeTruthy())
+    await waitFor(() => expect(within(rowEl('cy on orders')).getByText('Write')).toBeTruthy(), SLOW)
     expect(line('cy on orders')).toBe('')
     expect(notice()).not.toContain('no longer has a direct grant')
   })
@@ -416,11 +420,11 @@ describe('the review of the rework (F1–F4, F8)', () => {
     const ctx = show(); await ready()
     fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
     await accept()
-    await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy())
+    await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy(), SLOW)
     expect(line('eve on orders')).toContain('eve no longer has a direct grant here.')
     G = [...G, row('eve', 'n-orders', 'direct', 'read')]
     ctx.reread(1)
-    await waitFor(() => expect(within(rowEl('eve on orders')).queryByText('Removed')).toBeNull())
+    await waitFor(() => expect(within(rowEl('eve on orders')).queryByText('Removed')).toBeNull(), SLOW)
     expect(line('eve on orders')).toBe('')
     expect(notice()).not.toContain('eve no longer has')
   })
@@ -429,7 +433,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
     show(); await ready()
     fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'))
+    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
     sortBy('Namespace')
     expect(line('cy on orders')).toBe('')
     sortBy('Namespace')
@@ -440,7 +444,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
     const members = MEMBERS.map((m) => (m.username === 'kay' ? { ...m, is_admin: true } : m))
     show({ g: { members }, people: members }); await ready()
     const access = (name) => within(rowEl(name)).getAllByRole('cell')[2].textContent
-    await waitFor(() => expect(access('kay on zeta')).toContain('None granted'))
+    await waitFor(() => expect(access('kay on zeta')).toContain('None granted'), SLOW)
     expect(access('kay on zeta')).toContain('still writes as administrator')
     expect(access('kay on orders')).toContain('still writes as administrator')
     // a seat that keeps nothing still reads No access
@@ -454,9 +458,9 @@ describe('the review of the rework (F1–F4, F8)', () => {
     window.HTMLElement.prototype.scrollIntoView.mockClear?.()
     G = [...G, row('bob', 'n-zeta', 'direct', 'read')]
     ctx.reread(1)
-    await waitFor(() => expect(within(rowEl('bob on zeta')).getByText('New')).toBeTruthy())
+    await waitFor(() => expect(within(rowEl('bob on zeta')).getByText('New')).toBeTruthy(), SLOW)
     expect(order().at(-1)).toBe('bob on zeta')
-    await waitFor(() => expect(screen.getByRole('button', { name: 'bob on zeta' }).getAttribute('aria-expanded')).toBe('true'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'bob on zeta' }).getAttribute('aria-expanded')).toBe('true'), SLOW)
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
   })
 
@@ -465,7 +469,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
     chip('Access', 'Write')
     fireEvent.click(within(open('ana on orders')).getByRole('button', { name: 'No access for ana here' }))
     await accept()
-    await waitFor(() => expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy())
+    await waitFor(() => expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy(), SLOW)
     expect(open('ana on orders').textContent).toContain('This row no longer matches the filters.')
     expect(open('dee on alpha').textContent).not.toContain('no longer matches')
   })
