@@ -218,6 +218,17 @@ A namespace's `scope` is a JSON object. Two mechanisms use it:
    or manage a namespace of tenant B. Reads through the directory's
    routing (`resolve`, `route`) apply the same containment via
    `ClaimsAuthorizer.PermittedScope`.
+
+   **The route answers only what the caller may open.** `GET
+   /api/v1/cluster/route/{id}` names a namespace's group and member, so
+   it answers a seat only for a namespace that seat may open, by the
+   rule of a read ticket: the owner, an administrator, the owner's
+   sponsor, a direct or team grant, or an operator-created pin. An
+   application routes only the namespaces of the tenants it created
+   (D-A3). The operator routes every namespace. Every other caller gets
+   the 404 of a name that does not exist. A grant ticket for that
+   namespace still routes it. Code: `tenantMayRoute`, `seatMayOpen`,
+   `applicationMayRoute` (`server.go`).
 2. **Search.** `find -s k=v` is containment the other way: namespaces
    whose scope ⊇ the query. Tags, team, firm, anything the creator put
    there. It is a search key, **not** an access rule — ownership and

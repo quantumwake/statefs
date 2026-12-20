@@ -749,18 +749,19 @@ func (s *Server) tenantMayRoute(r *http.Request, namespace string) bool {
 		return true
 	}
 
-	// An application is a cluster seat (RFC-0019: it holds no tenant seat;
-	// its tenant is the reserved operator tenant, never routable itself),
-	// so its tenant can never equal a customer namespace's. Walling it off
-	// treated a platform caller as another customer tenant (SR-32b, found
-	// by the kind gate): the application's own append and scan
-	// never reached the member whose 403/401 is the real bound. It routes
-	// like a tenant-less token; the member's ticket check still stands.
+	// A cluster seat (RFC-0019: its tenant is the reserved _cluster, never
+	// a customer's) is not walled by its own tenant. The operator's seat,
+	// which holds manage, routes every namespace. An application routes
+	// only the namespaces of the tenants it created (D-A3), the same
+	// confinement as its tenant routes (confinedTenantSlug).
 	if id.TenantSlug == auth.ClusterTenantSlug {
-		return true
+		if !confinedApplicationIdentity(id) {
+			return true
+		}
+		return s.applicationMayRoute(r.Context(), id, namespace)
 	}
 
-	nsTenant, _, found, err := s.identity.NamespaceOwner(r.Context(), namespace)
+	nsTenant, owner, found, err := s.identity.NamespaceOwner(r.Context(), namespace)
 	if err != nil {
 		s.log.Error("ownership lookup failed on route", "namespace", namespace, "error", err)
 		return false
@@ -770,7 +771,66 @@ func (s *Server) tenantMayRoute(r *http.Request, namespace string) bool {
 		return true
 	}
 
-	return nsTenant == id.TenantID
+	if nsTenant != id.TenantID {
+		return false
+	}
+
+	return s.seatMayOpen(r, id, namespace, owner)
+}
+
+// seatMayOpen answers whether a seat may open a namespace of its own tenant:
+// the rule of a read ticket (handleTicket). The owner, an administrator, the
+// owner's sponsor, a seat with a direct or team grant, and every seat on an
+// operator-created pin may open it. Any other seat of the tenant gets the
+// same answer as for a namespace that does not exist, so the route does not
+// tell a member where a namespace that it may not read lives. An error
+// refuses.
+func (s *Server) seatMayOpen(r *http.Request, id auth.Identity, namespace string, owner *string) bool {
+	gated, err := s.namespaceNeedsGrant(r.Context(), namespace, owner, id.MembershipID)
+	if err != nil {
+		s.log.Error("grant gate lookup failed on route", "namespace", namespace, "error", err)
+		return false
+	}
+
+	access, err := cluster.SeatAccess(gated, id.IsAdmin,
+		func() string { return cluster.SponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner)) },
+		func() (string, error) { return s.identity.GrantFor(r.Context(), id.MembershipID, namespace) })
+	if err != nil {
+		s.log.Error("grant lookup failed on route", "namespace", namespace, "error", err)
+		return false
+	}
+
+	return access != ""
+}
+
+// applicationMayRoute answers whether an application may route a namespace:
+// only when the namespace belongs to a tenant that this application created
+// (D-A3). Every other namespace, an ownerless one included, gets the same
+// answer as a namespace that does not exist. An error refuses.
+func (s *Server) applicationMayRoute(ctx context.Context, id auth.Identity, namespace string) bool {
+	nsTenant, _, found, err := s.identity.NamespaceOwner(ctx, namespace)
+	if err != nil {
+		s.log.Error("ownership lookup failed on route", "namespace", namespace, "error", err)
+		return false
+	}
+
+	if !found || nsTenant == "" {
+		return false
+	}
+
+	tenants, err := s.identity.TenantsCreatedBy(ctx, id.MembershipID)
+	if err != nil {
+		s.log.Error("tenants of application lookup failed on route", "namespace", namespace, "error", err)
+		return false
+	}
+
+	for _, t := range tenants {
+		if t.ID == nsTenant {
+			return true
+		}
+	}
+
+	return false
 }
 
 // RouteMember is the public view of a route answer's primary: only what a

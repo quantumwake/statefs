@@ -2,7 +2,9 @@
 // answer names a namespace's primary and its position, so a signed-in
 // tenant must not be able to resolve ANOTHER tenant's namespace through it
 // — and the refusal must be the same 404 an unpinned namespace gets, so
-// the route is not an existence oracle either.
+// the route is not an existence oracle either. Inside a tenant, a seat
+// routes only a namespace that it may open, and an application routes
+// only the tenants it created.
 package api_test
 
 import (
@@ -17,11 +19,14 @@ import (
 	"github.com/quantumwake/statefs/cluster/pkg/auth"
 	"github.com/quantumwake/statefs/cluster/pkg/cluster"
 	"github.com/quantumwake/statefs/cluster/pkg/inmem"
+	"github.com/quantumwake/statefs/cluster/pkg/postgres"
 	"github.com/quantumwake/statefs/cluster/pkg/vault"
 )
 
 // tenantWallHarness is publicViewHarness plus an identity store that
-// records "mine" as tenant t-a's namespace.
+// records "mine" as tenant t-a's operator-created namespace, "owned" as
+// t-a's namespace owned by the seat m-owner (m-grantee holds read on it),
+// and t-a as a tenant that the application seat app-m1 created.
 func tenantWallHarness(t *testing.T) (*httptest.Server, *auth.JWT) {
 	t.Helper()
 	dir := inmem.NewDirectory()
@@ -40,6 +45,10 @@ func tenantWallHarness(t *testing.T) (*httptest.Server, *auth.JWT) {
 
 	ids := newFakeIdentity()
 	ids.owners["mine"] = [2]string{"t-a", ""}
+	ids.owners["owned"] = [2]string{"t-a", "m-owner"}
+	ids.grants["m-grantee|owned"] = "read"
+	creator := "app-m1"
+	ids.tenants["acme"] = postgres.Tenant{ID: "t-a", Slug: "acme", CreatedByMembershipID: &creator}
 	signer, err := vault.GenerateStaticEd25519()
 	if err != nil {
 		t.Fatal(err)
@@ -49,8 +58,10 @@ func tenantWallHarness(t *testing.T) (*httptest.Server, *auth.JWT) {
 	if err := reg.Register(context.Background(), cluster.Node{ID: "g", BaseURL: "http://g:1", Status: cluster.NodeActive}); err != nil {
 		t.Fatalf("register node: %v", err)
 	}
-	if _, err := dir.Pin(context.Background(), "mine", "g"); err != nil {
-		t.Fatalf("pin mine: %v", err)
+	for _, ns := range []string{"mine", "owned"} {
+		if _, err := dir.Pin(context.Background(), ns, "g"); err != nil {
+			t.Fatalf("pin %s: %v", ns, err)
+		}
 	}
 
 	srv.ChosenIDs = api.ChosenIDsAny // this rig predates the chosen-id rule
@@ -82,11 +93,39 @@ func TestRouteAnswer_TenantWall(t *testing.T) {
 		t.Fatalf("own tenant: %d %s, want 200", code, body)
 	}
 
-	// An application — a cluster seat, tenant "_cluster" — routes to a
-	// customer namespace: the wall is for customer tenants, and the
-	// member's ticket check is what bounds an application (SR-32b).
-	if code, body := get("/api/v1/cluster/route/mine", mint(auth.Claims{"sub": "app-1", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-cluster"})); code != http.StatusOK {
-		t.Fatalf("application bearer resolving a customer namespace: %d %s, want 200 (the member, not the route, refuses it)", code, body)
+	// An application — a cluster seat, tenant "_cluster" — routes the
+	// namespaces of a tenant it created (D-A3), and nothing else: another
+	// application's tenant gets the same 404 as an unpinned name.
+	app := func(membership string) string {
+		return mint(auth.Claims{"sub": "app", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-cluster", "membership": membership})
+	}
+	if code, body := get("/api/v1/cluster/route/mine", app("app-m1")); code != http.StatusOK {
+		t.Fatalf("application routing a tenant it created: %d %s, want 200", code, body)
+	}
+	codeApp, bodyApp := get("/api/v1/cluster/route/mine", app("app-m2"))
+	_, bodyAppNone := get("/api/v1/cluster/route/nowhere", app("app-m2"))
+	if codeApp != http.StatusNotFound || bodyApp != bodyAppNone {
+		t.Fatalf("application routing a tenant it did not create: %d %q, want the 404 of an unpinned name %q", codeApp, bodyApp, bodyAppNone)
+	}
+
+	// Inside the tenant, a seat routes only what it may open: the owner,
+	// a grantee and an administrator get the answer; another seat gets
+	// the 404 of an unpinned name.
+	seat := func(membership string, admin bool) string {
+		return mint(auth.Claims{"sub": membership, "identity": "i-" + membership, "tenant": "acme", "tenant_id": "t-a", "membership": membership, "is_admin": admin})
+	}
+	for _, c := range []struct {
+		who   string
+		admin bool
+	}{{"m-owner", false}, {"m-grantee", false}, {"m-admin", true}} {
+		if code, body := get("/api/v1/cluster/route/owned", seat(c.who, c.admin)); code != http.StatusOK {
+			t.Fatalf("%s routing owned: %d %s, want 200", c.who, code, body)
+		}
+	}
+	codePeer, bodyPeer := get("/api/v1/cluster/route/owned", seat("m-peer", false))
+	_, bodyPeerNone := get("/api/v1/cluster/route/nowhere", seat("m-peer", false))
+	if codePeer != http.StatusNotFound || bodyPeer != bodyPeerNone {
+		t.Fatalf("a seat with no path routing owned: %d %q, want the 404 of an unpinned name %q", codePeer, bodyPeer, bodyPeerNone)
 	}
 
 	// Another tenant is refused — with exactly the body an unpinned

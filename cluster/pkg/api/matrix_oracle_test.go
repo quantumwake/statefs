@@ -703,21 +703,28 @@ func (w *mxWorld) oAppNS(a *mxActor, n *mxNS, op string) mxWant {
 func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 	switch op {
 	case "route":
-		// §3: routing applies the tenant wall (ClaimsAuthorizer); the
-		// refusal is the 404 of an unpinned name (server.go SR-32).
+		// §3: the route answers only for a namespace that the caller may
+		// open; every other one gets the 404 of an unpinned name, so the
+		// route never tells where a namespace lives to a caller who may not
+		// read it.
+		// rule from code: cluster/pkg/api/server.go tenantMayRoute,
+		// applicationMayRoute, seatMayOpen; handleRoute (the trash wall).
 		if a.op {
 			return wantOK("operator")
 		}
 
 		if a.app {
-			// An application routes like a tenant-less token; the member's
-			// ticket check is the bound (SR-32b).
-			// rule from code: cluster/pkg/api/server.go:742-751 tenantMayRoute.
+			// An application routes only the tenants it created (D-A3),
+			// as its tenant routes do (confinedTenantSlug).
+			if n.tenant != "acme" {
+				return want(http.StatusNotFound, "an application routes only the tenants it created")
+			}
+
 			if n.trashed {
 				return want(http.StatusNotFound, "trash wall")
 			}
 
-			return wantOK("application routes every namespace")
+			return wantOK("an application routes the tenants it created")
 		}
 
 		if !w.oSameTenant(a, n) {
@@ -725,11 +732,14 @@ func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 		}
 
 		if n.trashed && !w.oTrashSees(a, n) {
-			// rule from code: cluster/pkg/api/server.go:666-673 handleRoute (the trash wall).
 			return want(http.StatusNotFound, "trash wall")
 		}
 
-		return wantOK("§3 tenant wall only")
+		if read, _ := w.oReach(a, n); !read {
+			return want(http.StatusNotFound, "§3 a seat routes only what it may open")
+		}
+
+		return wantOK("§3 a seat routes what it may open")
 	case "create.existing":
 		// §5.1 (fix/create-existing-record-wall): naming an existing
 		// namespace in a create is never a takeover. A bearer that may not

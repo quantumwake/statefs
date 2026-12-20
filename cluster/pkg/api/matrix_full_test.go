@@ -501,13 +501,7 @@ var mxNotApplicable = map[string]string{
 // mxIsolationExceptions are routes whose documented answer gives a 2xx to
 // a caller with no path to the namespace. They are listed, not hidden:
 // each is a reported finding for the owner to rule on.
-var mxIsolationExceptions = map[string]string{
-	// §3: routing applies the tenant wall only. A seat of the tenant with
-	// no path, and any application key for any tenant (server.go:742-751,
-	// SR-32b), gets 200 with the namespace's group, member address and
-	// status. No rows, no display name, no scope.
-	"route": "GET /api/v1/cluster/route/{id} answers placement inside the tenant wall (§3); an application routes every tenant (SR-32b)",
-}
+var mxIsolationExceptions = map[string]string{}
 
 // mxKnownDefect names the code defect a cell records, and where it is
 // being fixed, or "". A known defect is logged, not failed. When the fix
