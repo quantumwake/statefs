@@ -9,8 +9,9 @@ When the deployment mints tickets, every append/scan to a member carries:
   to the ticket — both sides derive the MAC key from the ticket's
   signature (HKDF), so no extra secret is ever distributed.
 
-Deployments without minting behave as before: the first probe answers
-404 and signing stays off for the client's lifetime. Pure stdlib crypto
+Deployments without minting behave as before: the first probe answers 404
+with the text "ticket minting not enabled", and signing stays off for the
+client's lifetime. Any other 404 is about one namespace. Pure stdlib crypto
 (hashlib/hmac) — mirrors Go's ``pkg/ticket`` byte for byte.
 """
 
@@ -19,6 +20,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import secrets
 import time
 from typing import Dict, Optional, Tuple
@@ -27,6 +29,25 @@ TICKET_HEADER = "X-Statefs-Ticket"
 TS_HEADER = "X-Statefs-TS"
 NONCE_HEADER = "X-Statefs-Nonce"
 MAC_HEADER = "X-Statefs-MAC"
+
+
+# The directory's answer when it signs no tickets. The text is part of the
+# contract: a 404 for one namespace has another one.
+MINTING_OFF = "ticket minting not enabled"
+
+# What Go's HTTP server answers for a path that it does not have.
+NO_ROUTE = "404 page not found"
+
+
+def minting_off(body: str) -> bool:
+    """True when a 404 of the ticket route is about the deployment, not about
+    the namespace that was asked for."""
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        return body.strip() == MINTING_OFF
+
+    return isinstance(answer, dict) and answer.get("error") == MINTING_OFF
 
 
 def _b64url_decode(part: str) -> bytes:

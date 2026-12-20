@@ -12,6 +12,11 @@
 - An administrator key with `manage` and no `read` may now use the team
   routes (403 → 200).
 - A direct grant of `none` logs `grant kinds cleared`.
+- The Go and the Python client: one namespace that is gone no longer turns
+  the tickets off for the others. The clients read each 404 of
+  `GET /auth/ticket` as "this deployment gives no tickets", and then sent
+  every request of that process without one. Now only the answer "ticket
+  minting not enabled" does that.
 
 ## v0.7.4 (2026-12-19)
 
