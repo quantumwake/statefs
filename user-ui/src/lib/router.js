@@ -60,6 +60,28 @@ export function navigate(path, { replace = false } = {}) {
 
 const snapshot = () => window.location.pathname
 
+// The query string of the address: a list keeps its filters and its sort here,
+// so Back, Forward and a reload keep them. `useSearch` answers the parameters
+// as an object; `setSearch(values)` writes them (an empty value leaves the
+// parameter out) and keeps the path and the fragment. A push adds a step to the
+// history; `replace` does not (typing in a text box).
+const searchNow = () => window.location.search
+export function useSearch() {
+  const search = useSyncExternalStore(subscribe, searchNow, searchNow)
+  return Object.fromEntries(new URLSearchParams(search))
+}
+
+export function setSearch(values, { replace = false } = {}) {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(values)) if (v) q.set(k, v)
+  const text = q.toString()
+  const path = window.location.pathname + (text ? '?' + text : '') + window.location.hash
+  if (path === window.location.pathname + window.location.search + window.location.hash) return
+  if (replace) window.history.replaceState(null, '', path)
+  else window.history.pushState(null, '', path)
+  notify()
+}
+
 // useRoute: the parsed current route.
 export function useRoute() {
   const pathname = useSyncExternalStore(subscribe, snapshot, snapshot)

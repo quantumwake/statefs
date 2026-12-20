@@ -7,14 +7,30 @@
 import * as Kinds from './allowedKinds'
 import { sponsorsOwner } from './access'
 
-// sourceWords: where an effective grant comes from. "Direct", or the
-// teams. A direct grant over a team grant says so.
+// sourceParts: where an effective grant comes from, in parts, so a screen can
+// make each team a link. { lead, tie, teams }: the lead ("Direct", "No access",
+// "Team", "Teams"), then the tie ("replaces team", "overrides team") and the
+// team names. A direct none that no team reaches is only "Direct".
+//   Team reviewers                    Teams a, b
+//   Direct                            Direct · replaces team reviewers
+//   No access · overrides team reviewers
+// An older directory says only that a team is replaced: the names are empty
+// and the tie says "a team".
+export function sourceParts(g) {
+  if (g && !Kinds.isDirect(g) && g.teams?.length) return { lead: g.teams.length === 1 ? 'Team' : 'Teams', tie: '', teams: g.teams }
+  const names = g?.replaces || []
+  const none = g?.access === 'none'
+  const verb = none ? 'overrides' : 'replaces'
+  if (names.length) return { lead: none ? 'No access' : 'Direct', tie: `${verb} ${names.length === 1 ? 'team' : 'teams'}`, teams: names }
+  if (g?.replaces_team) return { lead: none ? 'No access' : 'Direct', tie: `${verb} a team`, teams: [] }
+  return { lead: 'Direct', tie: '', teams: [] }
+}
+
+// sourceWords: the same, as one line of text.
 export function sourceWords(g) {
-  if (!g || Kinds.isDirect(g) || !g.teams?.length) {
-    if (!g?.replaces?.length) return g?.replaces_team ? 'Direct, replaces a team' : 'Direct'
-    return `Direct, replaces ${g.replaces.length === 1 ? 'team' : 'teams'} ${g.replaces.join(', ')}`
-  }
-  return `${g.teams.length === 1 ? 'Team' : 'Teams'} ${g.teams.join(', ')}`
+  const { lead, tie, teams } = sourceParts(g)
+  if (!tie) return `${lead}${teams.length ? ` ${teams.join(', ')}` : ''}`
+  return `${lead} \u00b7 ${tie}${teams.length ? ` ${teams.join(', ')}` : ''}`
 }
 
 // underTeam: a team also reaches this pair, so a direct grant replaces it

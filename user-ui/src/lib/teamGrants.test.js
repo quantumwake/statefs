@@ -34,8 +34,8 @@ describe('effectiveGrants', () => {
 
 describe('sourceWords for a direct none', () => {
   it('names the teams it replaces, or says a team when only replaces_team is known', () => {
-    expect(sourceWords({ source: 'direct', access: 'none', replaces: ['reviewers'] })).toBe('Direct, replaces team reviewers')
-    expect(sourceWords({ source: 'direct', access: 'none', replaces: [], replaces_team: true })).toBe('Direct, replaces a team')
+    expect(sourceWords({ source: 'direct', access: 'none', replaces: ['reviewers'] })).toBe('No access \u00b7 overrides team reviewers')
+    expect(sourceWords({ source: 'direct', access: 'none', replaces: [], replaces_team: true })).toBe('No access \u00b7 overrides a team')
     expect(sourceWords({ source: 'direct', access: 'none', replaces: [] })).toBe('Direct')
   })
 })
@@ -43,8 +43,8 @@ describe('sourceWords for a direct none', () => {
 describe('sourceWords', () => {
   it('says direct, the teams, or what a direct grant replaces', () => {
     expect(sourceWords({ source: 'direct', replaces: [] })).toBe('Direct')
-    expect(sourceWords({ source: 'direct', replaces: ['reviewers'] })).toBe('Direct, replaces team reviewers')
-    expect(sourceWords({ source: 'direct', replaces: ['a', 'b'] })).toBe('Direct, replaces teams a, b')
+    expect(sourceWords({ source: 'direct', replaces: ['reviewers'] })).toBe('Direct \u00b7 replaces team reviewers')
+    expect(sourceWords({ source: 'direct', replaces: ['a', 'b'] })).toBe('Direct \u00b7 replaces teams a, b')
     expect(sourceWords({ source: 'reviewers', teams: ['reviewers'] })).toBe('Team reviewers')
     expect(sourceWords({ source: 'a, b', teams: ['a', 'b'] })).toBe('Teams a, b')
   })

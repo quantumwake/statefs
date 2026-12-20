@@ -1,7 +1,7 @@
 // The access sections (identity views A and C): the paths as a list, a
 // replaced route struck through, and nothing at all on 404 (a caller who may
 // not read the answer, or a directory without the route).
-import { it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 // The canvas needs a real layout engine; jsdom has none. The window's list
 // and its More are what these tests read.
@@ -266,4 +266,106 @@ it('marks the graph window partial, and its More reads the next page', async () 
   fireEvent.click(screen.getByRole('button', { name: 'More' }))
   expect((await screen.findAllByText('Access · 2')).length).toBeGreaterThan(1)
   expect(screen.queryAllByRole('button', { name: 'More', hidden: true })).toHaveLength(0)
+})
+
+// R1: the heading of Granted counts the rows that the list shows: a direct
+// none and a team grant too, not only the read and write grants.
+it('R1: the Granted heading counts the rows of the list under it, a none included', async () => {
+  const kay = { id: 'm-kay', username: 'kay', kind: 'person', created_at: '2026-12-01T00:00:00Z' }
+  const rows = [
+    { membership_id: 'm-kay', username: 'kay', namespace: 'n-a', source: 'direct', access: 'read', kinds: [] },
+    { membership_id: 'm-kay', username: 'kay', namespace: 'n-b', source: 'direct', access: 'write', kinds: [] },
+    { membership_id: 'm-kay', username: 'kay', namespace: 'n-c', source: 'direct', access: 'none', kinds: [] },
+    { membership_id: 'm-kay', username: 'kay', namespace: 'n-d', source: 'reviewers', access: 'read', kinds: [] },
+  ]
+  global.fetch = vi.fn(async (url) => {
+    const u = String(url)
+    const ok = (body) => ({ ok: true, status: 200, json: async () => body })
+    if (u.includes('/auth/token')) return ok({ token: 't', tenant: 'acme', claims: { sub: 'alice', tenant: 'acme', membership: 'm-alice', is_admin: true, caps: ['read', 'write', 'own', 'manage'] } })
+    if (u.includes('/api/v1/tenant/grants')) return ok({ grants: rows })
+    if (u.includes('/api/v1/cluster/namespaces/')) return ok({ namespace: 'n-a', display_name: 'a' })
+    return ok({ namespaces: [], grants: [] })
+  })
+  await api.login('alice', 'x', 'acme')
+  // the directory's counts hold the read and write grants only: 2 of the 4 rows
+  show(<MemberDetails member={kay} graph={{ members: [kay], people: [kay], authenticators: [], grants: [], granted_counts: { 'm-kay': { read: 1, write: 1 } } }} grantsTick={0} onGrant={vi.fn()} onCredential={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} enrollment={{ url: null }} />)
+  expect(await screen.findByText('Granted · 4')).toBeTruthy()
+  expect(screen.queryByText(/direct$/)).toBeNull()
+})
+
+// R3: a seat with a direct none that is an administrator (an owner, a sponsor)
+// is in the view, but maybe on a page that is not loaded. It must not show as
+// "no access".
+describe('R3: a none seat that the loaded pages do not list', () => {
+  const NONE = { grants: [{ membership_id: 'm-adm', username: 'adm', namespace: 'orders', source: 'direct', access: 'none', kinds: [] }] }
+  const own = { username: 'adm', member_kind: 'person', is_admin: true, effective: { access: 'write', kinds: null }, routes: [{ type: 'admin', access: 'write', replaced: false }, { type: 'direct', access: 'none', replaced: false }] }
+  function world({ ownAnswer, next = 'c2' }) {
+    global.fetch = vi.fn(async (url) => {
+      const u = new URL(String(url), 'http://x')
+      const ok = (body) => ({ ok: true, status: 200, json: async () => body })
+      if (u.pathname === '/auth/token') return ok({ token: 't', tenant: 'acme', claims: { sub: 'alice', tenant: 'acme', membership: 'm-alice', is_admin: true, caps: ['read', 'write', 'own', 'manage'] } })
+      if (u.pathname === '/api/v1/tenant/access/namespace') {
+        if (u.searchParams.get('username') === 'adm') return ownAnswer()
+        return ok({ items: [{ username: 'dee', member_kind: 'person', ...dee.items[0] }], next })
+      }
+      if (u.pathname === '/api/v1/tenant/grants') return ok(NONE)
+      return ok({})
+    })
+  }
+
+  it('reads its own row of the view, and shows it with its routes', async () => {
+    world({ ownAnswer: () => ({ ok: true, status: 200, json: async () => ({ items: [own], next: '' }) }) })
+    await api.login('alice', 'x', 'acme')
+    show(<NamespaceAccess ns={{ namespace: 'orders', display_name: 'orders' }} />)
+    expect(await screen.findByText('administrator: write access')).toBeTruthy()
+    expect(screen.getByText('direct grant: no access (overrides teams)')).toBeTruthy()
+    expect(screen.queryByText('no access')).toBeNull()
+    expect(screen.queryByText('not loaded yet')).toBeNull()
+    expect(global.fetch.mock.calls.some(([u]) => String(u).includes('access/namespace?namespace=orders&username=adm'))).toBe(true)
+  })
+
+  it('says "not loaded yet", not "no access", while the row is read and when the read fails', async () => {
+    let release
+    world({ ownAnswer: () => new Promise((r) => { release = () => r({ ok: false, status: 500, json: async () => ({ error: 'down' }) }) }) })
+    await api.login('alice', 'x', 'acme')
+    show(<NamespaceAccess ns={{ namespace: 'orders', display_name: 'orders' }} />)
+    expect(await screen.findByText('not loaded yet')).toBeTruthy()
+    expect(screen.queryByText('no access')).toBeNull()
+    await act(async () => { release() })
+    expect(screen.getByText('not loaded yet')).toBeTruthy()
+    expect(screen.queryByText('no access')).toBeNull()
+  })
+
+  it('a seat that reaches nothing is "no access", once the read says it has no row', async () => {
+    world({ ownAnswer: () => ({ ok: true, status: 200, json: async () => ({ items: [], next: '' }) }) })
+    await api.login('alice', 'x', 'acme')
+    show(<NamespaceAccess ns={{ namespace: 'orders', display_name: 'orders' }} />)
+    expect(await screen.findByText('no access')).toBeTruthy()
+    expect(screen.queryByText('not loaded yet')).toBeNull()
+  })
+
+  it('with every page loaded, no extra read is made: the none is "no access" at once', async () => {
+    world({ next: '', ownAnswer: () => { throw new Error('must not be read') } })
+    await api.login('alice', 'x', 'acme')
+    show(<NamespaceAccess ns={{ namespace: 'orders', display_name: 'orders' }} />)
+    expect(await screen.findByText('no access')).toBeTruthy()
+    expect(global.fetch.mock.calls.some(([u]) => String(u).includes('username=adm'))).toBe(false)
+  })
+
+  it('view A reads the same row for a seat that the loaded pages do not list', async () => {
+    global.fetch = vi.fn(async (url) => {
+      const u = new URL(String(url), 'http://x')
+      const ok = (body) => ({ ok: true, status: 200, json: async () => body })
+      if (u.pathname === '/auth/token') return ok({ token: 't', tenant: 'acme', claims: { sub: 'alice', tenant: 'acme', membership: 'm-alice', is_admin: true, caps: ['read', 'write', 'own', 'manage'] } })
+      if (u.pathname === '/api/v1/tenant/access/seat') return ok({ items: [{ ...dee.items[0], namespace: 'other', display_name: 'other' }], next: 'c2' })
+      if (u.pathname === '/api/v1/tenant/access/namespace') return ok({ items: [own], next: '' })
+      if (u.pathname === '/api/v1/tenant/grants') return ok(NONE)
+      if (u.pathname.startsWith('/api/v1/cluster/namespaces/')) return ok({ namespace: 'orders', display_name: 'Orders' })
+      return ok({})
+    })
+    await api.login('alice', 'x', 'acme')
+    show(<SeatAccess member={{ username: 'adm' }} />)
+    expect(await screen.findByText('administrator: write access')).toBeTruthy()
+    expect(screen.queryByText('no access')).toBeNull()
+  })
 })

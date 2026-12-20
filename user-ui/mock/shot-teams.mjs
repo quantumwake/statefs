@@ -54,7 +54,7 @@ async function fresh(page) {
 
 // grantRow: the row of the Grants page for a seat and a namespace. The row is a button;
 // a click opens it, and Change is in the open row.
-const grantRow = (page, who, ns) => page.getByRole('button', { name: new RegExp('^' + who) }).filter({ hasText: ns }).first()
+const grantRow = (page, who, ns) => page.getByRole('button', { name: new RegExp('^' + who + ' on ' + ns) }).first()
 
 async function changeGrant(page, who, ns) {
   await fresh(page) // no other row is open, so there is one Change button

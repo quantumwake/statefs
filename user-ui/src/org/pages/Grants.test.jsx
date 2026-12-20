@@ -54,7 +54,7 @@ describe('one row for each seat and namespace', () => {
   it('a direct grant over a team grant is one row, and says which team it replaces', async () => {
     show()
     const cy = await rowOf('cy')
-    expect(cy.textContent).toContain('Direct, replaces team reviewers')
+    expect(cy.textContent).toContain('Direct · replaces team reviewers')
     expect(cy.textContent).toContain('Read')
     expect(screen.getAllByRole('button', { name: /^cy / })).toHaveLength(1)
   })
@@ -149,7 +149,7 @@ describe('a direct none over a team grant', () => {
     show()
     const kay = await rowOf('kay')
     expect(kay.textContent).toContain('No access')
-    expect(kay.textContent).toContain('Direct, replaces team reviewers')
+    expect(kay.textContent).toContain('No access · overrides team reviewers')
     expect(kay.textContent).not.toMatch(/Read/)
     expect(screen.getAllByRole('button', { name: /^kay / })).toHaveLength(1)
   })

@@ -640,6 +640,11 @@ describe('the mock answers as the directory does (mock/contract/direct-none.json
     // the directory scenario: reviewers give WRITE on the namespace, the seat has a direct none over it
     expect((await w.call('alice', 'PUT', `${T}/reviewers/grants`, { namespace: w.ns.Clickstream, access: 'write' })).status).toBe(200)
     expect((await w.call('alice', 'POST', DIRECT, { username: 'coder', namespace: w.ns.Clickstream, access: 'none' })).status).toBe(200)
+    // the directory's administrator is a member of the team too. A seat cannot add itself, so another administrator does.
+    expect((await w.call('alice', 'PATCH', '/api/v1/tenant/members/carol', { is_admin: true })).status).toBe(200)
+    const again = await fetch(w.base + '/auth/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'carol', password: 'demo', tenant: 'acme' }) })
+    w.tokens.carol = (await again.json()).token
+    expect((await w.call('carol', 'PUT', `${T}/reviewers/members/alice`)).status).toBe(200)
     expect((await w.call('alice', 'POST', DIRECT, { username: 'alice', namespace: w.ns.Clickstream, access: 'none' })).status).toBe(200)
   })
 
@@ -660,9 +665,11 @@ describe('the mock answers as the directory does (mock/contract/direct-none.json
     expect(Object.keys(got).sort()).toEqual(Object.keys(want).sort())
     expect(got.effective).toEqual(want.effective)
     for (const type of ['admin', 'direct']) expect(got.routes.find((r) => r.type === type)).toEqual(want.routes.find((r) => r.type === type))
-    // alice is in no team here: the team route is the fixture's, by its keys
-    const team = want.routes.find((r) => r.type === 'team')
-    expect(Object.keys(team).sort()).toEqual(['access', 'replaced', 'team', 'type'])
+    // the directory's administrator is in team reviewers: so is alice here (see beforeAll), and the team route is compared whole
+    expect(got.routes.find((r) => r.type === 'team')).toEqual(want.routes.find((r) => r.type === 'team'))
+    expect(got.routes.map((r) => r.type).sort()).toEqual(want.routes.map((r) => r.type).sort())
+    // alice leaves the team again: a seat under a team grant is not the seat the next test sets a none for
+    expect((await w.call('carol', 'DELETE', `${T}/reviewers/members/alice`)).status).toBe(200)
   })
 
   it('a bad access and an owner none with empty kinds are answered as the directory answers', async () => {

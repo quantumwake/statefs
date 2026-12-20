@@ -87,6 +87,8 @@ const btn = (el, name) => within(el).getByRole('button', { name })
 const none = (el, name) => expect(within(el).queryByRole('button', { name })).toBeNull()
 const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
 const status = () => screen.findByRole('status')
+// A removed row stays where it was, marked Removed (the order holds after an action).
+const stays = (name) => waitFor(() => expect(screen.getByRole('button', { name: new RegExp(`^${name} `) }).closest('tr').textContent).toContain('Removed'))
 
 describe('what each row offers, and to whom', () => {
   it('an administrator with manage: a team row offers No access first, Change, and both team removals', async () => {
@@ -182,14 +184,14 @@ describe('No access for a seat here', () => {
 })
 
 describe('Revoke', () => {
-  it('(a) a direct grant with no team: the result is no access; after it, a line says so and the row is gone', async () => {
+  it('(a) a direct grant with no team: the result is no access; after it, a line says so and the row stays, marked Removed', async () => {
     show()
     const eve = await rowOf('eve')
     fireEvent.click(btn(eve, 'Revoke'))
     expect(await screen.findByText('eve loses access.')).toBeTruthy()
     accept()
     expect((await status()).textContent).toContain('eve no longer has a direct grant here. eve has no access here now.')
-    await waitFor(() => expect(screen.queryByRole('button', { name: /^eve / })).toBeNull())
+    await stays('eve')
     expect(calls).toContain(`DELETE /api/v1/tenant/grants?username=eve&namespace=${NS}`)
   })
 
@@ -227,6 +229,46 @@ describe('Revoke', () => {
     expect(await screen.findByText(/^kay gets write access through team reviewers \(more than now\)\. Ownership, administrator rights and sponsorship are not counted here: this list does not show them\.$/)).toBeTruthy()
   })
 
+  // R4: the log line names whose none goes, where, and what applies now
+  it('R4: the revoke of a none logs the grant and the team that applies again', async () => {
+    const ctx = show()
+    fireEvent.click(btn(await rowOf('kay'), 'Revoke'))
+    await screen.findByText(/^kay gets write access through team reviewers/)
+    accept()
+    await status()
+    expect(ctx.log).toHaveBeenCalledWith("kay's no-access grant on orders is removed; team reviewers applies again")
+    expect(ctx.log.mock.calls.flat().join('\n')).not.toContain('none access')
+  })
+
+  it('R4: two teams are named together; the line says "teams T, U"', async () => {
+    dir.teams[1].seats.push('kay')
+    const ctx = show()
+    fireEvent.click(btn(await rowOf('kay'), 'Revoke'))
+    await screen.findByText(/^kay gets write access through team reviewers/)
+    accept()
+    await status()
+    expect(ctx.log).toHaveBeenCalledWith("kay's no-access grant on orders is removed; teams reviewers, writers applies again")
+  })
+
+  it('R4: when no team applies, the line says the seat has no access there now', async () => {
+    dir.direct.nia = 'none'
+    const ctx = show({ members: [...MEMBERS, { id: 'm-nia', username: 'nia', kind: 'person' }] })
+    fireEvent.click(btn(await rowOf('nia'), 'Revoke'))
+    await screen.findByText(/^nia has no access, and still has none\./)
+    accept()
+    await status()
+    expect(ctx.log).toHaveBeenCalledWith("nia's no-access grant on orders is removed; nia has no access there now")
+  })
+
+  it('R4: a revoke of a read or write grant keeps its words', async () => {
+    const ctx = show()
+    fireEvent.click(btn(await rowOf('eve'), 'Revoke'))
+    await screen.findByText('eve loses access.')
+    accept()
+    await status()
+    expect(ctx.log).toHaveBeenCalledWith('write access of eve on orders revoked')
+  })
+
   it('the line goes at the next action, or on Dismiss', async () => {
     show()
     fireEvent.click(btn(await rowOf('eve'), 'Revoke'))
@@ -239,7 +281,7 @@ describe('Revoke', () => {
 })
 
 describe("Remove the grant of team T", () => {
-  it('names how many seats lose access, who, and which route keeps each one; then the row is gone', async () => {
+  it('names how many seats lose access, who, and which route keeps each one; then the row stays, marked Removed', async () => {
     show()
     const ana = await rowOf('ana')
     fireEvent.click(btn(ana, "Remove the grant of team reviewers on orders"))
@@ -251,7 +293,7 @@ describe("Remove the grant of team T", () => {
     accept()
     await waitFor(() => expect(calls).toContain(`DELETE /api/v1/tenant/teams/reviewers/grants?namespace=${NS}`))
     expect((await status()).textContent).toContain('Team reviewers no longer gives access on orders. 2 seats lost access.')
-    await waitFor(() => expect(screen.queryByRole('button', { name: /^ana / })).toBeNull())
+    await stays('ana')
   })
 
   it('an owner removes it for the whole team, and the directory is asked', async () => {
@@ -273,7 +315,7 @@ describe('Remove a seat from a team', () => {
     accept()
     await waitFor(() => expect(calls).toContain('DELETE /api/v1/tenant/teams/reviewers/members/ana'))
     expect((await status()).textContent).toContain('ana left team reviewers.')
-    await waitFor(() => expect(screen.queryByRole('button', { name: /^ana / })).toBeNull())
+    await stays('ana')
   })
 
   it('a seat that keeps access through another team is told so', async () => {
