@@ -20,6 +20,9 @@ type CompactionStats struct {
 	LastError  string    `json:"last_error,omitempty"` // from the last pass (cleared on success)
 	LastTook   string    `json:"last_took,omitempty"`  // wall time of the last pass
 	Namespaces int       `json:"namespaces,omitempty"` // namespaces visited by the last pass
+	// MixedColumns counts merged columns stored as a JSON column because
+	// their source blocks held values of different kinds (no value changed).
+	MixedColumns int64 `json:"mixed_columns,omitempty"`
 }
 
 // Compact runs one compaction pass for the namespace, delegating to the
@@ -120,6 +123,9 @@ func (e *Engine) CompactionStats() CompactionStats {
 
 	st := e.compactStats
 	st.Scheduled = e.compactStop != nil
+	if e.compactor != nil {
+		st.MixedColumns = e.compactor.MixedColumns()
+	}
 	st.OffloadS3 = e.s3 != nil
 	if e.config.Compaction.Interval > 0 {
 		st.Interval = e.config.Compaction.Interval.String()

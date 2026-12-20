@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/quantumwake/statefs/pkg/cache"
@@ -130,6 +131,9 @@ type Compactor struct {
 	config   Config
 	idGen    func() string // produces IDs for merged blocks (the engine passes a UUID generator)
 	logger   *slog.Logger
+
+	// mixedColumns counts noteMixedColumns' columns.
+	mixedColumns atomic.Int64
 
 	// beforeCommit is a test seam, called with the merged block written and
 	// the manifest swap about to run — the window in which a delete or
@@ -356,10 +360,26 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 		allSchemas = append(allSchemas, schema)
 	}
 
-	unionCols := parquet.UnionSchema(allSchemas...)
+	// The column rule across blocks (pkg/parquet UnionSchema): every value of
+	// every source keeps its value in the merged block. The probe reads only
+	// a column whose blocks disagree, and only a block whose footer does not
+	// already answer (parquet.NumberColumnsKey).
+	probe := make(parquet.FileProbe, len(sources))
+	for i, src := range sources {
+		ra, size := src.readerAt()
+		probe[i] = parquet.FileSource{ReaderAt: ra, Size: size}
+	}
+
+	unionCols, err := parquet.UnionSchema(ctx, probe, allSchemas...)
+	if err != nil {
+		return fmt.Errorf("merge schemas: %w", err)
+	}
+
 	if len(unionCols) == 0 {
 		return nil
 	}
+
+	c.noteMixedColumns(namespace, unionCols, allSchemas)
 
 	targetTier := types.TierLocal
 	targetStorage := c.local
@@ -462,6 +482,36 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 
 	return nil
 }
+
+// noteMixedColumns logs, and counts, each merged column that is a JSON
+// column although no source block held it as one: its blocks held values
+// of different kinds (a string and a number, or integers beyond 2^53 and
+// fractions), and the JSON column is what keeps every value unchanged.
+// Nothing is lost; the log and the count say that a column's type changed.
+func (c *Compactor) noteMixedColumns(namespace string, unionCols []types.ColumnInfo, schemas [][]types.ColumnInfo) {
+	wasJSON := map[string]bool{}
+	for _, schema := range schemas {
+		for _, column := range schema {
+			if column.Type == types.ColumnTypeJSON {
+				wasJSON[column.Name] = true
+			}
+		}
+	}
+
+	for _, column := range unionCols {
+		if column.Type != types.ColumnTypeJSON || wasJSON[column.Name] {
+			continue
+		}
+
+		c.mixedColumns.Add(1)
+		c.logger.Warn("compaction: a column holds values of different kinds across blocks; the merged block stores it as a JSON column, every value unchanged",
+			"namespace", namespace, "column", column.Name)
+	}
+}
+
+// MixedColumns answers how many merged columns noteMixedColumns has
+// counted since the compactor started.
+func (c *Compactor) MixedColumns() int64 { return c.mixedColumns.Load() }
 
 // mergeResult carries the outcome of streamMerge back to mergeBatch: the total
 // rows written, a bounded sample of records for profiling, and the first error

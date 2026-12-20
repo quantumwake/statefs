@@ -80,7 +80,7 @@ func asFloat32s(value any) ([]float32, error) {
 	case []any:
 		vector := make([]float32, len(typed))
 		for index, element := range typed {
-			number, ok := element.(float64)
+			number, ok := elementFloat(element)
 			if !ok {
 				return nil, fmt.Errorf("element %d is %T, not a number", index, element)
 			}
@@ -105,4 +105,26 @@ func asFloat32s(value any) ([]float32, error) {
 	}
 
 	return nil, nil
+}
+
+// elementFloat answers one element of a JSON array as a float64. The
+// member's append route decodes with UseNumber (types.DecodeRecord), so an
+// element arrives as a json.Number; an embedder's []any can carry float64
+// or an integer.
+func elementFloat(element any) (float64, bool) {
+	switch number := element.(type) {
+	case float64:
+		return number, true
+	case json.Number:
+		value, err := number.Float64()
+		return value, err == nil
+	case float32:
+		return float64(number), true
+	case int64:
+		return float64(number), true
+	case int:
+		return float64(number), true
+	}
+
+	return 0, false
 }

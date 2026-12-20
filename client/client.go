@@ -508,30 +508,16 @@ func (c *Client) Scan(
 }
 
 // normalizeNumbers rewrites each record's json.Number values (getJSON
-// decodes with UseNumber — see below) into int64 when integral, float64
-// otherwise. Without this, every JSON number lands as float64 and int64
+// decodes with UseNumber — see below) into int64 for an integer, float64
+// otherwise, by types.ReadNumber: the member's append rule, made lenient
+// for a read. Without this, every JSON number lands as float64 and int64
 // values past 2^53 — sequence numbers, nanosecond timestamps — silently
-// lose precision (1785086675490691000 became 1.785086675490691e+18).
+// lose precision (1785086675490691000 became 1.785086675490691e+18). A
+// whole float64 at or above 2^63 (written as 10000000000000000000) reads
+// back as that float64.
 func normalizeNumbers(records []types.Record) {
 	for _, rec := range records {
-		for k, v := range rec {
-			num, ok := v.(json.Number)
-			if !ok {
-				continue
-			}
-
-			if i, err := num.Int64(); err == nil {
-				rec[k] = i
-				continue
-			}
-
-			if f, err := num.Float64(); err == nil {
-				rec[k] = f
-				continue
-			}
-
-			rec[k] = num.String()
-		}
+		types.ReadNumbers(rec)
 	}
 }
 

@@ -870,7 +870,7 @@ func TestBindFilteredView_PrunesBlocks(t *testing.T) {
 		TailStart: 40,
 	}
 
-	filtered, err := bindFilteredView(view, []int64{25, 26}, t.TempDir())
+	filtered, err := bindFilteredView(view, []int64{25, 26}, t.TempDir(), castPlan{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -889,7 +889,7 @@ func TestBindFilteredView_PrunesBlocks(t *testing.T) {
 	}
 
 	// A position at the watermark brings the tail back, and only it.
-	filtered, err = bindFilteredView(view, []int64{40}, t.TempDir())
+	filtered, err = bindFilteredView(view, []int64{40}, t.TempDir(), castPlan{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -911,7 +911,7 @@ func TestBindFilteredView_InconsistentView(t *testing.T) {
 		},
 	}
 
-	if _, err := bindFilteredView(view, []int64{25}, t.TempDir()); err == nil {
+	if _, err := bindFilteredView(view, []int64{25}, t.TempDir(), castPlan{}); err == nil {
 		t.Fatal("a view with more refs than files must be refused")
 	}
 }

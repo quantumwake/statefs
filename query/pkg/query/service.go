@@ -705,10 +705,12 @@ func (s *Service) runUnfilteredAccess(
 
 	defer view.Close()
 	logView(ctx, view)
+	casts := viewCastPlan(ctx, view)
 	plan := execution{
 		allowedDir: s.Access.Root,
 		readable:   viewFiles(view),
-		viewSQL:    bindViewSQL(view),
+		viewSQL:    bindViewSQL(view, casts),
+		tailJSON:   casts.tailJSON,
 		userSQL:    userSQL,
 		kind:       kind,
 		scanned:    view.AsOfHead,
@@ -750,7 +752,8 @@ func (s *Service) runFilteredAccess(
 
 	defer view.Close()
 	logView(ctx, view)
-	filtered, err := bindFilteredView(view, sorted, s.Access.Root)
+	casts := viewCastPlan(ctx, view)
+	filtered, err := bindFilteredView(view, sorted, s.Access.Root, casts)
 	if err != nil {
 		return nil, fmt.Errorf("bind filtered view: %w", err)
 	}
@@ -763,6 +766,7 @@ func (s *Service) runFilteredAccess(
 		preSQL:        filtered.preSQL,
 		keepScanOrder: true,
 		viewSQL:       filtered.viewSQL,
+		tailJSON:      casts.tailJSON,
 		userSQL:       userSQL,
 		kind:          kind,
 		scanned:       view.AsOfHead,
@@ -831,17 +835,48 @@ func viewFiles(v *accesspkg.View) []string {
 	return append(files, v.TailFile)
 }
 
-// bindViewSQL renders the `rows` view over a P14 view's local files.
-func bindViewSQL(v *accesspkg.View) string {
-	quoted := make([]string, 0, len(v.BlockFiles))
-	for _, f := range v.BlockFiles {
-		quoted = append(quoted, "'"+escapeLit(f)+"'")
+// viewCastPlan answers planCasts for a view's block files and tail (see
+// numeric.go). A file it cannot read leaves every column as DuckDB's own
+// union types it, as before: the casts keep digits, no other column needs
+// them, so the failure is logged and does not fail the query. A query whose
+// context ended fails on its own a moment later.
+func viewCastPlan(ctx context.Context, view *accesspkg.View) castPlan {
+	plan, err := planCasts(ctx, view.BlockFiles, view.TailFile)
+	if err != nil {
+		queryLogger(ctx).Warn("number columns: the cast plan failed; the view keeps DuckDB's union types", "error", err)
+		return castPlan{}
 	}
 
-	blocks := ""
-	if len(quoted) > 0 {
-		blocks = fmt.Sprintf("SELECT * FROM read_parquet([%s], union_by_name=true)", strings.Join(quoted, ", "))
+	return plan
+}
+
+// bindViewSQL renders the `rows` view over a P14 view's local files. plan
+// names, per block file, the columns read in another type (numeric.go). A
+// file with a cast is read on its own with a REPLACE; each run of files
+// without one is read in one read_parquet, as before, and the sources keep
+// the files' position order.
+func bindViewSQL(v *accesspkg.View, plan castPlan) string {
+	var sources, run []string
+	flush := func() {
+		if len(run) > 0 {
+			sources = append(sources, fmt.Sprintf("SELECT * FROM read_parquet([%s], union_by_name=true)", strings.Join(run, ", ")))
+			run = nil
+		}
 	}
+
+	for _, f := range v.BlockFiles {
+		replace := castReplace(plan.castsOf(f))
+		if replace == "" {
+			run = append(run, "'"+escapeLit(f)+"'")
+			continue
+		}
+
+		flush()
+		sources = append(sources, fmt.Sprintf("SELECT *%s FROM read_parquet('%s')", replace, escapeLit(f)))
+	}
+
+	flush()
+	blocks := strings.Join(sources, " UNION ALL BY NAME ")
 
 	tail := ""
 	if v.TailFile != "" {
@@ -884,6 +919,9 @@ type execution struct {
 	// preSQL runs after the locked config and before viewSQL; a filtered
 	// query uses it to create and fill the `postings` table the view joins.
 	preSQL []string
+
+	// tailJSON names (folded) the tail columns read as JSON (numeric.go).
+	tailJSON map[string]bool
 
 	// viewSQL binds `rows`; userSQL is the caller's text. The gate may
 	// append the row cap to it (checkStatement) and never changes it
@@ -1167,7 +1205,7 @@ func lockDown(ctx context.Context, conn *sql.Conn, plan execution) error {
 
 	// A JSON string the reader would type as UUID, DATE, … is read as the
 	// string it is (jsontypes.go), so the tail unions with the blocks.
-	viewSQL, err := pinJSONStrings(ctx, conn, plan.viewSQL)
+	viewSQL, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailJSON)
 	if err != nil {
 		return &callerError{public: "the query's data view could not be bound", cause: fmt.Errorf("type view json: %w", err)}
 	}

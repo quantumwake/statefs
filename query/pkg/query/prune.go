@@ -59,7 +59,8 @@ func noCleanup() {}
 //	          O(n log n) pass and another copy of it). The binary searches
 //	          below and the join's one-row-per-position rule both rest on it.
 //	allowedDir the directory a spilled posting list is written under
-func bindFilteredView(view *accesspkg.View, sorted []int64, allowedDir string) (filteredView, error) {
+//	casts     per block file, the columns read in another type (numeric.go)
+func bindFilteredView(view *accesspkg.View, sorted []int64, allowedDir string, casts castPlan) (filteredView, error) {
 	// Bad server data must not index out of range: the two slices are
 	// filled together by OpenView and a mismatch means the view is not
 	// the one this join can position.
@@ -73,14 +74,17 @@ func bindFilteredView(view *accesspkg.View, sorted []int64, allowedDir string) (
 		return filteredView{cleanup: noCleanup}, err
 	}
 
-	sources := survivingSources(view, sorted)
+	sources := survivingSources(view, sorted, casts)
 	if len(sources) == 0 {
 		return filteredView{viewSQL: emptyViewSQL, preSQL: preSQL, cleanup: cleanup, files: files}, nil
 	}
 
+	// A SEMI JOIN keeps the positioned rows' own columns only, so a record
+	// column named "position" is not confused with the postings' column
+	// (P2); the helper column has a name no record uses.
 	viewSQL := fmt.Sprintf(
-		"CREATE VIEW rows AS SELECT * EXCLUDE (position) FROM (%s) AS _positioned JOIN postings USING (position)",
-		strings.Join(sources, " UNION ALL BY NAME "))
+		"CREATE VIEW rows AS SELECT * EXCLUDE (%s) FROM (%s) AS _positioned SEMI JOIN postings ON _positioned.%s = postings.position",
+		positionColumn, strings.Join(sources, " UNION ALL BY NAME "), positionColumn)
 	return filteredView{viewSQL: viewSQL, preSQL: preSQL, cleanup: cleanup, files: files}, nil
 }
 
@@ -98,14 +102,15 @@ func bindFilteredView(view *accesspkg.View, sorted []int64, allowedDir string) (
 // assumed because a view is free to carry more blocks than a filter needs
 // (the unfiltered OpenView does), and binding one of those would put rows
 // in the union that the join would only have to throw away.
-func survivingSources(view *accesspkg.View, sorted []int64) []string {
+func survivingSources(view *accesspkg.View, sorted []int64, casts castPlan) []string {
 	sources := make([]string, 0, len(view.Blocks)+1)
 	for i, block := range view.Blocks {
 		if !rangeHasPosition(sorted, block.RowStart, block.RowEnd) {
 			continue
 		}
 
-		sources = append(sources, blockSourceSQL(view.BlockFiles[i], block.RowStart))
+		file := view.BlockFiles[i]
+		sources = append(sources, blockSourceSQL(file, block.RowStart, castReplace(casts.castsOf(file)), casts.rowNumbered[file]))
 	}
 
 	watermark := view.TailWatermark()
@@ -116,16 +121,32 @@ func survivingSources(view *accesspkg.View, sorted []int64) []string {
 	return sources
 }
 
+// positionColumn is the helper column a positioned source tags each row
+// with. A record column may be named "position", so the helper's name is
+// one no record carries by accident.
+const positionColumn = "__statefs_position"
+
 // blockSourceSQL tags every row of one sealed Parquet block with its
 // absolute position. DuckDB's file_row_number is the row's ordinal WITHIN
 // THE FILE, and a block holds exactly [RowStart, RowEnd] in position
 // order, so RowStart + file_row_number IS the position (RFC-0018 §4). The
 // helper column is excluded again, so the view's columns stay the
-// record's own.
-func blockSourceSQL(file string, rowStart int64) string {
+// record's own. replace is castReplace's clause for the file, or "".
+//
+// A block that holds a record column named file_row_number cannot have
+// read_parquet's own added beside it (P2). Its rows are numbered the way
+// the tail's are (tailSourceSQL): row_number() over the scan, in file
+// order, which preserve_insertion_order (on for a filtered plan) keeps.
+func blockSourceSQL(file string, rowStart int64, replace string, ownRowNumber bool) string {
+	if ownRowNumber {
+		return fmt.Sprintf(
+			"SELECT %d + row_number() OVER () - 1 AS %s, *%s FROM read_parquet('%s')",
+			rowStart, positionColumn, replace, escapeLit(file))
+	}
+
 	return fmt.Sprintf(
-		"SELECT %d + file_row_number AS position, * EXCLUDE (file_row_number) FROM read_parquet('%s', file_row_number=true)",
-		rowStart, escapeLit(file))
+		"SELECT %d + file_row_number AS %s, * EXCLUDE (file_row_number)%s FROM read_parquet('%s', file_row_number=true)",
+		rowStart, positionColumn, replace, escapeLit(file))
 }
 
 // tailSourceSQL tags every row of the WAL tail with its absolute
@@ -148,8 +169,8 @@ func blockSourceSQL(file string, rowStart int64) string {
 // are the caller's own, so they carry no position of their own to read.
 func tailSourceSQL(file string, watermark int64) string {
 	return fmt.Sprintf(
-		"SELECT %d + row_number() OVER () - 1 AS position, * FROM read_json_auto('%s')",
-		watermark, escapeLit(file))
+		"SELECT %d + row_number() OVER () - 1 AS %s, * FROM read_json_auto('%s')",
+		watermark, positionColumn, escapeLit(file))
 }
 
 // postingsSetup answers the statements that create and fill the

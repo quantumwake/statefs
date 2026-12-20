@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/quantumwake/statefs/pkg/profile"
@@ -474,6 +475,27 @@ func (e *Engine) readSchemaFileColumns(ctx context.Context, block *types.Block) 
 	return columns, true, err
 }
 
+// decodeProfile decodes a stored profile with its sample rows' numbers
+// exact: UseNumber, then types.ReadNumbers, so an integer beyond 2^53 in a
+// sample row is not rounded. It is a read of stored data, so it never
+// refuses a number (a whole float64 of 1e19 is stored as
+// 10000000000000000000 and reads back as that float64).
+func decodeProfile(profileJSON string) (*types.NamespaceProfile, error) {
+	decoder := json.NewDecoder(strings.NewReader(profileJSON))
+	decoder.UseNumber()
+
+	var p types.NamespaceProfile
+	if err := decoder.Decode(&p); err != nil {
+		return nil, fmt.Errorf("unmarshal profile: %w", err)
+	}
+
+	for _, row := range p.SampleRows {
+		types.ReadNumbers(row)
+	}
+
+	return &p, nil
+}
+
 // Profile returns column statistics and a data sample for a namespace.
 // It first checks for a pre-computed profile (generated during compaction).
 // If none exists, it computes one on-demand from the first 1000 rows.
@@ -488,11 +510,7 @@ func (e *Engine) Profile(ctx context.Context, namespace string) (*types.Namespac
 		return nil, fmt.Errorf("get profile: %w", err)
 	}
 	if profileJSON != "" {
-		var p types.NamespaceProfile
-		if err := json.Unmarshal([]byte(profileJSON), &p); err != nil {
-			return nil, fmt.Errorf("unmarshal profile: %w", err)
-		}
-		return &p, nil
+		return decodeProfile(profileJSON)
 	}
 
 	// No pre-computed profile — compute on-demand from the first 1000 rows.

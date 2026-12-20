@@ -31,6 +31,30 @@
   `POST /auth/token` no longer makes the key itself the bearer for the life
   of the process. That call fails, and the next one asks again. A directory
   with no such route still gets the key, and is asked at each call.
+- A value in a column that holds another kind of value is stored
+  unchanged. Before, the seal typed a column from its first value: a
+  string or a bool after a number was stored as `0` (`[{"p":10},{"p":"x"}]`
+  read back `10, 0` once sealed), a fraction after an integer was
+  truncated, and compaction of a `"007"` block with a `7` block stored
+  `0, 7`. This was silent data loss through HTTP. Now each block column
+  gets one type that keeps every value and its digits: int64 and float64
+  values are float64 when every integer is within ±2^53, int64 when every
+  float is a whole number within ±2^53, and a JSON column otherwise; any
+  other mix of kinds is a JSON column (parquet's JSON type, read back as
+  the original values; DuckDB queries see it as JSON). A seal
+  or a merge that makes a JSON column logs a warning and counts it
+  (`mixed_columns` in the engine metrics and the compaction stats).
+  Values already stored as `0` cannot be recovered.
+- An embedder's int8, int16 and unsigned values are stored exactly; they
+  were stored as `0`. A uint64 above the int64 range is refused.
+- Compaction and the query service merge a column that is float64 in
+  some blocks and int64 in others by the same rule, so a merge never
+  rounds an integer. The query service also counts the WAL tail, folds
+  column names as DuckDB does, and reads a column named `position` or
+  `file_row_number` correctly in a filtered query.
+- This is step 1 of 2 of exact integers (see the next release). It
+  changes no value stored by v0.7.4, and the append route still decodes
+  as before. Deploy it to every member before step 2.
 
 ## v0.7.4 (2026-12-19)
 

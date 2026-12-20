@@ -356,6 +356,7 @@ func (e *Engine) sealRowGroupBytes() int64 {
 // correctness gap.
 func (e *Engine) streamSealBlock(ctx context.Context, path string, records []types.Record) (int64, error) {
 	columns := parquet.DiscoverColumns(records)
+	e.noteMixedColumns(path, columns)
 
 	pr, pw := io.Pipe()
 	encErr := make(chan error, 1)
@@ -454,5 +455,23 @@ func (e *Engine) retireHead(namespace string, h *nsHandle, head *segment) {
 	}
 	if err := os.Remove(walPath); err != nil && !os.IsNotExist(err) {
 		e.logger.Warn("wal: remove on seal failed", "namespace", namespace, "path", walPath, "error", err)
+	}
+}
+
+// noteMixedColumns logs, and counts in the engine metrics, each column a
+// seal stores as a JSON column: the segment held values of different kinds
+// in it (a string and a number, a bool and a number, or integers beyond
+// 2^53 and fractions), and the JSON column keeps every value unchanged
+// (pkg/parquet columns.go). Before, such a value was stored as 0, truncated
+// or rounded.
+func (e *Engine) noteMixedColumns(path string, columns []types.ColumnInfo) {
+	for _, column := range columns {
+		if column.Type != types.ColumnTypeJSON {
+			continue
+		}
+
+		e.metrics.MixedColumns.Add(1)
+		e.logger.Warn("seal: a column holds values of different kinds; the block stores it as a JSON column, every value unchanged",
+			"block", path, "column", column.Name)
 	}
 }

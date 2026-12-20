@@ -40,6 +40,10 @@ type Snapshot struct {
 	Evictions     int64
 	RecoveredRows int64
 	RecoveryNanos int64
+	// MixedColumns counts the columns a seal stored as a JSON column because
+	// the segment held values of different kinds in them (pkg/parquet
+	// columns.go). No value changed; the count says a column's type did.
+	MixedColumns int64
 
 	// Durability-step latency (the WAL Sync under WALSync="always"/"interval", or the
 	// buffer Flush under "off"), approximate quantiles from a fixed-bucket histogram (ns).
@@ -145,6 +149,7 @@ type State struct {
 	Evictions     atomic.Int64
 	RecoveredRows atomic.Int64
 	RecoveryNanos atomic.Int64
+	MixedColumns  atomic.Int64
 
 	mu        sync.Mutex
 	fsync     latencyHist
@@ -255,6 +260,7 @@ func (m *State) Snapshot() Snapshot {
 	mp.SealFailures = m.SealFails.Load()
 	mp.Evictions = m.Evictions.Load()
 	mp.RecoveredRows = m.RecoveredRows.Load()
+	mp.MixedColumns = m.MixedColumns.Load()
 	mp.RecoveryNanos = m.RecoveryNanos.Load()
 
 	if m.residentFn != nil {

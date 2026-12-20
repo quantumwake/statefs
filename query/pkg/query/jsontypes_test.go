@@ -40,7 +40,7 @@ func viewOver(t *testing.T, blockSQL, tail string) (*sql.Conn, string) {
 		}
 		v.BlockFiles = []string{b}
 	}
-	stmt, err := pinJSONStrings(context.Background(), conn, bindViewSQL(v))
+	stmt, err := pinJSONStrings(context.Background(), conn, bindViewSQL(v, castPlan{}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,12 +114,12 @@ func TestPinJSONStrings_FilteredTailSource(t *testing.T) {
 	os.WriteFile(f, []byte(`{"to": "25fde3bf-8c08-4b6a-957b-23feaf07ee33"}`+"\n"), 0o644)
 	db, _ := sql.Open("duckdb", "")
 	defer db.Close()
-	stmt, err := pinJSONStrings(context.Background(), db, tailSourceSQL(f, 7))
+	stmt, err := pinJSONStrings(context.Background(), db, tailSourceSQL(f, 7), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var typ, pos string
-	if err := db.QueryRow("SELECT typeof(\"to\"), CAST(position AS VARCHAR) FROM ("+stmt+")").Scan(&typ, &pos); err != nil {
+	if err := db.QueryRow("SELECT typeof(\"to\"), CAST("+positionColumn+" AS VARCHAR) FROM ("+stmt+")").Scan(&typ, &pos); err != nil {
 		t.Fatal(err)
 	}
 	if typ != "VARCHAR" || pos != "7" {
