@@ -2,7 +2,9 @@
 // shot-none.mjs: screenshots of a direct grant of access none in home, against
 // the dev mock, from the BUILT console (vite preview of dist/): the grant
 // window with "No access" offered (and chosen), the Grants page with a none
-// row, and the access paths of a seat with a none (list and graph).
+// row, the access paths of a seat with a none (a line of the list: the
+// directory does not list such a seat, so there is no graph edge), and the
+// confirm of Revoke on a none (read from the grants list).
 // DEV-ONLY (playwright is a dev dependency). It starts, and stops, only its
 // own servers, all on 127.0.0.1.
 //
@@ -98,13 +100,17 @@ for (const [width, size] of [[1440, 'wide'], [400, 'phone']]) {
     await section(page, 'Members')
     await page.getByRole('button', { name: /^coder/ }).first().click()
     await page.getByText(/^Access paths/i).first().click().catch(() => {})
-    await page.getByText(/direct grant: no access/).first().waitFor()
-    await page.getByText(/direct grant: no access/).first().scrollIntoViewIfNeeded()
+    await page.getByText('No access: a direct none over team reviewers').first().waitFor()
+    await page.getByText('No access: a direct none over team reviewers').first().scrollIntoViewIfNeeded()
     await shot('14-none-access-paths')
-    await button(page, 'Show as a graph').first().click()
-    await page.getByText('dashed: replaced, does not count').waitFor()
-    await page.waitForTimeout(900)
-    await shot('15-none-access-graph')
+    await page.keyboard.press('Escape')
+    // Revoke of the none: the confirm says what the team gives (the biggest step up)
+    await fresh(page)
+    await section(page, 'Grants')
+    await grantRow(page, 'coder', 'Clickstream').click()
+    await button(page, 'Revoke').click()
+    await page.getByText(/coder gets read access through team reviewers \(more than now\)/).waitFor()
+    await shot('16-none-revoke-confirm')
     await context.close()
   }
 }
