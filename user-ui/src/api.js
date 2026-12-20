@@ -318,6 +318,12 @@ export const api = {
     return get('/api/v1/cluster/namespaces?q=' + enc(q) + '&limit=' + limit + '&offset=' + offset + (owner ? '&owner=' + enc(owner) : '') +
       (group.class ? '&class=' + enc(group.class) : '') + (group.unclassified ? '&unclassified=true' : '') + (group.counts ? '&counts=true' : '') + (group.tags ? '&tags=true' : ''))
   },
+  // namespacesWithScope: the newest namespaces whose scope holds every pair of
+  // `scope` (AND). The directory filters, with its index on the scope; the
+  // console never filters a page itself, because what it drops may hide what
+  // the next page holds. The route has no offset, and it reads `scope` only
+  // when q is absent.
+  namespacesWithScope: (scope, limit = 100) => get('/api/v1/cluster/namespaces?scope=' + enc(JSON.stringify(scope)) + '&limit=' + limit),
   namespaceMeta: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns)),
   // createNamespace: the scope is built by lib/kinds.js (what the
   // namespace is for); the server takes any labels.
