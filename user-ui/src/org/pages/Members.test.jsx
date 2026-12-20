@@ -330,3 +330,16 @@ describe('the re-check of #73 (N-B1, the scroll latch, B7, the counts)', () => {
     expect(toggle().textContent).toBe('1 sponsored')
   })
 })
+
+describe('the count of administrators a member sponsors', () => {
+  it('a sponsor named constructor, with no administrator, shows only its seats', async () => {
+    const seat = (username, kind, more = {}) => ({ id: 'm-' + username, identity_id: 'i-' + username, username, kind, created_at: '2026-12-04T00:00:00Z', ...more })
+    const people = [...MEMBERS,
+      seat('constructor', 'person'), seat('c-bot', 'agent', { sponsor: 'constructor' }),
+      seat('ops-bot', 'agent', { sponsor: 'alice', is_admin: true })] // an administrator elsewhere: the map is not empty
+    await show('alice', { people, g: { ...graph, members: people } })
+    expect(row('constructor').textContent).toContain('sponsors 1 seat')
+    expect(row('constructor').textContent).not.toContain('listed on')
+    expect(row('Alice Moreau').textContent).toContain('(1 administrator listed on its own)')
+  })
+})
