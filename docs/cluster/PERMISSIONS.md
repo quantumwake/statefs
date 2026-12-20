@@ -40,8 +40,12 @@ In detail:
   those (§5.3).
 
 **How it is proven.** The permission matrix (§7) crosses each actor with each
-operation on a namespace of another organization (`xTenant`); every such
-cell is a refusal. Team routes and every other route of the route inventory
+operation on a namespace of another organization (`xTenant`). Every such
+cell is a refusal, except the operator's, and one open gap: an application
+may ask where any namespace lives (`GET /api/v1/cluster/route/{id}`), also a
+namespace of an organization it did not create. That answer holds no data,
+but it tells that the namespace exists and where. It breaks the invariant
+and is being closed. Team routes and every other route of the route inventory
 are being added to a generated cross-organization test: a caller of one
 organization uses the object ids and names of another, every answer must be
 a refusal, no text of the other organization may appear in any answer, and a
