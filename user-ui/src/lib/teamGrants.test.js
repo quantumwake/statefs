@@ -2,7 +2,8 @@
 // grant takes from an account that its team gives access to (RFC-0039
 // example 4: dee loses post.decision).
 import { describe, it, expect } from 'vitest'
-import { accessCounts, directLoss, sourceWords, teamHeadline, teamLine, underTeam } from './teamGrants'
+import { accessCounts, directLoss, keptRoutes, noneItem, resultWords, sourceWords, teamHeadline, teamLine, underTeam } from './teamGrants'
+import { noneKept, noneLine } from './access'
 import { effectiveGrants } from './allowedKinds'
 
 const RULES = { everyone: ['post.comment'], by_grant: ['post.decision'] }
@@ -160,5 +161,61 @@ describe('what a team shows', () => {
   it('has a headline with the day when there is one', () => {
     expect(teamHeadline(team, '12/17/2026')).toBe('2 seats · 3 namespaces · made 12/17/2026')
     expect(teamHeadline({ seats: ['a'], grants: [] }, '')).toBe('1 seat · 0 namespaces')
+  })
+})
+
+// The revoke of a direct none, from the grants list (the access views do not list a seat that reaches nothing).
+describe('noneItem and the result of revoking a direct none', () => {
+  const rows = [
+    { username: 'kay', namespace: 'orders', membership_id: 'm-kay', source: 'direct', access: 'none', kinds: [], replaces_team: true },
+    { username: 'kay', namespace: 'orders', membership_id: 'm-kay', source: 'reviewers', access: 'write', kinds: [] },
+  ]
+  it('the seat gets what the team gives, the biggest step up', () => {
+    expect(resultWords('kay', noneItem(rows), { type: 'revoke' })).toBe('kay gets write access through team reviewers (more than now).')
+  })
+  it('a read team gives read', () => {
+    const read = rows.map((r) => (r.source === 'reviewers' ? { ...r, access: 'read' } : r))
+    expect(resultWords('kay', noneItem(read), { type: 'revoke' })).toBe('kay gets read access through team reviewers (more than now).')
+  })
+  it('no team row: the revoke gives nothing', () => {
+    expect(resultWords('kay', noneItem(rows.slice(0, 1)), { type: 'revoke' })).toBe('kay has no access, and still has none.')
+  })
+  it('a kept route (administrator) means the seat keeps what it has, and the team adds to the words', () => {
+    const kept = keptRoutes({ id: 'm-kay', is_admin: true }, { owner_membership_id: 'm-bob', display_name: 'orders' }, [])
+    expect(resultWords('kay', noneItem(rows, kept), { type: 'revoke' })).toBe('kay keeps write access through team reviewers and administrator rights.')
+  })
+  it('says that kinds of posts are not compared when a team write carries kinds', () => {
+    const kinds = rows.map((r) => (r.source === 'reviewers' ? { ...r, kinds: ['post.decision'] } : r))
+    expect(resultWords('kay', noneItem(kinds), { type: 'revoke' })).toBe('kay gets write access through team reviewers (more than now, kinds of posts not compared).')
+    const kept = keptRoutes({ id: 'm-kay', is_admin: true }, { display_name: 'o', owner_membership_id: 'm-bob' }, [])
+    expect(resultWords('kay', noneItem(kinds, kept), { type: 'revoke' })).toContain('(kinds of posts not compared).')
+  })
+  it('a sponsor route is at least read: the words say the console cannot see more', () => {
+    const meta = { owner_membership_id: 'm-bot', display_name: 'o' }
+    const kept = keptRoutes({ id: 'm-kay', username: 'kay' }, meta, [{ id: 'm-bot', sponsor: 'kay' }])
+    expect(kept).toEqual([{ type: 'sponsor', access: 'read', atLeast: true, replaced: false }])
+    expect(resultWords('kay', noneItem(rows.slice(0, 1), kept), { type: 'revoke' })).toBe('kay keeps read access through sponsorship. A sponsor may have more access than the console can see.')
+  })
+  it('keptRoutes: an open namespace and the owner; null when the record or the member is not known', () => {
+    expect(keptRoutes({ id: 'm-kay' }, { display_name: 'o' }, []).map((r) => r.type)).toEqual(['operator_pin'])
+    expect(keptRoutes({ id: 'm-kay' }, { display_name: 'o', owner_membership_id: 'm-kay' }, []).map((r) => r.type)).toEqual(['owner'])
+    expect(keptRoutes({ id: 'm-kay' }, { namespace: 'orders' }, [])).toBeNull()
+    expect(keptRoutes(undefined, { display_name: 'o' }, [])).toBeNull()
+  })
+})
+
+describe('the words for a direct none', () => {
+  it('noneLine names the teams that the none replaces', () => {
+    expect(noneLine({ replaces: ['reviewers'] })).toBe('No access: a direct none over team reviewers')
+    expect(noneLine({ replaces: ['a', 'b'] })).toBe('No access: a direct none over teams a, b')
+    expect(noneLine({ replaces: [], replaces_team: true })).toBe('No access: a direct none over a team')
+    expect(noneLine({ replaces: [] })).toBe('No access: a direct none')
+  })
+  it('noneKept: an administrator, an owner and a sponsor keep access; a plain seat does not', () => {
+    const meta = { owner_membership_id: 'm-bob', display_name: 'o' }
+    expect(noneKept('Adm', { is_admin: true }, meta, [])).toBe('Adm keeps write access through administrator rights. What the teams give does not count.')
+    expect(noneKept('Bob', { id: 'm-bob' }, meta, [])).toBe('Bob keeps write access through ownership. What the teams give does not count.')
+    expect(noneKept('Kay', { id: 'm-kay', username: 'kay' }, { owner_membership_id: 'm-bot' }, [{ id: 'm-bot', sponsor: 'kay' }])).toBe('Kay keeps at least read access through sponsorship. What the teams give does not count.')
+    expect(noneKept('Dee', { id: 'm-dee' }, meta, [])).toBe('')
   })
 })

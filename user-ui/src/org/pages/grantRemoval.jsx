@@ -16,7 +16,7 @@ import { TerminalButton, TerminalDialogConfirmation } from '@quantumwake/termina
 import { api, session } from '../../api'
 import { invalidate } from '../../lib/cache'
 import { isDirect } from '../../lib/allowedKinds'
-import { resultWords, afterChange, stateWords, mayChange, mayRevoke, underTeam, LOCKED, lockedOwnerWords } from '../../lib/teamGrants'
+import { resultWords, afterChange, stateWords, mayChange, mayRevoke, underTeam, noneItem, keptRoutes, LOCKED, lockedOwnerWords } from '../../lib/teamGrants'
 import { errText } from '../../ui/bits'
 
 // readView: every row of the access view of a namespace (all pages), or the
@@ -47,10 +47,29 @@ const Body = ({ lead, rows = [], tail }) => (
   </div>
 )
 
+// keptFor: the `kept` of useGrantRemoval, for a screen that knows the members
+// and the records of the namespaces (`metaOf(id)`).
+export const keptFor = (members, metaOf) => (username, namespace) => keptRoutes((members || []).find((m) => m.username === username), metaOf(namespace), members)
+
+// noneRevokeWords: what the revoke of a direct none gives back. The access
+// views do not list a seat with a direct none (it reaches nothing), so the
+// words come from the grants list: the team rows of the seat. `kept` gives the
+// routes that a none never replaces (administrator, owner, open namespace,
+// sponsor) when the screen knows them (keptFor). What it cannot know, it says.
+async function noneRevokeWords(name, namespace, username, kept) {
+  const rows = ((await api.grants(namespace, username)).grants || []).filter((g) => g.username === username && g.namespace === namespace)
+  const known = kept?.(username, namespace)
+  const words = resultWords(name, noneItem(rows, known || []), { type: 'revoke' })
+  if (known) return words
+  return `${words} Ownership, administrator rights and sponsorship are not counted here: this list does not show them.`
+}
+
 // useGrantRemoval: ask(action) reads the access view, then opens the
 // confirmation. `who(username)` and `nsName(id)` give the words; `teams` is
 // the list of teams (a seat that leaves one needs the namespaces it grants).
-export function useGrantRemoval({ who, nsName, teams, log, onDone = () => {} }) {
+// `kept(username, namespace)` (optional, see keptFor) names the routes that a
+// direct none does not replace, for the revoke of a none.
+export function useGrantRemoval({ who, nsName, teams, kept, log, onDone = () => {} }) {
   const [confirm, setConfirm] = useState(null)
   const [notice, setNotice] = useState('')
 
@@ -67,8 +86,7 @@ export function useGrantRemoval({ who, nsName, teams, log, onDone = () => {} }) 
       }
     }
     if (a.kind === 'revoke') {
-      const view = await readView(a.namespace, a.username)
-      const result = resultWords(name, view, { type: 'revoke' })
+      const result = a.access === 'none' ? await noneRevokeWords(name, a.namespace, a.username, kept) : resultWords(name, await readView(a.namespace, a.username), { type: 'revoke' })
       const lead = a.access === 'none'
         ? `Revoke the no-access grant of ${name}? The grant stops hiding what teams give.`
         : `Revoke the ${a.access} access of ${name}? Tokens already issued keep it until they expire (15 minutes at most).`
@@ -99,7 +117,7 @@ export function useGrantRemoval({ who, nsName, teams, log, onDone = () => {} }) 
       done: `${name} left team ${a.team}`,
       after: async () => `${name} left team ${a.team}.`,
     }
-  }, [who, nsName, teams])
+  }, [who, nsName, teams, kept])
 
   const ask = useCallback(async (a) => {
     setNotice('')
@@ -156,6 +174,15 @@ export function RemovalNotice({ removal, sticky = false }) {
 //  - an owner without manage: a row that a team reaches is locked, but the owner
 //    can remove the team grant on its own namespace, for the whole team.
 //  - anyone else: the locked words, or Change and Revoke on a pair no team reaches.
+//
+// The two team buttons ("Remove the grant of team T", "Remove X from team T")
+// show for `manage` = session.canSetKinds(): an administrator whose credential
+// holds manage. The team door admits exactly that caller on manage alone:
+// teamDoorCap (cluster/pkg/api/identity.go:392-398) answers manage for an
+// administrator with manage, and read for every other caller. The door does not
+// need read for it, so the buttons are right for a key that holds manage only.
+// The confirmation still reads the access view first, which needs read
+// (cluster/pkg/api/access.go:239, :292): for such a key it says that nothing changed.
 export function RowActions({ x, manage, owner, ns, who, teams, self, canLeave, onChange, ask }) {
   const here = { namespace: x.namespace, username: x.username }
   const noAccess = x.access !== 'none' && underTeam(x)

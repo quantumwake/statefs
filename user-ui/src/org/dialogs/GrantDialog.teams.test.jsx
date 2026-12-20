@@ -137,7 +137,9 @@ describe('an administrator changes the grant of a seat that a team gives access 
 
 // "No access" (a direct none): offered only to an administrator with manage, and only when
 // a chosen seat has a team grant here or a direct none already.
-const NONE_ROUTE = { type: 'direct', access: 'none', kinds: [] }
+// The real access view does not list a seat that has only a direct none: it reaches nothing
+// (cluster/pkg/postgres/access.go:147-175). So these tests give such a seat no VIEW row,
+// and the window reads the none from the grants list.
 const noneOffered = () => screen.queryByRole('radio', { name: /No access/ })
 
 describe('the choice No access (a direct none over the team grants)', () => {
@@ -188,15 +190,43 @@ describe('the choice No access (a direct none over the team grants)', () => {
 
   it('a seat with a direct none: the dialog opens on No access and says "a direct none over team"', async () => {
     ROWS.dee = [{ ...row('dee', 'direct', 'none'), replaces_team: true }, row('dee', 'reviewers', 'write', ['post.decision'])]
-    VIEW.dee = { effective: { access: 'none', kinds: null }, routes: [NONE_ROUTE, { ...REVIEWERS, replaced: true }] }
+    delete VIEW.dee
     await open('alice', 'dee')
     expect(notice()).toContain('Now: No access (a direct none over team reviewers)')
+    expect(notice()).toContain('After: No access (overrides team grants)')
     expect(radio('No access (overrides team grants)').checked).toBe(true)
+    expect(screen.getByRole('button', { name: 'Save' }).disabled).toBe(false)
+    expect(notice()).toContain('Dee Park cannot read or post here.')
+  })
+
+  it('a seat with a direct none, then a choice of Read: the window says what the team gave and what read gives', async () => {
+    ROWS.dee = [{ ...row('dee', 'direct', 'none'), replaces_team: true }, row('dee', 'reviewers', 'write', ['post.decision'])]
+    delete VIEW.dee
+    await open('alice', 'dee')
+    fireEvent.click(radio('Read'))
+    expect(notice()).toContain('Dee Park is in the team reviewers, which gives access here.')
+    expect(notice()).toContain('Dee Park can then read.')
+  })
+
+  it('choosing No access for an administrator says that the seat keeps write access (the none never took it)', async () => {
+    await open('alice', 'adm')
+    fireEvent.click(radio('No access (overrides team grants)'))
+    expect(notice()).toContain('Adm Two keeps write access through administrator rights.')
+    expect(notice()).not.toContain('Adm Two cannot read or post here.')
+  })
+
+  it('choosing No access for the owner says that the seat keeps write access through ownership', async () => {
+    ROWS.bob = [row('bob', 'reviewers', 'write', ['post.decision'])]
+    VIEW.bob = { effective: { access: 'write', kinds: ticket(['post.decision']) }, routes: [{ type: 'owner', access: 'write' }, REVIEWERS] }
+    await open('alice', 'bob')
+    fireEvent.click(radio('No access (overrides team grants)'))
+    expect(notice()).toContain('Bob Stone keeps write access through ownership.')
+    expect(notice()).not.toContain('Bob Stone cannot read or post here.')
   })
 
   it('several seats: offered when one of them has a team grant, and each line says what it replaces', async () => {
     ROWS.dee = [{ ...row('dee', 'direct', 'none'), replaces_team: true }, row('dee', 'reviewers', 'write', ['post.decision'])]
-    VIEW.dee = { effective: { access: 'none', kinds: null }, routes: [NONE_ROUTE, { ...REVIEWERS, replaced: true }] }
+    delete VIEW.dee
     who = '*'
     directory('alice')
     await api.login('alice', 'x', 'acme')
@@ -218,7 +248,7 @@ describe('the choice No access (a direct none over the team grants)', () => {
 
   it('a direct none alone (no team) still offers the choice, so it can be kept', async () => {
     ROWS.fay = [row('fay', 'direct', 'none')]
-    VIEW.fay = { effective: { access: 'none', kinds: null }, routes: [NONE_ROUTE] }
+    delete VIEW.fay
     await open('alice', 'fay')
     expect(noneOffered()).toBeTruthy()
   })

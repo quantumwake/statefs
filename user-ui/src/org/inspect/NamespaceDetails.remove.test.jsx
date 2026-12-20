@@ -22,6 +22,8 @@ const itemOf = (u) => {
   const counted = routes.filter((r) => !r.replaced && r.access !== 'none')
   return { username: u, routes, effective: { access: counted.length ? (counted.some((r) => r.access === 'write') ? 'write' : 'read') : 'none' } }
 }
+// The real access view lists only the seats that REACH the namespace (cluster/pkg/postgres/access.go:147-175).
+const reaches = (it) => it.routes.some((r) => !r.replaced && r.access !== 'none')
 const rows = () => [
   ...Object.entries(dir.direct).map(([u, access]) => ({ membership_id: 'm-' + u, username: u, namespace: 'n-orders', source: 'direct', access, kinds: [], ...(routesOf(u).some((r) => r.type === 'team') ? { replaces_team: true } : {}) })),
   ...dir.teams.filter((t) => t.granted).flatMap((t) => t.seats.map((u) => ({ membership_id: 'm-' + u, username: u, namespace: 'n-orders', source: t.name, access: 'write', kinds: [] }))),
@@ -40,7 +42,7 @@ beforeEach(async () => {
     if (u.pathname === '/api/v1/tenant/grants' && m === 'DELETE') { delete dir.direct[u.searchParams.get('username')]; return ok({}) }
     if (u.pathname === '/api/v1/tenant/access/namespace') {
       const only = u.searchParams.get('username')
-      return ok({ items: ['ana', 'cy'].filter((x) => !only || x === only).map(itemOf).filter((it) => it.routes.length), next: '' })
+      return ok({ items: ['ana', 'cy'].filter((x) => !only || x === only).map(itemOf).filter(reaches), next: '' })
     }
     if (u.pathname === '/api/v1/tenant/teams') return ok({ teams: dir.teams.map((t) => ({ name: t.name, seats: t.seats, grants: t.granted ? [{ namespace: 'n-orders', access: 'write' }] : [] })) })
     const tg = /^\/api\/v1\/tenant\/teams\/([^/]+)\/grants$/.exec(u.pathname)
@@ -80,6 +82,17 @@ describe('Shared with, in an open namespace', () => {
     // the row stays, now a team row
     const again = (await screen.findAllByText('cy'))[0].closest('[id^="shared-"]')
     expect(again.textContent).toContain('Team reviewers')
+  })
+
+  it('revoke of a direct none (the access view does not list the seat): the confirm reads the grants list and calls out the rise', async () => {
+    dir.direct.ana = 'none'
+    show()
+    const ana = (await screen.findAllByText('ana'))[0].closest('[id^="shared-"]')
+    fireEvent.click([...ana.querySelectorAll('button')].find((b) => b.textContent === 'Revoke'))
+    expect(await screen.findByText(/^ana gets write access through team reviewers \(more than now\)\./)).toBeTruthy()
+    accept()
+    await waitFor(() => expect(calls).toContain('DELETE /api/v1/tenant/grants?username=ana&namespace=n-orders'))
+    expect((await screen.findByRole('status')).textContent).toContain('ana no longer has a direct grant here. ana has write access here through team reviewers.')
   })
 
   it('removing the team grant lists the seats and ends with the line', async () => {

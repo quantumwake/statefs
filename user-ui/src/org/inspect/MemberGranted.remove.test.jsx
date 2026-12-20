@@ -25,6 +25,8 @@ const itemOf = (u, ns) => {
   const counted = routes.filter((r) => !r.replaced && r.access !== 'none')
   return { username: u, routes, effective: { access: counted.some((r) => r.access === 'write') ? 'write' : counted.length ? 'read' : 'none' } }
 }
+// The real access view lists only the seats that REACH the namespace (cluster/pkg/postgres/access.go:147-175).
+const reaches = (it) => it.routes.some((r) => !r.replaced && r.access !== 'none')
 const rows = () => [
   ...dir.direct.map((d) => ({ membership_id: 'm-' + d.u, username: d.u, namespace: d.ns, source: 'direct', access: d.access, kinds: [], ...(routesOf(d.u, d.ns).some((r) => r.type === 'team') ? { replaces_team: true } : {}) })),
   ...dir.teams.flatMap((t) => t.seats.flatMap((u) => t.ns.map((ns) => ({ membership_id: 'm-' + u, username: u, namespace: ns, source: t.name, access: 'write', kinds: [] })))),
@@ -41,7 +43,7 @@ beforeEach(async () => {
     if (u.pathname === '/auth/token') return ok({ token: 't', tenant: 'acme', claims: { sub: who, tenant: 'acme', membership: 'm-' + who, is_admin: who === 'alice', caps } })
     if (u.pathname === '/api/v1/tenant/grants' && m === 'GET') return ok({ grants: rows().filter((g) => !u.searchParams.get('username') || g.username === u.searchParams.get('username')) })
     if (u.pathname === '/api/v1/tenant/grants' && m === 'DELETE') { dir.direct = dir.direct.filter((d) => !(d.u === u.searchParams.get('username') && d.ns === u.searchParams.get('namespace'))); return ok({}) }
-    if (u.pathname === '/api/v1/tenant/access/namespace') return ok({ items: [itemOf(u.searchParams.get('username'), u.searchParams.get('namespace'))].filter((it) => it.routes.length), next: '' })
+    if (u.pathname === '/api/v1/tenant/access/namespace') return ok({ items: [itemOf(u.searchParams.get('username'), u.searchParams.get('namespace'))].filter(reaches), next: '' })
     if (u.pathname === '/api/v1/tenant/teams') return ok({ teams: dir.teams.map((t) => ({ name: t.name, seats: t.seats, grants: t.ns.map((n) => ({ namespace: n, access: 'write' })) })) })
     const mm = /\/namespaces\/([^/]+)$/.exec(u.pathname)
     if (mm && NSMETA[decodeURIComponent(mm[1])]) return ok(NSMETA[decodeURIComponent(mm[1])])

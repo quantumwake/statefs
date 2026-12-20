@@ -13,7 +13,10 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
 import { TerminalButton, TerminalTabViewSection, TerminalDialog, StatusDot } from '@quantumwake/terminal-ux-components'
 import { Waypoints } from 'lucide-react'
-import { api } from '../../api'
+import { api, session } from '../../api'
+import { effectiveGrants } from '../../lib/allowedKinds'
+import { noneLine } from '../../lib/access'
+import { navigate, orgPath } from '../../lib/router'
 import { useResource } from '../../lib/cache'
 import { Empty, Actions, muted } from '../../ui/bits'
 import { ROUTES, routeColor, replacedColor, routeLabel, routeWords, replacedNote, noneColor, kindWord, seatGraph, namespaceGraph, sortItems } from '../../lib/accessPaths'
@@ -61,6 +64,45 @@ export function useAccess(key, fetch, id) {
   return { items, next, loadMore, moreError: extra.error, loading: first.loading, error: hidden ? null : first.error, hidden }
 }
 
+// useNoneRows: the seats that hold a direct none and reach nothing. The
+// access views do not list them (the directory lists a seat only when it
+// reaches the namespace: cluster/pkg/postgres/access.go:147-175), so they come
+// from the grants list, which carries the row (access none, source direct,
+// replaces_team) and the team rows of the seat. `listed(row)` says that the access view
+// has the row already (an administrator with a none, for one): it is shown
+// with its routes, not here. A caller who may not read the
+// grants list gets no rows. Never an error: this part is an addition.
+// `label(row)` names the row. The key starts with "access" so a change of grants reads it again.
+export function useNoneRows(key, fetchRows, listed, label) {
+  const res = useResource(key, async () => {
+    try {
+      const rows = effectiveGrants((await fetchRows()).grants).filter((g) => g.access === 'none')
+      return await Promise.all(rows.map(async (g) => ({ ...g, label: await label(g) })))
+    } catch { return [] }
+  })
+  return (res.data || []).filter((g) => !listed(g))
+}
+
+// openGrant: the row of the grant on the Grants page.
+const openGrant = (g) => navigate(orgPath(session.tenant(), 'grants', `${g.membership_id}:${g.namespace}`))
+
+// NoneRows: the seats with a direct none, as lines of the list. They have no
+// edge in the graph: the seat reaches nothing.
+function NoneRows({ rows }) {
+  return rows.map((g) => (
+    <div key={`${g.membership_id}:${g.namespace}`} className="border-b border-studio-rule px-4 py-2">
+      <div className="flex items-baseline gap-2">
+        <span className="min-w-0 truncate font-mono text-[13px] text-studio-text">{g.label}</span>
+        <span className="ml-auto flex-none text-[12px] text-studio-faint">no access</span>
+      </div>
+      <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[12px] text-studio-text">
+        <span><span className="inline-block align-middle"><StatusDot color={noneColor} size={7} /></span> {noneLine(g)}</span>
+        <button type="button" onClick={() => openGrant(g)} className="text-studio-link hover:underline">Open the grant</button>
+      </div>
+    </div>
+  ))
+}
+
 // Route: one line of a path: "● team reviewers: write · decision".
 function Route({ r, note }) {
   return (
@@ -101,11 +143,17 @@ function Legend() {
 }
 
 // SectionBody: the list, or why there is none.
-function SectionBody({ access, name, onOpen, emptyText }) {
+function SectionBody({ access, name, onOpen, emptyText, none = [] }) {
   if (access.loading && access.items.length === 0) return <div className={`px-4 py-2 ${muted}`}>Reading…</div>
   if (access.error) return <div className="px-4 py-2 text-[13px] text-studio-danger">{String(access.error.message || access.error)}</div>
-  if (access.items.length === 0) return <Empty>{emptyText}</Empty>
-  return <div className="flex max-h-80 flex-col overflow-auto"><PathRows items={access.items} name={name} onOpen={onOpen} /></div>
+  if (access.items.length === 0 && none.length === 0) return <Empty>{emptyText}</Empty>
+  return (
+    <div className="flex max-h-80 flex-col overflow-auto">
+      {access.items.length === 0 && <Empty>{emptyText}</Empty>}
+      <PathRows items={access.items} name={name} onOpen={onOpen} />
+      <NoneRows rows={none} />
+    </div>
+  )
 }
 
 // More: the next page, and why it failed if it did.
@@ -119,7 +167,7 @@ function More({ access }) {
 }
 
 // AccessSection: the shared frame of views A and C.
-function AccessSection({ title, access, name, graph, onOpen, emptyText }) {
+function AccessSection({ title, access, name, graph, onOpen, emptyText, none = [] }) {
   const [open, setOpen] = useState(false)
   if (access.hidden) return null
   const counted = access.loading && access.items.length === 0 ? title : `${title} · ${access.items.length}${access.next ? '+' : ''}`
@@ -132,7 +180,7 @@ function AccessSection({ title, access, name, graph, onOpen, emptyText }) {
   return (
     <>
       <TerminalTabViewSection look="studio" title={counted} depth={1} items={{
-        list: { content: <SectionBody access={access} name={name} onOpen={onOpen} emptyText={emptyText} /> },
+        list: { content: <SectionBody access={access} name={name} onOpen={onOpen} emptyText={emptyText} none={none} /> },
         actions: { content: !access.error && access.items.length > 0 && (
           <Actions>
             <TerminalButton size="small" icon={<Waypoints className="h-4 w-4" />} onClick={() => setOpen(true)}>Show as a graph</TerminalButton>
@@ -150,6 +198,7 @@ function AccessSection({ title, access, name, graph, onOpen, emptyText }) {
           </div>
           <div className="flex max-h-[30vh] min-h-0 flex-col overflow-auto border-studio-line md:max-h-none md:w-96 md:border-l">
             <PathRows items={access.items} name={name} onOpen={(it) => { setOpen(false); onOpen?.(it) }} />
+            <NoneRows rows={none} />
             {(access.next || access.moreError) && <Actions><More access={access} /></Actions>}
           </div>
         </div>
@@ -163,7 +212,9 @@ export function SeatAccess({ member, onSelectNamespace }) {
   const access = useAccess(`access:seat:${member.username}`, (cursor) => api.seatAccess(member.username, cursor), 'namespace')
   const items = useMemo(() => sortItems(access.items, 'namespace'), [access.items])
   const graph = useMemo(() => seatGraph(member.username, items, !!access.next), [member.username, items, access.next])
-  return <AccessSection title="Access" access={{ ...access, items }} name="namespace" graph={graph}
+  const none = useNoneRows(`access:none:seat:${member.username}`, () => api.grants('', member.username), (g) => items.some((it) => it.namespace === g.namespace),
+    async (g) => { const meta = await api.namespaceMeta(g.namespace).catch(() => null); return meta?.display_name || g.namespace })
+  return <AccessSection title="Access" access={{ ...access, items }} name="namespace" graph={graph} none={none}
     onOpen={(it) => it.namespace && onSelectNamespace?.(it.namespace)} emptyText="Reaches no namespace." />
 }
 
@@ -172,6 +223,7 @@ export function NamespaceAccess({ ns, onSelectMember }) {
   const access = useAccess(`access:ns:${ns.namespace}`, (cursor) => api.namespaceAccess(ns.namespace, cursor), 'username')
   const items = useMemo(() => sortItems(access.items, 'username'), [access.items])
   const graph = useMemo(() => namespaceGraph(ns.namespace, items, ns.display_name, !!access.next), [ns.namespace, ns.display_name, items, access.next])
-  return <AccessSection title="Who has access" access={{ ...access, items }} name="username" graph={graph}
+  const none = useNoneRows(`access:none:ns:${ns.namespace}`, () => api.grants(ns.namespace), (g) => items.some((it) => it.username === g.username), (g) => g.username)
+  return <AccessSection title="Who has access" access={{ ...access, items }} name="username" graph={graph} none={none}
     onOpen={(it) => it.username && onSelectMember?.(it.username)} emptyText="No seat reaches it." />
 }

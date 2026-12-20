@@ -35,6 +35,9 @@ const itemOf = (u) => {
   const access = counted.some((r) => r.access === 'write') ? 'write' : counted.length ? 'read' : 'none'
   return { username: u, routes, effective: { access } }
 }
+// The real access view lists only the seats that REACH the namespace
+// (cluster/pkg/postgres/access.go:147-175): a seat with a direct none and nothing else is not in it.
+const reaches = (it) => it.routes.some((r) => !r.replaced && r.access !== 'none')
 const rows = () => [
   ...Object.entries(dir.direct).map(([u, access]) => ({ membership_id: 'm-' + u, username: u, namespace: NS, source: 'direct', access, kinds: [], ...(routesOf(u).some((r) => r.type === 'team') ? { replaces_team: true } : {}) })),
   ...dir.teams.flatMap((t) => t.grants.filter((g) => g.namespace === NS).flatMap((g) => t.seats.map((u) => ({ membership_id: 'm-' + u, username: u, namespace: NS, source: t.name, access: g.access, kinds: [] })))),
@@ -56,7 +59,7 @@ beforeEach(async () => {
     if (u.pathname === '/api/v1/tenant/access/namespace') {
       if (dir.viewFails) return { ok: false, status: 500, json: async () => ({ error: 'down' }) }
       const only = u.searchParams.get('username')
-      return ok({ items: seatsOf().filter((x) => !only || x === only).map(itemOf).filter((it) => it.routes.length), next: '' })
+      return ok({ items: seatsOf().filter((x) => !only || x === only).map(itemOf).filter(reaches), next: '' })
     }
     const tg = /^\/api\/v1\/tenant\/teams\/([^/]+)\/grants$/.exec(u.pathname)
     if (tg && m === 'DELETE') { dir.teams.find((t) => t.name === tg[1]).grants = []; return ok({}) }
@@ -69,8 +72,8 @@ beforeEach(async () => {
 afterEach(cleanup)
 const as = async (name) => { signOut(); clear(); who = name; await api.login(name, 'x', 'acme') }
 
-const show = () => {
-  const ctx = { g: { members: MEMBERS }, people: MEMBERS, select: vi.fn(), openTeam: vi.fn(), grant: vi.fn(), changeGrant: vi.fn(), log: vi.fn(), grantsTick: 0, routeId: '', teams: dir.teams.map((t) => ({ ...t })) }
+const show = ({ members = MEMBERS } = {}) => {
+  const ctx = { g: { members }, people: MEMBERS, select: vi.fn(), openTeam: vi.fn(), grant: vi.fn(), changeGrant: vi.fn(), log: vi.fn(), grantsTick: 0, routeId: '', teams: dir.teams.map((t) => ({ ...t })) }
   render(<ThemeProvider theme={defaultTheme}><Grants ctx={ctx} /></ThemeProvider>)
   return ctx
 }
@@ -212,6 +215,18 @@ describe('Revoke', () => {
     expect(await screen.findByText('kay gets write access through team reviewers (more than now).')).toBeTruthy()
   })
 
+  it('the same confirm, when kay is an administrator: the none never took the administrator rights away', async () => {
+    show({ members: MEMBERS.map((m) => (m.username === 'kay' ? { ...m, is_admin: true } : m)) })
+    fireEvent.click(btn(await rowOf('kay'), 'Revoke'))
+    expect(await screen.findByText('kay keeps write access through team reviewers and administrator rights.')).toBeTruthy()
+  })
+
+  it('the same confirm, when the seat is not in the members: it says what it cannot count', async () => {
+    show({ members: MEMBERS.filter((m) => m.username !== 'kay') })
+    fireEvent.click(btn(await rowOf('kay'), 'Revoke'))
+    expect(await screen.findByText(/^kay gets write access through team reviewers \(more than now\)\. Ownership, administrator rights and sponsorship are not counted here: this list does not show them\.$/)).toBeTruthy()
+  })
+
   it('the line goes at the next action, or on Dismiss', async () => {
     show()
     fireEvent.click(btn(await rowOf('eve'), 'Revoke'))
@@ -228,8 +243,10 @@ describe("Remove the grant of team T", () => {
     show()
     const ana = await rowOf('ana')
     fireEvent.click(btn(ana, "Remove the grant of team reviewers on orders"))
-    expect(await screen.findByText(/Remove the grant of team reviewers on orders\? It ends for 5 seats in the team\./)).toBeTruthy()
-    for (const line of ['ana loses access.', 'dee keeps only read access through team writers, not write.', 'cy keeps read access through the direct grant.', 'kay has no access, and still has none.', 'alice loses access.']) expect(screen.getByText(line)).toBeTruthy()
+    expect(await screen.findByText(/Remove the grant of team reviewers on orders\? It ends for 4 seats in the team\./)).toBeTruthy()
+    for (const line of ['ana loses access.', 'dee keeps only read access through team writers, not write.', 'cy keeps read access through the direct grant.', 'alice loses access.']) expect(screen.getByText(line)).toBeTruthy()
+    // kay holds a direct none: the real view does not list it, and the team grant changes nothing for it
+    expect(screen.queryByText('kay has no access, and still has none.')).toBeNull()
     expect(screen.getByText('2 seats lose access.')).toBeTruthy()
     accept()
     await waitFor(() => expect(calls).toContain(`DELETE /api/v1/tenant/teams/reviewers/grants?namespace=${NS}`))

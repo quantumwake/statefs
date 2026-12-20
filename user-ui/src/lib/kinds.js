@@ -110,8 +110,8 @@ export function kindOf(scope) {
 
 // ACCESS_CHOICES: what the create dialog may grant every current member.
 // `grant` is the grants route's access word (write implies read). Manage
-// waits on a server change: the route accepts only read or write today
-// (cluster/pkg/api/identity.go, "access must be read or write"); enabling
+// waits on a server change: the route accepts only read, write or none
+// today (cluster/pkg/api/identity.go, "access must be read, write, or none"); enabling
 // it is deleting its `disabled` line.
 export const ACCESS_CHOICES = [
   { value: 'none', label: 'Only me (and admins)', grant: '' },

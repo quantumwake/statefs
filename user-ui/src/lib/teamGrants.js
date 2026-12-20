@@ -5,6 +5,7 @@
 // the shape) and says in plain words what a direct grant changes for a seat
 // that is in a team with a grant on the same namespace.
 import * as Kinds from './allowedKinds'
+import { sponsorsOwner } from './access'
 
 // sourceWords: where an effective grant comes from. "Direct", or the
 // teams. A direct grant over a team grant says so.
@@ -139,19 +140,68 @@ function routeWord(r) {
   return words[r.type] || r.type
 }
 
+// KINDS_NOTE: these words compare the level of access only. A write can
+// carry more types of posts (kinds), and a team write can carry others than a
+// direct write does; the words do not compare them.
+const KINDS_NOTE = 'kinds of posts not compared'
+
 // resultWords: the sentence that says what `change` does to one seat. `item`
-// is null when the access view had no row for the seat: then the sentence is
-// empty, and the confirmation says only what the action itself does.
+// is null when there is no row for the seat: then the sentence is empty, and
+// the confirmation says only what the action itself does. When the seat has a
+// write route with kinds, the sentence says that kinds are not compared.
 export function resultWords(who, item, change) {
+  const words = resultSentence(who, item, change)
+  const sponsor = (item?.routes || []).some((r) => r.atLeast)
+  return sponsor && words ? `${words} A sponsor may have more access than the console can see.` : words
+}
+
+function resultSentence(who, item, change) {
   if (!item) return ''
   const before = levelOf(item.effective?.access)
   const { access, via } = afterChange(item, change)
   if (!access) return before ? `${who} loses access.` : `${who} has no access, and still has none.`
   const through = `through ${Kinds.join(via)}`
-  if (!before) return `${who} gets ${access} access ${through} (more than now).`
-  if (RANK[access] > RANK[before]) return `${who} then has ${access} access ${through} (more than now).`
-  if (access === before) return `${who} keeps ${access} access ${through}.`
-  return `${who} keeps only ${access} access ${through}, not ${before}.`
+  const note = (item.routes || []).some((r) => r.access === 'write' && r.kinds?.length > 0)
+  const tag = (words) => (note ? `${words.slice(0, -1)}, ${KINDS_NOTE})` : words)
+  if (!before) return `${who} gets ${access} access ${through} ${tag('(more than now)')}.`
+  if (RANK[access] > RANK[before]) return `${who} then has ${access} access ${through} ${tag('(more than now)')}.`
+  if (access === before) return `${who} keeps ${access} access ${through}${note ? ` (${KINDS_NOTE})` : ''}.`
+  return `${who} keeps only ${access} access ${through}, not ${before}${note ? ` (${KINDS_NOTE})` : ''}.`
+}
+
+// noneItem: the access-view row of a seat with a direct none, built from the
+// grants list. The directory's access views do not list a seat that reaches
+// nothing (cluster/pkg/postgres/access.go:147-175), so the row of such a seat
+// is read from GET /api/v1/tenant/grants: `rows` are the raw rows of ONE seat
+// on ONE namespace (the direct none, and the team rows). `kept` are the routes
+// that a none never replaces and that the grants list does not carry (see
+// keptRoutes). Without them the item says what the grants list says, and
+// no more.
+export function noneItem(rows, kept = []) {
+  const teams = rows.filter((g) => !Kinds.isDirect(g) && levelOf(g.access))
+  const routes = [
+    { type: 'direct', access: 'none', replaced: false },
+    ...teams.map((g) => ({ type: 'team', team: g.source, access: g.access, ...(g.access === 'write' && g.kinds?.length ? { kinds: g.kinds } : {}), replaced: true })),
+    ...kept,
+  ]
+  return { effective: { access: highest(kept.map((r) => r.access)) || 'none' }, routes }
+}
+
+// keptRoutes: the routes that a direct none never replaces, as far as the
+// members and the record of the namespace show them: the administrator, the
+// owner, a namespace open to all, the sponsor of the owner. A sponsor reads
+// for sure and may write (the invitation decides, the console cannot see it),
+// so its route says read and `atLeast`. null: the member or the record is not
+// known, so no route can be named.
+export function keptRoutes(member, meta, members) {
+  // A record that failed to load is only { namespace }: it says nothing about the owner.
+  if (!member || !(meta?.pinned_at || meta?.owner_membership_id || meta?.created_by_membership_id || meta?.display_name)) return null
+  const routes = []
+  if (member.is_admin) routes.push({ type: 'admin', access: 'write', replaced: false })
+  if (member.id && meta.owner_membership_id === member.id) routes.push({ type: 'owner', access: 'write', replaced: false })
+  if (!meta.owner_membership_id && !meta.created_by_membership_id) routes.push({ type: 'operator_pin', access: 'write', replaced: false })
+  if (sponsorsOwner(member, meta, members)) routes.push({ type: 'sponsor', access: 'read', atLeast: true, replaced: false })
+  return routes
 }
 
 // LOCKED_OWNER: what an owner who is not an administrator can do on a row that

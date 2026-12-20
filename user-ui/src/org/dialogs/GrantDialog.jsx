@@ -22,8 +22,8 @@ import { TerminalButton, TerminalCheckbox, TerminalDialog, Notice } from '@quant
 import { api, session } from '../../api'
 import { muted, nsLabel } from '../../ui/bits'
 import { nameFor } from '../../lib/people'
-import { LEVEL, afterWords, nowWords, openToAll, sponsorsOwner, standing } from '../../lib/access'
-import { directLoss, sourceWords } from '../../lib/teamGrants'
+import { LEVEL, afterWords, noneKept, nowWords, openToAll, sponsorsOwner, standing } from '../../lib/access'
+import { directLoss, noneItem, sourceWords } from '../../lib/teamGrants'
 import * as Kinds from '../../lib/allowedKinds'
 import { Buttons, Problem, Result, TypeName } from '../../kinds/RulesEditor'
 import { AccountPicture, exampleRows } from '../../kinds/pictures'
@@ -74,13 +74,17 @@ function useSeatItems(namespace, usernames, on) {
 //      is refused there (rule 8).
 //  (b) at least one chosen seat has a team grant on this namespace (a route
 //      of type team, replaced or not: a direct read over it hides it, and
-//      "No access" is then the way to keep the team out), or already has a
-//      direct none.
+//      "No access" is then the way to keep the team out), or already holds a
+//      direct none. `held`: a chosen seat has a direct none. The access view
+//      does not list such a seat (it reaches nothing), so the grants list
+//      says it.
 // Anywhere else a none gives the same as no grant, and Revoke is the right
 // action, so the choice is hidden. `items` is the per-seat access view
 // (seatItems): null while it is read.
-export function offersNone(admin, items) {
-  if (!admin || !items) return false
+export function offersNone(admin, items, held = false) {
+  if (!admin) return false
+  if (held) return true
+  if (!items) return false
   return [...items.values()].some((it) => (it?.routes || []).some((r) => r.type === 'team' || (r.type === 'direct' && r.access === 'none')))
 }
 
@@ -204,7 +208,8 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const others = all.filter((m) => !m.retired_at && (admin || m.username !== session.username()))
   const nameOf = (u) => nameFor(all, u)
   const ready = settled && form.key === key
-  const canNone = offersNone(admin, seatItems)
+  const held = at.state === 'read' && who.some((u) => ownOf(u)?.access === 'none')
+  const canNone = offersNone(admin, seatItems, held)
   // A chosen "No access" that is not offered (other seats, or no team) is no choice.
   const access = form.access === 'none' && seatItems && !canNone ? '' : form.access
   const { kinds } = form
@@ -327,7 +332,8 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   // What a direct grant takes from an account that its teams give access to,
   // for an administrator, before the save (RFC-0039 §6.3: the dialog MUST say it).
   const teamNotes = !admin || !read || !access || !seatItems ? [] : who.map((u) => {
-    const item = seatItems.get(u)
+    // A seat with a direct none is not in the access view: its row is made from the grants list.
+    const item = seatItems.get(u) || (ownOf(u)?.access === 'none' ? noneItem(at.rows.filter((g) => g.username === u)) : seatItems.get(u))
     if (item === undefined) return { lead: `Could not check the teams of ${nameOf(u)}.`, text: 'A direct grant replaces what a team gives, all of it.' }
     return directLoss({ who: nameOf(u), item, access, kinds: u === one ? kinds : ownOf(u)?.kinds || [], rules })
   }).filter(Boolean)
@@ -335,7 +341,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     <Frame title={title} onClose={onClose} header={stepBar()} footer={(
       <>
         {read && one && !none && <Result pinned>{Kinds.accountResult({ who: shown, access, rules, kinds, always, place })}</Result>}
-        {read && one && none && <Result pinned>{`${shown} cannot read or post here. What the teams give does not count. Revoke this grant to give it back.`}</Result>}
+        {read && one && none && <Result pinned>{noneKept(shown, member, meta, all) || `${shown} cannot read or post here. What the teams give does not count. Revoke this grant to give it back.`}</Result>}
         <Problem>{tooMany}</Problem>
         <RefusalNotice error={refusal} />
         <Buttons>{cancel}<TerminalButton size="small" disabled={!!busy || !!tooMany || !ready || !access} onClick={save}>{busy || 'Save'}</TerminalButton></Buttons>

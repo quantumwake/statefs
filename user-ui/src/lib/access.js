@@ -40,6 +40,28 @@ export function noneWords(had) {
   return `No access (a direct none over ${teams.length === 1 ? 'team' : 'teams'} ${teams.join(', ')})`
 }
 
+// noneLine: one line for a seat that holds a direct none and reaches
+// nothing, from its row of the grants list: "No access: a direct none over
+// team reviewers". The access views do not list such a seat.
+export function noneLine(had) {
+  const teams = had?.replaces || []
+  if (!teams.length) return had?.replaces_team ? 'No access: a direct none over a team' : 'No access: a direct none'
+  return `No access: a direct none over ${teams.length === 1 ? 'team' : 'teams'} ${teams.join(', ')}`
+}
+
+// noneKept: a direct none does not take away what a seat has as an
+// administrator, an owner, a pin open to all, or a sponsor of the owner
+// (PERMISSIONS.md §5.8). The words for the result of choosing none for such a
+// seat; '' for a seat with no such standing.
+export function noneKept(who, member, meta, members) {
+  const why = standing(member, meta)
+  if (why === 'administrator') return `${who} keeps write access through administrator rights. What the teams give does not count.`
+  if (why === 'owner') return `${who} keeps write access through ownership. What the teams give does not count.`
+  if (why === 'open') return `${who} keeps write access: all members can write here. What the teams give does not count.`
+  if (sponsorsOwner(member, meta, members)) return `${who} keeps at least read access through sponsorship. What the teams give does not count.`
+  return ''
+}
+
 // nowWords: what the account has in this place now. `had` is its grant.
 export function nowWords(member, meta, had, members) {
   const always = STANDING[standing(member, meta)]

@@ -17,7 +17,7 @@ import { useNamespaceMetas } from '../inspect/inspect'
 import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf, effectiveGrants, isDirect } from '../../lib/allowedKinds'
 import { sourceWords } from '../../lib/teamGrants'
-import { useGrantRemoval, RowActions, RemovalNotice, teamsOf, ownsNamespace } from './grantRemoval'
+import { useGrantRemoval, RowActions, RemovalNotice, teamsOf, ownsNamespace, keptFor } from './grantRemoval'
 import { Page, Tag, Empty, Link, Prop, Hint, nsLabel, errText } from '../../ui/bits'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { nameFor, personName } from '../../lib/people'
@@ -49,7 +49,7 @@ export default function Grants({ ctx }) {
   const { open, toggle, add } = useOpenRows(list.some((x) => keyOf(x) === routeId) ? routeId : '')
   useReveal('grant', routeId, list.some((x) => keyOf(x) === routeId))
 
-  const removal = useGrantRemoval({ who, nsName: (id) => nsLabel(metas[id] || { namespace: id }), teams, log, onDone: (k) => setFocusKey(k) })
+  const removal = useGrantRemoval({ who, nsName: (id) => nsLabel(metas[id] || { namespace: id }), teams, kept: keptFor(g.members, (id) => metas[id]), log, onDone: (k) => setFocusKey(k) })
   // After a change the row stays in view: it opens and scrolls into place once the new list is drawn.
   const [focusKey, setFocusKey] = useState('')
   useEffect(() => {

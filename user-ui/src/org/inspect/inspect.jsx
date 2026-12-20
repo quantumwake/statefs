@@ -15,7 +15,7 @@ import { Prop, Actions, Empty, Section, Hint, DialogActions, CapsPicker, Namespa
 import { kindOf, canConvert, KIND_CHANNEL, KIND_LOG, KIND_DATA } from '../../lib/kinds'
 import { personName, nameFor, onBehalfOf } from '../../lib/people'
 import { rowId } from '../../lib/openRows'
-import { useGrantRemoval, RowActions, RemovalNotice, teamsOf, ownsNamespace } from '../pages/grantRemoval'
+import { useGrantRemoval, RowActions, RemovalNotice, teamsOf, ownsNamespace, keptFor } from '../pages/grantRemoval'
 import { RefusalNotice } from '../dialogs/RefusalNotice'
 
 // everyone: the organization's people (OrgShell puts the member list on
@@ -187,7 +187,7 @@ export function GrantedList({ member, graph, onSelect, onRefresh, onChangeGrant,
   const teamList = useResource('teams', api.teams).data?.teams
   const [focus, setFocus] = useState(null)
   const removal = useGrantRemoval({
-    who: () => personName(member), nsName: (id) => nsLabel(metas[id] || { namespace: id }), teams: teamList, log,
+    who: () => personName(member), nsName: (id) => nsLabel(metas[id] || { namespace: id }), teams: teamList, kept: keptFor(graph.members, (id) => metas[id]), log,
     onDone: (k) => { setFocus({ key: k, before: source }); onRefresh() },
   })
   // After a change the row stays in view: it scrolls into place once the new list is drawn.
@@ -494,7 +494,7 @@ export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onR
   const teamList = useResource('teams', api.teams).data?.teams
   const [focus, setFocus] = useState(null)
   const removal = useGrantRemoval({
-    who: (u) => nameFor(everyone(graph), u), nsName: () => nsLabel(ns), teams: teamList, log,
+    who: (u) => nameFor(everyone(graph), u), nsName: () => nsLabel(ns), teams: teamList, kept: keptFor(graph.members, () => ns), log,
     onDone: (k) => { setFocus({ key: k, before: grants }); setTick((t) => t + 1); onRefresh() },
   })
   // After a change the row stays in view: it scrolls into place once the new list is drawn.
