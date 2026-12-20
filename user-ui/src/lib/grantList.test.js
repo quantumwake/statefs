@@ -54,6 +54,26 @@ describe('matches', () => {
   })
 })
 
+describe('the free text sees the access words (F6)', () => {
+  const q = (text) => keys(ROWS.filter((x) => matches(x, { ...NO_FILTERS, q: text }, label(x))))
+  it('"no access" finds every none, with a team under it or not; "write" finds the writes', () => {
+    expect(q('no access')).toEqual(['kay/orders', 'kay/zeta'])
+    expect(q('write')).toEqual(['ana/orders', 'dee/alpha'])
+  })
+})
+
+describe('sortRows: the last tie-break is the row key (F7)', () => {
+  it('two seats with one shown name on one namespace keep one order, whatever the input order', () => {
+    const same = () => ({ member: 'Sam', namespace: 'orders' })
+    const a = { ...row('sam1', 'orders', 'read'), membership_id: 'm-1' }
+    const b = { ...row('sam2', 'orders', 'read'), membership_id: 'm-2' }
+    const ids = (rs) => rs.map((x) => x.membership_id)
+    expect(ids(sortRows([a, b], { key: 'member', direction: 'asc' }, same))).toEqual(['m-1', 'm-2'])
+    expect(ids(sortRows([b, a], { key: 'member', direction: 'asc' }, same))).toEqual(['m-1', 'm-2'])
+    expect(ids(sortRows([b, a], { key: 'member', direction: 'desc' }, same))).toEqual(['m-1', 'm-2'])
+  })
+})
+
 describe('sortRows', () => {
   const by = (key, direction = 'asc', rows = ROWS) => keys(sortRows(rows, { key, direction }, label))
   it('sorts by member, namespace, access, source, last used', () => {
@@ -63,8 +83,8 @@ describe('sortRows', () => {
     expect(by('access')).toEqual(['kay/orders', 'kay/zeta', 'ana/alpha', 'cy/orders', 'ana/orders', 'dee/alpha'])
     expect(by('access', 'desc')).toEqual(['ana/orders', 'dee/alpha', 'ana/alpha', 'cy/orders', 'kay/orders', 'kay/zeta'])
   })
-  it('source: Direct, then No access, then Team (by the words of the line)', () => {
-    expect(by('source')).toEqual(['ana/alpha', 'kay/zeta', 'cy/orders', 'kay/orders', 'ana/orders', 'dee/alpha'])
+  it('source: Direct, then the no-access grants together, then Team (by the words of the line)', () => {
+    expect(by('source')).toEqual(['ana/alpha', 'cy/orders', 'kay/zeta', 'kay/orders', 'ana/orders', 'dee/alpha'])
   })
   it('a tie breaks by member, namespace, source, whatever the direction of the sort', () => {
     // the four rows of access read/none tie in pairs: the tie goes member, namespace
@@ -137,6 +157,8 @@ describe('holdOrder: a row keeps its place after an action', () => {
     const added = [...ROWS, row('aa', 'orders', 'read')]
     const s1 = next(s0, added)
     expect(order(s1).at(-1)).toBe('m-aa:orders')
+    // marked New, so the page scrolls to it (F3 of the review)
+    expect(heldRows(s1).at(-1).mark).toBe('new')
     const s2 = next(s1, added.filter((x) => x.username !== 'cy'))
     expect(order(s2).slice(0, -1)).toEqual(order(s0))
     expect(heldRows(s2).find((r) => r.key === 'm-cy:orders').mark).toBe('removed')
@@ -149,6 +171,32 @@ describe('holdOrder: a row keeps its place after an action', () => {
     const s2 = next(s1, after, 'another sort')
     expect(s2.held).toBe(false)
     expect(order(s2)).not.toContain('m-cy:orders')
+  })
+
+  it('a row that is removed and then granted again loses the Removed mark (F11a)', () => {
+    const s0 = start(ROWS)
+    const s1 = next(s0, ROWS.filter((x) => x.username !== 'cy'))
+    expect(heldRows(s1).find((r) => r.key === 'm-cy:orders').mark).toBe('removed')
+    const s2 = next(s1, [...ROWS])
+    expect(heldRows(s2).find((r) => r.key === 'm-cy:orders').mark).toBe('')
+  })
+
+  it('an empty first answer starts no hold: the rows of the next answer come in their sorted order (F11b)', () => {
+    const s0 = start([])
+    const s1 = next(s0, ROWS)
+    expect(s1.held).toBe(false)
+    expect(order(s1)).toEqual(sortRows(ROWS, sort, label).map((x) => x.membership_id + ':' + x.namespace))
+    expect(heldRows(s1).every((r) => r.mark === '')).toBe(true)
+  })
+
+  it('gen changes only with the filters or the sort, so a hold\'s words never show in the next (F1)', () => {
+    const s0 = start(ROWS)
+    const s1 = next(s0, ROWS.filter((x) => x.username !== 'cy'))
+    expect(s1.gen).toBe(s0.gen)
+    const s2 = next(s1, s1.all, 'other')
+    expect(s2.gen).toBe(s0.gen + 1)
+    const s3 = next(s2, s2.all, 's')
+    expect(s3.gen).toBe(s0.gen + 2)
   })
 
   it('a change that only moves last_used_at is not marked as changed', () => {

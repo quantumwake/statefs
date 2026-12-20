@@ -80,15 +80,15 @@ const pick = (label, value) => fireEvent.change(screen.getByLabelText(label), { 
 const search = () => window.location.search
 
 describe('the source of each row, at a glance', () => {
-  it('says Team, Teams, Direct, Direct · replaces team, No access · overrides team', async () => {
+  it('says Team, Teams, Direct, Direct · replaces team, No-access grant · overrides team', async () => {
     show(); await ready()
     const source = (name) => within(rowEl(name)).getAllByRole('cell')[3].textContent
     expect(source('ana on orders')).toBe('Team reviewers')
     expect(source('dee on alpha')).toBe('Teams reviewers, writers')
     expect(source('ana on alpha')).toBe('Direct')
     expect(source('cy on orders')).toBe('Direct · replaces team reviewers')
-    expect(source('kay on orders')).toBe('No access · overrides team reviewers')
-    expect(source('kay on zeta')).toBe('Direct')
+    expect(source('kay on orders')).toBe('No-access grant · overrides team reviewers')
+    expect(source('kay on zeta')).toBe('No-access grant')
   })
 
   it('a team is a link to the team, and a click on it does not open the row', async () => {
@@ -148,8 +148,9 @@ describe('the filters', () => {
     expect(order()).toEqual(['ana on alpha', 'dee on alpha'])
     pick('Namespace', '')
     fireEvent.change(screen.getByLabelText('Search the grants'), { target: { value: 'overrides' } })
+    // the address is written a moment after the last key
+    await waitFor(() => expect(search()).toBe('?q=overrides'))
     expect(order()).toEqual(['kay on orders'])
-    expect(search()).toBe('?q=overrides')
   })
 
   it('filters combine, the chips count what each choice would show, and the URL holds all of them', async () => {
@@ -193,8 +194,8 @@ describe('the filters', () => {
     show(); await ready()
     const before = window.history.length
     for (const v of ['k', 'ka', 'kay']) fireEvent.change(screen.getByLabelText('Search the grants'), { target: { value: v } })
+    await waitFor(() => expect(search()).toBe('?q=kay'))
     expect(window.history.length).toBe(before)
-    expect(search()).toBe('?q=kay')
   })
 
   it('a filter that hides everything shows an empty state, and Clear filters brings the rows back', async () => {
@@ -250,7 +251,7 @@ describe('the sort', () => {
   it('by source', async () => {
     show(); await ready()
     sortBy('Source')
-    expect(order()).toEqual(['ana on alpha', 'eve on orders', 'kay on zeta', 'cy on orders', 'kay on orders', 'ana on orders', 'dee on alpha'])
+    expect(order()).toEqual(['ana on alpha', 'eve on orders', 'cy on orders', 'kay on zeta', 'kay on orders', 'ana on orders', 'dee on alpha'])
   })
 
   it('by member, down', async () => {
@@ -384,5 +385,99 @@ describe('the last used column', () => {
     fireEvent.click(screen.getByRole('button', { name: 'ana on orders' }))
     const details = document.getElementById(screen.getByRole('button', { name: 'ana on orders' }).getAttribute('aria-controls'))
     expect(details.textContent).toContain('5 minutes ago')
+  })
+})
+
+describe('the review of the rework (F1–F4, F8)', () => {
+  const accept = async () => fireEvent.click(await screen.findByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+  const open = (name) => { const b = screen.getByRole('button', { name }); if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b); return document.getElementById(b.getAttribute('aria-controls')) }
+  const line = (name) => open(name).querySelector('[data-result]')?.textContent || ''
+  const notice = () => screen.queryAllByRole('status').map((s) => s.textContent).join(' ')
+
+  it('F1: a result line goes when another action starts in the row, and does not come back with the new answer', async () => {
+    const ctx = show(); await ready()
+    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await accept()
+    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'))
+    expect(notice()).toContain('cy no longer has a direct grant here.')
+    // Change in the same row: the dialog is the shell's; the line goes at once
+    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Change' }))
+    expect(ctx.changeGrant).toHaveBeenCalled()
+    expect(line('cy on orders')).toBe('')
+    // the dialog gives cy write: a new answer; the old line stays gone
+    G = [...G, row('cy', 'n-orders', 'direct', 'write', { replaces_team: true })]
+    ctx.reread(1)
+    await waitFor(() => expect(within(rowEl('cy on orders')).getByText('Write')).toBeTruthy())
+    expect(line('cy on orders')).toBe('')
+    expect(notice()).not.toContain('no longer has a direct grant')
+  })
+
+  it('F1: a result line goes when a later answer changes the row (granted again from the Grant access dialog)', async () => {
+    const ctx = show(); await ready()
+    fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
+    await accept()
+    await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy())
+    expect(line('eve on orders')).toContain('eve no longer has a direct grant here.')
+    G = [...G, row('eve', 'n-orders', 'direct', 'read')]
+    ctx.reread(1)
+    await waitFor(() => expect(within(rowEl('eve on orders')).queryByText('Removed')).toBeNull())
+    expect(line('eve on orders')).toBe('')
+    expect(notice()).not.toContain('eve no longer has')
+  })
+
+  it('F1: a sort ends the hold, and the line with it', async () => {
+    show(); await ready()
+    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await accept()
+    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'))
+    sortBy('Namespace')
+    expect(line('cy on orders')).toBe('')
+    sortBy('Namespace')
+    expect(line('cy on orders')).toBe('')
+  })
+
+  it('F2: a direct none on an administrator says what is kept, not No access', async () => {
+    const members = MEMBERS.map((m) => (m.username === 'kay' ? { ...m, is_admin: true } : m))
+    show({ g: { members }, people: members }); await ready()
+    const access = (name) => within(rowEl(name)).getAllByRole('cell')[2].textContent
+    await waitFor(() => expect(access('kay on zeta')).toContain('None granted'))
+    expect(access('kay on zeta')).toContain('still writes as administrator')
+    expect(access('kay on orders')).toContain('still writes as administrator')
+    // a seat that keeps nothing still reads No access
+    cleanup()
+    show(); await ready()
+    expect(within(rowEl('kay on zeta')).getAllByRole('cell')[2].textContent).toBe('No access')
+  })
+
+  it('F3: a row that the Grant access dialog adds is marked New, opened and scrolled to', async () => {
+    const ctx = show(); await ready()
+    window.HTMLElement.prototype.scrollIntoView.mockClear?.()
+    G = [...G, row('bob', 'n-zeta', 'direct', 'read')]
+    ctx.reread(1)
+    await waitFor(() => expect(within(rowEl('bob on zeta')).getByText('New')).toBeTruthy())
+    expect(order().at(-1)).toBe('bob on zeta')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'bob on zeta' }).getAttribute('aria-expanded')).toBe('true'))
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
+  })
+
+  it('F4: a changed row that the filters no longer match says why it stays', async () => {
+    show(); await ready()
+    chip('Access', 'Write')
+    fireEvent.click(within(open('ana on orders')).getByRole('button', { name: 'No access for ana here' }))
+    await accept()
+    await waitFor(() => expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy())
+    expect(open('ana on orders').textContent).toContain('This row no longer matches the filters.')
+    expect(open('dee on alpha').textContent).not.toContain('no longer matches')
+  })
+
+  it('F8: a click on the words of the Source cell opens the row; a click on a team link does not', async () => {
+    const ctx = show(); await ready()
+    const cell = within(rowEl('cy on orders')).getAllByRole('cell')[3]
+    fireEvent.click(within(cell).getByText(/^Direct/))
+    expect(screen.getByRole('button', { name: 'cy on orders' }).getAttribute('aria-expanded')).toBe('true')
+    const team = within(rowEl('ana on orders')).getByRole('button', { name: 'reviewers' })
+    fireEvent.click(team)
+    expect(ctx.openTeam).toHaveBeenCalledWith('reviewers')
+    expect(screen.getByRole('button', { name: 'ana on orders' }).getAttribute('aria-expanded')).toBe('false')
   })
 })

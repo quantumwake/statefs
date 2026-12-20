@@ -16,32 +16,41 @@
 // query parameters of the address, so Back, Forward and a reload keep them
 // (lib/grantList.js). After an action a row keeps its place: the order holds
 // until the next sort, filter or reload; a row that is gone shows "Removed"
-// where it was, with the result line.
+// where it was, a changed row "Changed" and a new row "New" (the page scrolls
+// to it), with the result line. A result line belongs to the row as the first
+// answer after the action shows it: it goes when the row changes again, when
+// another action starts in the row, and when the hold ends.
+//
+// A direct none says what the seat keeps: an administrator, an owner, a
+// sponsor or an open namespace still reaches it (PERMISSIONS.md §5.8), so the
+// Access column says "None granted · still writes as administrator", and "No
+// access" only when nothing is kept.
 import { useMemo, useRef, useState, useEffect } from 'react'
 import { TerminalButton, TerminalInput, TerminalSelect, TerminalTable, FilterChips } from '@quantumwake/terminal-ux-components'
 import { Share2 } from 'lucide-react'
 import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
-import { useSearch, setSearch } from '../../lib/router'
+import { useSearch, setSearch, useQueryText } from '../../lib/router'
 import { useNamespaceMetas } from '../inspect/inspect'
 import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf, effectiveGrants } from '../../lib/allowedKinds'
-import { sourceParts } from '../../lib/teamGrants'
-import { filtersFrom, anyFilter, matches, sortFrom, sortRows, holdOrder, heldRows, hasLastUsed, agoWords, NO_FILTERS, teamsNamed } from '../../lib/grantList'
+import { sourceParts, keptWords } from '../../lib/teamGrants'
+import { filtersFrom, anyFilter, matches, sortFrom, sortRows, holdOrder, heldRows, hasLastUsed, agoWords, NO_FILTERS, teamsNamed, sameRow } from '../../lib/grantList'
 import { useGrantRemoval, RowActions, RemovalNotice, teamsOf, ownsNamespace, keptFor } from './grantRemoval'
 import { Page, Tag, Empty, Link, Prop, nsLabel, errText, muted } from '../../ui/bits'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { nameFor, personName } from '../../lib/people'
 
 // Source: where the grant comes from, one line: "Team reviewers", "Direct",
-// "Direct · replaces team reviewers", "No access · overrides team reviewers".
-// Each team is a link to the team. A click on a link does not open the row.
+// "Direct · replaces team reviewers", "No-access grant · overrides team reviewers".
+// Each team is a link to the team. A click on a link does not open the row; a
+// click on the words does, as on any other cell.
 function Source({ x, onTeam }) {
   const { lead, tie, teams } = sourceParts(x)
   return (
-    <span className="flex flex-wrap items-baseline gap-x-1" onClick={(e) => e.stopPropagation()}>
+    <span className="flex flex-wrap items-baseline gap-x-1">
       <span className="text-studio-muted">{lead}{tie && ` \u00b7 ${tie}`}{teams.length > 0 && ' '}</span>
-      {teams.map((name, i) => <span key={name}><Link onClick={() => onTeam(name)}>{name}</Link>{i < teams.length - 1 && ', '}</span>)}
+      {teams.map((name, i) => <span key={name} onClick={(e) => e.stopPropagation()}><Link onClick={() => onTeam(name)}>{name}</Link>{i < teams.length - 1 && ', '}</span>)}
     </span>
   )
 }
@@ -49,11 +58,15 @@ function Source({ x, onTeam }) {
 const ACCESS_WORD = { write: 'Write', read: 'Read' }
 
 // AccessTag: a direct none is "No access", in the danger tone: it takes the
-// seat out of what its teams give.
-const AccessTag = ({ x }) => <Tag tone={x.access === 'write' ? 'warn' : x.access === 'none' ? 'bad' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>
+// seat out of what its teams give. A seat that keeps access by another route
+// (`kept`, keptWords) reads "None granted", with what it still has.
+const AccessTag = ({ x, kept = '' }) => {
+  if (x.access === 'none' && kept) return <span className="inline-flex flex-wrap items-center gap-x-2"><Tag tone="dim">None granted</Tag><span className="text-studio-muted">{kept}</span></span>
+  return <Tag tone={x.access === 'write' ? 'warn' : x.access === 'none' ? 'bad' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>
+}
 
 // A row after an action: marked, in the place it had.
-const MARK = { changed: <Tag tone="info">Changed</Tag>, removed: <Tag tone="faint">Removed</Tag> }
+const MARK = { changed: <Tag tone="info">Changed</Tag>, removed: <Tag tone="faint">Removed</Tag>, new: <Tag tone="info">New</Tag> }
 
 const SOURCE_NAME = { direct: 'Direct', team: 'Teams' }
 
@@ -77,7 +90,8 @@ export default function Grants({ ctx }) {
   const filters = filtersFrom(search)
   const sort = sortFrom(search, used)
   const put = (patch, replace = false) => setSearch({ ...search, ...patch }, { replace })
-  const setFilter = (k) => (v) => put({ [k]: v }, k === 'q')
+  const setFilter = (k) => (v) => put({ [k]: v })
+  const [qText, setQText] = useQueryText(filters.q, (q) => put({ q }, true))
   const onSort = ({ key, direction }) => put({ sort: key === 'member' && direction === 'asc' ? '' : key, dir: direction === 'desc' ? 'desc' : '' })
   const clear = () => put(NO_FILTERS)
 
@@ -86,14 +100,60 @@ export default function Grants({ ctx }) {
   const state = useRef(null)
   state.current = holdOrder(state.current, all, fresh, JSON.stringify([filters, sort]))
   const rows = heldRows(state.current)
+  const kept = keptFor(g.members, (id) => metas[id])
+  const keptOf = (x) => (x.access === 'none' ? keptWords(kept(x.username, x.namespace)) : '')
 
+  // The result line under a row (F1 of the review): `base` is the data the
+  // action started from, `gen` the hold it belongs to. It binds to the row as
+  // the first newer answer shows it (`bound`), and shows only while the row is
+  // that row, in that hold. A new action in the row clears it at once.
+  const allNow = useRef(all)
+  allNow.current = all
+  const started = useRef({})
+  const bound = useRef({})
   const [results, setResults] = useState({})
+  const forget = (k) => { delete bound.current[k]; setResults((r) => { if (!(k in r)) return r; const n = { ...r }; delete n[k]; return n }) }
+  const resultOf = (r) => {
+    const res = results[r.key]
+    if (!res || res.gen !== state.current.gen) return ''
+    if (all === res.base) return res.text
+    if (!state.current.held) return ''
+    const now = { x: r.x, mark: r.mark === 'removed' ? 'removed' : '' }
+    if (!bound.current[r.key]) bound.current[r.key] = now
+    const was = bound.current[r.key]
+    return was.mark === now.mark && sameRow(was.x, now.x) ? res.text : ''
+  }
   const { open, toggle, add } = useOpenRows(rows.some((r) => r.key === routeId) ? routeId : '')
   useReveal('grant', routeId, rows.some((r) => r.key === routeId))
 
   // After a change the row stays in view: it opens and scrolls into place once the new list is drawn.
   const [focusKey, setFocusKey] = useState('')
-  const removal = useGrantRemoval({ who, nsName: (id) => nsLabel(metas[id] || { namespace: id }), teams, kept: keptFor(g.members, (id) => metas[id]), log, onDone: (k, notice) => { setResults((r) => ({ ...r, [k]: notice })); setFocusKey(k) } })
+  const [noticeKey, setNoticeKey] = useState('')
+  const removal = useGrantRemoval({
+    who, nsName: (id) => nsLabel(metas[id] || { namespace: id }), teams, kept, log,
+    onRun: (k) => { started.current[k] = allNow.current },
+    onDone: (k, notice) => {
+      delete bound.current[k]
+      setResults((r) => ({ ...r, [k]: { text: notice, base: started.current[k] || allNow.current, gen: state.current.gen } }))
+      setNoticeKey(k)
+      setFocusKey(k)
+    },
+  })
+  // The page notice says the same as the row's line, and goes with it.
+  const noticeRow = rows.find((r) => r.key === noticeKey)
+  const noticeShows = !noticeKey || (noticeRow && !!resultOf(noticeRow))
+  // ask, change: a new action in a row ends what the page said about the last one.
+  const ask = (a, k) => { forget(k); removal.dismiss(); removal.ask({ ...a, rowKey: k }) }
+  const change = (x, k, ns) => { forget(k); removal.dismiss(); changeGrant(x.username, x.namespace, ns) }
+
+  // A row that a later answer adds (the Grant access dialog) is marked New and
+  // scrolled to, once.
+  const seenNew = useRef(new Set())
+  useEffect(() => {
+    const fresh = rows.find((r) => r.mark === 'new' && !seenNew.current.has(r.key))
+    rows.forEach((r) => { if (r.mark === 'new') seenNew.current.add(r.key) })
+    if (fresh) setFocusKey(fresh.key)
+  }, [rows.map((r) => r.key + r.mark).join()]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!focusKey || res.loading || !rows.some((r) => r.key === focusKey)) return
     add(focusKey)
@@ -120,7 +180,7 @@ export default function Grants({ ctx }) {
     { key: 'member', label: 'Member', sortable: true, render: (r) => who(r.x.username) },
     { key: 'namespace', label: 'Namespace', sortable: true, render: (r) => label(r.x).namespace },
     { key: 'access', label: 'Access', sortable: true, render: (r) => (
-      <span className="flex flex-wrap items-center gap-x-3">{r.mark === 'removed' ? MARK.removed : <AccessTag x={r.x} />}{r.mark === 'changed' && MARK.changed}</span>
+      <span className="flex flex-wrap items-center gap-x-3">{r.mark === 'removed' ? MARK.removed : <AccessTag x={r.x} kept={keptOf(r.x)} />}{(r.mark === 'changed' || r.mark === 'new') && MARK[r.mark]}</span>
     ) },
     { key: 'source', label: 'Source', sortable: true, render: (r) => <Source x={r.x} onTeam={openTeam} /> },
     ...(used ? [{ key: 'used', label: 'Last used', sortable: true, render: (r) => <span title={r.x.last_used_at ? new Date(r.x.last_used_at).toLocaleString() : 'No use on record'}>{agoWords(r.x.last_used_at)}</span> }] : []),
@@ -132,14 +192,18 @@ export default function Grants({ ctx }) {
     const owner = g.members.find((m) => m.id === metas[x.namespace]?.owner_membership_id)
     const rules = metas[x.namespace] && rulesOf(metas[x.namespace])
     const gone = r.mark === 'removed'
+    // A changed row that the filters no longer match stays in its place too (F4).
+    const stray = r.mark === 'changed' && !matches(x, filters, label(x))
+    const line = resultOf(r)
     return (
       <div className="flex flex-col gap-3">
-        {results[r.key] && <p data-result className="m-0 border border-studio-rule bg-studio-card px-4 py-2 text-[13px] text-studio-text">{results[r.key]}</p>}
+        {line && <p data-result className="m-0 border border-studio-rule bg-studio-card px-4 py-2 text-[13px] text-studio-text">{line}</p>}
         {gone && <p className={`m-0 ${muted}`}>This grant is removed. The row stays here until you sort, filter or reload.</p>}
+        {stray && <p className={`m-0 ${muted}`}>This row no longer matches the filters. It stays here until you sort, filter or reload.</p>}
         <div className="bg-studio-card">
           <Prop k="Member" v={<Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link>} />
           <Prop k="Namespace" v={<Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(meta)}</Link>} />
-          <Prop k="Access" v={gone ? MARK.removed : <AccessTag x={x} />} />
+          <Prop k="Access" v={gone ? MARK.removed : <AccessTag x={x} kept={keptOf(x)} />} />
           <Prop k="From" v={<Source x={x} onTeam={openTeam} />} />
           {used && <Prop k="Last used" v={x.last_used_at ? `${agoWords(x.last_used_at)} (${new Date(x.last_used_at).toLocaleString()})` : 'never'} />}
           <Prop k="Owner" v={owner ? personName(owner) : '\u2014'} />
@@ -148,7 +212,7 @@ export default function Grants({ ctx }) {
         {!gone && (
           <RowActions x={x} manage={manage} owner={ownsNamespace(metas[x.namespace])} ns={nsLabel(meta)} who={who(x.username)} teams={teamsOf(x)} self={x.username === session.username()}
             canLeave={(t) => (teams || []).some((tm) => tm.name === t)}
-            onChange={() => changeGrant(x.username, x.namespace, nsLabel(meta))} ask={(a) => removal.ask({ ...a, rowKey: r.key })} />
+            onChange={() => change(x, r.key, nsLabel(meta))} ask={(a) => ask(a, r.key)} />
         )}
       </div>
     )
@@ -158,12 +222,12 @@ export default function Grants({ ctx }) {
   return (
     <Page title="Grants"
       description="A namespace belongs to whoever created it; admins need no grant. Everyone else reads or writes it through a grant."
-      actions={<TerminalButton icon={<Share2 className="h-4 w-4" />} onClick={() => grant('', '', '')}>Grant access</TerminalButton>}>
+      actions={<TerminalButton icon={<Share2 className="h-4 w-4" />} onClick={() => { removal.dismiss(); grant('', '', '') }}>Grant access</TerminalButton>}>
       {/* Not sticky: the row keeps its place and shows the same result line, so a
           notice that stuck to the top only covered the filters as the page scrolled. */}
-      <RemovalNotice removal={removal} />
+      {noticeShows && <RemovalNotice removal={removal} />}
       {res.error ? <Empty title="Grants could not be read">{errText(res.error)}</Empty> : !res.loading && all.length === 0 ? (
-        <Empty title="Nothing shared yet" action={<TerminalButton size="small" icon={<Share2 className="h-4 w-4" />} onClick={() => grant('', '', '')}>Grant access</TerminalButton>}>
+        <Empty title="Nothing shared yet" action={<TerminalButton size="small" icon={<Share2 className="h-4 w-4" />} onClick={() => { removal.dismiss(); grant('', '', '') }}>Grant access</TerminalButton>}>
           Give a member read or write access to a namespace they do not own.
         </Empty>
       ) : (
@@ -171,15 +235,10 @@ export default function Grants({ ctx }) {
           <div className="flex flex-col gap-2" role="search" aria-label="Filter the grants">
             <div className="flex flex-wrap items-center gap-2"><span className="w-14 text-xs text-studio-faint">Source</span><FilterChips label="Source" items={sourceChips} value={filters.source || 'all'} onChange={(k) => setFilter('source')(k === 'all' ? '' : k)} /></div>
             <div className="flex flex-wrap items-center gap-2"><span className="w-14 text-xs text-studio-faint">Access</span><FilterChips label="Access" items={accessChips} value={filters.access || 'all'} onChange={(k) => setFilter('access')(k === 'all' ? '' : k)} /></div>
-            <div className="hidden items-center gap-2 max-sm:flex">
-              {/* The table stacks each row on a phone, and a stacked table has no header to sort by. */}
-              <label className="flex-1"><span className="sr-only">Sort by</span><TerminalSelect size="small" value={sort.key} onChange={(key) => onSort({ key, direction: sort.direction })} options={columns.filter((c) => c.sortable).map((c) => ({ value: c.key, label: `Sort by ${c.label.toLowerCase()}` }))} /></label>
-              <TerminalButton size="small" variant="ghost" onClick={() => onSort({ key: sort.key, direction: sort.direction === 'asc' ? 'desc' : 'asc' })}>{sort.direction === 'asc' ? 'Ascending' : 'Descending'}</TerminalButton>
-            </div>
             <div className="flex flex-wrap items-center gap-2">
               <label className="w-56 max-sm:w-full"><span className="sr-only">Member</span><TerminalSelect size="small" value={filters.member} onChange={setFilter('member')} options={memberOptions} /></label>
               <label className="w-56 max-sm:w-full"><span className="sr-only">Namespace</span><TerminalSelect size="small" value={filters.namespace} onChange={setFilter('namespace')} options={nsOptions} /></label>
-              <label className="w-56 max-sm:w-full"><span className="sr-only">Search the grants</span><TerminalInput size="small" name="grants-search" placeholder="Search the grants" value={filters.q} onChange={(e) => setFilter('q')(e.target.value)} /></label>
+              <label className="w-56 max-sm:w-full"><span className="sr-only">Search the grants</span><TerminalInput size="small" name="grants-search" placeholder="Search the grants" value={qText} onChange={(e) => setQText(e.target.value)} /></label>
               {filtered && rows.length > 0 && <TerminalButton size="small" variant="ghost" onClick={clear}>Clear filters</TerminalButton>}
             </div>
           </div>

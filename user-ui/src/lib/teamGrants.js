@@ -8,12 +8,15 @@ import * as Kinds from './allowedKinds'
 import { sponsorsOwner } from './access'
 
 // sourceParts: where an effective grant comes from, in parts, so a screen can
-// make each team a link. { lead, tie, teams }: the lead ("Direct", "No access",
-// "Team", "Teams"), then the tie ("replaces team", "overrides team") and the
-// team names. A direct none that no team reaches is only "Direct".
+// make each team a link. { lead, tie, teams }: the lead ("Direct",
+// "No-access grant", "Team", "Teams"), then the tie ("replaces team",
+// "overrides team") and the team names. A direct none always leads with
+// "No-access grant": it names the grant, not what the seat has in the end (an
+// administrator or an owner keeps access through a none; see keptWords), and
+// the none rows sort together.
 //   Team reviewers                    Teams a, b
 //   Direct                            Direct · replaces team reviewers
-//   No access · overrides team reviewers
+//   No-access grant                   No-access grant · overrides team reviewers
 // An older directory says only that a team is replaced: the names are empty
 // and the tie says "a team".
 export function sourceParts(g) {
@@ -21,10 +24,13 @@ export function sourceParts(g) {
   const names = g?.replaces || []
   const none = g?.access === 'none'
   const verb = none ? 'overrides' : 'replaces'
-  if (names.length) return { lead: none ? 'No access' : 'Direct', tie: `${verb} ${names.length === 1 ? 'team' : 'teams'}`, teams: names }
-  if (g?.replaces_team) return { lead: none ? 'No access' : 'Direct', tie: `${verb} a team`, teams: [] }
-  return { lead: 'Direct', tie: '', teams: [] }
+  const lead = none ? NONE_GRANT : 'Direct'
+  if (names.length) return { lead, tie: `${verb} ${names.length === 1 ? 'team' : 'teams'}`, teams: names }
+  if (g?.replaces_team) return { lead, tie: `${verb} a team`, teams: [] }
+  return { lead, tie: '', teams: [] }
 }
+
+export const NONE_GRANT = 'No-access grant'
 
 // sourceWords: the same, as one line of text.
 export function sourceWords(g) {
@@ -218,6 +224,21 @@ export function keptRoutes(member, meta, members) {
   if (!meta.owner_membership_id && !meta.created_by_membership_id) routes.push({ type: 'operator_pin', access: 'write', replaced: false })
   if (sponsorsOwner(member, meta, members)) routes.push({ type: 'sponsor', access: 'read', atLeast: true, replaced: false })
   return routes
+}
+
+// keptWords: what a seat with a direct none still has, from keptRoutes, in a
+// few words: the strongest route first ("still writes as administrator"). ''
+// when no route is kept, or when the routes are not known (null).
+const KEPT_WORDS = {
+  admin: 'still writes as administrator',
+  owner: 'still writes as owner',
+  operator_pin: 'still writes: the namespace is open to its organization',
+  sponsor: 'still reads as sponsor of the owner',
+}
+export function keptWords(routes) {
+  if (!routes?.length) return ''
+  const first = [...routes].sort((a, b) => (b.access === 'write') - (a.access === 'write'))[0]
+  return KEPT_WORDS[first.type] || `still has ${first.access} access`
 }
 
 // LOCKED_OWNER: what an owner who is not an administrator can do on a row that
