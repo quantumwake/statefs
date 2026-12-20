@@ -1,6 +1,6 @@
 // memberList: the Members page's filters, counts, sort and tree.
 import { describe, it, expect } from 'vitest'
-import { filtersFrom, sortFrom, sponsorOf, matches, chips, sponsored, sponsorOptions, compare, memberTree, sponsorChain, NO_FILTERS } from './memberList'
+import { filtersFrom, sortFrom, sponsorOf, parentOf, matches, chips, sponsored, sponsorOptions, compare, memberTree, sponsorChain, NO_FILTERS } from './memberList'
 
 const M = [
   { username: 'alice', kind: 'person', is_admin: true, display_name: 'Alice Moreau', created_at: '2026-01-01' },
@@ -29,6 +29,18 @@ describe('sponsorOf', () => {
     expect(sponsorOf({ username: 'p', kind: 'person', sponsor: 'alice' })).toBe('')
     expect(sponsorOf({ username: 'x', kind: 'agent', sponsor: 'x' })).toBe('')
     expect(sponsorOf({ username: 'x', kind: 'service', sponsor: 'bob' })).toBe('bob')
+  })
+
+  it('an administrator is never hidden in a closed group: it is a top-level row', () => {
+    const admin = { username: 'ops-bot', kind: 'agent', sponsor: 'alice', is_admin: true }
+    expect(parentOf(admin)).toBe('')
+    const all = [...M, admin]
+    const { roots } = memberTree(all, f(), { key: 'name', direction: 'asc' })
+    expect(roots.map((n) => n.key)).toContain('ops-bot')
+    // its sponsor still counts it, and the sponsor filter still finds it
+    expect(sponsorOf(admin)).toBe('alice')
+    expect(sponsored(all).alice).toBe(3)
+    expect(memberTree(all, f({ sponsor: 'alice' }), { key: 'name', direction: 'asc' }).rows.map((m) => m.username)).toContain('ops-bot')
   })
 })
 

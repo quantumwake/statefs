@@ -534,8 +534,10 @@ function TenantGroup({ groupName, tenants, totalCount, filterText, open, onSetOp
 // ── the centre: one tenant ──────────────────────────────────────────────
 
 // sponsorOf: the username a seat sits under. A person never sits under
-// another seat; a seat that names itself has no sponsor.
-export const sponsorOf = (m) => (m && m.kind !== 'person' && m.sponsor && m.sponsor !== m.username ? m.sponsor : '')
+// another seat; a seat that names itself has no sponsor. An administrator never
+// sits under another seat: a seat with admin rights is never hidden in a closed
+// group (it is a top-level row; the sponsor column still names its sponsor).
+export const sponsorOf = (m) => (m && m.kind !== 'person' && !m.is_admin && m.sponsor && m.sponsor !== m.username ? m.sponsor : '')
 
 // memberRows: the table's rows for one kind ('' for all), in tree order:
 // each seat under its sponsor, a level sorted by username. Only the open
@@ -610,7 +612,7 @@ function TenantView({ tenant, members, rows, linkedMember, details, onSeat, onRe
             columns={[
               { key: 'username', render: (m) => <span className="text-midnight-text-primary">{m.username}</span> },
               { key: 'kind', render: (m) => <KindChip kind={m.kind} /> },
-              { key: 'sponsor', label: 'sponsor', render: (m) => (sponsorOf(m) ? <span className="text-midnight-text-body">{m.sponsor}</span> : <span className="text-midnight-text-subdued">—</span>) },
+              { key: 'sponsor', label: 'sponsor', render: (m) => (m.kind !== 'person' && m.sponsor && m.sponsor !== m.username ? <span className="text-midnight-text-body">{m.sponsor}</span> : <span className="text-midnight-text-subdued">—</span>) },
               { key: 'is_admin', label: 'admin', render: (m) => m.kind === 'person' && m.is_admin ? <Chip color="#a78bfa">admin</Chip> : <span className="text-midnight-text-subdued">—</span> },
               { key: 'created_at', label: 'seated', render: (m) => <span className="text-midnight-text-body">{fmtDate(m.created_at)}</span> },
               { key: 'act', label: '', align: 'right', render: (m) => <button onClick={(e) => { e.stopPropagation(); onRemoveMember(m.username) }} className="text-midnight-text-subdued hover:text-midnight-danger-bright" title="remove"><Trash2 size={12} /></button> },

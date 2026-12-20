@@ -41,12 +41,18 @@ export function sortFrom(search) {
   return { key: SORTS.includes(search.sort) ? search.sort : 'name', direction: search.dir === 'desc' ? 'desc' : 'asc' }
 }
 
-// sponsorOf: the username a seat sits under. A person never sits under
-// another seat; a seat that names itself has no sponsor.
+// sponsorOf: the member that sponsors a seat, for the counts, the sponsor
+// filter and "on behalf of". A person has no sponsor here; a seat that names
+// itself has none.
 export function sponsorOf(m) {
   if (!m || m.kind === 'person' || !m.sponsor || m.sponsor === m.username) return ''
   return m.sponsor
 }
+
+// parentOf: the row a seat sits under in the tree: its sponsor, except for an
+// administrator. A seat with admin rights is never hidden in a closed group: it
+// is a top-level row and says "on behalf of …", and its sponsor still counts it.
+export const parentOf = (m) => (m?.is_admin ? '' : sponsorOf(m))
 
 // matches: one member against the filters. `skip` leaves one filter out, for
 // the counts on that filter's own chips.
@@ -109,7 +115,7 @@ export function compare(sort, counts = {}) {
 // memberTree: the rows the filters leave, as a tree under their sponsors.
 export function memberTree(all, f, sort) {
   const rows = all.filter((m) => matches(m, f))
-  const roots = groupTree(rows, { key: (m) => m.username, parent: sponsorOf, compare: compare(sort, sponsored(all)) })
+  const roots = groupTree(rows, { key: (m) => m.username, parent: parentOf, compare: compare(sort, sponsored(all)) })
   return { rows, roots }
 }
 
@@ -119,9 +125,9 @@ export function sponsorChain(all, username) {
   const out = []
   const byName = new Map(all.map((m) => [m.username, m]))
   let at = byName.get(username)
-  while (at && sponsorOf(at) && !out.includes(sponsorOf(at)) && sponsorOf(at) !== username) {
-    out.push(sponsorOf(at))
-    at = byName.get(sponsorOf(at))
+  while (at && parentOf(at) && !out.includes(parentOf(at)) && parentOf(at) !== username) {
+    out.push(parentOf(at))
+    at = byName.get(parentOf(at))
   }
   return out
 }

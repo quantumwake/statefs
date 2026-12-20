@@ -28,6 +28,14 @@ describe('memberRows', () => {
     expect(names(memberRows(MEMBERS, '', () => true))).toEqual(['alice:0', 'a-bot:1', 'sub:2', 'zed-bot:1', 'bob:0'])
   })
 
+  it('an administrator is never hidden in a closed group: it is a top-level row', () => {
+    const admin = { id: 'm9', username: 'ops-bot', kind: 'agent', sponsor: 'alice', is_admin: true }
+    expect(sponsorOf(admin)).toBe('')
+    const closed = memberRows([...MEMBERS, admin], '', () => false)
+    expect(names(closed)).toContain('ops-bot:0')
+    expect(closed.count.get('alice')).toBe(2)
+  })
+
   it('a kind filter keeps a seat whose sponsor it hides, as a top-level row', () => {
     const agents = memberRows(MEMBERS, 'agent', () => false)
     expect(names(agents)).toEqual(['a-bot:0', 'zed-bot:0'])
