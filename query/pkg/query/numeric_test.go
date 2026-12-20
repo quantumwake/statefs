@@ -886,3 +886,19 @@ func TestViewReadsABoolBlockBesideANumberBlockAsJSON(t *testing.T) {
 	view := mixedBlocks(t, []any{true}, []any{int64(5)})
 	both(t, view, "id", "CAST(id AS VARCHAR)", "JSON", [][]string{{"true"}, {"5"}})
 }
+
+// W04: a string block, a number block and a tail that holds the column
+// only as nulls: the string mix pins the tail VARCHAR (DuckDB would type
+// the null-only tail column JSON and parse every string).
+func TestViewReadsAStringMixWithAnAllNullTail(t *testing.T) {
+	view := mixedBlocks(t, []any{"a"}, []any{int64(7)})
+	withTail(t, view, `{"id":null,"f":9.0}`)
+	both(t, view, "id", "id", "VARCHAR", [][]string{{"a"}, {"7"}, {""}})
+}
+
+// W10: NaN and the infinities of a JSON block, read beside a string
+// block, are the text the seal writes (NaN, +Inf, -Inf), with no quotes.
+func TestViewReadsSpecialFloatsOfAJSONBlockAsText(t *testing.T) {
+	view := mixedBlocks(t, []any{math.NaN(), math.Inf(1), math.Inf(-1), true}, []any{"s"})
+	both(t, view, "id", "id", "VARCHAR", [][]string{{"NaN"}, {"+Inf"}, {"-Inf"}, {"true"}, {"s"}})
+}

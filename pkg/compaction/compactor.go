@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -508,6 +509,20 @@ func (c *Compactor) noteMixedColumns(namespace string, report parquet.Report) {
 				"namespace", namespace, "column", column)
 		}
 	}
+}
+
+// ForgetNamespace drops the namespace's log-once keys (the engine calls it
+// when the namespace is deleted), so a namespace made again under the same
+// name logs its mixed columns again and the map does not keep keys of
+// namespaces that are gone.
+func (c *Compactor) ForgetNamespace(namespace string) {
+	prefix := namespace + "\x00"
+	c.mixedLogged.Range(func(key, _ any) bool {
+		if strings.HasPrefix(key.(string), prefix) {
+			c.mixedLogged.Delete(key)
+		}
+		return true
+	})
 }
 
 // MixedColumns answers how many merged columns noteMixedColumns has
