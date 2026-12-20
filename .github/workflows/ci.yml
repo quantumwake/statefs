@@ -15,7 +15,16 @@ name: CI
 on:
   push:
     branches: [ "main" ]
-    paths-ignore: [ "**.md", "badges/**" ]
+    # Markdown alone skips CI, except the documents the permission matrix
+    # export reads (its RFC links and PERMISSIONS.md): a change there can
+    # make TestMatrixExport fail, as the RFC-0039 merge did. Patterns apply
+    # in order; a later one wins.
+    paths:
+      - "**"
+      - "!**.md"
+      - "docs/rfcs/**"
+      - "docs/cluster/PERMISSIONS.md"
+      - "!badges/**"
   workflow_dispatch:
     inputs:
       kind:
