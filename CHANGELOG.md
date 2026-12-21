@@ -62,6 +62,18 @@
   are in the copy on the primary and in `forked/` on the follower. No tool
   puts them back at their old positions. The guide says how to read them and
   append them again.
+- Known limits after a damaged or cut WAL file on a primary. Both are in
+  v0.7.5 too, and [the repair guide](docs/guides/damaged-wal-file.md) has the
+  checks for them:
+  - The primary reports fewer rows of that namespace than before. The
+    directory uses this number for an automatic promotion, so a member with
+    fewer rows than the group had can become the primary. Before a promotion,
+    find the member with the most rows of the namespace, and compare the other
+    namespaces.
+  - A follower that is not connected during the repair compares only the
+    number of rows when it connects. If the primary took new rows before that,
+    the follower keeps its old rows at those positions, and no log line says
+    that they are different. Compare the rows, not only the heads.
 - A WAL file that a member can read to its end but cannot open for more rows
   does not stop its namespace. The rows seal from memory, and the next row
   goes into a new file. Before, the member passed over the file and did not
