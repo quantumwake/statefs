@@ -4126,6 +4126,29 @@ func (s *Server) namespaceNeedsGrant(ctx context.Context, ns string, owner *stri
 	return cluster.NeedsGrant(nil, createdBy != nil, membershipID), nil
 }
 
+// seatAccess answers what a seat may do on a namespace of its own tenant,
+// live or in the trash: write, read, or "". The caps of the key do not
+// count here. The ticket and the route answer both read it.
+//
+// Sponsorship comes before the grant (handoff §2): the seat that stands
+// behind an invited principal reaches what that principal owns without a
+// grant per namespace — read always, write when the invitation gave the
+// sponsor `own`. It has nothing to say about an application-created
+// namespace, which has no owner to sponsor; sponsorAccess simply answers
+// nothing there. The grant can give more than a sponsorship that only
+// reads, never less. cluster.SeatAccess is the one rule; the access views
+// (access.go) apply it too.
+func (s *Server) seatAccess(r *http.Request, id auth.Identity, ns string, owner *string) (string, error) {
+	gated, err := s.namespaceNeedsGrant(r.Context(), ns, owner, id.MembershipID)
+	if err != nil {
+		return "", err
+	}
+
+	return cluster.SeatAccess(gated, id.IsAdmin,
+		func() string { return cluster.SponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner)) },
+		func() (string, error) { return s.identity.GrantFor(r.Context(), id.MembershipID, ns) })
+}
+
 func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	if s.identity == nil || s.ticketSigner == nil {
 		writeError(w, http.StatusNotFound, "ticket minting not enabled")
@@ -4138,21 +4161,8 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// RFC-0031 phase 2: a sponsored agent's ticket is re-checked against
-	// its sponsor, and its own seat, every time (sponsors.go).
-	if id.SponsorSignIn && s.refuseInactiveSponsor(w, r, id.MembershipID) {
-		return
-	}
-
-	// RFC-0034: a token from a sponsored credential is re-checked against
-	// the seat that minted that credential, every time (sponsors.go).
-	if id.SponsorSeat != "" && s.refuseSponsoredCredential(w, r, id.SponsorSeat, id.TenantID) {
-		return
-	}
-
-	// ... and against the credential itself: revoked or past its hard
-	// expiry, the token mints no ticket.
-	if id.SponsoredCredential != "" && s.refuseEndedCredential(w, r, id.SponsoredCredential) {
+	// A sponsored seat or credential is re-checked every time (sponsors.go).
+	if s.writeDenial(w, r, s.sessionDenial(r.Context(), id)) {
 		return
 	}
 
@@ -4274,41 +4284,23 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Who must hold a grant to open this namespace: see
-	// namespaceNeedsGrant, which the meta route reads the same way.
-	gated, err := s.namespaceNeedsGrant(r.Context(), ns, owner, id.MembershipID)
+	// What the seat may do here: seatAccess, which the route answer
+	// (server.go mayMintTicket) reads the same way.
+	access, err := s.seatAccess(r, id, ns, owner)
 	if err != nil {
 		s.writeInternal(w, r, err)
 		return
 	}
 
-	if gated && !id.IsAdmin {
-		// Sponsorship first (handoff §2): the seat that stands behind an
-		// invited principal reaches what that principal owns without a
-		// grant per namespace — read always, write when the invitation
-		// gave the sponsor `own`. It has nothing to say about an
-		// application-created namespace, which has no owner to sponsor;
-		// sponsorAccess simply answers nothing there. The grant can give
-		// more than a sponsorship that only reads, never less. seatAccess
-		// is the one rule; the access views (access.go) apply it too.
-		access, err := cluster.SeatAccess(gated, id.IsAdmin,
-			func() string { return cluster.SponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner)) },
-			func() (string, error) { return s.identity.GrantFor(r.Context(), id.MembershipID, ns) })
-		if err != nil {
-			s.writeInternal(w, r, err)
+	refusal := "namespace is owned by another member"
+	if owner == nil {
+		refusal = "this namespace is shared by grant"
+	}
+
+	for _, verb := range verbs {
+		if !cluster.AccessCovers(access, verb) {
+			writeError(w, http.StatusForbidden, refusal+" (no grant covers "+verb+")")
 			return
-		}
-
-		refusal := "namespace is owned by another member"
-		if owner == nil {
-			refusal = "this namespace is shared by grant"
-		}
-
-		for _, verb := range verbs {
-			if access == "" || (verb == ticket.VerbWrite && access != ticket.VerbWrite) {
-				writeError(w, http.StatusForbidden, refusal+" (no grant covers "+verb+")")
-				return
-			}
 		}
 	}
 

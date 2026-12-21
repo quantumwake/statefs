@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -136,8 +137,35 @@ func (s *sponsorRig) posts(t *testing.T, acting string) string {
 		t.Fatal(err)
 	}
 
+	// The directory's own pin, in memory here, is what the route reads.
+	resp := opCall(t, s.ts, http.MethodPost, "/api/v1/cluster/resolve/"+ns, "")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("resolve %s: %d", ns, resp.StatusCode)
+	}
+
 	s.mustDo(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=write", acting, "", http.StatusOK)
+	s.routes(t, "a live session", ns, acting, true)
 	return ns
+}
+
+// routes checks the route answer for a session: 200, or byte for byte the
+// answer of a name that is not pinned. It must agree with the ticket route,
+// so each ticket check of a stopped session has one.
+func (s *sponsorRig) routes(t *testing.T, when, ns, session string, want bool) {
+	t.Helper()
+	got := routeAnswerOf(t, s.ts, ns, session)
+	if want {
+		if got.status != http.StatusOK {
+			t.Fatalf("%s: route %d %s, want 200", when, got.status, got.body)
+		}
+
+		return
+	}
+
+	if none := routeAnswerOf(t, s.ts, "nowhere-"+s.run, session); !reflect.DeepEqual(got, none) {
+		t.Fatalf("%s: route %+v, want the answer of an unpinned name %+v", when, got, none)
+	}
 }
 
 // claimsOfToken reads an acting token's claims (the rig signed it; the
@@ -429,6 +457,8 @@ func TestSponsorIdleStopsTheAgentUntilTheSponsorSignsIn(t *testing.T) {
 		if got != http.StatusForbidden || code(out) != "sponsor_inactive" {
 			t.Fatalf("%s: ticket %d %v", when, got, out)
 		}
+
+		s.routes(t, when, ns, acting, false)
 	}
 	working := func(when string) {
 		t.Helper()
@@ -437,6 +467,7 @@ func TestSponsorIdleStopsTheAgentUntilTheSponsorSignsIn(t *testing.T) {
 		}
 
 		s.mustDo(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=write", acting, "", http.StatusOK)
+		s.routes(t, when, ns, acting, true)
 	}
 
 	s.idle(t, 47*time.Hour)
@@ -495,6 +526,8 @@ func TestSponsorGoesAgentsGo(t *testing.T) {
 			if got, out := s.do(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=write", acting, ""); got != http.StatusForbidden || code(out) != "seat_retired" {
 				t.Fatalf("the departed sponsor's agent got a ticket: %d %v", got, out)
 			}
+
+			s.routes(t, "the departed sponsor's agent", ns, acting, false)
 
 			k := newInvitedKey(t)
 			if got, _ := s.do(t, http.MethodPost, "/auth/enroll", "", redeemBody(inv, k, "x", k.proof(inv), "")); got != http.StatusUnauthorized {

@@ -75,3 +75,20 @@ func TestSponsorGrant(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessCovers(t *testing.T) {
+	for _, c := range []struct {
+		access, verb string
+		want         bool
+	}{
+		{GrantWrite, GrantWrite, true}, {GrantWrite, GrantRead, true},
+		{GrantRead, GrantRead, true}, {GrantRead, GrantWrite, false},
+		{"", GrantRead, false}, {"", GrantWrite, false},
+		{GrantNone, GrantRead, false}, {GrantNone, GrantWrite, false},
+		{GrantWrite, "", false}, {GrantWrite, "own", false}, {"", "", false},
+	} {
+		if got := AccessCovers(c.access, c.verb); got != c.want {
+			t.Errorf("AccessCovers(%q, %q) = %v, want %v", c.access, c.verb, got, c.want)
+		}
+	}
+}

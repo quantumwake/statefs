@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `GET /api/v1/cluster/route/{id}` answers a seat only where that seat
+  could mint a ticket with the same key, for read or for write:
+  - A key with `read` needs access: owner, administrator, sponsor, a
+    direct or team grant, or an operator-created pin.
+  - A key with `write` and no `read` needs write access: owner,
+    administrator, sponsor with `own`, a write grant, or an
+    operator-created pin. In the trash it gets no route.
+  - A session that the ticket route refuses for its sponsor or its
+    credential gets no route.
+  - A pin with no tenant routes for no seat.
+
+  An application routes only the namespaces of the tenants it created.
+  Every other caller gets the same 404 as for a name that does not exist.
+  The answers of `GET /auth/ticket` do not change.
+
 ## v0.7.5 (2026-12-20)
 
 ### Added

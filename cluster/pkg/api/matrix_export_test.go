@@ -630,7 +630,7 @@ func mxxAboutText() mxxAbout {
 		},
 		Regenerate: mxxRegen,
 		CellKey:    "A cell key is actor/situation/operation, or actor/team/operation for a team route. It is also the name of the subtest in TestPermissionMatrixFull.",
-		NotCells:   "The matrix test also runs checks that are not cells here: the isolation scan of each answer, the reads of the tenant and operator routes, the graph counts, a failed grant read, the store refusing a grant on a trashed pin, the team-name rules, and three sequences (a repin, a grant change in the trash, and the N2 ruling).",
+		NotCells:   "The matrix test also runs checks that are not cells here: the isolation scan of each answer, the reads of the tenant and operator routes, the graph counts, a failed grant read, the agreement of the route with the tickets (route is 200 exactly when a read or a write ticket is, with two listed exceptions: the operator and the application), the store refusing a grant on a trashed pin, the team-name rules, and three sequences (a repin, a grant change in the trash, and the N2 ruling).",
 	}
 }
 

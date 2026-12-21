@@ -218,6 +218,43 @@ A namespace's `scope` is a JSON object. Two mechanisms use it:
    or manage a namespace of tenant B. Reads through the directory's
    routing (`resolve`, `route`) apply the same containment via
    `ClaimsAuthorizer.PermittedScope`.
+
+   **The route answers only a caller that could mint a ticket there.**
+   `GET /api/v1/cluster/route/{id}` names a namespace's group and
+   member. It answers a seat of the namespace's tenant when that seat
+   could mint at least one ticket (§1a), for read or for write, with the
+   key it uses:
+
+   | The key holds | The seat needs |
+   |---|---|
+   | `read` | any access: the owner, an administrator, the owner's sponsor, a direct or team grant, or an operator-created pin |
+   | `write` and not `read` | write access: the owner, an administrator, the owner's sponsor with `own`, a write grant, or an operator-created pin; and the namespace is not in the trash |
+   | neither | nothing helps: `own` and `manage` alone mint no ticket |
+
+   The ticket route's checks of the session run here too: a sponsor that
+   does not sign in, a sponsored credential whose sponsor seat is gone,
+   and a credential that ended. A pin with no tenant routes for no seat.
+   Every other caller gets, in full, the 404 of a name that does not
+   exist: the route never says why.
+
+   These answers do not follow a ticket, each for its reason:
+
+   - **The operator** holds no seat and mints no ticket. It routes every
+     namespace; one in the trash still follows the trash wall.
+   - **An application** (a `_cluster` seat without `manage`) mints no
+     ticket. It routes only the namespaces of the tenants it created
+     (D-A3).
+   - **A namespace that moves to another group** gives no write ticket
+     for a short time (423). Its writer still gets the route, to find the
+     new group.
+   - **A caller that shows a grant ticket** for the namespace routes it
+     until the ticket ends.
+
+   A retired seat's token gets both until the token ends.
+   Code: `tenantMayRoute`, `mayMintTicket`, `applicationMayRoute`
+   (`server.go`), `sessionDenial` (`sponsors.go`), `seatAccess`
+   (`identity.go`). Test: `routemint_test.go` compares the two routes for
+   every cell of the matrix and for every set of caps.
 2. **Search.** `find -s k=v` is containment the other way: namespaces
    whose scope ⊇ the query. Tags, team, firm, anything the creator put
    there. It is a search key, **not** an access rule — ownership and

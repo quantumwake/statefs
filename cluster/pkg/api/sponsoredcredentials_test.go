@@ -141,6 +141,7 @@ func TestSponsoredCredentialStopsWhenVouchingEnds(t *testing.T) {
 		}
 
 		s.mustDo(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=write", anaSession, "", http.StatusOK)
+		s.routes(t, when, ns, anaSession, true)
 	}
 	inactive := func(when string) {
 		t.Helper()
@@ -155,6 +156,8 @@ func TestSponsoredCredentialStopsWhenVouchingEnds(t *testing.T) {
 		if got, out := s.do(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=write", anaSession, ""); got != http.StatusForbidden || code(out) != "sponsor_inactive" {
 			t.Fatalf("%s: a live token's ticket: %d %v", when, got, out)
 		}
+
+		s.routes(t, when, ns, anaSession, false)
 	}
 
 	working("freshly minted")
@@ -204,6 +207,8 @@ func TestSponsoredCredentialStopsWhenVouchingEnds(t *testing.T) {
 	if got, out := s.do(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=write", anaSession, ""); got == http.StatusOK {
 		t.Fatalf("a removed seat's live token got a ticket: %v", out)
 	}
+
+	s.routes(t, "a removed seat's live token", ns, anaSession, false)
 }
 
 // TestSponsoredCredentialPermissions: a non-admin mints only for its own
@@ -463,16 +468,21 @@ func TestSponsoredCredentialExpiredIsRefused(t *testing.T) {
 		if got, out := s.do(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=read", tok, ""); got != http.StatusForbidden || code(out) != "credential_ended" {
 			t.Fatalf("%s expired: ticket %d %v", name, got, out)
 		}
+
+		s.routes(t, name+" expired", ns, tok, false)
 	}
 
 	// A revoked key's live token gets no ticket either.
 	k2, rec2 := s.ownKey(t, s.anaTok)
 	session2, _ := s.keySession(t, s.anaUser, k2)
 	s.mustDo(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=read", session2, "", http.StatusOK)
+	s.routes(t, "a second key", ns, session2, true)
 	s.mustDo(t, http.MethodDelete, "/api/v1/tenant/authenticators/"+rec2["id"].(string), s.anaTok, "", http.StatusOK)
 	if got, out := s.do(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=read", session2, ""); got != http.StatusForbidden || code(out) != "credential_ended" {
 		t.Fatalf("revoked: ticket %d %v", got, out)
 	}
+
+	s.routes(t, "revoked", ns, session2, false)
 }
 
 // exchangeKeyAPI exchanges an api key and checks the status.
