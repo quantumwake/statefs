@@ -71,6 +71,18 @@ describe.each(KINDS)('api: a %s stays in the organization it started in', (_meth
     expect(requests(sent)).toEqual(['Bearer tok-acme', 'Bearer tok-acme-2'])
   })
 
+  it('two requests that expire together both renew and both run', async () => {
+    const both = [start(), start()]
+    await sent[0].answer(expired())
+    await sent[1].answer(expired())
+    const [one, two] = sent.slice(2)
+    await one.answer(tokenFor('acme', '-2'))
+    await last().answer(answer(200, { ok: 1 }))
+    await two.answer(tokenFor('acme', '-3'))
+    await last().answer(answer(200, { ok: 2 }))
+    expect(await Promise.all(both)).toEqual([{ value: { ok: 1 } }, { value: { ok: 2 } }])
+  })
+
   it('is not sent again when the 401 comes after the switch', async () => {
     const p = start()
     const first = sent[0]
