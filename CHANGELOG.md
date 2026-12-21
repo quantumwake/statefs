@@ -1,5 +1,48 @@
 # Changelog
 
+## v0.7.7
+
+### Security
+
+- An enrollment sends no credential of the caller. This is the rule for
+  `statefs enroll` and `statefs login <enrollment URL>`, for the Go client
+  (`Client.Redeem`, `Client.Enroll`) and for the Python client
+  (`Client.redeem`). An enrollment does not follow a redirect. Of a
+  session that you give the Python client, an enrollment uses only the
+  connection settings: adapters, proxies and TLS.
+- A token exchange follows no redirect, also when a program gives the Go
+  client an HTTP client that follows them. The error names the address.
+- A key file that names a directory stays with it. `statefs enroll` with an
+  enrollment of another directory is refused, and nothing is sent. Use
+  `statefs login <enrollment URL> --username <name>`: it makes a separate
+  key. `statefs login --identity <file> --directory <url>` is refused when
+  the file names another directory.
+- **`statefs enroll` and `statefs login <enrollment URL>` need `https://`.**
+  `http://` is accepted for this machine, and on a private network with
+  `--allow-http`.
+- `statefs` shows the host of an enrollment URL in ASCII (`xn--…`), and
+  names it when it asks for the passphrase. Control characters in the words
+  of a directory are shown as escapes.
+
+### Fixed
+
+- `statefs enroll <enrollment URL>` works on a machine that has never used
+  `statefs`:
+  - The directory comes from the URL. Before, the command stopped with "no
+    directory named". A `--directory` with another address is refused, and
+    nothing is sent.
+  - The current context does not change.
+  - The next command finds the directory that the key enrolled with, when
+    the shell and the build name none. `DIRECTORY_URL`, `STATEFS_DOMAIN`
+    and the default of the build come before it.
+
+  With an older `statefs`, use `statefs login <enrollment URL> --username
+  <name>`: one line that makes the key and enrolls it.
+- `statefs login <enrollment URL>` refuses a `--directory` with another
+  address, as `statefs enroll` does.
+- With `STATEFS_HOME`, `statefs keygen` and `statefs enroll` use the key file
+  in that folder, as the other commands do.
+
 ## v0.7.6 (2026-12-21)
 
 Two things need your attention before you update: where a password or a key signs
