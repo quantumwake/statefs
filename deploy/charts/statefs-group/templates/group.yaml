@@ -53,6 +53,10 @@ spec:
     metadata:
       labels:
         app: {{ $app }}
+      {{- with $v.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       {{- with $v.podSecurityContext }}
       # fsGroup makes the PVC writable by the image's non-root user — a
