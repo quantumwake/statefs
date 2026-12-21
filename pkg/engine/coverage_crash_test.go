@@ -461,3 +461,65 @@ func TestInstallLeavesOtherFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestLeaderBlockAcrossTheFollowersBlocks: the follower has blocks of its own
+// up to row 119, and the leader's block holds 80 to 139. v0.7.5 kept both, and
+// a merge made one block of 180 rows for the positions 0 to 119.
+func TestLeaderBlockAcrossTheFollowersBlocks(t *testing.T) {
+	ctx := context.Background()
+	own := func(t *testing.T) (*Engine, Config) {
+		cfg := coverageConfig(t)
+		cfg.Compaction.MinBlocksToCompact = 2
+		f := openEngine(t, cfg)
+		at := 0
+		for _, end := range []int{20, 60, 100, 120} {
+			applyRows(t, f, at, end)
+			sealTail(t, f)
+			at = end
+		}
+		return f, cfg
+	}
+
+	t.Run("a bootstrap adds only the other rows", func(t *testing.T) {
+		f, cfg := own(t)
+		installFrom(t, leaderOf(t, 80, 60), f, 80)
+		holdsRows(t, f, 140)
+		if err := f.Compact(ctx, "ns"); err != nil {
+			t.Fatal(err)
+		}
+		holdsRows(t, f, 140)
+		if blocks, err := f.SealedBlocks(ctx, "ns"); err != nil || len(blocks) != 1 {
+			t.Fatalf("%d blocks after the merge, %v, want 1", len(blocks), err)
+		}
+
+		crash(f)
+		f = openEngine(t, cfg)
+		defer f.Close()
+		holdsRows(t, f, 140)
+	})
+
+	// What v0.7.5 left on disk: no merge joins the blocks, so each position
+	// keeps its row, and the fault has a name.
+	t.Run("a merge keeps the blocks of an older version apart", func(t *testing.T) {
+		f, _ := own(t)
+		defer f.Close()
+		if err := f.sealRows(ctx, "ns", 80, makeRecs(80, 60)); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := f.Compact(ctx, "ns"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for p := range int64(140) {
+			page, err := f.Read(ctx, "ns", p, 1)
+			if err != nil || len(page.Records) != 1 || page.Records[0]["i"] != p {
+				t.Fatalf("position %d gives %v, %v", p, page, err)
+			}
+		}
+		got, err := f.CheckRows(ctx, "ns")
+		if err != nil || len(got.Missing)+len(got.Displaced) != 0 || len(got.Doubled) == 0 {
+			t.Fatalf("%+v, %v, want only doubled rows", got, err)
+		}
+	})
+}
