@@ -256,7 +256,7 @@ describe('the details of a team', () => {
     expect(f.onDialog).toHaveBeenLastCalledWith('team', { team: 'reviewers' })
     fireEvent.click(screen.getByRole('button', { name: 'Add seats' }))
     expect(f.onDialog).toHaveBeenLastCalledWith('teamSeat', { team: 'reviewers' })
-    fireEvent.click(screen.getByRole('button', { name: 'Set a grant' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Give access' }))
     expect(f.onDialog).toHaveBeenLastCalledWith('teamGrant', { team: 'reviewers' })
     await waitFor(() => expect(screen.getByText('Carol Diaz')).toBeTruthy())
     fireEvent.click(screen.getByText('Carol Diaz'))
@@ -273,7 +273,7 @@ describe('the details of a team', () => {
     expect(screen.getByText(/Remove the access of reviewers to/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers/grants?namespace=n-orders', undefined]))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the team' }))
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(f.onClear).toHaveBeenCalled())
     expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined])
@@ -284,7 +284,7 @@ describe('the details of a team', () => {
     await login('alice')
     const ctx = { teams, people: PEOPLE, select: vi.fn(), openDialog: vi.fn(), showNamespaces: vi.fn(), showGraph: vi.fn(), log, routeTeam: 'reviewers' }
     render(wrap(<Teams ctx={ctx} />))
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete' })) // the link opened its row
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete the team' })) // the link opened its row
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined]))
     await waitFor(() => expect(window.location.pathname).toBe('/o/acme/teams'))
@@ -295,7 +295,7 @@ describe('the details of a team', () => {
     await login('alice')
     render(wrap(<Teams ctx={{ teams, people: PEOPLE, select: vi.fn(), openDialog: vi.fn(), showNamespaces: vi.fn(), showGraph: vi.fn(), log, routeTeam: 'writers' }} />))
     fireEvent.click(screen.getByRole('button', { name: /^reviewers/ }))
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Delete' }))[0]) // reviewers is first
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Delete the team' }))[0]) // reviewers is first
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined]))
     expect(window.location.pathname).toBe('/o/acme/teams/writers')
@@ -335,7 +335,7 @@ describe('the details of a team', () => {
     await login('alice')
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
     render(wrap(<><button type="button">New team</button><TeamDetails team={REVIEWERS} people={PEOPLE} log={log} {...f} /></>))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the team' }))
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(f.onClear).toHaveBeenCalled())
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New team' })))
@@ -344,7 +344,7 @@ describe('the details of a team', () => {
   it('a seat that is not an administrator only reads the team', async () => {
     await view(REVIEWERS, 'carol', false)
     expect(screen.getByText('Carol Diaz')).toBeTruthy()
-    for (const name of ['Rename', 'Delete', 'Add seats', 'Set a grant']) expect(screen.queryByRole('button', { name })).toBeNull()
+    for (const name of ['Rename', 'Delete the team', 'Add seats', 'Give access']) expect(screen.queryByRole('button', { name })).toBeNull()
     expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'change' })).toBeNull()
   })
@@ -409,7 +409,7 @@ describe('a team opens under its row', () => {
     fireEvent.click(row('reviewers'))
     fireEvent.click(await screen.findByRole('button', { name: 'Add seats' }))
     expect(ctx.openDialog).toHaveBeenLastCalledWith('teamSeat', { team: 'reviewers' })
-    fireEvent.click(screen.getByRole('button', { name: 'Set a grant' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Give access' }))
     expect(ctx.openDialog).toHaveBeenLastCalledWith('teamGrant', { team: 'reviewers' })
     fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
     expect(ctx.openDialog).toHaveBeenLastCalledWith('team', { team: 'reviewers' })
@@ -417,7 +417,7 @@ describe('a team opens under its row', () => {
     expect(ctx.showNamespaces).toHaveBeenCalledWith('reviewers')
     fireEvent.click(screen.getByRole('button', { name: 'Show in graph' }))
     expect(ctx.showGraph).toHaveBeenCalledWith('reviewers')
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the team' }))
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/teams/reviewers', undefined]))
   })
@@ -500,7 +500,7 @@ describe('what the directory may leave out, and what a refusal leaves alone', ()
     refuse = 'only an administrator with manage can do this'
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
     render(wrap(<TeamDetails team={REVIEWERS} people={PEOPLE} log={log} {...f} />))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the team' }))
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining('failed')))
     expect(f.onClear).not.toHaveBeenCalled()

@@ -82,6 +82,7 @@ export function directLoss({ who, item, access, kinds, rules }) {
     gained.length > 0 && `${who} can then ${Kinds.join(Kinds.phrases(gained))}.`,
   ].filter(Boolean)
   return {
+    lostKinds: lost,
     lead: `${who} is in ${teamWords(names)}, which ${names.length === 1 ? 'gives' : 'give'} access here.`,
     text: `A direct grant replaces what the team gives, all of it. ${changes.length ? changes.join(' ') : `Nothing changes for ${who} now.`}`,
   }

@@ -4,6 +4,7 @@
 // hiding it is courtesy, never the guard).
 import { LayoutDashboard, Users, KeyRound, Fingerprint, MailPlus, Share2, UsersRound, Database, TerminalSquare, Radio, Network, Server, Plug, Building2 } from 'lucide-react'
 import { seated } from '../lib/seated'
+import { signedInCount } from '../lib/accessWords'
 
 export const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, blurb: 'the organization at a glance' },
@@ -15,7 +16,7 @@ export const SECTIONS = [
   { id: 'teams', label: 'Teams', icon: UsersRound, needs: 'teams', blurb: 'sets of seats that share grants' },
   { id: 'namespaces', label: 'Namespaces', icon: Database, blurb: 'where the data lives' },
   { id: 'query', label: 'Query', icon: TerminalSquare, blurb: 'SQL over a namespace' },
-  { id: 'sessions', label: 'Sessions', icon: Radio, blurb: 'live tokens' },
+  { id: 'sessions', label: 'Sessions', icon: Radio, blurb: 'recent sign-ins' },
   { id: 'plugins', label: 'Plugins', icon: Plug, admin: true, needs: 'plugins', blurb: 'connect other tools through plugin services' },
   { id: 'graph', label: 'Identity graph', icon: Network, blurb: 'members, credentials, grants on one canvas' },
   { id: 'organization', label: 'Organization', icon: Building2, blurb: 'name, role, how people join, leave' },
@@ -29,7 +30,7 @@ export const SECTIONS = [
 const plural = (n, one, many) => `${(n || 0).toLocaleString()} ${n === 1 ? one : many}`
 export function describe(id, g) {
   if (!g) return ''
-  const live = Object.values(g.session_counts || {}).reduce((a, b) => a + b, 0)
+  const active = signedInCount(g.session_counts)
   switch (id) {
     case 'overview': return 'At a glance'
     case 'members': return plural(seated(g.people || g.members).length, 'member', 'members')
@@ -40,7 +41,7 @@ export function describe(id, g) {
     case 'teams': return plural(g.teams?.length, 'team', 'teams')
     case 'namespaces': return plural(g.namespace_count, 'namespace', 'namespaces')
     case 'query': return 'SQL over a namespace'
-    case 'sessions': return `${live.toLocaleString()} live`
+    case 'sessions': return `${active.toLocaleString()} signed in now`
     case 'plugins': return 'Connect other tools'
     case 'graph': return 'Everything on one canvas'
     case 'organization': return 'Name, joining, leaving'

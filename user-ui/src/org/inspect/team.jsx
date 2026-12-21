@@ -7,7 +7,7 @@
 // dialogs/TeamDialogs.jsx.
 import { useRef, useState } from 'react'
 import { TerminalButton, TerminalDialogConfirmation, ListRow, ListRows, PersonBadge, initialsOf } from '@quantumwake/terminal-ux-components'
-import { Plus, Network, Database, Pencil, X } from 'lucide-react'
+import { Plus, UserPlus, Network, Database, Pencil, X } from 'lucide-react'
 import { api, session } from '../../api'
 import { NamespaceRow, Tag, Empty, Section, nsLabel, errText, fmtDay } from '../../ui/bits'
 import { nameFor, personName } from '../../lib/people'
@@ -91,19 +91,19 @@ export function TeamDetails({ team, people, onSelect, onClear = () => {}, onDial
       <h3 ref={heading} tabIndex={-1} className="m-0 w-fit rounded text-sm font-semibold text-studio-text outline-none focus:ring-2 focus:ring-studio-link">{team.name}</h3>
       <p className="m-0 text-[13px] text-studio-muted max-sm:hidden">{teamHeadline(team, fmtDay(team.created_at))}</p>
       <div className="flex flex-wrap gap-2">
-        <TerminalButton size="small" icon={<Database className="h-4 w-4" />} onClick={() => onShowNamespaces(team.name)}>Show namespaces</TerminalButton>
-        <TerminalButton size="small" variant="secondary" icon={<Network className="h-4 w-4" />} onClick={() => onShowGraph(team.name)}>Show in graph</TerminalButton>
-        {manage && <TerminalButton size="small" variant="secondary" onClick={() => onDialog('team', { team: team.name })}>Rename</TerminalButton>}
-        {manage && <TerminalButton size="small" variant="ghost" onClick={() => setConfirm({ kind: 'team' })}>Delete</TerminalButton>}
+        {manage && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onDialog('teamGrant', { team: team.name })}>Give access</TerminalButton>}
+        {manage && <TerminalButton size="small" variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => onDialog('teamSeat', { team: team.name })}>Add seats</TerminalButton>}
+        <TerminalButton size="small" variant="ghost" icon={<Database className="h-4 w-4" />} onClick={() => onShowNamespaces(team.name)}>Show namespaces</TerminalButton>
+        <TerminalButton size="small" variant="ghost" icon={<Network className="h-4 w-4" />} onClick={() => onShowGraph(team.name)}>Show in graph</TerminalButton>
+        {manage && <TerminalButton size="small" variant="ghost" onClick={() => onDialog('team', { team: team.name })}>Rename</TerminalButton>}
       </div>
-      <Section title="Seats" count={seats.length}
-        actions={manage && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onDialog('teamSeat', { team: team.name })}>Add seats</TerminalButton>}>
+      <Section title="Seats" count={seats.length}>
         {seats.length === 0 ? <Empty plain title="No seats yet">Add the seats that share this team's grants.</Empty> : <ListRows label="Seats" gap={6}>{seats.map(seatRow)}</ListRows>}
       </Section>
-      <Section title="Namespaces" count={grants.length}
-        actions={manage && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onDialog('teamGrant', { team: team.name })}>Set a grant</TerminalButton>}>
+      <Section title="Namespaces" count={grants.length}>
         {grants.length === 0 ? <Empty plain title="No grants yet">Give this team read or write on a namespace.</Empty> : <ListRows label="Grants" gap={6}>{grants.map(grantRow)}</ListRows>}
       </Section>
+      {manage && <div className="flex justify-end border-t border-studio-rule pt-3"><TerminalButton size="small" variant="danger-quiet" onClick={() => setConfirm({ kind: 'team' })}>Delete the team</TerminalButton></div>}
       <TerminalDialogConfirmation isOpen={!!confirm} onClose={() => setConfirm(null)} title={title} content={content} onCancel={() => setConfirm(null)} onAccept={run} />
     </div>
   )

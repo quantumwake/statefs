@@ -5,6 +5,7 @@ import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-li
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
 import { revealed } from '../../test/directory'
+import { choices, close, openChange, revoke } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import Grants from './Grants'
 
@@ -54,7 +55,8 @@ describe('one row for each seat and namespace', () => {
   it('a direct grant over a team grant is one row, and says which team it replaces', async () => {
     show()
     const cy = await rowOf('cy')
-    expect(cy.textContent).toContain('Direct · replaces team reviewers')
+    expect(cy.textContent).toContain('set for this person, instead of the team “reviewers”')
+    expect((await head('cy')).closest('tr').textContent).toContain('Direct · replaces team reviewers')
     expect(cy.textContent).toContain('Read')
     expect(screen.getAllByRole('button', { name: /^cy / })).toHaveLength(1)
   })
@@ -79,9 +81,11 @@ describe('one row for each seat and namespace', () => {
     const ctx = show()
     const ana = await rowOf('ana')
     expect(ana.textContent).toContain('Write')
-    fireEvent.click(within(ana).getByRole('button', { name: 'reviewers' }))
+    expect(within(ana).getByRole('button', { name: 'through the teams “reviewers” and “writers”' })).toBeTruthy()
+    const line = within((await head('ana')).closest('tr'))
+    fireEvent.click(line.getByRole('button', { name: 'reviewers' }))
     expect(ctx.openTeam).toHaveBeenCalledWith('reviewers')
-    expect(within(ana).getByRole('button', { name: 'writers' })).toBeTruthy()
+    expect(line.getByRole('button', { name: 'writers' })).toBeTruthy()
   })
 
   it('the member and the namespace of the grant are links', async () => {
@@ -93,22 +97,19 @@ describe('one row for each seat and namespace', () => {
     expect(ctx.select).toHaveBeenLastCalledWith({ type: 'namespace', id: 'n-orders' })
   })
 
-  it('a team grant is changed on the Teams page: no Revoke here; a direct grant has it', async () => {
+  it('the types of posts and the limits stay behind one link of the window', async () => {
     const ctx = show()
-    const ana = await rowOf('ana')
-    expect(within(ana).queryByRole('button', { name: 'Revoke' })).toBeNull()
-    fireEvent.click(within(ana).getByRole('button', { name: 'Change' }))
+    const win = await openChange(await rowOf('ana'))
+    fireEvent.click(win.getByRole('button', { name: 'Types of posts and limits' }))
     expect(ctx.changeGrant).toHaveBeenCalledWith('ana', 'n-orders', 'orders')
-    const eve = await rowOf('eve')
-    expect(within(eve).getByRole('button', { name: 'Revoke' })).toBeTruthy()
-    expect(eve.textContent).toContain('Direct')
+    expect(screen.queryByRole('dialog', { name: /^Change access/ })).toBeNull()
   })
 
   it('says what a revoke gives back when a direct grant replaces a team grant, then revokes', async () => {
     show()
     const cy = await rowOf('cy')
-    fireEvent.click(within(cy).getByRole('button', { name: 'Revoke' }))
-    expect(await screen.findByText(/Revoke the read access of cy\?/)).toBeTruthy()
+    await revoke(cy)
+    expect(await screen.findByText(/^Remove the access that is set for cy, so that what the team gives counts again\?/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => String(u).includes('/tenant/grants?username=cy') && i?.method === 'DELETE')).toBe(true))
   })
@@ -120,9 +121,10 @@ describe('a seat that is not an administrator (an owner)', () => {
     show()
     for (const name of ['cy', 'ana']) {
       const r = await rowOf(name)
-      expect(within(r).queryByRole('button', { name: 'Change' })).toBeNull()
-      expect(within(r).queryByRole('button', { name: 'Revoke' })).toBeNull()
-      expect(r.textContent).toContain('An administrator changes this')
+      const win = await openChange(r)
+      expect(win.getByText(/An administrator changes this/)).toBeTruthy()
+      expect(choices(win)).toEqual([])
+      close(win)
     }
   })
 
@@ -130,8 +132,7 @@ describe('a seat that is not an administrator (an owner)', () => {
     await as('bob')
     show()
     const eve = await rowOf('eve')
-    expect(within(eve).getByRole('button', { name: 'Change' })).toBeTruthy()
-    expect(within(eve).getByRole('button', { name: 'Revoke' })).toBeTruthy()
+    expect(choices(await openChange(eve))).toEqual(['Read', 'Read and write', 'No access'])
   })
 })
 
@@ -149,25 +150,22 @@ describe('a direct none over a team grant', () => {
     show()
     const kay = await rowOf('kay')
     expect(kay.textContent).toContain('No access')
-    expect(kay.textContent).toContain('No-access grant · overrides team reviewers')
+    expect(kay.textContent).toContain('set for this person, instead of the team “reviewers”')
     expect(kay.textContent).not.toMatch(/Read/)
     expect(screen.getAllByRole('button', { name: /^kay / })).toHaveLength(1)
   })
 
-  it('a direct none that hides no team says only No-access grant', async () => {
+  it('a direct none that hides no team names no team', async () => {
     show()
     const nia = await rowOf('nia')
-    expect(nia.textContent).toContain('No-access grant')
-    expect(nia.textContent).not.toContain('overrides')
+    expect(nia.textContent).toContain('set for this person')
+    expect(nia.textContent).not.toContain('instead of')
   })
 
-  it('Change opens the dialog for the pair; Revoke says the teams apply again, then removes the row', async () => {
-    const ctx = show()
-    const kay = await rowOf('kay')
-    fireEvent.click(within(kay).getByRole('button', { name: 'Change' }))
-    expect(ctx.changeGrant).toHaveBeenCalledWith('kay', 'n-orders', 'orders')
-    fireEvent.click(within(kay).getByRole('button', { name: 'Revoke' }))
-    expect(await screen.findByText(/Revoke the no-access grant of kay\? The grant stops hiding what teams give\./)).toBeTruthy()
+  it('"Same as the team" says that the team counts again, then removes the grant', async () => {
+    show()
+    await revoke(await rowOf('kay'))
+    expect(await screen.findByText(/^Remove the access that is set for kay, so that what the team gives counts again\?/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
     await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => String(u).includes('/tenant/grants?username=kay') && i?.method === 'DELETE')).toBe(true))
   })
@@ -176,8 +174,9 @@ describe('a direct none over a team grant', () => {
     await as('bob')
     show()
     const kay = await rowOf('kay')
-    expect(within(kay).queryByRole('button', { name: 'Revoke' })).toBeNull()
-    expect(kay.textContent).toContain('An administrator changes this')
+    const win = await openChange(kay)
+    expect(win.getByText(/An administrator changes this/)).toBeTruthy()
+    expect(choices(win)).toEqual([])
   })
 })
 

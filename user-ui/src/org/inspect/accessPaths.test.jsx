@@ -236,9 +236,9 @@ it.each([['alice', true, true], ['carol', false, true], ['bob', false, false]])(
   pages(who, admin, { '': { items: [], next: '' } })
   await api.login(who, 'x', 'acme')
   show(member(carol))
-  await waitFor(() => expect(screen.getByText(/^Credentials · /)).toBeTruthy())
+  await waitFor(() => expect(screen.getByText(/^Sign-in keys · /)).toBeTruthy())
   // the access paths are long: one click deeper
-  expect(!!screen.queryByRole('button', { name: 'Access paths' })).toBe(shown)
+  expect(!!screen.queryByRole('button', { name: 'See all access' })).toBe(shown)
 })
 
 it.each([['alice', true, 'm-bob', true], ['bob', false, 'm-bob', true], ['carol', false, 'm-bob', false]])('view C for %s (admin %s): shown %s', async (who, admin, owner, shown) => {
@@ -289,7 +289,7 @@ it('R1: the Granted heading counts the rows of the list under it, a none include
   await api.login('alice', 'x', 'acme')
   // the directory's counts hold the read and write grants only: 2 of the 4 rows
   show(<MemberDetails member={kay} graph={{ members: [kay], people: [kay], authenticators: [], grants: [], granted_counts: { 'm-kay': { read: 1, write: 1 } } }} grantsTick={0} onGrant={vi.fn()} onCredential={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} enrollment={{ url: null }} />)
-  expect(await screen.findByText('Granted · 4')).toBeTruthy()
+  expect(await screen.findByText('Shared with them · 4')).toBeTruthy()
   expect(screen.queryByText(/direct$/)).toBeNull()
 })
 

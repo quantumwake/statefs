@@ -3,10 +3,11 @@
 // the row stays in view. A directory fake with state; the host re-reads the
 // grants on onRefresh, as the shell does.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
+import { changeButton, choices, openChange, revoke } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import { GrantedList } from './inspect'
 
@@ -63,32 +64,35 @@ function Host({ member }) {
 const show = (name) => render(<ThemeProvider theme={defaultTheme}><Host member={PEOPLE.find((p) => p.username === name)} /></ThemeProvider>)
 const rowOf = async (text) => (await screen.findByText(text)).closest('[id^="granted-"]')
 const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
-const labels = (el) => within(el).getAllByRole('button').map((b) => b.textContent).filter((t) => /^(Remove|No access|Change|Revoke)/.test(t))
 
 describe("Granted, in a member's open row", () => {
   it('a team row offers the same actions as the Grants page, to an administrator', async () => {
     show('ana')
     const r = await rowOf('orders')
-    expect(labels(r)).toEqual(['No access for ana here', 'Change', 'Remove the grant of team reviewers on orders', 'Remove ana from team reviewers'])
+    expect(r.textContent).toContain('can write · through the team “reviewers”')
+    const win = await openChange(r)
+    expect(choices(win)).toEqual(['Same as the team', 'Read', 'Read and write', 'No access'])
+    expect(win.getByRole('button', { name: 'Take ana out of the team reviewers' })).toBeTruthy()
+    expect(win.getByRole('button', { name: 'Stop sharing orders with the team reviewers' })).toBeTruthy()
   })
 
   it('a direct row over a team grant: Revoke and No access; the confirm calls out the rise; the line shows in this area; the row stays in view', async () => {
     show('cy')
     const r = await rowOf('orders')
-    expect(labels(r)).toEqual(expect.arrayContaining(['Revoke', 'No access for cy here']))
-    fireEvent.click(within(r).getByRole('button', { name: 'Revoke' }))
+    expect(r.textContent).toContain('can read · set for this person, instead of the team “reviewers”')
+    await revoke(r)
     expect(await screen.findByText('cy then has write access through team reviewers (more than now).')).toBeTruthy()
     accept()
     await waitFor(() => expect(calls).toContain('DELETE /api/v1/tenant/grants?username=cy&namespace=n-orders'))
     expect((await screen.findByRole('status')).textContent).toContain('cy no longer has a direct grant here. cy has write access here through team reviewers.')
     await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
-    expect(labels(await rowOf('orders'))).toContain('No access for cy here')
+    expect((await rowOf('orders')).textContent).toContain('can write · through the team “reviewers”')
   })
 
   it('a direct row with no team: the confirm says loses access, then the row is gone and the line stays', async () => {
     show('cy')
     const r = await rowOf('solo')
-    fireEvent.click(within(r).getByRole('button', { name: 'Revoke' }))
+    await revoke(r)
     expect(await screen.findByText('cy loses access.')).toBeTruthy()
     accept()
     expect((await screen.findByRole('status')).textContent).toContain('cy has no access here now.')
@@ -102,6 +106,6 @@ describe("Granted, in a member's open row", () => {
     const r = await rowOf('orders')
     expect(r.textContent).toContain('An administrator changes this')
     expect(r.textContent).not.toContain('You can remove')
-    expect(labels(r)).toEqual([])
+    expect(changeButton(r)).toBeNull()
   })
 })

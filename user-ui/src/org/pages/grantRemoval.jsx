@@ -8,6 +8,8 @@
 //   team-grant  the grant of a team on a namespace goes, for every seat in it
 //   seat        a seat leaves a team, for every namespace that the team grants
 //
+// The rows open them from one window, "Change access" (changeAccess.jsx).
+//
 // The directory decides each change (rule 8: under a team grant only an
 // administrator with manage, or the operator; an owner needs "own" to remove a
 // team grant on its own namespace). This file reads and words; it grants nothing.
@@ -17,7 +19,7 @@ import { holds } from '../../lib/caps'
 import { api, session } from '../../api'
 import { invalidate } from '../../lib/cache'
 import { isDirect } from '../../lib/allowedKinds'
-import { resultWords, afterChange, stateWords, mayChange, mayRevoke, underTeam, noneItem, keptRoutes, LOCKED, lockedOwnerWords } from '../../lib/teamGrants'
+import { resultWords, afterChange, stateWords, noneItem, keptRoutes } from '../../lib/teamGrants'
 import { errText } from '../../ui/bits'
 
 // readView: every row of the access view of a namespace (all pages), or the
@@ -102,10 +104,13 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {
     if (a.kind === 'revoke') {
       const gone = a.access === 'none' ? await noneRevokeWords(name, a.namespace, a.username, kept) : null
       const result = gone ? gone.words : resultWords(name, await readView(a.namespace, a.username), { type: 'revoke' })
-      const lead = a.access === 'none'
+      // `back`: the person chose "Same as the team" in the window, so the words say that.
+      const lead = a.back
+        ? `Remove the access that is set for ${name}, so that what the team gives counts again? Tokens already issued keep the old access until they expire (15 minutes at most).`
+        : a.access === 'none'
         ? `Revoke the no-access grant of ${name}? The grant stops hiding what teams give.`
         : `Revoke the ${a.access} access of ${name}? Tokens already issued keep it until they expire (15 minutes at most).`
-      return { title: 'Revoke grant', content: <Body lead={lead} tail={result} />, run: () => api.revokeGrant(a.username, a.namespace), done: gone ? revokedNoneWords(name, nsName(a.namespace), gone.teams, gone.kept) : `${a.access} access of ${name} on ${nsName(a.namespace)} revoked`, after: async () => `${name} no longer has a direct grant here. ${stateWords(name, await readView(a.namespace, a.username))}` }
+      return { title: a.back ? 'Same as the team' : 'Revoke grant', content: <Body lead={lead} tail={result} />, run: () => api.revokeGrant(a.username, a.namespace), done: gone ? revokedNoneWords(name, nsName(a.namespace), gone.teams, gone.kept) : `${a.access} access of ${name} on ${nsName(a.namespace)} revoked`, after: async () => `${name} no longer has a direct grant here. ${stateWords(name, await readView(a.namespace, a.username))}` }
     }
     if (a.kind === 'team-grant') {
       const members = (await readView(a.namespace)).filter((it) => (it.routes || []).some((r) => r.type === 'team' && r.team === a.team))
@@ -152,11 +157,27 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {
     } catch (e) { log(`${c.done} failed: ${errText(e)}`); setNotice(`${c.done} failed: ${errText(e)}`) }
   }
 
+  // save: read or write for this member only, from the window "Change access",
+  // which said the result before the click. It throws when the directory refuses,
+  // so the window stays open with the reason.
+  const save = useCallback(async ({ username, namespace, access, rowKey }) => {
+    setNotice('')
+    const name = who(username)
+    const done = `${name} can ${access === 'write' ? 'read and write' : 'read'} ${nsName(namespace)}`
+    onRun(rowKey)
+    await api.addGrant(username, namespace, access)
+    log(done); changed()
+    let line
+    try { line = `${name} now has a grant of its own here. ${stateWords(name, await readView(namespace, username))}` } catch { line = `${done}.` }
+    setNotice(line)
+    onDone(rowKey, line)
+  }, [who, nsName, log, onRun, onDone])
+
   const dialog = (
     <TerminalDialogConfirmation isOpen={!!confirm} onClose={() => setConfirm(null)} title={confirm?.title} content={confirm?.content}
       onCancel={() => setConfirm(null)} onAccept={accept} />
   )
-  return { ask, dialog, notice, dismiss: () => setNotice('') }
+  return { ask, save, dialog, notice, dismiss: () => setNotice('') }
 }
 
 // The owner of a namespace, with "own", may remove a team grant on it (rule 8
@@ -181,61 +202,7 @@ export function RemovalNotice({ removal, sticky = false }) {
   )
 }
 
-// RowActions: what a row offers. Every way to take access away is here, each
-// saying what it does (RFC-0039 rule 8):
-//  - an administrator with manage: on a row from teams, "No access for <seat>
-//    here" first, then Change, then for each team its grant and the seat's place
-//    in it; on a direct row over a team grant, Revoke and "No access"; on any
-//    other direct row, Revoke.
-//  - an owner without manage: a row that a team reaches is locked, but the owner
-//    can remove the team grant on its own namespace, for the whole team.
-//  - anyone else: the locked words, or Change and Revoke on a pair no team reaches.
-//
-// The two team buttons ("Remove the grant of team T", "Remove X from team T")
-// show for `manage` = session.canSetKinds(): an administrator whose credential
-// holds manage. The team door admits exactly that caller on manage alone:
-// teamDoorCap (cluster/pkg/api/identity.go:392-398) answers manage for an
-// administrator with manage, and read for every other caller. The door does not
-// need read for it, so the buttons are right for a key that holds manage only.
-// The confirmation still reads the access view first, which needs read
-// (cluster/pkg/api/access.go:239, :292): for such a key it says that nothing changed.
 // NO_READ: a key without read (a manage-only administrator key passes the team
 // door, teamDoorCap) cannot read the access views, so no removal can show its
 // result first. Its removal buttons are not offered, and this line says why.
 export const NO_READ = 'This key has no read, so the console cannot show what a removal changes. Use a key with read, or statefs on the command line.'
-
-export function RowActions({ x, manage, owner, ns, who, teams, self, canLeave, onChange, ask, readable = session.canRead() }) {
-  const here = { namespace: x.namespace, username: x.username }
-  if (!readable) {
-    return (
-      <div className="flex flex-col gap-2">
-        {onChange && mayChange(x, manage) && <div className="flex flex-wrap gap-2"><TerminalButton size="small" onClick={onChange}>Change</TerminalButton></div>}
-        <span className="text-xs text-studio-faint">{NO_READ}</span>
-      </div>
-    )
-  }
-  const noAccess = x.access !== 'none' && underTeam(x)
-  const fromTeams = !isDirect(x)
-  const teamButtons = (names, leave) => names.flatMap((t) => [
-    <TerminalButton key={'g' + t} size="small" variant="ghost" onClick={() => ask({ kind: 'team-grant', team: t, namespace: x.namespace })}>{`Remove the grant of team ${t} on ${ns}`}</TerminalButton>,
-    leave && !self && canLeave(t) && <TerminalButton key={'m' + t} size="small" variant="ghost" onClick={() => ask({ kind: 'seat', team: t, username: x.username })}>{`Remove ${who} from team ${t}`}</TerminalButton>,
-  ])
-  if (!mayChange(x, manage)) {
-    if (!owner) return <span className="text-xs text-studio-faint">{LOCKED}</span>
-    return (
-      <div className="flex flex-col gap-2">
-        <span className="text-xs text-studio-faint">{lockedOwnerWords(ns, teams.length)}</span>
-        <div className="flex flex-wrap gap-2">{teamButtons(teams, false)}</div>
-      </div>
-    )
-  }
-  return (
-    <div className="flex flex-wrap gap-2">
-      {manage && fromTeams && <TerminalButton size="small" onClick={() => ask({ kind: 'none', ...here })}>{`No access for ${who} here`}</TerminalButton>}
-      {onChange && <TerminalButton size="small" variant={manage && fromTeams ? 'ghost' : undefined} onClick={onChange}>Change</TerminalButton>}
-      {mayRevoke(x, manage) && <TerminalButton size="small" variant="ghost" onClick={() => ask({ kind: 'revoke', ...here, access: x.access })}>Revoke</TerminalButton>}
-      {manage && !fromTeams && noAccess && <TerminalButton size="small" variant="ghost" onClick={() => ask({ kind: 'none', ...here })}>{`No access for ${who} here`}</TerminalButton>}
-      {manage && fromTeams && teamButtons(teams, true)}
-    </div>
-  )
-}

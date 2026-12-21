@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, within, waitFor, act } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
+import { changeButton, noAccess, openChange, revoke } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import Grants from './Grants'
 
@@ -277,7 +278,7 @@ describe('an action never moves a row', () => {
     show(); await ready()
     const before = order()
     expect(before.indexOf('ana on orders')).toBe(4)
-    fireEvent.click(within(open('ana on orders')).getByRole('button', { name: 'No access for ana here' }))
+    await noAccess(open('ana on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('ana on orders')).getByText('No access')).toBeTruthy())
     // sorted fresh, a none would come first; held, it stays at index 4
@@ -293,14 +294,14 @@ describe('an action never moves a row', () => {
     show(); await ready()
     const before = order()
     const at = before.indexOf('eve on orders')
-    fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('eve on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy())
     expect(order()).toEqual(before)
     expect(order().indexOf('eve on orders')).toBe(at)
     const details = open('eve on orders')
     expect(details.querySelector('[data-result]').textContent).toContain('eve no longer has a direct grant here.')
-    expect(within(details).queryByRole('button', { name: 'Revoke' })).toBeNull()
+    expect(changeButton(details)).toBeNull()
     expect(details.textContent).toContain('This grant is removed.')
   })
 
@@ -309,7 +310,7 @@ describe('an action never moves a row', () => {
     chip('Access', 'Write')
     const before = order()
     expect(before).toEqual(['ana on orders', 'dee on alpha', 'eve on orders'])
-    fireEvent.click(within(open('ana on orders')).getByRole('button', { name: 'No access for ana here' }))
+    await noAccess(open('ana on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy())
     expect(order()).toEqual(before)
@@ -319,7 +320,7 @@ describe('an action never moves a row', () => {
 
   it('a sort after an action puts the rows in the new order; a reload starts fresh', async () => {
     show(); await ready()
-    fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('eve on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy())
     sortBy('Namespace')
@@ -400,12 +401,12 @@ describe('the review of the rework (F1–F4, F8)', () => {
 
   it('F1: a result line goes when another action starts in the row, and does not come back with the new answer', async () => {
     const ctx = show(); await ready()
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('cy on orders'))
     await accept()
     await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
     expect(notice()).toContain('cy no longer has a direct grant here.')
-    // Change in the same row: the dialog is the shell's; the line goes at once
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Change' }))
+    // The types of posts in the same row: the dialog is the shell's; the line goes at once
+    fireEvent.click((await openChange(open('cy on orders'))).getByRole('button', { name: 'Types of posts and limits' }))
     expect(ctx.changeGrant).toHaveBeenCalled()
     expect(line('cy on orders')).toBe('')
     // the dialog gives cy write: a new answer; the old line stays gone
@@ -418,7 +419,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
 
   it('F1: a result line goes when a later answer changes the row (granted again from the Grant access dialog)', async () => {
     const ctx = show(); await ready()
-    fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('eve on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy(), SLOW)
     expect(line('eve on orders')).toContain('eve no longer has a direct grant here.')
@@ -432,7 +433,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
 
   it('F1: a sort ends the hold, and the line with it', async () => {
     show(); await ready()
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('cy on orders'))
     await accept()
     await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
     sortBy('Namespace')
@@ -468,7 +469,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
   it('F4: a changed row that the filters no longer match says why it stays', async () => {
     show(); await ready()
     chip('Access', 'Write')
-    fireEvent.click(within(open('ana on orders')).getByRole('button', { name: 'No access for ana here' }))
+    await noAccess(open('ana on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy(), SLOW)
     expect(open('ana on orders').textContent).toContain('This row no longer matches the filters.')
@@ -502,10 +503,10 @@ describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
 
   it('N3, N21: a new action in a row clears the line at once, and its own line then shows', async () => {
     show(); await ready()
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('cy on orders'))
     await accept()
     await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'No access for cy here' }))
+    await noAccess(open('cy on orders'))
     expect(line('cy on orders')).toBe('')
     await accept()
     await waitFor(() => expect(line('cy on orders')).toContain('cy now has a direct no-access grant here.'), SLOW)
@@ -513,12 +514,12 @@ describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
 
   it('gen: a line of an earlier hold does not come back in a new hold', async () => {
     show(); await ready()
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('cy on orders'))
     await accept()
     await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
     sortBy('Namespace')
     // a new hold: an action in another row
-    fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('eve on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy(), SLOW)
     expect(line('cy on orders')).toBe('')
@@ -526,12 +527,12 @@ describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
 
   it('N7: a failed action after a success shows in the page notice', async () => {
     show(); await ready()
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('cy on orders'))
     await accept()
     await waitFor(() => expect(notice()).toContain('cy no longer has a direct grant here.'), SLOW)
     const was = global.fetch
     global.fetch = vi.fn(async (url, init = {}) => (init.method === 'POST' && String(url).includes('/api/v1/tenant/grants') ? { ok: false, status: 500, json: async () => ({ error: 'boom' }) } : was(url, init)))
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'No access for cy here' }))
+    await noAccess(open('cy on orders'))
     await accept()
     await waitFor(() => expect(notice()).toContain('failed'), SLOW)
   })

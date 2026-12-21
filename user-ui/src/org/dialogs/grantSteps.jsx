@@ -190,17 +190,17 @@ function PersonChoice({ m, note, now, on, onSet }) {
   )
 }
 
-const ACCESS = [['read', 'Read', 'Open it, search it and query it.'], ['write', 'Read and write', 'Also add to it: posts, rows, files.']]
+export const ACCESS = [['read', 'Read', 'Open it, search it and query it.'], ['write', 'Read and write', 'Also add to it: posts, rows, files.']]
 // NONE: a direct grant that takes the seat out of its teams' access. The
 // window offers it only when it means something (GrantDialog.jsx, offersNone).
 const NONE = ['none', 'No access (overrides team grants)', "Takes this seat out of what its teams give here. Revoke the grant to give the teams' access back."]
 
 // AccessChoice: the library has no radio button, so this is the browser's
 // own, in the colour of the theme (as kinds/RulesEditor.jsx).
-export function AccessChoice({ value, onChange, noneOffered = false }) {
-  const choices = noneOffered ? [...ACCESS, NONE] : ACCESS
+// `choices` ([id, name, what]) replaces them, for the window "Change access".
+export function AccessChoice({ value, onChange, noneOffered = false, choices = noneOffered ? [...ACCESS, NONE] : ACCESS }) {
   return (
-    <div role="radiogroup" aria-label="Access" className={`grid flex-none gap-2 ${noneOffered ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+    <div role="radiogroup" aria-label="Access" className={`grid flex-none gap-2 ${choices.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
       {choices.map(([id, name, what]) => (
         <label key={id} className={`flex cursor-pointer items-start gap-3 px-3 py-2.5 ${value === id ? 'bg-studio-selected' : 'bg-studio-card hover:bg-studio-selected'}`}>
           <input type="radio" name="grant-access" value={id} checked={value === id} onChange={() => onChange(id)} aria-label={name} className="mt-0.5 h-4 w-4 flex-none cursor-pointer" style={{ accentColor: 'var(--studio-accent)' }} />

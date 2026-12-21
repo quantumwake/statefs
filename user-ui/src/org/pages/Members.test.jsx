@@ -42,9 +42,9 @@ describe('a seat opens under its row', () => {
     expect(row('Carol Diaz').getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(row('Carol Diaz'))
     expect(row('Carol Diaz').getAttribute('aria-expanded')).toBe('true')
-    expect(await screen.findByRole('button', { name: 'Add a grant' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Give access' })).toBeTruthy()
     fireEvent.click(row('Carol Diaz'))
-    expect(screen.queryByRole('button', { name: 'Add a grant' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Give access' })).toBeNull()
   })
 
   it('the keyboard opens it: the row is a button, and Enter and Space click it', async () => {
@@ -59,7 +59,7 @@ describe('a seat opens under its row', () => {
   it('several seats are open at once', async () => {
     await show()
     fireEvent.click(row('Carol Diaz')); openGroup(); fireEvent.click(row('coder'))
-    expect(await screen.findAllByRole('button', { name: 'Add a grant' })).toHaveLength(2)
+    expect(await screen.findAllByRole('button', { name: 'Give access' })).toHaveLength(2)
   })
 
   it('a link opens the seat, by id or by username, and a seat the directory lists opens as a card', async () => {
@@ -77,32 +77,42 @@ describe('a seat opens under its row', () => {
   it('shows the facts, the teams and the sessions in the open row', async () => {
     const { c } = await show()
     fireEvent.click(row('Carol Diaz'))
-    expect(await screen.findByText(/^Teams:/)).toBeTruthy()
+    expect(await screen.findByText(/^In the team/)).toBeTruthy()
     fireEvent.click(await screen.findByRole('button', { name: 'reviewers' }))
     expect(c.openTeam).toHaveBeenCalledWith('reviewers')
-    fireEvent.click(screen.getByRole('button', { name: '2 live sessions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Signed in during the last 15 minutes' }))
     expect(c.select).toHaveBeenCalledWith({ type: 'sessions', id: 'm-carol' })
   })
 })
 
 describe('the actions of an open seat', () => {
-  it('Add a grant, Add a credential and Enrollment URL (a machine) call the page', async () => {
+  it('Give access and Add a sign-in key call the page; one filled button, and the removal is last', async () => {
     const { c } = await show()
     fireEvent.click(row('Carol Diaz'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Add a grant' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Give access' }))
     expect(c.grant).toHaveBeenCalledWith('m-carol')
-    fireEvent.click(screen.getByRole('button', { name: 'Add a credential' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add a sign-in key' }))
     expect(c.credential).toHaveBeenCalledWith('m-carol')
-    expect(screen.queryByRole('button', { name: 'Enrollment URL' })).toBeNull() // a person has none
-    openGroup(); fireEvent.click(row('coder'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Enrollment URL' }))
-    expect(c.enrollment.begin).toHaveBeenCalledWith(expect.objectContaining({ username: 'coder' }))
+    const panel = document.getElementById(row('Carol Diaz').getAttribute('aria-controls'))
+    const buttons = [...panel.querySelectorAll('button[data-variant]')]
+    expect(buttons.filter((b) => b.dataset.variant === 'primary').map((b) => b.textContent)).toEqual(['Give access'])
+    expect(buttons.at(-1).textContent).toBe('Remove from organization')
+    expect(buttons.at(-1).dataset.variant).toBe('danger-quiet')
+  })
+
+  it('the closed row starts with the e-mail, and shows no count of sessions or keys', async () => {
+    const two = [{ ...MEMBERS[1], email: 'kim@home.example' }, { ...MEMBERS[1], id: 'm-k2', identity_id: 'i-k2', username: 'carol2', email: 'kim@work.example' }]
+    const people = [MEMBERS[0], ...two, { ...MEMBERS[2], sponsor: 'carol' }]
+    await show('alice', { g: { ...graph, members: people }, gi: { ...graph, members: people, people }, people })
+    expect(screen.getByText('kim@home.example · sponsors 1 seat')).toBeTruthy()
+    expect(screen.getByText('kim@work.example')).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/\d+ (session|credential)/)
   })
 
   it('Remove from organization asks, then removes; a seat cannot remove itself', async () => {
     const { calls, c } = await show()
     fireEvent.click(row('Alice Moreau'))
-    await screen.findByRole('button', { name: 'Add a credential' })
+    await screen.findByRole('button', { name: 'Add a sign-in key' })
     expect(screen.queryByRole('button', { name: 'Remove from organization' })).toBeNull()
     fireEvent.click(row('Carol Diaz'))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove from organization' }))
@@ -121,17 +131,16 @@ describe('the actions of an open seat', () => {
   it('a seat that is not an administrator sees its own seat in full and no change of others', async () => {
     await show('carol', { g: { ...graph, members: [MEMBERS[1]] } })
     fireEvent.click(row('Carol Diaz'))
-    expect(await screen.findByRole('button', { name: 'Add a credential' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Add a grant' })).toBeNull()
+    expect(await screen.findByRole('button', { name: 'Add a sign-in key' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Give access' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Remove from organization' })).toBeNull()
   })
 
   it('a seat that is not an administrator sees no way to remove another seat', async () => {
     await show('carol', { g: { ...graph, members: [MEMBERS[1], MEMBERS[2]] } })
     openGroup(); fireEvent.click(row('coder'))
-    expect(await screen.findByRole('button', { name: 'Add a credential' })).toBeTruthy() // the row is open
+    expect(await screen.findByRole('button', { name: 'Add a sign-in key' })).toBeTruthy() // the row is open
     expect(screen.queryByRole('button', { name: 'Remove from organization' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Enrollment URL' })).toBeNull()
   })
 })
 

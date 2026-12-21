@@ -37,7 +37,7 @@ export default function Credentials({ ctx }) {
       description={`Keys carry capabilities that only ever narrow what the seat allows. A new API key is shown once; the SDK trades it for short-lived tokens.${isAdmin ? '' : ' These are your own; an admin sees every member\'s.'}`}
       actions={(
         <>
-          {me && <TerminalButton icon={<KeyRound className="h-4 w-4" />} onClick={() => credential(me.id)}>Add a credential for me</TerminalButton>}
+          {me && <TerminalButton icon={<KeyRound className="h-4 w-4" />} onClick={() => credential(me.id)}>Add a sign-in key for me</TerminalButton>}
           {isAdmin && other && <TerminalButton variant="secondary" icon={<KeyRound className="h-4 w-4" />} onClick={() => credential(other.id)}>Add one for {personName(other)}</TerminalButton>}
         </>
       )}

@@ -101,7 +101,7 @@ function MemberNode({ data }) {
     <Card data={data} tint={data.tints[data.kind]} icon={<Icon size={15} aria-hidden />} title={<>{who.name}{data.self && <span className="font-normal text-studio-faint"> (you)</span>}</>}
       kind={`${data.kind}${data.is_admin ? ' · admin' : ''}`} sub={parts.join(' · ')}>
       <span className="flex flex-none flex-col items-center gap-0.5" title="">
-        {data.canAct && <button type="button" aria-label="Add a credential" title="Add a credential" onMouseDown={noDrag} onClick={stop(() => data.onCredential(data.id))} className={iconButton}><Plus size={13} aria-hidden /></button>}
+        {data.canAct && <button type="button" aria-label="Add a sign-in key" title="Add a sign-in key" onMouseDown={noDrag} onClick={stop(() => data.onCredential(data.id))} className={iconButton}><Plus size={13} aria-hidden /></button>}
         {data.creds > 0 && (
           <button type="button" aria-label={data.open ? 'Hide credentials' : 'Show credentials'} aria-expanded={data.open} title={data.open ? 'Hide credentials' : 'Show credentials'}
             onMouseDown={noDrag} onClick={stop(() => data.onToggle(data.id))} className={iconButton}>
@@ -129,7 +129,7 @@ function CredentialNode({ data }) {
 }
 
 function SessionsNode({ data }) {
-  return <Card data={data} tint={data.tints.sessions} icon={<Radio size={15} aria-hidden />} kind="Sessions" title={`${data.count} live`} sub="Click to list" />
+  return <Card data={data} tint={data.tints.sessions} icon={<Radio size={15} aria-hidden />} kind="Sessions" title={data.count > 0 ? 'Signed in' : 'Not signed in'} sub="In the last 15 minutes" />
 }
 
 // NamespacesNode: the organization's namespaces, a count; click opens the
@@ -282,7 +282,7 @@ function menuFor(target, defaults, ctx) {
         trace,
         { type: 'separator' },
         { label: 'Grant a namespace…', onSelect: () => onGrant(d.id) },
-        ...(d.canAct ? [{ label: 'Add a credential…', icon: '+', onSelect: () => handlers.onCredential(d.id) }] : []),
+        ...(d.canAct ? [{ label: 'Add a sign-in key…', icon: '+', onSelect: () => handlers.onCredential(d.id) }] : []),
         { type: 'separator' },
         { label: 'Copy identity id', onSelect: () => copyText(d.identity_id, 'identity id', say) },
         { label: 'Copy username', onSelect: () => copyText(d.username, 'username', say) },
@@ -297,7 +297,7 @@ function menuFor(target, defaults, ctx) {
         { type: 'separator' }, ...focus,
       ])
     case 'sessions':
-      return tidy([{ label: 'List live sessions', onSelect: () => handlers.onSelect(open) }, { type: 'separator' }, ...focus])
+      return tidy([{ label: 'List the sign-ins', onSelect: () => handlers.onSelect(open) }, { type: 'separator' }, ...focus])
     case 'namespaces':
       return tidy([{ label: 'Search namespaces', onSelect: () => handlers.onSelect(open) }, trace, { type: 'separator' }, ...focus])
     default:

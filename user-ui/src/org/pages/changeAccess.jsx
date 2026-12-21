@@ -1,0 +1,256 @@
+// changeAccess.jsx: one member in one namespace, on a row of the Members,
+// Namespaces and Grants pages: the words that say what it has and why, and the
+// one button "Change access" with its window.
+//
+//   AccessWords    can write · through the team “reviewers” (a link to the why)
+//   ChangeAccess   the button, or the line that says who can change it
+//
+// The window has two parts, because the changes reach different people:
+//
+//   1. Only for this member, only here: the same as the team, read, read and
+//      write, or no access. It opens on what the member has now, and the save
+//      button works once that changes.
+//   2. The team gives this access: take the member out of the team, or stop
+//      sharing the namespace with the team. Each says who it changes first.
+//
+// Who may do what is the directory's rule (RFC-0039 §6.3 rule 8). The window
+// only leaves out what the directory refuses:
+//   - an administrator with manage: everything.
+//   - an owner without manage: part 1 when no team reaches the member, else only
+//     "stop sharing with the team", on its own namespace.
+//   - anyone else: no button, and a line that says so.
+//   - a key without read: read, and read and write. It cannot see what a removal
+//     changes, so the window offers none (NO_READ).
+//
+// A change that takes a grant away, and both changes of part 2, still ask first
+// (useGrantRemoval): the confirmation reads the access view and says the result.
+import { useEffect, useState } from 'react'
+import { TerminalButton, TerminalDialog, Notice } from '@quantumwake/terminal-ux-components'
+import { api, session } from '../../api'
+import * as Kinds from '../../lib/allowedKinds'
+import { useResource } from '../../lib/cache'
+import { directLoss, lockedOwnerWords, LOCKED, mayChange, noneItem, underTeam } from '../../lib/teamGrants'
+import { afterSentence, brief, leaveWords, nounOf, nowSentence, othersSentence, rowWords, stopWords, teamsWords } from '../../lib/accessWords'
+import { nameFor } from '../../lib/people'
+import { Hint, Link, errText, muted } from '../../ui/bits'
+import { ACCESS, AccessChoice } from '../dialogs/grantSteps'
+import { RefusalNotice } from '../dialogs/RefusalNotice'
+import { PathRows, SeatAccess } from '../inspect/accessPaths'
+import { NO_READ, readView, teamsOf } from './grantRemoval'
+
+// pairItem: the member's row of the access view of the namespace. The view does
+// not list a member that reaches nothing (a direct none), so that row is made
+// from the list of grants, as the confirmations do.
+async function pairItem(namespace, username, kept) {
+  const item = await readView(namespace, username)
+  if (item) return item
+  const rows = ((await api.grants(namespace, username)).grants || []).filter((g) => g.username === username && g.namespace === namespace)
+  return rows.length ? noneItem(rows, kept || []) : null
+}
+
+// seatItems: every namespace that the member reaches (the seat view, all pages).
+async function seatItems(username) {
+  const items = []
+  let cursor = ''
+  for (let page = 0; page < 50; page++) {
+    const out = await api.seatAccess(username, cursor)
+    items.push(...(out.items || []))
+    if (!out.next) return items
+    cursor = out.next
+  }
+  return null // not all of it was read: the words must not count it
+}
+
+// ── why ──────────────────────────────────────────────────────────────────
+
+// WhyWindow: every way that leads to this access, also the ones that a grant
+// replaces. `whole`: the reader may see everything that the member reaches (an
+// administrator, or the member itself), with the graph.
+function WhyWindow({ x, who, ns, kept, whole, onSelectNamespace, onClose }) {
+  const pair = useResource(`access:why:${x.namespace}:${x.username}`, () => pairItem(x.namespace, x.username, kept))
+  const open = (id) => { onClose(); onSelectNamespace?.(id) }
+  return (
+    <TerminalDialog isOpen onClose={onClose} title={`Access · ${who}`} width="min(96vw, 56rem)">
+      <div className="flex max-h-[70vh] flex-col gap-4 overflow-y-auto">
+        <section className="grid gap-1" aria-label={`Why ${who} has this access`}>
+          <p className={`m-0 ${muted}`}>Every way that leads {who} to {ns}. A line that is struck through does not count.</p>
+          {pair.loading && !pair.data && <Hint>Reading…</Hint>}
+          {pair.error && <p className="m-0 text-[13px] text-studio-danger" role="alert">{errText(pair.error)}</p>}
+          {pair.data && <div className="bg-studio-card"><PathRows items={[{ ...pair.data, namespace: x.namespace, display_name: ns, effective: { ...pair.data.effective, access: pair.data.effective?.access === 'none' ? '' : pair.data.effective?.access } }]} name="namespace" onOpen={() => open(x.namespace)} /></div>}
+        </section>
+        {whole && <SeatAccess member={{ username: x.username }} title={`Everything that ${who} can open`} onSelectNamespace={open} />}
+      </div>
+    </TerminalDialog>
+  )
+}
+
+const mayExplain = (whole, meta) => session.canRead() && (whole || (!!meta?.owner_membership_id && meta.owner_membership_id === session.claims().membership))
+const seesWhole = (username) => session.isAdmin() || username === session.username()
+
+// AccessWords: "can write · through the team “reviewers”". The reason is the
+// link to the explanation when a team gives the access. A grant that is set for
+// the member explains itself.
+// `only`: the reason without the access, for a page that shows the access itself.
+export function AccessWords({ x, who, ns, member, meta, kept, only = false, onSelectNamespace }) {
+  const [why, setWhy] = useState(false)
+  const words = rowWords(x, member, kept)
+  const whole = seesWhole(x.username)
+  return (
+    <span className={only ? '' : 'text-xs text-studio-faint'}>
+      {only ? '' : `${words.access} · `}{words.team && mayExplain(whole, meta) ? <Link title="Show every way that leads to this access" onClick={() => setWhy(true)}>{words.reason}</Link> : words.reason}
+      {why && <WhyWindow x={x} who={who} ns={ns} kept={kept} whole={whole} onSelectNamespace={onSelectNamespace} onClose={() => setWhy(false)} />}
+    </span>
+  )
+}
+
+// ── change ───────────────────────────────────────────────────────────────
+
+const TITLE = 'Change access'
+
+// ChangeAccess: the button of a row. `ask` and `save` are useGrantRemoval's;
+// `onMore` opens the window with the types of posts and the limits.
+export function ChangeAccess(props) {
+  const { x, manage, owner, who, ns, readable = session.canRead() } = props
+  const [open, setOpen] = useState(false)
+  const locked = !mayChange(x, manage)
+  if (locked && !owner) return <span className="text-xs text-studio-faint">{LOCKED}</span>
+  if (locked && !readable) return <span className="text-xs text-studio-faint">{NO_READ}</span>
+  return (
+    <>
+      <TerminalButton size="small" variant="ghost" aria-label={`${TITLE}: ${who} in ${ns}`} onClick={() => setOpen(true)}>{TITLE}</TerminalButton>
+      {open && <ChangeWindow {...props} readable={readable} locked={locked} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+// useFacts: what the window says before a click, read again each time it opens.
+// A part that could not be read is null: the words then claim less, and the
+// confirmation still reads it for itself.
+function useFacts({ x, kept, readable, wantAll, wantSeat }) {
+  const [facts, setFacts] = useState({ item: null, all: null, seat: null, ready: !readable })
+  useEffect(() => {
+    if (!readable) return undefined
+    let alive = true
+    const quiet = (p) => p.catch(() => null)
+    Promise.all([
+      quiet(pairItem(x.namespace, x.username, kept)),
+      wantAll ? quiet(readView(x.namespace)) : null,
+      wantSeat ? quiet(seatItems(x.username)) : null,
+    ]).then(([item, all, seat]) => alive && setFacts({ item, all, seat, ready: true }))
+    return () => { alive = false }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  return facts
+}
+
+// choicesOf: the choices of part 1. `today` stays in the list in every case, so
+// the window can open on it.
+function choicesOf({ x, today, under, readable, names, item, who, ns }) {
+  const teamGives = Kinds.isDirect(x) ? '' : x.access
+  const level = teamGives || ((item?.routes || []).some((r) => r.type === 'team' && r.access === 'write') ? 'write' : (item?.routes || []).some((r) => r.type === 'team') ? 'read' : '')
+  const gives = { write: 'gives read and write', read: 'gives read' }[level]
+  const lead = teamsWords(names).replace(/^./, (c) => c.toUpperCase())
+  return [
+    under && ['team', names.length > 1 ? 'Same as the teams' : 'Same as the team', gives ? `${lead} ${names.length > 1 ? gives.replace('gives', 'give') : gives}.` : 'What the team gives counts.'],
+    ...ACCESS,
+    ['none', 'No access', under ? `What the team gives does not count for ${who} here.` : 'Takes the access away.'],
+    x.access === 'none' && !under && ['clear', 'Nothing set', `If a team gets ${ns} later, ${who} gets it too.`],
+  ].filter(Boolean).filter(([id]) => readable || id === today || id === 'read' || id === 'write')
+}
+
+function ChangeWindow({ x, manage, ns: fullName, who, member, people, meta, kept, self, canLeave, locked, readable, ask, save, onMore, onSelectNamespace, onClose }) {
+  const ns = brief(fullName)
+  const names = teamsOf(x)
+  const under = underTeam(x)
+  const fromTeams = !Kinds.isDirect(x)
+  // Part 2 is for a team that gives the access. An owner who cannot change the
+  // grant of a member can still take the namespace away from the team.
+  const teamPart = readable && names.length > 0 && (locked || (manage && fromTeams))
+  const mayLeave = (t) => !locked && !self && canLeave(t)
+  const facts = useFacts({ x, kept, readable, wantAll: names.length > 0, wantSeat: teamPart && names.some(mayLeave) })
+  const [pick, setPick] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [why, setWhy] = useState(false)
+
+  const today = fromTeams ? 'team' : x.access
+  const value = pick || today
+  const changedPick = value !== today
+  const noun = nounOf(member)
+  const nameOf = (u) => nameFor(people, u)
+  // The limits decide which types of posts count. No record: they are not known.
+  const rules = meta && Kinds.rulesOf(meta)
+  const here = { namespace: x.namespace, username: x.username }
+  const leaveFor = (a) => { onClose(); ask(a) }
+
+  const run = async () => {
+    if (value === 'none' && under) return leaveFor({ kind: 'none', ...here })
+    if (value === 'team' || value === 'clear' || value === 'none') return leaveFor({ kind: 'revoke', ...here, access: x.access, back: value === 'team' })
+    setBusy(true); setError(null)
+    try { await save({ ...here, access: value }); onClose() } catch (e) { setError(e); setBusy(false) }
+  }
+
+  const inTeam = (it) => (it.routes || []).some((r) => r.type === 'team' && names.includes(r.team))
+  const others = (facts.all || []).filter((it) => it.username !== x.username && inTeam(it)).map((it) => nameOf(it.username))
+  const ownKinds = fromTeams ? [] : x.kinds || []
+  const loss = changedPick && facts.item && meta && (value === 'read' || value === 'write') ? directLoss({ who, item: facts.item, access: value, kinds: ownKinds, rules }) : null
+  const lostTypes = loss ? loss.lostKinds : rules && value === 'read' && today === 'write' ? Kinds.activeKinds(rules, ownKinds) : []
+
+  return (
+    <TerminalDialog isOpen onClose={onClose} title={`${TITLE} · ${who} in ${ns}`} width="44rem">
+      <div className="-mr-3 flex max-h-[calc(100dvh-9rem)] flex-col gap-4 overflow-y-auto pr-3">
+        {ns !== fullName && <p className="m-0 break-words text-[13px] text-studio-muted">Namespace: {fullName}</p>}
+        <p className="m-0 break-words text-[13px] text-studio-muted">
+          Now: {nowSentence(who, rowWords(x, member, kept))}{' '}
+          {mayExplain(seesWhole(x.username), meta) && <Link onClick={() => setWhy(true)}>Full explanation</Link>}
+        </p>
+        {locked ? <p className="m-0 text-[13px] text-studio-text">{lockedOwnerWords(ns, names.length)}</p> : (
+          <section className="grid gap-2" aria-label={`Only for this ${noun}, only here`}>
+            <h3 className="m-0 text-[13px] font-semibold text-studio-text">Only for this {noun}, only here</h3>
+            <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
+              <AccessChoice value={value} onChange={(v) => { setPick(v); setError(null) }} choices={choicesOf({ x, today, under, readable, names, item: facts.item, who, ns })} />
+            </fieldset>
+            {!readable && <p className={`m-0 ${muted}`}>{NO_READ}</p>}
+            {changedPick && readable && (
+              <p className="m-0 break-words text-[13px] text-studio-text" role="status">
+                {facts.ready ? <><b className="font-medium">After you save:</b> {[afterSentence({ who, ns, item: facts.item, choice: value, under }) || `the console could not read what else gives access here. A grant for this ${noun} replaces what a team gives, all of it.`, othersSentence(others)].filter(Boolean).join(' ')}</> : 'Reading what this changes…'}
+              </p>
+            )}
+            {lostTypes.length > 0 && <Notice lead={`${who} can no longer ${Kinds.join(Kinds.phrases(lostTypes))}.`}>{manage ? 'To keep this, open “Types of posts and limits” and choose the types there.' : 'Only an administrator can give it back.'}</Notice>}
+            <RefusalNotice error={error} />
+            {manage && readable && onMore && <div className="text-[13px]"><Link onClick={() => { onClose(); onMore() }}>Types of posts and limits</Link></div>}
+          </section>
+        )}
+        <div className="flex justify-end gap-2">
+          <TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton>
+          {!locked && <TerminalButton size="small" disabled={busy || !changedPick || !facts.ready} onClick={run}>{busy ? 'Saving…' : `Save for this ${noun}`}</TerminalButton>}
+        </div>
+        {teamPart && names.map((t) => (
+          <section key={t} className="grid gap-2 border-t border-studio-rule pt-4" aria-label={`The team “${t}”`}>
+            <h3 className="m-0 break-words text-[13px] font-semibold text-studio-text">{fromTeams ? `The team “${t}” gives this access` : `The team “${t}” has access here`}</h3>
+            <div className="bg-studio-card">
+              {mayLeave(t) && (
+                <TeamAction name={`Take ${who} out of the team`} what={leaveWords({ who, member, team: t, items: facts.seat })} ok="Take out…"
+                  label={`Take ${who} out of the team ${t}`} onClick={() => leaveFor({ kind: 'seat', team: t, username: x.username })} />
+              )}
+              <TeamAction name={`Stop sharing ${ns} with the team`} what={stopWords({ team: t, items: facts.all, nameOf })} ok="Stop sharing…"
+                label={`Stop sharing ${ns} with the team ${t}`} onClick={() => leaveFor({ kind: 'team-grant', team: t, namespace: x.namespace })} />
+            </div>
+          </section>
+        ))}
+      </div>
+      {why && <WhyWindow x={x} who={who} ns={fullName} kept={kept} whole={seesWhole(x.username)} onSelectNamespace={(id) => { onClose(); onSelectNamespace?.(id) }} onClose={() => setWhy(false)} />}
+    </TerminalDialog>
+  )
+}
+
+function TeamAction({ name, what, ok, label, onClick }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 border-b border-studio-rule px-3 py-2.5 last:border-b-0">
+      <div className="min-w-0 flex-1 break-words max-sm:basis-full">
+        <div className="text-sm text-studio-text">{name}</div>
+        <div className="text-[13px] text-studio-faint">{what}</div>
+      </div>
+      <TerminalButton size="small" variant="ghost" aria-label={label} onClick={onClick}>{ok}</TerminalButton>
+    </div>
+  )
+}

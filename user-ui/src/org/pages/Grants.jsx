@@ -36,7 +36,8 @@ import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf, effectiveGrants } from '../../lib/allowedKinds'
 import { sourceParts, keptWords } from '../../lib/teamGrants'
 import { filtersFrom, anyFilter, matches, sortFrom, sortRows, holdOrder, heldRows, hasLastUsed, agoWords, NO_FILTERS, teamsNamed, sameRow } from '../../lib/grantList'
-import { useGrantRemoval, RowActions, RemovalNotice, teamsOf, ownsNamespace, keptFor } from './grantRemoval'
+import { useGrantRemoval, RemovalNotice, ownsNamespace, keptFor } from './grantRemoval'
+import { AccessWords, ChangeAccess } from './changeAccess'
 import { Page, Tag, Empty, Link, Prop, nsLabel, errText, muted } from '../../ui/bits'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { nameFor, personName } from '../../lib/people'
@@ -143,9 +144,10 @@ export default function Grants({ ctx }) {
   // The page notice says the same as the row's line, and goes with it.
   const noticeRow = rows.find((r) => r.key === noticeKey)
   const noticeShows = !noticeKey || (noticeRow && !!resultOf(noticeRow))
-  // ask, change: a new action in a row ends what the page said about the last one.
+  // ask, save, change: a new action in a row ends what the page said about the last one.
   // The notice is no longer a row's: a failure of the new action shows in it.
   const ask = (a, k) => { forget(k); setNoticeKey(''); removal.dismiss(); removal.ask({ ...a, rowKey: k }) }
+  const save = (a, k) => { forget(k); setNoticeKey(''); return removal.save({ ...a, rowKey: k }) }
   const change = (x, k, ns) => { forget(k); setNoticeKey(''); removal.dismiss(); changeGrant(x.username, x.namespace, ns) }
 
   // A row that a later answer adds (the Grant access dialog) is marked New and
@@ -200,6 +202,7 @@ export default function Grants({ ctx }) {
     // A changed row that the filters no longer match stays in its place too (F4).
     const stray = r.mark === 'changed' && !matches(x, filters, label(x))
     const line = resultOf(r)
+    const pair = { x, who: who(x.username), ns: nsLabel(meta), member: (people || g.members).find((m) => m.username === x.username), meta: metas[x.namespace], kept: kept(x.username, x.namespace), onSelectNamespace: (id) => select({ type: 'namespace', id }) }
     return (
       <div className="flex flex-col gap-3">
         {line && <p data-result className="m-0 border border-studio-rule bg-studio-card px-4 py-2 text-[13px] text-studio-text">{line}</p>}
@@ -209,15 +212,17 @@ export default function Grants({ ctx }) {
           <Prop k="Member" v={<Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link>} />
           <Prop k="Namespace" v={<Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(meta)}</Link>} />
           <Prop k="Access" v={gone ? MARK.removed : <AccessTag x={x} kept={keptOf(x)} />} />
-          <Prop k="From" v={<Source x={x} onTeam={openTeam} />} />
+          <Prop k="From" v={<AccessWords only {...pair} />} />
           {used && <Prop k="Last used" v={x.last_used_at ? `${agoWords(x.last_used_at)} (${new Date(x.last_used_at).toLocaleString()})` : 'never'} />}
           <Prop k="Owner" v={owner ? personName(owner) : '\u2014'} />
           {x.kinds?.length > 0 && <div className="px-4 py-2"><span className="text-[13px] text-studio-faint">More types of posts</span><GrantKinds kinds={x.kinds} rules={rules} /></div>}
         </div>
         {!gone && (
-          <RowActions x={x} manage={manage} owner={ownsNamespace(metas[x.namespace])} ns={nsLabel(meta)} who={who(x.username)} teams={teamsOf(x)} self={x.username === session.username()}
-            canLeave={(t) => (teams || []).some((tm) => tm.name === t)}
-            onChange={() => change(x, r.key, nsLabel(meta))} ask={(a) => ask(a, r.key)} />
+          <div>
+            <ChangeAccess {...pair} manage={manage} owner={ownsNamespace(metas[x.namespace])} people={people || g.members} self={x.username === session.username()}
+              canLeave={(t) => (teams || []).some((tm) => tm.name === t)}
+              onMore={() => change(x, r.key, nsLabel(meta))} ask={(a) => ask(a, r.key)} save={(a) => save(a, r.key)} />
+          </div>
         )}
       </div>
     )

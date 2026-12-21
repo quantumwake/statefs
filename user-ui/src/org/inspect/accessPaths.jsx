@@ -136,7 +136,7 @@ function Route({ r, note }) {
 }
 
 // PathRows: the list form, the one a screen reader and a phone use.
-function PathRows({ items, name, onOpen }) {
+export function PathRows({ items, name, onOpen }) {
   return items.map((it) => (
     <div key={it[name]} className="border-b border-studio-rule px-4 py-2">
       <div className="flex items-baseline gap-2">
@@ -233,14 +233,14 @@ function AccessSection({ title, access, name, graph, onOpen, emptyText, none = [
 const ownRow = async (g) => ((await api.namespaceAccess(g.namespace, '', g.username)).items || []).find((it) => it.username === g.username) || null
 
 // SeatAccess: view A, on a member's page.
-export function SeatAccess({ member, onSelectNamespace }) {
+export function SeatAccess({ member, title = 'Access', onSelectNamespace }) {
   const access = useAccess(`access:seat:${member.username}`, (cursor) => api.seatAccess(member.username, cursor), 'namespace')
   const items = useMemo(() => sortItems(access.items, 'namespace'), [access.items])
   const graph = useMemo(() => seatGraph(member.username, items, !!access.next), [member.username, items, access.next])
   const none = useNoneRows(`access:none:seat:${member.username}`, () => api.grants('', member.username), (g) => items.some((it) => it.namespace === g.namespace),
     async (g) => { const meta = await api.namespaceMeta(g.namespace).catch(() => null); return meta?.display_name || g.namespace },
     { more: !!access.next, readOwn: ownRow })
-  return <AccessSection title="Access" access={{ ...access, items }} name="namespace" graph={graph} none={none}
+  return <AccessSection title={title} access={{ ...access, items }} name="namespace" graph={graph} none={none}
     onOpen={(it) => it.namespace && onSelectNamespace?.(it.namespace)} emptyText="Reaches no namespace." />
 }
 

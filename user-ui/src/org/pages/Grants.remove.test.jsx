@@ -3,9 +3,10 @@
 // the change a line stays on the page, and the row stays in view.
 // The fake directory below keeps state, so a test sees the list change.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
+import { changeButton, choices, chosen, close, noAccess, openChange, revoke, saveButton, stopSharing, takeOut } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import Grants from './Grants'
 
@@ -83,61 +84,78 @@ const rowOf = async (name) => {
   if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b)
   return document.getElementById(b.getAttribute('aria-controls'))
 }
-const btn = (el, name) => within(el).getByRole('button', { name })
-const none = (el, name) => expect(within(el).queryByRole('button', { name })).toBeNull()
 const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
 const status = () => screen.findByRole('status')
 // A removed row stays where it was, marked Removed (the order holds after an action).
 const stays = (name) => waitFor(() => expect(screen.getByRole('button', { name: new RegExp(`^${name} `) }).closest('tr').textContent).toContain('Removed'))
 
-describe('what each row offers, and to whom', () => {
-  it('an administrator with manage: a team row offers No access first, Change, and both team removals', async () => {
+describe('what the window offers, and to whom', () => {
+  const actions = (win) => win.queryAllByRole('button', { name: /^(Take|Stop)/ }).map((b) => b.getAttribute('aria-label'))
+
+  it('an administrator with manage, a team gives the access: four choices, on today, and both team changes', async () => {
     show()
     const ana = await rowOf('ana')
-    const names = within(ana).getAllByRole('button').map((b) => b.textContent).filter((t) => /access for|Change|Remove/.test(t))
-    expect(names).toEqual(['No access for ana here', 'Change', "Remove the grant of team reviewers on orders", 'Remove ana from team reviewers'])
     expect(ana.textContent).not.toContain('An administrator changes this')
+    const win = await openChange(ana)
+    expect(choices(win)).toEqual(['Same as the team', 'Read', 'Read and write', 'No access'])
+    expect(chosen(win)).toBe('Same as the team')
+    expect(saveButton(win).disabled).toBe(true)
+    expect(actions(win)).toEqual(['Take ana out of the team reviewers', 'Stop sharing orders with the team reviewers'])
   })
 
-  it('a seat in two teams gets both removals for each team', async () => {
+  it('a seat in two teams gets both changes for each team', async () => {
     show()
-    const dee = await rowOf('dee')
-    for (const t of ['reviewers', 'writers']) {
-      expect(btn(dee, `Remove the grant of team ${t} on orders`)).toBeTruthy()
-      expect(btn(dee, `Remove dee from team ${t}`)).toBeTruthy()
-    }
+    const win = await openChange(await rowOf('dee'))
+    expect(choices(win)[0]).toBe('Same as the teams')
+    expect(actions(win)).toEqual(['reviewers', 'writers'].flatMap((t) => [`Take dee out of the team ${t}`, `Stop sharing orders with the team ${t}`]))
   })
 
-  it('a direct row over a team grant offers Revoke and No access; a direct none offers Revoke only', async () => {
+  it('a grant of its own over a team: on that grant, with the way back to the team, and no team part (the team does not give it)', async () => {
     show()
-    const cy = await rowOf('cy')
-    expect(btn(cy, 'Revoke')).toBeTruthy()
-    expect(btn(cy, 'No access for cy here')).toBeTruthy()
-    const kay = await rowOf('kay')
-    expect(btn(kay, 'Revoke')).toBeTruthy()
-    none(kay, 'No access for kay here')
+    const cy = await openChange(await rowOf('cy'))
+    expect(choices(cy)).toEqual(['Same as the team', 'Read', 'Read and write', 'No access'])
+    expect(chosen(cy)).toBe('Read')
+    expect(actions(cy)).toEqual([])
+    close(cy)
+    const kay = await openChange(await rowOf('kay'))
+    expect(chosen(kay)).toBe('No access')
   })
 
-  it('a direct row with no team offers Revoke, no No access (a revoke gives the same)', async () => {
+  it('a grant with no team: three choices, no team part', async () => {
     show()
-    const eve = await rowOf('eve')
-    expect(btn(eve, 'Revoke')).toBeTruthy()
-    none(eve, 'No access for eve here')
-    none(eve, /^Remove team/)
+    const eve = await openChange(await rowOf('eve'))
+    expect(choices(eve)).toEqual(['Read', 'Read and write', 'No access'])
+    expect(chosen(eve)).toBe('Read and write')
+    expect(actions(eve)).toEqual([])
   })
 
-  it('an owner without manage: locked words that say what the owner can do; only the team-grant removal', async () => {
+  it('no access that is set where no team reaches: "Nothing set" takes it away', async () => {
+    dir.direct.nia = 'none'
+    show({ members: [...MEMBERS, { id: 'm-nia', username: 'nia', kind: 'person' }] })
+    const nia = await openChange(await rowOf('nia'))
+    expect(choices(nia)).toEqual(['Read', 'Read and write', 'No access', 'Nothing set'])
+    expect(chosen(nia)).toBe('No access')
+  })
+
+  it('an owner without manage: the words that say what the owner can do; only "stop sharing with the team"', async () => {
     await as('bob')
     show()
     for (const name of ['ana', 'cy']) {
-      const r = await rowOf(name)
-      expect(r.textContent).toContain('An administrator changes this. You can remove the team grant on orders.')
-      expect(btn(r, "Remove the grant of team reviewers on orders")).toBeTruthy()
-      none(r, /^No access for/)
-      none(r, 'Change')
-      none(r, 'Revoke')
-      none(r, /^Remove \w+ from team/)
+      const win = await openChange(await rowOf(name))
+      expect(win.getByText('An administrator changes this. You can remove the team grant on orders.')).toBeTruthy()
+      expect(choices(win)).toEqual([])
+      expect(saveButton(win)).toBeNull()
+      expect(actions(win)).toEqual(['Stop sharing orders with the team reviewers'])
+      close(win)
     }
+  })
+
+  it('an owner without manage, no team: read, write and no access, and no link to the types of posts', async () => {
+    await as('bob')
+    show()
+    const win = await openChange(await rowOf('eve'))
+    expect(choices(win)).toEqual(['Read', 'Read and write', 'No access'])
+    expect(win.queryByRole('button', { name: 'Types of posts and limits' })).toBeNull()
   })
 
   it('an owner of a different namespace gets the plain locked words, and no button', async () => {
@@ -145,15 +163,13 @@ describe('what each row offers, and to whom', () => {
     show()
     const r = await rowOf('ana')
     expect(r.textContent).toContain('An administrator changes this')
-    expect(r.textContent).not.toContain('You can remove')
-    none(r, /^Remove/)
+    expect(changeButton(r)).toBeNull()
   })
 
-  it('the seat itself is not offered "Remove me from the team" (the directory refuses it)', async () => {
+  it('the seat itself is not offered "Take me out of the team" (the directory refuses it)', async () => {
     show()
-    const me = await rowOf('alice')
-    expect(btn(me, "Remove the grant of team reviewers on orders")).toBeTruthy()
-    none(me, /^Remove .* from team/)
+    const win = await openChange(await rowOf('alice'))
+    expect(actions(win)).toEqual(['Stop sharing orders with the team reviewers'])
   })
 })
 
@@ -161,7 +177,7 @@ describe('No access for a seat here', () => {
   it('says what it does and the result, posts a none with no kinds, then keeps the row in view with a line', async () => {
     show()
     const ana = await rowOf('ana')
-    fireEvent.click(btn(ana, 'No access for ana here'))
+    await noAccess(ana)
     expect(await screen.findByText(/Give ana no access to orders\? This is a direct grant of none, for this seat and this namespace only\./)).toBeTruthy()
     expect(screen.getByText('ana loses access.')).toBeTruthy()
     accept()
@@ -178,7 +194,7 @@ describe('No access for a seat here', () => {
     dir.teams[1].seats = ['dee', 'ana']
     show()
     const ana = await rowOf('ana')
-    fireEvent.click(btn(ana, 'No access for ana here'))
+    await noAccess(ana)
     expect(await screen.findByText('ana loses access.')).toBeTruthy()
   })
 })
@@ -187,7 +203,7 @@ describe('Revoke', () => {
   it('(a) a direct grant with no team: the result is no access; after it, a line says so and the row stays, marked Removed', async () => {
     show()
     const eve = await rowOf('eve')
-    fireEvent.click(btn(eve, 'Revoke'))
+    await revoke(eve)
     expect(await screen.findByText('eve loses access.')).toBeTruthy()
     accept()
     expect((await status()).textContent).toContain('eve no longer has a direct grant here. eve has no access here now.')
@@ -198,7 +214,7 @@ describe('Revoke', () => {
   it('(b) a direct grant over a team grant: the confirm calls out that access goes UP; the line says what the team gives; the row stays open', async () => {
     show()
     const cy = await rowOf('cy')
-    fireEvent.click(btn(cy, 'Revoke'))
+    await revoke(cy)
     const up = await screen.findByText('cy then has write access through team reviewers (more than now).')
     expect(up.className).toContain('font-semibold')
     accept()
@@ -207,32 +223,33 @@ describe('Revoke', () => {
     await waitFor(() => expect(row.getAttribute('aria-expanded')).toBe('true'))
     const text = document.getElementById(row.getAttribute('aria-controls')).textContent
     expect(text).toContain('reviewers')
-    expect(text).not.toContain('Direct')
+    expect(text).toContain('through the team “reviewers”')
+    expect(text).not.toContain('set for this')
   })
 
   it('a direct none over a team: the confirm says the seat gets what the team gives', async () => {
     show()
     const kay = await rowOf('kay')
-    fireEvent.click(btn(kay, 'Revoke'))
+    await revoke(kay)
     expect(await screen.findByText('kay gets write access through team reviewers (more than now).')).toBeTruthy()
   })
 
   it('the same confirm, when kay is an administrator: the none never took the administrator rights away', async () => {
     show({ members: MEMBERS.map((m) => (m.username === 'kay' ? { ...m, is_admin: true } : m)) })
-    fireEvent.click(btn(await rowOf('kay'), 'Revoke'))
+    await revoke(await rowOf('kay'))
     expect(await screen.findByText('kay keeps write access through team reviewers and administrator rights.')).toBeTruthy()
   })
 
   it('the same confirm, when the seat is not in the members: it says what it cannot count', async () => {
     show({ members: MEMBERS.filter((m) => m.username !== 'kay') })
-    fireEvent.click(btn(await rowOf('kay'), 'Revoke'))
+    await revoke(await rowOf('kay'))
     expect(await screen.findByText(/^kay gets write access through team reviewers \(more than now\)\. Ownership, administrator rights and sponsorship are not counted here: this list does not show them\.$/)).toBeTruthy()
   })
 
   // R4: the log line names whose none goes, where, and what applies now
   it('R4: the revoke of a none logs the grant and the team that applies again', async () => {
     const ctx = show()
-    fireEvent.click(btn(await rowOf('kay'), 'Revoke'))
+    await revoke(await rowOf('kay'))
     await screen.findByText(/^kay gets write access through team reviewers/)
     accept()
     await status()
@@ -243,7 +260,7 @@ describe('Revoke', () => {
   it('R4: two teams are named together; the line says "teams T, U"', async () => {
     dir.teams[1].seats.push('kay')
     const ctx = show()
-    fireEvent.click(btn(await rowOf('kay'), 'Revoke'))
+    await revoke(await rowOf('kay'))
     await screen.findByText(/^kay gets write access through team reviewers/)
     accept()
     await status()
@@ -253,7 +270,7 @@ describe('Revoke', () => {
   it('R4: when no team applies, the line says the seat has no access there now', async () => {
     dir.direct.nia = 'none'
     const ctx = show({ members: [...MEMBERS, { id: 'm-nia', username: 'nia', kind: 'person' }] })
-    fireEvent.click(btn(await rowOf('nia'), 'Revoke'))
+    await revoke(await rowOf('nia'))
     await screen.findByText(/^nia has no access, and still has none\./)
     accept()
     await status()
@@ -262,7 +279,7 @@ describe('Revoke', () => {
 
   it('R4: a revoke of a read or write grant keeps its words', async () => {
     const ctx = show()
-    fireEvent.click(btn(await rowOf('eve'), 'Revoke'))
+    await revoke(await rowOf('eve'))
     await screen.findByText('eve loses access.')
     accept()
     await status()
@@ -271,7 +288,7 @@ describe('Revoke', () => {
 
   it('the line goes at the next action, or on Dismiss', async () => {
     show()
-    fireEvent.click(btn(await rowOf('eve'), 'Revoke'))
+    await revoke(await rowOf('eve'))
     await screen.findByText('eve loses access.')
     accept()
     await status()
@@ -284,7 +301,7 @@ describe("Remove the grant of team T", () => {
   it('names how many seats lose access, who, and which route keeps each one; then the row stays, marked Removed', async () => {
     show()
     const ana = await rowOf('ana')
-    fireEvent.click(btn(ana, "Remove the grant of team reviewers on orders"))
+    await stopSharing(ana, 'orders', 'reviewers')
     expect(await screen.findByText(/Remove the grant of team reviewers on orders\? It ends for 4 seats in the team\./)).toBeTruthy()
     for (const line of ['ana loses access.', 'dee keeps only read access through team writers, not write.', 'cy keeps read access through the direct grant.', 'alice loses access.']) expect(screen.getByText(line)).toBeTruthy()
     // kay holds a direct none: the real view does not list it, and the team grant changes nothing for it
@@ -299,7 +316,7 @@ describe("Remove the grant of team T", () => {
   it('an owner removes it for the whole team, and the directory is asked', async () => {
     await as('bob')
     show()
-    fireEvent.click(btn(await rowOf('ana'), "Remove the grant of team reviewers on orders"))
+    await stopSharing(await rowOf('ana'), 'orders', 'reviewers')
     expect(await screen.findByText('ana loses access.')).toBeTruthy()
     accept()
     await waitFor(() => expect(calls).toContain(`DELETE /api/v1/tenant/teams/reviewers/grants?namespace=${NS}`))
@@ -309,7 +326,7 @@ describe("Remove the grant of team T", () => {
 describe('Remove a seat from a team', () => {
   it('lists every namespace the team grants, with the result for each; then the line', async () => {
     show()
-    fireEvent.click(btn(await rowOf('ana'), 'Remove ana from team reviewers'))
+    await takeOut(await rowOf('ana'), 'ana', 'reviewers')
     expect(await screen.findByText('Remove ana from team reviewers? This changes every namespace that the team grants.')).toBeTruthy()
     expect(screen.getByText('orders: ana loses access.')).toBeTruthy()
     accept()
@@ -320,7 +337,7 @@ describe('Remove a seat from a team', () => {
 
   it('a seat that keeps access through another team is told so', async () => {
     show()
-    fireEvent.click(btn(await rowOf('dee'), 'Remove dee from team reviewers'))
+    await takeOut(await rowOf('dee'), 'dee', 'reviewers')
     expect(await screen.findByText('orders: dee keeps only read access through team writers, not write.')).toBeTruthy()
   })
 })
@@ -330,7 +347,7 @@ describe('an access view that cannot be read', () => {
     show()
     const ana = await rowOf('ana')
     dir.viewFails = true
-    fireEvent.click(btn(ana, 'No access for ana here'))
+    await noAccess(ana)
     await waitFor(() => expect(screen.queryByText(/Give ana no access/)).toBeNull())
     await new Promise((r) => setTimeout(r, 50))
     expect(screen.queryByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i })).toBeNull()

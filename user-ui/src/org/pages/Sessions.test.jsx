@@ -1,5 +1,5 @@
 // The Sessions page: a live token opens under its row; a link opens one; the
-// member filter follows "live sessions" on a member.
+// member filter follows "Signed in …" on a member.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
 import { signOut } from '../../api'
@@ -26,6 +26,12 @@ const row = (name) => screen.getByRole('button', { name: new RegExp(name) })
 
 beforeEach(() => { signOut(); clear(); asked = [] })
 afterEach(cleanup)
+
+it('counts the members that signed in, not their tokens', async () => {
+  await show({ g: { ...graph, session_counts: { 'm-alice': 1, 'm-carol': 17, 'm-x': 0 } } })
+  expect(await screen.findByText(/^2 members signed in during the last 15 minutes\./)).toBeTruthy()
+  expect(document.body.textContent).not.toContain('18')
+})
 
 describe('a session opens under its row', () => {
   it('a click opens it, a second closes it', async () => {

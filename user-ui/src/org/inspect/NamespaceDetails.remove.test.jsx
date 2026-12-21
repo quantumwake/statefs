@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, within, waitFor } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
+import { choices, openChange, revoke, stopSharing } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import { NamespaceDetails } from './inspect'
 
@@ -64,15 +65,17 @@ describe('Shared with, in an open namespace', () => {
   it('a team row offers the same actions as the Grants page, to an administrator', async () => {
     show()
     const ana = (await screen.findAllByText('ana'))[0].closest('[id^="shared-"]')
-    const names = within(ana).getAllByRole('button').map((b) => b.textContent)
-    expect(names).toEqual(expect.arrayContaining(['No access for ana here', 'Change', 'Remove the grant of team reviewers on orders', 'Remove ana from team reviewers']))
     expect(ana.textContent).not.toContain('An administrator changes this')
+    const win = await openChange(ana)
+    expect(choices(win)).toEqual(['Same as the team', 'Read', 'Read and write', 'No access'])
+    await waitFor(() => expect(win.getByRole('button', { name: 'Take ana out of the team reviewers' })).toBeTruthy())
+    expect(win.getByRole('button', { name: 'Stop sharing orders with the team reviewers' })).toBeTruthy()
   })
 
   it('revoke over a team grant: the confirm calls out the rise; then a line says what is left, in the namespace, and the row is scrolled to', async () => {
     show()
     const cy = (await screen.findAllByText('cy'))[0].closest('[id^="shared-"]')
-    fireEvent.click([...cy.querySelectorAll('button')].find((b) => b.textContent === 'Revoke'))
+    await revoke(cy)
     expect(await screen.findByText('cy then has write access through team reviewers (more than now).')).toBeTruthy()
     accept()
     await waitFor(() => expect(calls).toContain('DELETE /api/v1/tenant/grants?username=cy&namespace=n-orders'))
@@ -81,14 +84,14 @@ describe('Shared with, in an open namespace', () => {
     await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
     // the row stays, now a team row
     const again = (await screen.findAllByText('cy'))[0].closest('[id^="shared-"]')
-    expect(again.textContent).toContain('Team reviewers')
+    expect(again.textContent).toContain('through the team “reviewers”')
   })
 
   it('revoke of a direct none (the access view does not list the seat): the confirm reads the grants list and calls out the rise', async () => {
     dir.direct.ana = 'none'
     show()
     const ana = (await screen.findAllByText('ana'))[0].closest('[id^="shared-"]')
-    fireEvent.click([...ana.querySelectorAll('button')].find((b) => b.textContent === 'Revoke'))
+    await revoke(ana)
     expect(await screen.findByText(/^ana gets write access through team reviewers \(more than now\)\./)).toBeTruthy()
     accept()
     await waitFor(() => expect(calls).toContain('DELETE /api/v1/tenant/grants?username=ana&namespace=n-orders'))
@@ -97,7 +100,7 @@ describe('Shared with, in an open namespace', () => {
 
   it('removing the team grant lists the seats and ends with the line', async () => {
     show()
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Remove the grant of team reviewers on orders' }))[0])
+    await stopSharing((await screen.findAllByText('ana'))[0].closest('[id^="shared-"]'), 'orders', 'reviewers')
     expect(await screen.findByText(/It ends for 2 seats in the team\./)).toBeTruthy()
     expect(screen.getByText('ana loses access.')).toBeTruthy()
     expect(screen.getByText('cy keeps read access through the direct grant.')).toBeTruthy()
@@ -109,7 +112,10 @@ describe('Shared with, in an open namespace', () => {
     await as('bob')
     show()
     const ana = (await screen.findAllByText('ana'))[0].closest('[id^="shared-"]')
-    expect(ana.textContent).toContain('An administrator changes this. You can remove the team grant on orders.')
-    expect(within(ana).getAllByRole('button').map((b) => b.textContent).filter((t) => /^(Remove|No access|Change|Revoke)/.test(t))).toEqual(['Remove the grant of team reviewers on orders'])
+    const win = await openChange(ana)
+    expect(win.getByText('An administrator changes this. You can remove the team grant on orders.')).toBeTruthy()
+    expect(choices(win)).toEqual([])
+    expect(win.queryByRole('button', { name: /^Take/ })).toBeNull()
+    expect(win.getByRole('button', { name: 'Stop sharing orders with the team reviewers' })).toBeTruthy()
   })
 })
