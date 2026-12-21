@@ -414,7 +414,7 @@ func (e *Engine) replaceActive(namespace string, h *nsHandle, active *segment) (
 	// promises nothing.
 	if e.config.WALSync == "rotate" || e.config.WALSync == "interval" {
 		if err := active.sync(); err != nil {
-			e.logger.Warn("wal: rotate-sync failed; segment durability deferred to close",
+			e.logger.Warn("wal: the sync of a full segment failed; its rows seal from memory",
 				"namespace", namespace, "row_start", active.startRow(), "error", err)
 		}
 	}

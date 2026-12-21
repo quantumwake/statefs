@@ -27,6 +27,25 @@ func TestMkdirAll(t *testing.T) {
 	}
 }
 
+// TestMkdirAllSyncsTheParent: a directory without the read permission takes a
+// new name and cannot be synced, so the call must not say that the name is
+// durable.
+func TestMkdirAllSyncsTheParent(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads each directory")
+	}
+
+	parent := filepath.Join(t.TempDir(), "parent")
+	if err := os.Mkdir(parent, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+
+	if err := MkdirAll(filepath.Join(parent, "new"), 0o755); !os.IsPermission(err) {
+		t.Fatalf("err = %v, want the failure of the parent's sync", err)
+	}
+}
+
 func TestSyncDir(t *testing.T) {
 	if err := SyncDir(t.TempDir()); err != nil {
 		t.Fatal(err)
