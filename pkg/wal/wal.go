@@ -53,12 +53,16 @@ type Header struct {
 
 // Writer appends records to a WAL file. It is NOT safe for concurrent use; the
 // engine serializes appends per namespace under its existing write lock.
+//
+// After the first failed write or sync it is dead: every later Append, Flush
+// and Sync answers ErrFailed (failure.go).
 type Writer struct {
-	f     *os.File
+	f     File
 	bw    *bufio.Writer
 	path  string
 	hdr   Header
 	bytes int64 // payload bytes written (record payloads only), for byte-based rotation
+	err   error // the first failed write or sync; nil while the file is good
 }
 
 // StagingSuffix ends the name a WAL file has while Create writes its header.
@@ -181,9 +185,11 @@ func link(staging, path string) error {
 // recovery. The caller has already replayed it (see Replay) to know the valid
 // tail; OpenForAppend seeks to validBytes (the end of the last good record) and
 // truncates any torn tail past it so new records are never interleaved with
-// garbage. It returns the parsed header.
+// garbage. It also writes the valid bytes again before the sync, so that a
+// good sync proves they are on the disk (see rewrite). It returns the parsed
+// header.
 func OpenForAppend(path string, validBytes int64) (*Writer, Header, error) {
-	f, err := os.OpenFile(path, os.O_RDWR, 0o644)
+	f, err := openAgain(path)
 	if err != nil {
 		return nil, Header{}, fmt.Errorf("open wal %s: %w", path, err)
 	}
@@ -195,6 +201,10 @@ func OpenForAppend(path string, validBytes int64) (*Writer, Header, error) {
 	if err := f.Truncate(validBytes); err != nil {
 		f.Close()
 		return nil, Header{}, fmt.Errorf("truncate torn wal tail: %w", err)
+	}
+	if err := rewrite(f, validBytes); err != nil {
+		f.Close()
+		return nil, Header{}, fmt.Errorf("rewrite wal: %w", err)
 	}
 	if _, err := f.Seek(validBytes, io.SeekStart); err != nil {
 		f.Close()
@@ -268,21 +278,28 @@ func HeaderSize(namespace string) int64 {
 // Append writes records as CRC-framed payloads to the WAL buffer. It does NOT
 // fsync — call Sync to make the appended records durable. Returns the number of
 // payload bytes written for the batch.
+//
+// Each error is a failure of the file, a record over maxRecord included: the
+// records before it are in the buffer, and nothing takes them out again.
 func (w *Writer) Append(records []types.Record) (int64, error) {
+	if err := w.refused(); err != nil {
+		return 0, err
+	}
+
 	var written int64
 	var hdr [8]byte
 	for _, rec := range records {
 		payload := EncodeRecord(rec)
 		if len(payload) > maxRecord {
-			return written, fmt.Errorf("record payload too large: %d", len(payload))
+			return written, w.fail(fmt.Errorf("record payload too large: %d", len(payload)))
 		}
 		binary.LittleEndian.PutUint32(hdr[0:], uint32(len(payload)))
 		binary.LittleEndian.PutUint32(hdr[4:], crc32.Checksum(payload, crcTable))
 		if _, err := w.bw.Write(hdr[:]); err != nil {
-			return written, fmt.Errorf("write record frame: %w", err)
+			return written, w.fail(fmt.Errorf("write record frame: %w", err))
 		}
 		if _, err := w.bw.Write(payload); err != nil {
-			return written, fmt.Errorf("write record payload: %w", err)
+			return written, w.fail(fmt.Errorf("write record payload: %w", err))
 		}
 		written += int64(len(payload))
 	}
@@ -293,11 +310,11 @@ func (w *Writer) Append(records []types.Record) (int64, error) {
 // Sync flushes buffered records to the OS and fsyncs the file, making every
 // record appended so far durable.
 func (w *Writer) Sync() error {
-	if err := w.bw.Flush(); err != nil {
-		return fmt.Errorf("flush wal: %w", err)
+	if err := w.Flush(); err != nil {
+		return err
 	}
 	if err := w.f.Sync(); err != nil {
-		return fmt.Errorf("sync wal: %w", err)
+		return w.fail(fmt.Errorf("sync wal: %w", err))
 	}
 	return nil
 }
@@ -305,8 +322,11 @@ func (w *Writer) Sync() error {
 // Flush pushes buffered records to the OS without an fsync (for SyncOff /
 // interval policies between syncs).
 func (w *Writer) Flush() error {
+	if err := w.refused(); err != nil {
+		return err
+	}
 	if err := w.bw.Flush(); err != nil {
-		return fmt.Errorf("flush wal: %w", err)
+		return w.fail(fmt.Errorf("flush wal: %w", err))
 	}
 	return nil
 }
@@ -321,8 +341,15 @@ func (w *Writer) Path() string { return w.path }
 func (w *Writer) Header() Header { return w.hdr }
 
 // Close flushes and closes the underlying file (without an implicit fsync; call
-// Sync first if durability of the tail is required).
+// Sync first if durability of the tail is required). A failed Writer flushes
+// nothing: what is in its buffer belongs to a refused append.
 func (w *Writer) Close() error {
+	if w.f == nil {
+		return nil // NewFailedWriter: the file never opened
+	}
+	if w.err != nil {
+		return w.f.Close()
+	}
 	if err := w.bw.Flush(); err != nil {
 		w.f.Close()
 		return fmt.Errorf("flush wal on close: %w", err)

@@ -56,6 +56,35 @@
   message.
 - An append after a `SealTail` or a snapshot whose seal failed is accepted.
   Before, it failed with `file exists` until the next sweep sealed the rows.
+- A sealed block keeps its name after a power loss. The member synced the
+  bytes of a new block file and not its directory, and then removed the WAL
+  file with the same rows. Now each new block file, and each block that a
+  bootstrap installs, has a durable name before the manifest names it. This
+  costs one directory sync for each block.
+- A row that was refused never takes the position of an acknowledged row.
+  When a write or a sync of a WAL file failed, the client got an error, but
+  the rows of that append could stay in the file. The next append was then
+  acknowledged at the same positions. After a crash and a restart, the
+  refused rows came back there and the acknowledged ones moved up. A
+  follower that read a sealed WAL file got the refused rows with no restart.
+  Now a WAL file takes no more rows after its first failure. The member seals
+  the acknowledged rows from memory, and accepts the next append of that
+  namespace when that block is committed. Until then appends to the namespace
+  answer 500, as the failed one did. The member logs one error for the file,
+  with its path. A follower that still needs rows of that file gets the block.
+- A client that leaves during a seal makes no second block with the same
+  rows. A move, a snapshot, and an append with a full backlog seal on the
+  request of a client. When its request ended during the commit of the
+  block, the seal counted as failed although the block was there, and the
+  next try inserted them again.
+- The start of a member keeps the rows of a WAL file that it can read and
+  cannot open for writes. Before, it passed over the file, and the rows were
+  not readable until the next start.
+- The start of a member writes the rows of each WAL file again before it
+  goes on in that file. The operating system can call bytes written that a
+  failed sync never put on the disk.
+- A seal stops when a WAL file returns fewer rows than it took. Only
+  `MemtableMode: "wal-floor"` seals from a file.
 
 ## v0.7.5 (2026-12-20)
 

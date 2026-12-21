@@ -261,8 +261,10 @@ func TestDamagedFileOfSealedRows(t *testing.T) {
 	applyAndRead(t, e2, "ns", 60, 1)
 }
 
-// TestFileThatCannotBeOpened: nothing is known about it, so it stays and
-// counts as damaged. When the cause is gone, a restart has its rows again.
+// TestFileThatCannotBeOpened: a file that cannot be read stays and counts as
+// damaged, because nothing is known about it. A file that was read to its
+// end and cannot be opened for more rows is not damaged: its rows are in
+// memory, they seal from there, and the namespace goes on (wal_failed.go).
 func TestFileThatCannotBeOpened(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens every file")
@@ -282,17 +284,29 @@ func TestFileThatCannotBeOpened(t *testing.T) {
 	if err := e.Close(); err != nil {
 		t.Fatal(err)
 	}
-	e2, _ := openLogged(t, cfg)
-	refusesNewRows(t, e2, "ns", paths[2], 40)
+	e2, log := openLogged(t, cfg)
+	if n := e2.DamagedWALFiles(); n != 0 {
+		t.Fatalf("DamagedWALFiles = %d, want 0: the file was read to its end", n)
+	}
+	if rows := readFrom(t, e2, "ns", 0); len(rows) != 60 {
+		t.Fatalf("%d rows before the first append, want 60", len(rows))
+	}
+	if _, ok := log.line("ERROR", "a wal file failed and takes no more rows"); !ok {
+		t.Error("no error line for the file that takes no more rows")
+	}
+	applyAndRead(t, e2, "ns", 60, 1)
+	if sealed := sealedRows(t, e2, "ns"); sealed != 60 {
+		t.Fatalf("sealed = %d, want 60: the rows of the file seal from memory before the next row is taken", sealed)
+	}
+	if _, err := os.Stat(paths[2]); !os.IsNotExist(err) {
+		t.Errorf("the sealed file stays (err=%v)", err)
+	}
 	if err := e2.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.Chmod(paths[2], 0o600); err != nil {
-		t.Fatal(err)
-	}
 	e3, _ := openLogged(t, cfg)
-	applyAndRead(t, e3, "ns", 60, 1)
+	applyAndRead(t, e3, "ns", 61, 1)
 }
 
 // TestTruncateToForkWithADamagedFile: a follower that must give up its rows
