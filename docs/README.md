@@ -9,6 +9,7 @@
 | [guides/quickstart-digitalocean.md](guides/quickstart-digitalocean.md) | The shortest path to a DigitalOcean instance with the guided setup: tokens, images, setup, plan, apply, check. |
 | [guides/deploy-digitalocean.md](guides/deploy-digitalocean.md) | Run statefs on DigitalOcean, step by step: tokens, sign-in (WorkOS or another OpenID Connect provider), the database, first sign-in. |
 | [guides/self-host.md](guides/self-host.md) | Run statefs in your own cloud account: the overview for DigitalOcean and AWS, and the AWS steps. |
+| [guides/missing-rows.md](guides/missing-rows.md) | What a member does, and what you do, when its blocks do not have each row one time. |
 | [guides/local-dev-idp.md](guides/local-dev-idp.md) | The development identity provider for local sign-in. |
 | [cluster/ARCHITECTURE-C4.md](cluster/ARCHITECTURE-C4.md) | The platform architecture, from one picture (C0) to code (C4). |
 | [cluster/GETTING-STARTED.md](cluster/GETTING-STARTED.md) | A statefs cluster on your machine, step by step. |

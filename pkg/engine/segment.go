@@ -254,7 +254,7 @@ func (s *segment) releaseWriteBudget(n int64) {
 // releasing the same segment twice would not merely floor at zero, it would
 // subtract a live namespace's reservation and silently widen the budget for
 // every writer on the member. The seal path (retireHead) and the drop paths
-// (DeleteNamespace, TruncateToFork, adoptInstalledCoverage, a rotated-away
+// (DeleteNamespace, TruncateToFork, dropCoveredTail, a rotated-away
 // empty active) can genuinely race: the async sealer holds only sealMu, never
 // the per-namespace write lock the drop paths hold (wal_view.go's sealMu
 // comment). Pinned by TestWriteBudgetDeleteRacingSealReleasesOnce.

@@ -354,8 +354,8 @@ func TestWriteBudgetReleasedOnTruncateToFork(t *testing.T) {
 }
 
 // TestWriteBudgetReleasedOnBootstrapAdopt pins the same leak on the OTHER
-// LoadAndDelete path: adoptInstalledCoverage replaces a shadowed unsealed
-// tail with an installed snapshot's coverage and drops the handle.
+// LoadAndDelete path: an installed block that has every row of the unsealed
+// tail replaces it, and the handle goes.
 func TestWriteBudgetReleasedOnBootstrapAdopt(t *testing.T) {
 	e := openEngine(t, writeBudgetConfig(t.TempDir(), 1<<20))
 	defer e.Close()
@@ -370,11 +370,9 @@ func TestWriteBudgetReleasedOnBootstrapAdopt(t *testing.T) {
 		t.Fatalf("budget held after append = 0, want the unsealed batch's bytes")
 	}
 
-	total, ok := e.loadView(ns).totalRows()
-	if !ok {
-		t.Fatalf("no view for %q", ns)
+	if err := installOver(e, ns); err != nil {
+		t.Fatal(err)
 	}
-	e.adoptInstalledCoverage(total+1000, ns)
 
 	if held := budgetHeld(e); held != 0 {
 		t.Fatalf("budget held = %d after bootstrap adoption dropped the tail, want 0 (reservation orphaned)", held)

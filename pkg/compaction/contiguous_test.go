@@ -112,4 +112,7 @@ func TestMergeStopsWhenTheFilesHaveOtherRows(t *testing.T) {
 	if err != nil || len(blocks) != 2 || blocks[0].ID != first.ID || blocks[1].ID != "short" {
 		t.Fatalf("blocks after the refused merge: %v, %v", blocks, err)
 	}
+	if files, err := ls.List(ctx, ""); err != nil || len(files) != 2 {
+		t.Fatalf("files after the refused merge: %v, %v", files, err)
+	}
 }

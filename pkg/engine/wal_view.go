@@ -282,6 +282,26 @@ func (e *Engine) sealSegmentToBlock(ctx context.Context, namespace string, seg *
 		}
 	}
 
+	// Only the rows that no block has: an installed block of the leader, or a
+	// try that committed and still answered an error, can hold some already.
+	unsealed, err := e.rowsInNoBlock(ctx, namespace, rowStart, rowStart+int64(rowCount))
+	if err != nil {
+		return fmt.Errorf("seal: %w", err)
+	}
+
+	for _, r := range unsealed {
+		if err := e.sealRows(ctx, namespace, r.Start, records[r.Start-rowStart:r.End-rowStart]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// sealRows writes records, which start at position rowStart, as one block and
+// commits it.
+func (e *Engine) sealRows(ctx context.Context, namespace string, rowStart int64, records []types.Record) error {
+	rowCount := len(records)
 	blockID := uuid.New().String()
 	path := blockPath(namespace, blockID)
 	written, err := e.streamSealBlock(ctx, namespace, path, records)

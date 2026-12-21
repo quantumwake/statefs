@@ -103,6 +103,20 @@ const (
 		WHERE status = ?
 		GROUP BY namespace`
 
+	// sqlNamespacesOutOfRow: a block that does not start where the one before
+	// it ends (the first one: at row 0), or that has not one row for each
+	// position.
+	sqlNamespacesOutOfRow = `
+		SELECT DISTINCT namespace
+		FROM (
+			SELECT namespace, row_start, row_end, row_count,
+			       LAG(row_end, 1, -1) OVER (PARTITION BY namespace ORDER BY row_start, row_end) AS before
+			FROM blocks
+			WHERE status = ?
+		)
+		WHERE row_start <> before + 1 OR row_count <> row_end - row_start + 1
+		ORDER BY namespace`
+
 	sqlSelectNamespaceBlocks = `
 		SELECT ` + blockCols + `
 		FROM blocks
@@ -424,7 +438,19 @@ func (m *SQLiteManifest) NamespaceHeads(ctx context.Context) (map[string]int64, 
 // ListNamespaces returns the sorted set of namespaces that have at least one
 // ACTIVE block.
 func (m *SQLiteManifest) ListNamespaces(ctx context.Context) ([]string, error) {
-	rows, err := m.db.QueryContext(ctx, sqlListNamespaces, types.BlockStatusActive)
+	return m.names(ctx, sqlListNamespaces)
+}
+
+// NamespacesOutOfRow names the namespaces whose ACTIVE blocks have a gap, an
+// overlap or a row count that is not their number of positions, in one query
+// over all blocks.
+func (m *SQLiteManifest) NamespacesOutOfRow(ctx context.Context) ([]string, error) {
+	return m.names(ctx, sqlNamespacesOutOfRow)
+}
+
+// names runs a query over the ACTIVE blocks that answers one namespace a row.
+func (m *SQLiteManifest) names(ctx context.Context, query string) ([]string, error) {
+	rows, err := m.db.QueryContext(ctx, query, types.BlockStatusActive)
 	if err != nil {
 		return nil, fmt.Errorf("list namespaces: %w", err)
 	}

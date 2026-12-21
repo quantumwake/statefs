@@ -45,8 +45,8 @@ type BlockBootstrap struct {
 	lastInstalled atomic.Int64
 }
 
-// Bootstrap pulls every namespace where the leader's sealed history runs
-// past our head: manifest → fetch missing blocks → install. Idempotent
+// Bootstrap pulls every namespace where the leader's sealed history has rows
+// that we do not: manifest → fetch the blocks with them → install. Idempotent
 // and resumable — blocks already held are skipped, and an interrupted run
 // simply continues on the next attempt. New seals happening mid-transfer
 // are fine: the follow loop's next handshake either subscribes (caught
@@ -292,22 +292,23 @@ func (b *BlockBootstrap) bootstrapNamespaceTo(ctx context.Context, feed replicaf
 		}
 	}
 
-	// Nothing sealed, or we already cover the watermark — the WAL tail is
-	// the follow loop's job, not ours.
-	head, err := b.Engine.Head(ctx, namespace)
+	// Nothing sealed, or we hold every row below the watermark — the WAL
+	// tail is the follow loop's job, not ours.
+	wanted, err := b.Engine.RowsWanted(ctx, namespace, manifest.Watermark)
 	if err != nil {
-		return 0, fmt.Errorf("bootstrap head %s: %w", namespace, err)
+		return 0, fmt.Errorf("bootstrap rows of %s: %w", namespace, err)
 	}
 
-	if len(manifest.Blocks) == 0 || head >= manifest.Watermark {
+	if len(manifest.Blocks) == 0 || len(wanted) == 0 {
 		return 0, nil
 	}
 
-	// Fetch and install every block past our head. Blocks at or below the
-	// head are already part of our readable history (resume case).
+	// Fetch and install, in row order, every block with a row we want. The
+	// head does not decide this: it counts rows that are only in the WAL, and
+	// it does not see a gap below it.
 	installed := 0
 	for _, meta := range manifest.Blocks {
-		if meta.RowEnd < head {
+		if !engine.Overlaps(wanted, meta.RowStart, meta.RowEnd) {
 			continue
 		}
 
@@ -350,7 +351,52 @@ func (b *BlockBootstrap) bootstrapNamespaceTo(ctx context.Context, feed replicaf
 		installed++
 	}
 
+	if _, err := b.Engine.CheckRows(ctx, namespace); err != nil {
+		return installed, fmt.Errorf("bootstrap check %s: %w", namespace, err)
+	}
+
 	return installed, nil
+}
+
+// Repair fetches from the leader the rows that this member's engine reports
+// missing (Engine.NamespacesMissingRows), for those namespaces only, and
+// answers how many blocks it installed. Rows that the leader does not have
+// either stay missing; the engine goes on to report them. An error of one
+// namespace does not stop the others.
+func (b *BlockBootstrap) Repair(ctx context.Context, primary cluster.Instance) (int, error) {
+	names := b.Engine.NamespacesMissingRows()
+	if len(names) == 0 {
+		return 0, nil
+	}
+
+	resume := b.Engine.PauseCompaction()
+	defer resume()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+
+	conn, err := dialFeed(primary.GRPCAddr)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+
+	feed := replicafeedpb.NewReplicaFeedClient(conn)
+	installed := 0
+	var failed []error
+	for _, name := range names {
+		token := b.Engine.DeleteToken(name) // before the skip check, as in Bootstrap
+		if b.Skip != nil && b.Skip(name) {
+			continue
+		}
+
+		n, err := b.bootstrapNamespace(ctx, feed, name, token)
+		installed += n
+		if err != nil {
+			failed = append(failed, err) // the other namespaces do not wait for this one
+		}
+	}
+
+	return installed, errors.Join(failed...)
 }
 
 // fetchBlock drains one block's chunk stream into memory.

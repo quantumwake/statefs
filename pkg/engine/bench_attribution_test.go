@@ -99,6 +99,8 @@ func (m *nullManifest) GetNamespaceRowCount(_ context.Context, namespace string)
 	}
 	return max + 1, nil
 }
+func (m *nullManifest) NamespacesOutOfRow(context.Context) ([]string, error) { return nil, nil }
+
 func (m *nullManifest) NamespaceHeads(context.Context) (map[string]int64, error) {
 	return map[string]int64{}, nil
 }
