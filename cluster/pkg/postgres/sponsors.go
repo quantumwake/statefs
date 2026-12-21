@@ -415,6 +415,8 @@ type sponsoredGone struct {
 // seat that membershipID stands behind, at every level, and answers
 // their identities.
 func retireSponsoredSeats(ctx context.Context, tx *sql.Tx, membershipID string) ([]sponsoredGone, error) {
+	// Lock the seats in id order, then stamp them. Two departures that
+	// share a chain then take the same seats in the same order.
 	rows, err := tx.QueryContext(ctx,
 		`WITH RECURSIVE tree AS (
 		    SELECT m.id, m.identity_id, ARRAY[m.id] AS seen
@@ -430,10 +432,18 @@ func retireSponsoredSeats(ctx context.Context, tx *sql.Tx, membershipID string) 
 		     WHERE m.retired_at IS NULL
 		       AND i.kind IN ('agent', 'service')
 		       AND NOT m.id = ANY (t.seen)
+		),
+		locked AS (
+		    SELECT m.id
+		      FROM statefs_membership m
+		      JOIN tree ON tree.id = m.id
+		     WHERE m.retired_at IS NULL
+		     ORDER BY m.id
+		       FOR NO KEY UPDATE OF m
 		)
 		UPDATE statefs_membership m SET retired_at = now()
-		  FROM tree
-		 WHERE m.id = tree.id AND m.retired_at IS NULL
+		  FROM locked
+		 WHERE m.id = locked.id AND m.retired_at IS NULL
 		 RETURNING m.id, m.identity_id`, membershipID)
 	if err != nil {
 		return nil, fmt.Errorf("sponsor departs: retire seats: %w", err)
@@ -640,6 +650,20 @@ func sponsorTargetSeat(ctx context.Context, tx *sql.Tx, c SponsoredCredential) e
 
 	if !live {
 		return ErrSponsorRefused
+	}
+
+	// The seat must be the caller's own. The route sends that seat. The
+	// store refuses any other seat by itself.
+	var id string
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM statefs_membership WHERE id = $1 AND identity_id = $2`,
+		c.SponsorID, c.IdentityID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSponsorRefused
+	}
+
+	if err != nil {
+		return fmt.Errorf("sponsored credential: sponsor seat: %w", err)
 	}
 
 	return nil

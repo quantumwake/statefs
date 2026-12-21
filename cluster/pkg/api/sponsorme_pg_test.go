@@ -84,6 +84,46 @@ func TestSponsorMe(t *testing.T) {
 		}
 	})
 
+	t.Run("is_admin is false", func(t *testing.T) {
+		member := r.seatSponsored(tok, path, "clerk", "agent")
+		if member["is_admin"] == true {
+			t.Fatalf("answer is_admin: %v", member)
+		}
+
+		var admin bool
+		err := r.db.QueryRow(`SELECT m.is_admin FROM statefs_membership m
+			JOIN statefs_identity i ON i.id = m.identity_id
+			WHERE i.username = $1 AND m.tenant_id = $2`, member["username"], tn.ID).Scan(&admin)
+		if err != nil || admin {
+			t.Fatalf("stored is_admin %v err %v", admin, err)
+		}
+	})
+
+	t.Run("a sponsored administrator can be demoted", func(t *testing.T) {
+		boss := r.admin(tn, "boss")
+		agent, err := r.store.CreateIdentity(t.Context(), "oldadmin-"+r.run, "agent", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := r.db.Exec(`INSERT INTO statefs_membership (identity_id, tenant_id, is_admin, sponsor_id)
+			VALUES ($1, $2, true, $3)`, agent.ID, tn.ID, boss.membershipID); err != nil {
+			t.Fatal(err)
+		}
+
+		resp := call(t, r.ts, http.MethodPatch, "/api/v1/tenant/members/"+agent.Username+"?tenant="+tn.Slug, tok, `{"is_admin":false}`)
+		out := map[string]any{}
+		decode(t, resp, &out)
+		if resp.StatusCode != http.StatusOK || out["is_admin"] == true {
+			t.Fatalf("demote: %d %v", resp.StatusCode, out)
+		}
+
+		var admin bool
+		if err := r.db.QueryRow(`SELECT is_admin FROM statefs_membership WHERE identity_id = $1 AND tenant_id = $2`, agent.ID, tn.ID).Scan(&admin); err != nil || admin {
+			t.Fatalf("stored after demotion: %v %v", admin, err)
+		}
+	})
+
 	t.Run("sponsored seat is not an administrator", func(t *testing.T) {
 		member := r.seatSponsored(tok, path, "plainbot", "agent")
 		name, _ := member["username"].(string)

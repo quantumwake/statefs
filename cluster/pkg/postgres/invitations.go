@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // Invitation is a policy an admin minted; the raw token is never stored
@@ -526,38 +528,76 @@ func (s *Store) TouchIdentityExpiry(ctx context.Context, identityID string) {
 // themselves is deleted — ownership, grants and audit still resolve to a
 // name. Answers how many identities were retired.
 //
+// Each lapsed identity first ends the seats it stands behind, the same
+// way a departure does (retireSponsoredBy). Then its own keys and its
+// own seats end.
+//
 // Round three review: an unused statefs_enrollment_token is the same live
 // credential an authenticator is (RetireMembership's fix, applications.go)
 // — a lapsed identity's `en_` token would otherwise still redeem after the
 // sweep, handing the redeemer a fresh key onto an identity this very
-// sweep meant to shut down. Swept in the same statement.
+// sweep meant to shut down. Swept in the same transaction.
 func (s *Store) RetireExpiredIdentities(ctx context.Context) (int, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`WITH lapsed AS (
-		     SELECT id FROM statefs_identity
-		      WHERE expires_at IS NOT NULL AND expires_at < now()
-		        AND EXISTS (SELECT 1 FROM statefs_authenticator a WHERE a.identity_id = statefs_identity.id)
-		      LIMIT 1000
-		 ), keys AS (
-		     DELETE FROM statefs_authenticator WHERE identity_id IN (SELECT id FROM lapsed)
-		 ), tokens AS (
-		     DELETE FROM statefs_enrollment_token WHERE identity_id IN (SELECT id FROM lapsed) AND used_at IS NULL
-		 ), seats AS (
-		     UPDATE statefs_membership SET retired_at = now()
-		      WHERE identity_id IN (SELECT id FROM lapsed) AND retired_at IS NULL
-		 )
-		 SELECT count(*) FROM lapsed`)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("retire identities: %w", err)
 	}
 
-	defer rows.Close()
-	n := 0
-	if rows.Next() {
-		if err := rows.Scan(&n); err != nil {
-			return 0, err
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id FROM statefs_identity
+		  WHERE expires_at IS NOT NULL AND expires_at < now()
+		    AND EXISTS (SELECT 1 FROM statefs_authenticator a WHERE a.identity_id = statefs_identity.id)
+		  LIMIT 1000`)
+	if err != nil {
+		return 0, fmt.Errorf("retire identities: %w", err)
+	}
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("retire identities: %w", err)
+		}
+
+		ids = append(ids, id)
+	}
+
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("retire identities: %w", err)
+	}
+
+	if len(ids) == 0 {
+		return 0, nil
+	}
+
+	for _, id := range ids {
+		if err := retireSponsoredByIdentity(ctx, tx, id); err != nil {
+			return 0, fmt.Errorf("retire identities: %w", err)
 		}
 	}
 
-	return n, rows.Err()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM statefs_authenticator WHERE identity_id = ANY($1)`, pq.Array(ids)); err != nil {
+		return 0, fmt.Errorf("retire identities: delete authenticators: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM statefs_enrollment_token WHERE identity_id = ANY($1) AND used_at IS NULL`, pq.Array(ids)); err != nil {
+		return 0, fmt.Errorf("retire identities: delete enrollment tokens: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE statefs_membership SET retired_at = now()
+		  WHERE identity_id = ANY($1) AND retired_at IS NULL`, pq.Array(ids)); err != nil {
+		return 0, fmt.Errorf("retire identities: retire seats: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("retire identities: %w", err)
+	}
+
+	return len(ids), nil
 }

@@ -1336,8 +1336,10 @@ func (s *Server) handleTenantDelete(w http.ResponseWriter, r *http.Request) {
 // creating it if new (this is how one identity joins N tenants). sponsor
 // is "me" or absent. "me" seats an agent or a service, and the sponsor
 // is the caller. A person has no sponsor choice. The answer names the
-// sponsor. sponsor_signin is true when the session names how it signed
-// in. Service identities have no password. Seating is admin-only.
+// sponsor. sponsor_signin is true when the caller signed in through an
+// identity provider or with a sponsored credential. A password session
+// leaves it false. Service identities have no password. Seating is
+// admin-only.
 func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 	if !s.identityEnabled(w) {
 		return
@@ -1472,9 +1474,10 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 
 	var m postgres.Membership
 	if req.Sponsor == "me" {
-		// The sign-in rule is on when the session names how it signed in.
-		// A password session leaves it off. The seat ends when the
-		// sponsor leaves either way.
+		// sponsor_signin is true when the caller signed in through an
+		// identity provider or with a sponsored credential. A password
+		// session leaves it false. The seat ends when the sponsor leaves
+		// either way.
 		m, err = s.identity.AddSponsoredMembership(r.Context(), id.ID, a.tenant.ID, req.IsAdmin, a.createdBy(), a.MembershipID, a.Via != "")
 	} else {
 		m, err = s.identity.AddMembership(r.Context(), id.ID, a.tenant.ID, req.IsAdmin, a.createdBy())

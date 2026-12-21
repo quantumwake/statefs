@@ -54,13 +54,25 @@
 
 - `POST /api/v1/tenant/members` takes `sponsor` set to `me` for an agent
   or a service. The sponsor is the caller. The answer names that sponsor.
-  `sponsor_signin` is true when the session names how it signed in. A
-  person cannot be sponsored. `is_admin` with `sponsor` is refused. A
-  name that exists answers 409 `identity_exists`. A sponsor that itself
-  has a sponsor is refused. The seat ends when the sponsor leaves, and
-  so does every seat that sponsor stands behind.
+  `sponsor_signin` is true when the caller signed in through an identity
+  provider or with a sponsored credential. A password session leaves it
+  false. A person cannot be sponsored. `is_admin` with `sponsor` is
+  refused. A name that exists answers 409 `identity_exists`. A sponsor
+  that itself has a sponsor is refused. The seat ends when the sponsor
+  leaves, and so does every seat that sponsor stands behind.
 
-- A sponsor's seat is read under a lock when an agent is seated.
+  **Before you upgrade,** run `docs/cluster/sponsor-seat-check.sql`
+  first. The check reads only. It lists each live seat whose sponsor is
+  retired or itself has a sponsor, and each live seat that has a sponsor
+  and is an administrator. The list has names. Keep it private.
+
+  A sponsored administrator of today stays an administrator until a
+  person changes it, and it can no longer make an invitation. `PATCH`
+  `is_admin:true` on a sponsored seat now answers 400. A live seat below
+  a seat that was retired earlier stays live, and a person must remove
+  it.
+
+  A sponsor's seat is read under a lock when an agent is seated.
 
 - statefs-directory chart: `strategy`. Empty by default, and the rendered
   Deployment is unchanged. `Recreate` stops every old directory pod before
