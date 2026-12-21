@@ -463,23 +463,28 @@ func (e *Engine) recoverSegment(ctx context.Context, namespace, path string) rec
 		return out
 	}
 
-	w, _, err := wal.OpenForAppend(path, res.ValidBytes)
-	if err != nil {
-		out.damage = e.keepDamaged(ctx, namespace, path, fmt.Errorf("reopen: %w", err))
-		return out
+	// The file was read to its end and is good. If it takes no more rows, that
+	// is no damage: its rows are in memory and seal from there, and the next
+	// row goes into a new file (recoveredView).
+	w, _, openErr := wal.OpenForAppend(path, res.ValidBytes)
+	if openErr != nil {
+		w = wal.ReadOnly(path, res.Header)
+		e.logger.Error("wal recovery: a wal file cannot be opened for more rows; its rows were read, and they seal from memory",
+			"namespace", namespace, "path", path, "error", openErr)
 	}
 
 	now := time.Now().UTC()
 	unsealed := res.ValidBytes - wal.HeaderSize(namespace)
 	out.segment = &segment{
-		w:        w,
-		rowStart: res.Header.RowStart,
-		state:    segActive,
-		batches:  [][]types.Record{res.Records},
-		rowCount: len(res.Records),
-		memBytes: unsealed,
-		openedAt: now,
-		lastSync: now,
+		w:         w,
+		walClosed: openErr != nil,
+		rowStart:  res.Header.RowStart,
+		state:     segActive,
+		batches:   [][]types.Record{res.Records},
+		rowCount:  len(res.Records),
+		memBytes:  unsealed,
+		openedAt:  now,
+		lastSync:  now,
 		// RFC-0022 D-M8: a replayed segment is unsealed data the member
 		// is holding right now, so it must be charged to the write
 		// budget — otherwise a member that restarts with a big unsealed
@@ -497,10 +502,27 @@ func (e *Engine) recoverSegment(ctx context.Context, namespace, path string) rec
 	return out
 }
 
+// recoveredView puts the segments that recovery made of a namespace's WAL
+// files in row order. The last one resumes as ACTIVE, and the ones before it
+// are frozen for the sealer. If the file of the last one takes no more rows,
+// that one is frozen too, and the next append opens a new file behind it.
+func recoveredView(segs []*segment) *nsView {
+	sort.Slice(segs, func(i, j int) bool { return segs[i].startRow() < segs[j].startRow() })
+	view := &nsView{pending: segs}
+	if last := len(segs) - 1; !segs[last].walClosed {
+		view = &nsView{pending: segs[:last:last], active: segs[last]}
+	}
+
+	for _, s := range view.pending {
+		s.freeze()
+	}
+
+	return view
+}
+
 // recoverWAL replays active-segment WALs left by a prior run, grouped by
-// namespace and in row order (recoverSegment). The highest-rowStart survivor
-// resumes as ACTIVE; any earlier survivors are frozen pending segments
-// re-enqueued for sealing (RFC §6.7, multi-WAL).
+// namespace (recoverSegment, recoveredView), and re-enqueues the frozen ones
+// for sealing (RFC §6.7, multi-WAL).
 func (e *Engine) recoverWAL(ctx context.Context) error {
 	recoveryStart := time.Now()
 	e.removeStagedWALs(filepath.Join(e.config.LocalPath, "*", "wal"))
@@ -534,24 +556,17 @@ func (e *Engine) recoverWAL(ctx context.Context) error {
 
 	var resumed, requeued, recoveredRows int
 	for ns, segs := range byNS {
-		sort.Slice(segs, func(i, j int) bool { return segs[i].startRow() < segs[j].startRow() })
-		h, _ := e.nsHandleFor(ns, true)
-		// Highest rowStart resumes as ACTIVE; earlier ones are frozen pending segments.
-		active := segs[len(segs)-1]
-		pending := segs[:len(segs)-1]
-		for _, s := range pending {
-			s.freeze()
+		for _, s := range segs {
+			recoveredRows += s.rowCount
 		}
-		h.view.Store(&nsView{pending: append([]*segment{}, pending...), active: active})
+		h, _ := e.nsHandleFor(ns, true)
+		view := recoveredView(segs)
+		h.view.Store(view)
 		e.enforceFloor(ns, h) // bound resident memory if many segments were recovered
 		// Hand recovered pending segments to the seal scheduler (FIFO).
-		if len(pending) > 0 {
+		if len(view.pending) > 0 {
 			e.seal.enqueue(ctx, ns, h)
 			requeued++
-		}
-		recoveredRows += active.rowCount
-		for _, s := range pending {
-			recoveredRows += s.rowCount
 		}
 		resumed++
 	}
@@ -887,17 +902,11 @@ func (e *Engine) recoverNamespace(ctx context.Context, namespace string) error {
 		return nil // nothing unsealed survived — manifest is the whole truth
 	}
 
-	sort.Slice(segs, func(i, j int) bool { return segs[i].startRow() < segs[j].startRow() })
 	h, _ := e.nsHandleFor(namespace, true)
-	active := segs[len(segs)-1]
-	pending := segs[:len(segs)-1]
-	for _, s := range pending {
-		s.freeze()
-	}
-
-	h.view.Store(&nsView{pending: append([]*segment{}, pending...), active: active})
+	view := recoveredView(segs)
+	h.view.Store(view)
 	e.enforceFloor(namespace, h)
-	if len(pending) > 0 {
+	if len(view.pending) > 0 {
 		e.seal.enqueue(ctx, namespace, h)
 	}
 

@@ -184,6 +184,13 @@ func link(staging, path string) error {
 	return nil
 }
 
+// ReadOnly answers the Writer of a WAL file that was read and cannot be opened
+// for more rows. It has the file's name and no open file: it takes no call
+// that writes, syncs or closes.
+func ReadOnly(path string, hdr Header) *Writer {
+	return &Writer{path: path, hdr: hdr}
+}
+
 // OpenForAppend reopens an existing WAL file for continued appends after crash
 // recovery. The caller has already replayed it (see Replay) to know the valid
 // tail; OpenForAppend seeks to validBytes (the end of the last good record) and
