@@ -408,3 +408,56 @@ func TestInstallOfAShortFile(t *testing.T) {
 	}
 	holdsRows(t, f, 10)
 }
+
+// TestInstallWaitsForADelete: the namespace is deleted and made again while an
+// install waits for its lock. The install adds none of the old rows.
+func TestInstallWaitsForADelete(t *testing.T) {
+	ctx := context.Background()
+	leader := leaderOf(t, 20)
+	blocks, err := leader.SealedBlocks(ctx, "ns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, meta, err := leader.ReadBlockFile(ctx, "ns", blocks[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f := openEngine(t, coverageConfig(t))
+	defer f.Close()
+	applyRows(t, f, 0, 10) // the install needs a part of the block
+	sealTail(t, f)
+	token := f.DeleteToken("ns")
+	lock := f.getNamespaceLock("ns")
+	lock.Lock()
+	answer := make(chan error, 1)
+	go func() { answer <- f.InstallBlockSince(ctx, token, meta, data) }()
+	time.Sleep(200 * time.Millisecond) // the install is at the lock
+	f.beginDelete("ns")
+	f.endDelete("ns")
+	lock.Unlock()
+
+	if err := <-answer; !errors.Is(err, ErrNamespaceDeleted) {
+		t.Fatalf("install: %v, want %v", err, ErrNamespaceDeleted)
+	}
+	holdsRows(t, f, 10)
+}
+
+// TestInstallLeavesOtherFiles: a file in the WAL directory that is no segment
+// of the member, for example one that an operator set aside, stays.
+func TestInstallLeavesOtherFiles(t *testing.T) {
+	leader := leaderOf(t, 40)
+	f := openEngine(t, coverageConfig(t))
+	defer f.Close()
+	applyRows(t, f, 0, 20)
+	other := filepath.Join(f.walDir("ns"), "00000000000000000005.wal.damaged")
+	if err := os.WriteFile(other, []byte("rows"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	installFrom(t, leader, f, 0)
+	holdsRows(t, f, 40)
+	if _, err := os.Stat(other); err != nil {
+		t.Fatal(err)
+	}
+}

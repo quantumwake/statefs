@@ -3,16 +3,22 @@ package node
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 
 	"github.com/quantumwake/statefs/cluster/pkg/cluster"
+	"github.com/quantumwake/statefs/node/directory"
+	"github.com/quantumwake/statefs/node/door"
 	"github.com/quantumwake/statefs/pkg/engine"
 	"github.com/quantumwake/statefs/pkg/manifest"
 	"github.com/quantumwake/statefs/pkg/types"
@@ -291,4 +297,57 @@ func TestFollowLoopRepairsOnce(t *testing.T) {
 	if n.repairedFrom != "" {
 		t.Fatalf("a whole member remembers %q", n.repairedFrom)
 	}
+}
+
+// TestAPromotedMemberNamesItsMissingRows: a member that leads with a gap says
+// so, and a whole member does not.
+func TestAPromotedMemberNamesItsMissingRows(t *testing.T) {
+	for _, tc := range []struct {
+		gaps  []string
+		lines int
+	}{{nil, 0}, {[]string{"b"}, 1}} {
+		var out bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&out, nil))
+		eng := openWithGap(t, []string{"a", "b"}, tc.gaps)
+		n := &Node{eng: eng, log: log, door: door.New(), feed: replication.NewFeedServer(eng, replication.ServerOptions{}, log)}
+		n.enactPromotion(context.Background(), 3)
+		if got := strings.Count(out.String(), "do not have every row"); got != tc.lines {
+			t.Fatalf("gaps %v: %d lines, want %d: %s", tc.gaps, got, tc.lines, out.String())
+		}
+		if tc.lines == 1 && !strings.Contains(out.String(), "count=1 first=[b]") {
+			t.Fatal(out.String())
+		}
+	}
+}
+
+// TestAFollowerWithAGapRepairsItself drives the real follow loop. The heads of
+// the two members are equal, so the feed has nothing to send.
+func TestAFollowerWithAGapRepairsItself(t *testing.T) {
+	_, primary := serveLeader(t, "a")
+	primary.Role, primary.Status = cluster.RolePrimary, cluster.InstanceActive
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/cluster/groups/{id}/instances", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(directory.GroupView{NodeID: "g", Instances: []cluster.Instance{primary}})
+	})
+	web := httptest.NewServer(mux)
+	defer web.Close()
+
+	follower := openWithGap(t, []string{"a"}, []string{"a"})
+	n, err := New(Config{GroupID: "g", InstanceID: "follower", Engine: follower, Directory: directory.New(web.URL, "", nil),
+		Bootstrap: &BlockBootstrap{Engine: follower}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); n.followLoop(ctx) }()
+	for len(follower.NamespacesMissingRows()) > 0 && ctx.Err() == nil {
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	wantRows(t, follower, "a", 60)
 }

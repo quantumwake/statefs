@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -164,6 +165,37 @@ func TestAFilledGapIsInTheIndexes(t *testing.T) {
 	for _, row := range []int{0, 19, 20, 39, 40, 64} {
 		if got := lookupUser(t, e, "ns", makeRecs(row, 1)[0]["v"].(string)); !reflect.DeepEqual(got, []int64{int64(row)}) {
 			t.Fatalf("the index answers %v for row %d", got, row)
+		}
+	}
+}
+
+// TestACutOfANamespaceWithAGap: a cut of the unsealed rows leaves the gap on
+// the list. A cut inside the blocks sets the whole namespace aside, so the
+// gap goes from the list too.
+func TestACutOfANamespaceWithAGap(t *testing.T) {
+	ctx := context.Background()
+	cfg := coverageConfig(t)
+	cfg.WALRetainUnacked = false // a kept file would bring the rows back
+	e := openEngine(t, cfg)
+	defer e.Close()
+	for row := 0; row < 60; row += 20 {
+		applyRows(t, e, row, row+20)
+		sealTail(t, e)
+	}
+	applyRows(t, e, 60, 70)
+	dropBlock(t, e, 20)
+	if _, err := e.CheckRows(ctx, "ns"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		row     int64
+		missing int
+	}{{65, 1}, {50, 0}} {
+		if _, err := e.TruncateToFork(ctx, "ns", tc.row, fmt.Sprintf("cut-%d", tc.row)); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.NamespacesMissingRows(); len(got) != tc.missing {
+			t.Fatalf("after a cut at %d: %v", tc.row, got)
 		}
 	}
 }
