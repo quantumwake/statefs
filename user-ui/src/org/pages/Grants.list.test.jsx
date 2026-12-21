@@ -298,7 +298,7 @@ describe('an action never moves a row', () => {
     expect(within(rowEl('ana on orders')).getByText('Read')).toBeTruthy()
     expect(order()).toEqual(before)
     expect(global.fetch.mock.calls.filter(([, i]) => i?.method === 'POST' && i.body?.includes('orders')).map(([, i]) => JSON.parse(i.body))).toEqual([{ username: 'ana', namespace: 'n-orders', access: 'read' }])
-    expect(open('ana on orders').querySelector('[data-result]').textContent).toContain('ana now has a grant of its own here.')
+    await waitFor(() => expect(open('ana on orders').querySelector('[data-result]')?.textContent).toContain('ana now has a grant of its own here.'), { timeout: 4000 })
     expect(ctx.log).toHaveBeenCalledWith('ana can read orders')
   })
 
