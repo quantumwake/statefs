@@ -124,6 +124,7 @@ describe('through a team', () => {
     const win = await openChange(el)
     fireEvent.click(win.getByRole('radio', { name: 'Read and write' }))
     expect(await win.findByText(/^coder can no longer approve requests\.$/)).toBeTruthy()
+    expect(screen.getByRole('dialog').textContent).toContain('To keep this, open “Types of posts and limits”')
     fireEvent.click(win.getByRole('radio', { name: 'Same as the team' }))
     expect(win.queryByText(/can no longer/)).toBeNull()
   })
@@ -195,8 +196,21 @@ describe('a grant with no team', () => {
     const win = await openChange(el)
     fireEvent.click(win.getByRole('radio', { name: 'Read' }))
     expect(await win.findByText('coder can no longer approve requests.')).toBeTruthy()
+    const words = screen.getByRole('dialog').textContent
+    expect(words).toContain('Types of posts go with write access. With read, coder adds no posts here.')
+    expect(words).not.toContain('To keep this') // a read grant has no types
     await saveChoice(win, 'Read')
     await waitFor(() => expect(save).toHaveBeenCalledWith({ ...here, rules, access: 'read' }))
+  })
+
+  it('Read for an administrator, who still writes: it does not say that they add no posts', async () => {
+    const kinds = ['post.decision']
+    view = [{ ...item('coder', [{ ...D('write'), kinds }, { type: 'admin', access: 'write' }], 'write'), effective: { access: 'write', kinds } }]
+    const { el } = show(own('write', [], kinds), { meta: { ...META, allowed_kinds: { everyone: [], by_grant: kinds } } })
+    const win = await openChange(el)
+    fireEvent.click(win.getByRole('radio', { name: 'Read' }))
+    expect(await win.findByText('coder can no longer approve requests.')).toBeTruthy()
+    expect(screen.getByRole('dialog').textContent).not.toContain('adds no posts')
   })
 
   it('no access that is set: "Nothing set" takes it away', async () => {

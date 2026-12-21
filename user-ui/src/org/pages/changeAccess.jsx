@@ -275,6 +275,7 @@ function ChangeWindow({ x: row, manage, ns: rowName, who, member, people, meta, 
     othersSentence(others),
   ].filter(Boolean).join(' ')
   const keep = value === 'team' ? `${teamsWords(names).replace(/^./, (c) => c.toUpperCase())} ${names.length > 1 ? 'do' : 'does'} not give it.`
+    : left === 'read' ? `Types of posts go with write access. With read, ${who} adds no posts here.`
     : manage ? 'To keep this, open “Types of posts and limits” and choose the types there.' : 'Only an administrator can give it back.'
 
   return (
