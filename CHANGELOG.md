@@ -31,7 +31,9 @@
   waits stays a member of its group. While it waits it is behind, and the
   primary keeps the WAL files that it still needs on disk. An append with
   durability `sync` can time out if it needs that follower. `GET /status`
-  answers `applies_waiting` in `write_budget`: how many namespaces wait.
+  answers `applies_waiting` in `write_budget`: how many namespaces wait. A
+  namespace that goes on after a wait is a DEBUG line on both members, and one
+  INFO line counts them, at most each 30 seconds.
 - A namespace no longer refuses every append after a member stopped at the
   wrong moment. A crash while a WAL file was made could leave that file with
   no header. The file then held the name of the namespace's next segment, and
@@ -53,7 +55,17 @@
 - When a damaged record stands before complete rows in a WAL file, the member
   logs an error and keeps a copy of the whole file (`<file>.kept-1`) before
   it cuts the file at the damage. Before, those rows went away with no
-  message.
+  message. After a cut on the primary, a follower can have rows that the
+  primary does not have. When it connects and has more rows than the
+  primary, it moves the extra ones to
+  `<data>/blocks/<namespace>/forked/` and follows the primary. So the rows
+  are in the copy on the primary and in `forked/` on the follower. No tool
+  puts them back at their old positions. The guide says how to read them and
+  append them again.
+- A WAL file that a member can read to its end but cannot open for more rows
+  does not stop its namespace. The rows seal from memory, and the next row
+  goes into a new file. Before, the member passed over the file and did not
+  have its rows.
 - An append after a `SealTail` or a snapshot whose seal failed is accepted.
   Before, it failed with `file exists` until the next sweep sealed the rows.
 
