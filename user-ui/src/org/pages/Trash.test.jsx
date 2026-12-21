@@ -16,9 +16,9 @@ const TRASH = '/api/v1/cluster/namespaces?deleted=true'
 const RESTORE = '/api/v1/cluster/namespaces/n-orders/restore'
 const LIVE = { namespace: 'n-live', display_name: 'live', owner_membership_id: 'm-alice', scope: {}, pinned_at: '2026-12-01T00:00:00Z' }
 
-const show = async ({ who = 'alice', admin, trash = [A, B, GONE], routes = {}, at = '?view=deleted' } = {}) => {
+const show = async ({ who = 'alice', admin, caps, trash = [A, B, GONE], routes = {}, at = '?view=deleted' } = {}) => {
   let rows = trash
-  const calls = await login(who, { admin, routes: {
+  const calls = await login(who, { admin, caps, routes: {
     [TRASH]: () => ({ count: rows.length, namespaces: rows, retention_days: 30 }),
     [RESTORE]: () => { rows = rows.filter((n) => n !== A); return { namespace: 'n-orders', restored: true } },
     '/api/v1/cluster/namespaces': { namespaces: [LIVE], page_cap: 1000, total: 1 },
@@ -119,6 +119,14 @@ describe('who', () => {
     await show({ who: 'bob', trash: [A] })
     expect(await button('Restore orders')).toBeTruthy()
     expect(screen.getByText(/^The deleted namespaces that you own, or that an agent you sponsor owns\./)).toBeTruthy()
+  })
+})
+
+describe('a sign-in that may not restore', () => {
+  it.each([['alice', 'An administrator needs manage for that.'], ['bob', 'It needs own for that.']])('%s sees the list, no button, and the reason', async (who, why) => {
+    await show({ who, caps: ['read'], trash: [A] })
+    expect((await screen.findByText(/^Your sign-in can see these/)).textContent).toContain(why)
+    expect(screen.queryByRole('button', { name: /^Restore/ })).toBeNull()
   })
 })
 
