@@ -100,7 +100,7 @@ func (f *fakeIdentity) ActivateJWTSeat(_ context.Context, authenticatorID, ident
 	return false, nil
 }
 
-func (f *fakeIdentity) DisableJWTMembership(_ context.Context, tenantID, username string) (bool, error) {
+func (f *fakeIdentity) DisableJWTMembership(_ context.Context, tenantID, username string, _ ...bool) (bool, error) {
 	for id, m := range f.memberships {
 		if m.TenantID != tenantID || m.Username != username {
 			continue

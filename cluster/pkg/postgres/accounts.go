@@ -25,9 +25,9 @@
 //     with the account's identity and binding created inside that
 //     transaction AFTER every check of the invitation passed, so a
 //     refused invitation creates nothing.
-//   - LeaveAccountTenant: the tenant row is locked FOR UPDATE, so two
-//     admins leaving at once cannot both see the other as the remaining
-//     admin.
+//   - LeaveAccountTenant: the tenant row is locked FOR NO KEY UPDATE, so
+//     two admins leaving at once cannot both see the other as the
+//     remaining admin, and an insert of a seat does not wait on that lock.
 package postgres
 
 import (
@@ -311,45 +311,53 @@ func (s *Store) CreateAccountTenant(ctx context.Context, identityID, slug, displ
 	return t, nil
 }
 
-// otherLiveAdmins counts the live administrators of tenantID, other than
-// membershipID, who can still sign in after this transaction. The caller
-// holds the tenant row FOR UPDATE, so leave, demotion and removal share
-// one count.
-//
-// retireSponsored is true when this transaction retires every agent and
-// service membershipID sponsors (leave, removal, disable). Those seats
-// are not administrators who remain. A seat with sponsor_signin whose
-// sponsor is membershipID is not one either: the gate refuses it once
-// that sponsor is gone, and a person in that state is not retired.
-//
-// A demotion passes false. It does not retire the seat, and it does not
-// retire what that seat sponsors, so those administrators still count.
-// A sponsor_signin seat whose sponsor is already gone or retired counts
-// on no path.
-func otherLiveAdmins(ctx context.Context, tx *sql.Tx, tenantID, membershipID string, retireSponsored bool) (int, error) {
+// workingAdmins counts the administrators of tenantID who can sign in
+// now. A seat counts when it is live and an administrator, and it is not
+// behind a sponsor_signin gate whose sponsor is gone or retired. An agent
+// or a service with no sponsor counts. The caller holds the tenant row.
+func workingAdmins(ctx context.Context, tx *sql.Tx, tenantID string) (int, error) {
 	var n int
 	err := tx.QueryRowContext(ctx,
 		`SELECT count(*) FROM statefs_membership m
-		  JOIN statefs_identity i ON i.id = m.identity_id
-		 WHERE m.tenant_id = $1 AND m.is_admin AND m.retired_at IS NULL AND m.id <> $2
-		   AND NOT (
-		     m.sponsor_signin
-		     AND NOT EXISTS (
-		       SELECT 1 FROM statefs_membership sm
-		        WHERE sm.id = m.sponsor_id AND sm.retired_at IS NULL
-		          AND NOT ($3 AND sm.id = $2)))
-		   AND NOT ($3 AND m.sponsor_id = $2 AND i.kind IN ('agent', 'service'))`,
-		tenantID, membershipID, retireSponsored).Scan(&n)
+		  WHERE m.tenant_id = $1 AND m.is_admin AND m.retired_at IS NULL
+		    AND NOT (m.sponsor_signin AND NOT EXISTS (
+		          SELECT 1 FROM statefs_membership sm
+		           WHERE sm.id = m.sponsor_id AND sm.retired_at IS NULL))`,
+		tenantID).Scan(&n)
 	if err != nil {
-		return 0, fmt.Errorf("live admins: %w", err)
+		return 0, fmt.Errorf("working admins: %w", err)
 	}
 
 	return n, nil
 }
 
+// keepAWorkingAdmin is the check before the commit of a leave, a
+// demotion, a removal or a disable. before is the count taken after the
+// tenant lock and before the writes. A tenant that had an administrator
+// who can sign in must still have one. permitEmpty is the application
+// that created the tenant: that caller may leave none, and can seat
+// another administrator afterwards.
+func keepAWorkingAdmin(ctx context.Context, tx *sql.Tx, tenantID string, before int, permitEmpty bool) error {
+	if permitEmpty || before == 0 {
+		return nil
+	}
+
+	after, err := workingAdmins(ctx, tx, tenantID)
+	if err != nil {
+		return err
+	}
+
+	if after == 0 {
+		return ErrLastAdmin
+	}
+
+	return nil
+}
+
 // LeaveAccountTenant retires the account's own live seat in the tenant
-// slug, and what that seat sponsors (retireSponsoredBy). ErrNotMember: no such tenant or no live seat of this account
-// there; ErrLastAdmin: the seat is the tenant's last live admin.
+// slug, and what that seat sponsors (retireSponsoredBy). ErrNotMember: no
+// such tenant or no live seat of this account there. ErrLastAdmin: the
+// tenant had an administrator who can sign in, and the leave leaves none.
 func (s *Store) LeaveAccountTenant(ctx context.Context, identityID, slug string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -362,7 +370,7 @@ func (s *Store) LeaveAccountTenant(ctx context.Context, identityID, slug string)
 	// same answer as a tenant the account is not in.
 	var tenantID string
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM statefs_tenant WHERE slug = $1 AND slug <> $2 AND created_by_membership_id IS NULL FOR UPDATE`,
+		`SELECT id FROM statefs_tenant WHERE slug = $1 AND slug <> $2 AND created_by_membership_id IS NULL FOR NO KEY UPDATE`,
 		slug, ClusterTenantSlug).Scan(&tenantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotMember
@@ -373,12 +381,11 @@ func (s *Store) LeaveAccountTenant(ctx context.Context, identityID, slug string)
 	}
 
 	var membershipID string
-	var isAdmin bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, is_admin FROM statefs_membership
+		`SELECT id FROM statefs_membership
 		  WHERE identity_id = $1 AND tenant_id = $2 AND retired_at IS NULL
-		  FOR UPDATE`,
-		identityID, tenantID).Scan(&membershipID, &isAdmin)
+		  FOR NO KEY UPDATE`,
+		identityID, tenantID).Scan(&membershipID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotMember
 	}
@@ -387,15 +394,9 @@ func (s *Store) LeaveAccountTenant(ctx context.Context, identityID, slug string)
 		return fmt.Errorf("account leave: seat: %w", err)
 	}
 
-	if isAdmin {
-		others, err := otherLiveAdmins(ctx, tx, tenantID, membershipID, true)
-		if err != nil {
-			return fmt.Errorf("account leave: admins: %w", err)
-		}
-
-		if others == 0 {
-			return ErrLastAdmin
-		}
+	before, err := workingAdmins(ctx, tx, tenantID)
+	if err != nil {
+		return fmt.Errorf("account leave: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `UPDATE statefs_membership SET retired_at = now() WHERE id = $1`, membershipID); err != nil {
@@ -409,6 +410,14 @@ func (s *Store) LeaveAccountTenant(ctx context.Context, identityID, slug string)
 
 	if _, err := tx.ExecContext(ctx, revokeInvitationsBySQL, tenantID, identityID); err != nil {
 		return fmt.Errorf("account leave: revoke invitations: %w", err)
+	}
+
+	if err := keepAWorkingAdmin(ctx, tx, tenantID, before, false); err != nil {
+		if errors.Is(err, ErrLastAdmin) {
+			return ErrLastAdmin
+		}
+
+		return fmt.Errorf("account leave: %w", err)
 	}
 
 	return tx.Commit()

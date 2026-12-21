@@ -4,15 +4,20 @@
 
 ### Fixed
 
-- The last administrator of a tenant cannot give up that role. Leave,
-  `PATCH /api/v1/tenant/members/{name}` and `DELETE
-  /api/v1/tenant/members/{name}` answer 409 `last_admin`. The delete
-  retires an identity-provider seat instead of removing it, and that
-  path gives the same 409. One count serves all three. It skips an
-  agent or a service the same transaction retires, and a seat with
-  `sponsor_signin` whose sponsor is that seat: the seat stops signing
-  in, and a person in that state is not retired. A demotion retires
-  nothing, so an administrator that seat sponsors still counts.
+- A tenant that has an administrator who can still sign in keeps one.
+  Leave, a demotion, a removal, and the disable of an identity-provider
+  seat each count those administrators after the tenant lock and again
+  before the commit. The answer is 409 `last_admin` when the first count
+  was not zero and the second is zero. An agent or a service counts when
+  it can still sign in after the change, including one with no sponsor.
+  A seat with `sponsor_signin` whose sponsor is gone does not count. The
+  count is of seats, not of credentials: a seat still counts when that
+  person's password was made for another tenant. A demotion does not
+  retire the seats that person sponsors. A tenant that already has no
+  such administrator can still be cleaned up. The application that
+  created the tenant does not get this 409: it cannot delete the tenant,
+  and it can seat another administrator. The operator does get it, and
+  can seat another administrator first or delete the tenant.
 
 ## v0.7.5 (2026-12-20)
 

@@ -225,7 +225,9 @@ func (s *Store) ActivateJWTSeat(ctx context.Context, authenticatorID, identityID
 // is deleted exactly as RemoveMembership deletes them. What the seat
 // sponsors goes with it (retireSponsoredBy). Idempotent: an
 // already-retired seat answers true. ok=false: no such member.
-func (s *Store) DisableJWTMembership(ctx context.Context, tenantID, username string) (bool, error) {
+// allowEmpty is the same exception as RemoveMembership.
+func (s *Store) DisableJWTMembership(ctx context.Context, tenantID, username string, allowEmpty ...bool) (bool, error) {
+	permit := len(allowEmpty) > 0 && allowEmpty[0]
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("disable membership: %w", err)
@@ -235,7 +237,7 @@ func (s *Store) DisableJWTMembership(ctx context.Context, tenantID, username str
 
 	// Same first lock as leave, demotion and removal.
 	var locked string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR UPDATE`, tenantID).Scan(&locked)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR NO KEY UPDATE`, tenantID).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -245,13 +247,11 @@ func (s *Store) DisableJWTMembership(ctx context.Context, tenantID, username str
 	}
 
 	var membershipID, identityID string
-	var isAdmin bool
-	var retired sql.NullTime
 	err = tx.QueryRowContext(ctx,
-		`SELECT m.id, m.identity_id, m.is_admin, m.retired_at
+		`SELECT m.id, m.identity_id
 		   FROM statefs_membership m JOIN statefs_identity i ON i.id = m.identity_id
 		  WHERE m.tenant_id = $1 AND i.username = $2
-		  FOR UPDATE OF m`, tenantID, username).Scan(&membershipID, &identityID, &isAdmin, &retired)
+		  FOR NO KEY UPDATE OF m`, tenantID, username).Scan(&membershipID, &identityID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -260,15 +260,9 @@ func (s *Store) DisableJWTMembership(ctx context.Context, tenantID, username str
 		return false, fmt.Errorf("disable membership: %w", err)
 	}
 
-	if isAdmin && !retired.Valid {
-		others, err := otherLiveAdmins(ctx, tx, tenantID, membershipID, true)
-		if err != nil {
-			return false, fmt.Errorf("disable membership: admins: %w", err)
-		}
-
-		if others == 0 {
-			return false, ErrLastAdmin
-		}
+	before, err := workingAdmins(ctx, tx, tenantID)
+	if err != nil {
+		return false, fmt.Errorf("disable membership: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -295,6 +289,14 @@ func (s *Store) DisableJWTMembership(ctx context.Context, tenantID, username str
 		if _, err := tx.ExecContext(ctx, step.q, identityID, tenantID); err != nil {
 			return false, fmt.Errorf("disable membership: %s: %w", step.what, err)
 		}
+	}
+
+	if err := keepAWorkingAdmin(ctx, tx, tenantID, before, permit); err != nil {
+		if errors.Is(err, ErrLastAdmin) {
+			return false, ErrLastAdmin
+		}
+
+		return false, fmt.Errorf("disable membership: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

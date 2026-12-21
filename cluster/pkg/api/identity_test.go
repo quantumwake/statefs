@@ -768,7 +768,7 @@ func (f *fakeIdentity) SetMembershipActAs(_ context.Context, tenantID, username 
 // enrollment token this identity holds that was minted THROUGH this
 // tenant — credentials minted elsewhere, and the identity row itself,
 // survive.
-func (f *fakeIdentity) RemoveMembership(_ context.Context, tenantID, username string) (bool, error) {
+func (f *fakeIdentity) RemoveMembership(_ context.Context, tenantID, username string, _ ...bool) (bool, error) {
 	for id, m := range f.memberships {
 		if m.TenantID != tenantID || m.Username != username {
 			continue

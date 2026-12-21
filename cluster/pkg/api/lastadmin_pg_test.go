@@ -20,8 +20,10 @@ import (
 // TestLastAdministratorRoute is the HTTP answer of the member route.
 //
 // The operator's DELETE, the operator's PATCH, and the operator's DELETE
-// of an identity-provider seat each get 409 last_admin. An application's
-// DELETE gets the same 409. A tenant administrator's DELETE gets 200
+// of an identity-provider seat each get 409 last_admin, including in a
+// tenant an application created. The application that created the tenant
+// does not: its DELETE of the last administrator is 200, and it can then
+// seat another administrator. A tenant administrator's DELETE gets 200
 // when that administrator remains, and 409 last_admin when the seat that
 // would remain has sponsor_signin and could not sign in.
 func TestLastAdministratorRoute(t *testing.T) {
@@ -56,7 +58,36 @@ func TestLastAdministratorRoute(t *testing.T) {
 	t.Run("application delete", func(t *testing.T) {
 		tn, admin, tok := r.applicationTenant("appdel")
 		resp := call(t, r.ts, http.MethodDelete, r.memberPath(tn, admin), tok, "")
-		r.wantLastAdmin(resp, "an application's DELETE")
+		var gone map[string]any
+		decode(t, resp, &gone)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("an application's DELETE of the last administrator: %d %v, want 200", resp.StatusCode, gone)
+		}
+
+		if _, ok, err := r.store.MembershipOf(context.Background(), admin.identityID, tn.ID); err != nil || ok {
+			t.Fatalf("the removed administrator: ok %v err %v, want gone", ok, err)
+		}
+
+		next := "reseat-" + r.run
+		resp = call(t, r.ts, http.MethodPost, "/api/v1/tenant/members?tenant="+tn.Slug, tok,
+			fmt.Sprintf(`{"username":%q,"is_admin":true}`, next))
+		var seated struct {
+			Member struct {
+				IsAdmin bool `json:"is_admin"`
+			} `json:"member"`
+		}
+		decode(t, resp, &seated)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !seated.Member.IsAdmin {
+			t.Fatalf("the application seats another administrator: %d %+v, want 200 and an administrator", resp.StatusCode, seated)
+		}
+	})
+
+	t.Run("operator delete in a tenant an application created", func(t *testing.T) {
+		tn, admin, _ := r.applicationTenant("opapp")
+		resp := opCall(t, r.ts, http.MethodDelete, r.memberPath(tn, admin), "")
+		r.wantLastAdmin(resp, "the operator in a tenant an application created")
 		r.stillAdmin(tn, admin)
 	})
 
