@@ -80,7 +80,7 @@ There are rows behind the damaged file if one of these is true:
 | follower | yes | C |
 | follower | it has other rows than the primary at the same positions (section 6) | D |
 
-> **WARNING:** On a follower with rows behind the damaged file, do not stop after you moved the file: restart the member (case C). Without a restart the member takes new rows behind the gap, and it does not look for the lost rows.
+> **WARNING:** On a follower with rows behind the damaged file, the repair is not complete when the file is moved. Restart the member (case C). Without a restart it takes new rows behind the gap, and it does not look for the lost rows.
 
 If the damaged member is the primary (case A or B), look at each follower before you move a file. Read `total_rows` of the namespace on the follower and on the primary. If the follower has more, it is not connected to this primary. Then do one of these before the repair:
 
@@ -152,7 +152,7 @@ fi
 3. Check that the answer is `the file is gone`.
 4. If the log names more damaged files of this namespace, do steps 2 and 3 for each of them.
 5. Restart the member immediately. It has the gap until then.
-6. Read `row_faults` in `GET /status`. When `namespaces_missing_rows` is `0`, the member has the rows. Its log says `repair of missing rows done`, and then or before that `the namespace has each row one time again`.
+6. Read `row_faults` in `GET /status`. When `namespaces_missing_rows` is `0`, the member has the rows. Its log says `repair of missing rows done` and `the namespace has each row one time again`.
 7. If the number stays above `0`, read `missing` in the log line `the blocks of the namespace do not have each row at its position on this member`. It names the rows. The primary has them in no block. It does not have them (step 1), or it has them only in a WAL file. Such a file goes into a block when it is full, and at a planned stop of the primary. A member asks one time for each primary and term, so restart this member again after that. Do not make this member the primary before the number is `0`.
 
 ### Case D: a follower that has other rows than the primary

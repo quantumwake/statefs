@@ -14,8 +14,8 @@ This release is for the members: how they keep, seal and copy rows. Read
   budget held or a write refused, at most once a minute.
 - A member looks for rows that its blocks do not have, have two times, or
   have at another position. It does this for each namespace when it starts,
-  and for one namespace after a bootstrap or a cut. It logs one error with
-  the namespace and the rows. `GET /status` answers `row_faults`: how many
+  and for one namespace after a bootstrap or a cut. It logs the
+  namespace and the rows one time. `GET /status` answers `row_faults`: how many
   namespaces have each fault. The other namespaces go on. See
   [the guide for missing rows](docs/guides/missing-rows.md).
 - A follower that lacks rows below its head asks its leader for the blocks
