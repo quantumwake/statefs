@@ -24,7 +24,7 @@ const PEOPLE = [
   { id: 'm-carol', username: 'carol', kind: 'person', display_name: 'Carol Diaz' },
 ]
 const TALK = { namespace: 'n-talk', display_name: 'talk', owner_membership_id: 'm-alice', scope: { kind: 'conversation', mode: 'shared' } }
-const claims = (tenant) => ({ sub: 'alice', tenant, membership: 'm-alice', is_admin: true, caps: ['read', 'write', 'own', 'manage'] })
+const claims = (tenant, sub) => ({ sub, tenant, membership: 'm-alice', is_admin: true, caps: ['read', 'write', 'own', 'manage'] })
 
 let calls, moveAt, leave, retick
 const log = vi.fn()
@@ -34,11 +34,12 @@ function network(routes) {
   global.fetch = vi.fn(async (url, init = {}) => {
     const key = `${init.method || 'GET'} ${String(url).split('?')[0]}`
     if (key === 'POST /auth/token') {
-      const { tenant } = JSON.parse(init.body)
-      return { ok: true, status: 200, json: async () => ({ token: 'tok-' + tenant, tenant, memberships: ['acme', 'lab'], claims: claims(tenant) }) }
+      const { tenant, username } = JSON.parse(init.body)
+      return { ok: true, status: 200, json: async () => ({ token: 'tok-' + tenant, tenant, memberships: ['acme', 'lab'], claims: claims(tenant, username) }) }
     }
     calls.push({ key, org: (init.headers?.Authorization || '').replace('Bearer tok-', '') })
     if (key === moveAt) { moveAt = ''; await leave() }
+    if (routes[key] === 'lost') throw new TypeError('Failed to fetch')
     const hit = typeof routes[key] === 'function' ? routes[key](init) : routes[key]
     const [status, body] = hit || (init.method && init.method !== 'GET' ? [200, {}] : [200, { members: [], namespaces: [], grants: [], items: [] }])
     return { ok: status < 300, status, json: async () => body }
@@ -56,11 +57,14 @@ const toLab = async () => { await api.switchTenant('lab'); await retick() }
 const click = (name) => fireEvent.click(screen.getByRole('button', { name }))
 const changes = () => calls.filter((c) => !c.key.startsWith('GET')).map((c) => `${c.org}: ${c.key}`)
 // stopped: the dialog that stays, and nothing written in the other organization.
-const stopped = async (title, steps) => {
+const listed = (name) => { const l = screen.queryByRole('list', { name }); return l ? [...l.children].map((x) => x.textContent) : [] }
+const stopped = async (title, steps, unclear = []) => {
   expect(await screen.findByText('An action stopped')).toBeTruthy()
   const text = screen.getByRole('dialog').textContent
   expect(text).toContain(`${title} did not finish, because you left acme while it ran.`)
-  expect(screen.queryAllByRole('listitem').map((x) => x.textContent)).toEqual(steps)
+  expect(listed(/^These steps are done in acme/)).toEqual(steps)
+  expect(listed(/^It is not known/)).toEqual(unclear)
+  expect(text.includes('Nothing was changed.')).toBe(!steps.length && !unclear.length)
   await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
   expect(changes().filter((c) => !c.startsWith('acme:'))).toEqual([])
   expect(session.tenant()).toBe('lab')
@@ -72,9 +76,9 @@ afterEach(cleanup)
 describe('a new namespace', () => {
   const CREATE = 'POST /api/v1/cluster/namespaces'
   const LIMITS = 'PUT /api/v1/cluster/namespaces/n1/allowed-kinds'
-  const start = async ({ limits }) => {
+  const start = async ({ limits, routes = {} }) => {
     const p = { onClose: vi.fn(), onDone: vi.fn() }
-    await show(<NewNamespaceDialog open members={PEOPLE} log={log} {...p} />, { [CREATE]: [200, { namespace: 'n1' }] })
+    await show(<NewNamespaceDialog open members={PEOPLE} log={log} {...p} />, { [CREATE]: [200, { namespace: 'n1' }], ...routes })
     fireEvent.click(screen.getByText('Conversation channel'))
     fireEvent.change(screen.getByPlaceholderText('design-review'), { target: { value: 'talk' } })
     fireEvent.change(screen.getByRole('dialog').querySelector('select'), { target: { value: 'write' } })
@@ -112,6 +116,17 @@ describe('a new namespace', () => {
     expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/shared with/))
   })
 
+  it('a new try of the limits, with a switch during it: nothing is shared', async () => {
+    let tries = 0
+    await start({ limits: true, routes: { [LIMITS]: () => (++tries === 1 ? [500, { error: 'boom' }] : [200, {}]) } })
+    click('Create')
+    await screen.findByText('“talk” exists, but it has no limits yet.')
+    moveAt = LIMITS
+    click('Try again')
+    await stopped('Creating talk', ['The limits of talk were set'])
+    expect(changes()).toEqual([`acme: ${CREATE}`, `acme: ${LIMITS}`, `acme: ${LIMITS}`])
+  })
+
   it('the dialog stays until it is closed', async () => {
     await start({ limits: false })
     moveAt = CREATE
@@ -142,14 +157,49 @@ describe('a new namespace', () => {
 })
 
 describe('access for several accounts, and seats for a team', () => {
-  it('a grant for two accounts: the second is not saved', async () => {
+  const GRANT = 'POST /api/v1/tenant/grants'
+  const share = async (routes = {}) => {
     const f = { onClose: vi.fn(), onDone: vi.fn() }
-    await show(<GrantDialog target={{ kind: 'grant', username: '', namespace: 'n-talk', label: 'talk' }} members={PEOPLE} log={log} {...f} />, { 'GET /api/v1/cluster/namespaces/n-talk': [200, TALK] })
+    await show(<GrantDialog target={{ kind: 'grant', username: '', namespace: 'n-talk', label: 'talk' }} members={PEOPLE} log={log} {...f} />, { 'GET /api/v1/cluster/namespaces/n-talk': [200, TALK], ...routes })
     for (const n of [/^Bob Stone/, /^Carol Diaz/]) fireEvent.click(await screen.findByRole('checkbox', { name: n }))
     click('Next')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' }).disabled).toBe(false))
-    moveAt = 'POST /api/v1/tenant/grants'
+    moveAt = GRANT
     click('Save')
+  }
+
+  it('to lab and back to acme between two steps: the second does not run', async () => {
+    leave = async () => { await toLab(); await api.switchTenant('acme') }
+    await share()
+    expect(await screen.findByText('An action stopped')).toBeTruthy()
+    expect(session.tenant()).toBe('acme')
+    expect(listed(/^These steps are done in acme/)).toEqual(['Bob Stone got read access to talk'])
+    expect(screen.getByRole('dialog').textContent).toContain('Do the rest in acme.')
+    expect(changes()).toHaveLength(1)
+  })
+
+  it('another person signs in to the same organization between two steps: the second does not run as them, and they see nothing', async () => {
+    leave = async () => { signOut(); await retick(); await api.login('bob', 'x', 'acme') }
+    await share()
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
+    expect(session.username()).toBe('bob')
+    expect(changes()).toHaveLength(1)
+    expect(screen.queryByText('An action stopped')).toBeNull()
+  })
+
+  it.each([['the connection drops', 'lost'], ['a proxy gives up', [504, null]]])('a step with no answer (%s) is shown as not known', async (_name, res) => {
+    await share({ [GRANT]: res })
+    await stopped('Sharing talk', [], ['Bob Stone got read access to talk'])
+    expect(changes()).toHaveLength(1)
+  })
+
+  it('a step that the directory refuses is not shown as done or not known', async () => {
+    await share({ [GRANT]: [403, { error: 'no' }] })
+    await stopped('Sharing talk', [])
+  })
+
+  it('a grant for two accounts: the second is not saved', async () => {
+    await share()
     await stopped('Sharing talk', ['Bob Stone got read access to talk'])
     expect(changes()).toHaveLength(1)
     expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/failed/))
@@ -283,6 +333,16 @@ describe('a plugin', () => {
     moveAt = `DELETE ${CHAT_URL}/v1/chat`
     click(/^(Accept|OK|Yes|Confirm)/i)
     await stopped('Disconnecting Chat gateway', ['Chat gateway was disconnected'])
+  })
+
+  it('the types of posts: the plugin answers "refused" after the switch: not known, not done', async () => {
+    const state = [200, { connected: true, team_name: 'Acme', links: [{ ...LINK, kinds: [] }] }]
+    await open(SLACK_URL, POSTS, { [`GET ${SLACK_URL}/v1/slack`]: state, [`POST ${SLACK_URL}/v1/slack/links`]: [200, { state: 'refused' }] })
+    fireEvent.click(await screen.findByRole('button', { name: /^support → #support/ }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Claims' }))
+    moveAt = `POST ${SLACK_URL}/v1/slack/links`
+    click('Save')
+    await stopped('Saving the types of posts of support → #support', [], ['Slack saved the types of posts'])
   })
 
   it('the types of posts: a switch while the link is read again: nothing is saved', async () => {

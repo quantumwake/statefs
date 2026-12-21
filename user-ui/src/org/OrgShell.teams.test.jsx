@@ -51,7 +51,7 @@ describe('the Teams entry of the menu', () => {
 })
 
 describe('the activity log', () => {
-  it('takes no line from a shell that is gone: it belongs to the next organization then', async () => {
+  it('takes no line once the person moved, also before the old shell goes', async () => {
     teams = []
     let answer
     directory('alice')
@@ -72,8 +72,8 @@ describe('the activity log', () => {
     await send('one')
     expect(activity.log).toHaveBeenCalledWith('team one made')
     cleanup(); activity.log.mockClear()
-    const { unmount } = await make('two')
-    unmount()
+    await make('two')
+    await api.switchTenant('lab') // the shell of acme is still there
     await send('two')
     expect(activity.log).not.toHaveBeenCalled()
   })

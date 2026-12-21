@@ -1,7 +1,7 @@
 // The App shows a stopped action (ui/Stopped.jsx) in the organization that the
 // person switched to.
 import { it, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup, act } from '@testing-library/react'
+import { render, screen, cleanup, act, fireEvent } from '@testing-library/react'
 import App from './App'
 import { api, session, signOut } from './api'
 import { inOneOrg } from './lib/oneOrg'
@@ -28,6 +28,18 @@ it('says what stopped, and which steps are done', async () => {
   })
   expect(screen.getByText('An action stopped')).toBeTruthy()
   expect(screen.getByRole('listitem').textContent).toBe('“talk” was created')
+
+  // A second stop waits for the first to be closed.
+  await act(async () => {
+    await inOneOrg('Adding seats to writers', async (a) => { await api.switchTenant('acme'); await a.addTeamSeat('writers', 'bob') }).catch(() => {})
+  })
+  const dialog = () => screen.getByRole('dialog').textContent
+  const close = () => fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  expect(dialog()).toContain('Creating talk')
+  close()
+  expect(dialog()).toContain('Adding seats to writers')
+  close()
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 it('a last step that gets its 401 after the switch is a stop too, when the action hides the error', async () => {

@@ -6,6 +6,16 @@ import { TerminalButton, TerminalDialog } from '@quantumwake/terminal-ux-compone
 import { onStopped } from '../lib/oneOrg'
 import { muted } from './bits'
 
+function Steps({ lead, steps }) {
+  if (!steps.length) return null
+  return (
+    <div>
+      <p className="m-0">{lead}</p>
+      <ul aria-label={lead} className="m-0 mt-1 list-disc pl-5">{steps.map((d, i) => <li key={i}>{d}</li>)}</ul>
+    </div>
+  )
+}
+
 export default function Stopped() {
   const [stops, setStops] = useState([])
   // After a sign-out nothing of the last person is shown to the next one.
@@ -17,13 +27,9 @@ export default function Stopped() {
     <TerminalDialog isOpen onClose={close} title="An action stopped" width="32rem">
       <div className="grid gap-3 text-[13px] text-studio-text">
         <p className="m-0">{s.title} did not finish, because you left <b>{s.org}</b> while it ran.</p>
-        {s.done.length > 0 && (
-          <div>
-            <p className="m-0">These steps are done in {s.org}:</p>
-            <ul className="m-0 mt-1 list-disc pl-5">{s.done.map((d, i) => <li key={i}>{d}</li>)}</ul>
-          </div>
-        )}
-        <p className={`m-0 ${muted}`}>{s.done.length ? 'The other steps did not run.' : 'Nothing was changed.'} Go back to {s.org} to finish it.</p>
+        <Steps lead={`These steps are done in ${s.org}:`} steps={s.done} />
+        <Steps lead={`It is not known if this is done. Check it in ${s.org}:`} steps={s.unclear} />
+        <p className={`m-0 ${muted}`}>{s.done.length || s.unclear.length ? `The other steps did not run. Do the rest in ${s.org}.` : `Nothing was changed. Do it again in ${s.org}.`}</p>
         <div className="flex justify-end"><TerminalButton size="small" onClick={close}>Close</TerminalButton></div>
       </div>
     </TerminalDialog>

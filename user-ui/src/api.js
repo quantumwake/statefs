@@ -483,15 +483,24 @@ export const api = {
 // in the FRAGMENT, so it never reaches a server's access log.
 export const joinLink = (token, origin = window.location.origin) => `${origin}/join#${token}`
 
+// sessionRound: the round of the session now. A screen that keeps it can tell
+// later if the person moved since, before the screen itself goes.
+export const sessionRound = () => ROUND
+
+// noAnswer: the request left and the server's own answer did not come (the
+// connection, or a proxy that gave up), so what it asked for can be done.
+const noAnswer = (e) => !(e instanceof ApiError) || [0, 502, 504].includes(e.status)
+
 // boundApi: the same client, held to the organization of this moment, for an
 // action of many steps (lib/oneOrg.js). After any move of the session it
 // refuses every call. The check and the read of the token are one
 // synchronous run, so no switch can end between them.
 //   onDone(method, args, answer)  after each call that succeeded
+//   onLost(method, args)          after each call whose result is not known
 // Answers { api, stay, stopped, samePerson }: stay() refuses like a call, for
 // a step that is no call; stopped() is true once something was refused for a
 // move; samePerson() is false after a sign-out.
-export function boundApi(onDone = () => {}) {
+export function boundApi({ onDone = () => {}, onLost = () => {} } = {}) {
   const round = ROUND
   const signOuts = SIGN_OUTS
   let refusedOne = false
@@ -504,6 +513,7 @@ export function boundApi(onDone = () => {}) {
       return out
     } catch (e) {
       if (movedAway(e)) refusedOne = true
+      else if (noAnswer(e)) onLost(method, args)
       throw e
     }
   }

@@ -15,7 +15,9 @@ import { StepError } from './plugins'
 
 const listeners = new Set()
 
-// onStopped(fn): fn gets every stop: { title, org, done, samePerson }.
+// onStopped(fn): fn gets every stop: { title, org, done, unclear,
+// samePerson }. `unclear` are the steps that can be done or not: no answer came,
+// or a plugin answered "refused" (it can keep a link that it does not run).
 // Answers the unsubscribe.
 export function onStopped(fn) {
   listeners.add(fn)
@@ -36,7 +38,7 @@ const WORDS = {
   enrollToken: (n, [who]) => `An enrollment URL was made for ${n(who)}. It expires if it is not used`,
   revokeEnrollToken: () => 'The enrollment URL was revoked',
 }
-const READS = ['members', 'grants', 'namespaceMeta', 'trashedNamespaces', 'namespaces', 'namespaceAccess']
+const READS = ['members', 'grants', 'namespaceMeta', 'trashedNamespaces', 'namespaces', 'namespaceAccess', 'plugin.describe']
 
 // inOneOrg runs `run(api, stay)`, an action of many steps, with the bound
 // client. `stay()` is for a step that is no call (it leaves the page): it
@@ -52,11 +54,18 @@ export async function inOneOrg(title, run, { plugin = 'The plugin did its step',
   const made = new Map() // the namespaces this action made: id -> name
   const name = (x) => made.get(x) || nameOf(x) || x
   const done = []
-  const bound = boundApi((method, args, out) => {
-    if (method === 'plugin.call') { if (args[1] !== 'GET') done.push(plugin); return }
-    if (method === 'createNamespace' && out?.namespace) made.set(out.namespace, args[0])
-    if (READS.includes(method) || method === 'plugin.describe') return
-    done.push(WORDS[method] ? WORDS[method](name, args, out) : method)
+  const unclear = []
+  const note = (list, method, args, out) => {
+    if (READS.includes(method) || (method === 'plugin.call' && args[1] === 'GET')) return
+    if (method === 'plugin.call') list.push(plugin)
+    else list.push(WORDS[method] ? WORDS[method](name, args, out) : method)
+  }
+  const bound = boundApi({
+    onDone: (method, args, out) => {
+      if (method === 'createNamespace' && out?.namespace) made.set(out.namespace, args[0])
+      note(method === 'plugin.call' && out?.state === 'refused' ? unclear : done, method, args, out)
+    },
+    onLost: (method, args) => note(unclear, method, args),
   })
   const [end] = await Promise.allSettled([(async () => run(bound.api, bound.stay))()])
   if (!bound.stopped()) {
@@ -64,13 +73,18 @@ export async function inOneOrg(title, run, { plugin = 'The plugin did its step',
     return end.value
   }
 
-  const stop = { title, org, done, samePerson: bound.samePerson }
+  const stop = { title, org, done, unclear, samePerson: bound.samePerson }
   listeners.forEach((fn) => fn(stop))
   throw new StepError(stopWords(stop), 'org_changed', 'stopped')
 }
 
 // stopWords: a stop as one line, for a screen that is still there.
-export const stopWords = ({ title, org, done }) => `${title} stopped, because you left ${org}. ${done.length ? `Done before that: ${done.join('; ')}.` : 'Nothing was changed.'}`
+export const stopWords = ({ title, org, done, unclear }) => [
+  `${title} stopped, because you left ${org}.`,
+  done.length && `Done before that: ${done.join('; ')}.`,
+  unclear.length && `Not known if done, check it in ${org}: ${unclear.join('; ')}.`,
+  !done.length && !unclear.length && 'Nothing was changed.',
+].filter(Boolean).join(' ')
 
 // endIfMoved(e): in a loop that goes on after a failed step. A refusal because
 // the person moved is not one more failed step: it ends the loop.
