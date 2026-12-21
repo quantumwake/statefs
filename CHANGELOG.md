@@ -38,14 +38,6 @@
   needs `tenant`. `POST /api/v1/tenant/members/{name}/password` also answers
   `tenant`, where the new password signs in.
 
-### Changed
-
-- `POST /api/v1/tenant/members` takes `sponsor` set to `me` for an agent
-  or a service. The sponsor is the caller. The answer names that sponsor.
-  `sponsor_signin` is true only when the caller signed in through an
-  identity provider. A person cannot be sponsored. The seat ends when
-  the sponsor leaves.
-
 - **A password for an identity that exists is refused.**
   `POST /api/v1/tenant/members`, and `POST /api/v1/cluster/tenants` for its
   first administrator, never changed the password of an identity that
@@ -59,6 +51,16 @@
   run beside it. The rule holds when every directory pod runs this release.
 
 ### Added
+
+- `POST /api/v1/tenant/members` takes `sponsor` set to `me` for an agent
+  or a service. The sponsor is the caller. The answer names that sponsor.
+  `sponsor_signin` is true when the session names how it signed in. A
+  person cannot be sponsored. `is_admin` with `sponsor` is refused. A
+  name that exists answers 409 `identity_exists`. A sponsor that itself
+  has a sponsor is refused. The seat ends when the sponsor leaves, and
+  so does every seat that sponsor stands behind.
+
+- A sponsor's seat is read under a lock when an agent is seated.
 
 - statefs-directory chart: `strategy`. Empty by default, and the rendered
   Deployment is unchanged. `Recreate` stops every old directory pod before

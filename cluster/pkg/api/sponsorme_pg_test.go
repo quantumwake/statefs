@@ -38,8 +38,79 @@ func TestSponsorMe(t *testing.T) {
 
 	t.Run("sponsored credential session", func(t *testing.T) {
 		member := r.seatSponsored(r.mintVia(tn, admin, auth.ViaSponsored), path, "keybot", "agent")
-		if member["sponsor"] != admin.username || member["sponsor_signin"] != nil {
-			t.Fatalf("sponsored credential session: %v, want sponsor %s and no sign-in rule", member, admin.username)
+		if member["sponsor"] != admin.username || member["sponsor_signin"] != true {
+			t.Fatalf("sponsored credential session: %v, want sponsor %s and the sign-in rule", member, admin.username)
+		}
+	})
+
+	t.Run("is_admin", func(t *testing.T) {
+		name := "boss-" + r.run
+		r.wantSponsor(tok, path, fmt.Sprintf(`{"username":%q,"kind":"agent","is_admin":true,"sponsor":"me"}`, name),
+			http.StatusBadRequest, "is_admin", "is_admin")
+		var n int
+		if err := r.db.QueryRow(`SELECT count(*) FROM statefs_identity WHERE username = $1`, name).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("is_admin left an identity: %d %v", n, err)
+		}
+	})
+
+	t.Run("a name that exists", func(t *testing.T) {
+		name := "taken-" + r.run
+		if _, err := r.store.CreateIdentity(t.Context(), name, "agent", nil); err != nil {
+			t.Fatal(err)
+		}
+
+		resp := call(t, r.ts, http.MethodPost, path, tok, fmt.Sprintf(`{"username":%q,"kind":"agent","sponsor":"me"}`, name))
+		out := map[string]any{}
+		decode(t, resp, &out)
+		if resp.StatusCode != http.StatusConflict || out["code"] != "identity_exists" {
+			t.Fatalf("a name that exists: %d %v", resp.StatusCode, out)
+		}
+	})
+
+	t.Run("retired caller", func(t *testing.T) {
+		caller := r.admin(tn, "leaver")
+		r.admin(tn, "stand")
+		retired := r.mintVia(tn, caller, "")
+		if _, err := r.store.RetireMembership(t.Context(), tn.ID, caller.username); err != nil {
+			t.Fatal(err)
+		}
+
+		name := "late-" + r.run
+		r.wantSponsor(retired, path, fmt.Sprintf(`{"username":%q,"kind":"agent","sponsor":"me"}`, name),
+			http.StatusForbidden, "no live seat", "retired caller")
+		var n int
+		if err := r.db.QueryRow(`SELECT count(*) FROM statefs_identity WHERE username = $1`, name).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("a retired caller left an identity: %d %v", n, err)
+		}
+	})
+
+	t.Run("sponsored seat is not an administrator", func(t *testing.T) {
+		member := r.seatSponsored(tok, path, "plainbot", "agent")
+		name, _ := member["username"].(string)
+		resp := call(t, r.ts, http.MethodPatch, "/api/v1/tenant/members/"+name+"?tenant="+tn.Slug, tok, `{"is_admin":true}`)
+		out := map[string]any{}
+		decode(t, resp, &out)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "sponsored seat") {
+			t.Fatalf("patch is_admin: %d %v", resp.StatusCode, out)
+		}
+	})
+
+	t.Run("the seat ends with the sponsor", func(t *testing.T) {
+		sponsor := r.admin(tn, "lead")
+		r.admin(tn, "other")
+		member := r.seatSponsored(r.adminToken(tn, sponsor), path, "shadow", "agent")
+		name, _ := member["username"].(string)
+		if _, err := r.store.RetireMembership(t.Context(), tn.ID, sponsor.username); err != nil {
+			t.Fatal(err)
+		}
+
+		var retired bool
+		var createdBy string
+		err := r.db.QueryRow(`SELECT m.retired_at IS NOT NULL, m.created_by::text
+			FROM statefs_membership m JOIN statefs_identity i ON i.id = m.identity_id
+			WHERE i.username = $1 AND m.tenant_id = $2`, name, tn.ID).Scan(&retired, &createdBy)
+		if err != nil || !retired || createdBy != sponsor.identityID {
+			t.Fatalf("seat after the sponsor leaves: retired %v created_by %s err %v", retired, createdBy, err)
 		}
 	})
 
@@ -74,13 +145,24 @@ func TestSponsorMe(t *testing.T) {
 		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "no seat") {
 			t.Fatalf("the operator: %d %v, want 400 and no seat", resp.StatusCode, out)
 		}
+
+		name := "op-" + r.run
+		var n int
+		if err := r.db.QueryRow(`SELECT count(*) FROM statefs_identity WHERE username = $1`, name).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("the operator left an identity: %d %v", n, err)
+		}
 	})
 
 	t.Run("application", func(t *testing.T) {
 		made, _, appTok := r.applicationTenant("spapp")
+		name := "appbot-" + r.run
 		r.wantSponsor(appTok, "/api/v1/tenant/members?tenant="+made.Slug,
-			fmt.Sprintf(`{"username":%q,"kind":"agent","sponsor":"me"}`, "appbot-"+r.run),
-			http.StatusForbidden, "no live seat", "an application")
+			fmt.Sprintf(`{"username":%q,"kind":"agent","sponsor":"me"}`, name),
+			http.StatusBadRequest, "no seat", "an application")
+		var n int
+		if err := r.db.QueryRow(`SELECT count(*) FROM statefs_identity WHERE username = $1`, name).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("an application left an identity: %d %v", n, err)
+		}
 	})
 }
 

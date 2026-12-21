@@ -11,13 +11,13 @@
 //     RecordAccountSignIn) within the sponsor's issuer's sponsor_max_idle.
 //     SponsorStateOf answers what the gate needs; the gate itself is the
 //     API's, because the window is the trust file's.
-//   - When a sponsor goes, its agents go. Removing, retiring or disabling
-//     a seat, an account leaving, or deleting an identity retires every
-//     live agent or service seat the departing seat sponsors and revokes
-//     every unredeemed invitation and enrollment token it minted or
-//     sponsors, in the same transaction as the departure
-//     (retireSponsoredBy). Redemption refuses an invitation or token whose
-//     sponsor seat is gone or retired, whatever was missed.
+//   - When a sponsor goes, every seat it stands behind goes, at every
+//     level. Removing, retiring or disabling a seat, an account leaving,
+//     or deleting an identity retires those seats and revokes every
+//     unredeemed invitation and enrollment token they minted or sponsor,
+//     in the same transaction as the departure (retireSponsoredBy).
+//     Redemption refuses an invitation or token whose sponsor seat is
+//     gone or retired, whatever was missed.
 //   - Sponsored credentials (RFC-0034). An api key or a public key that an
 //     identity-provider session mints names its minting seat
 //     (statefs_authenticator.sponsor_id). AddSponsoredAuthenticator writes
@@ -31,8 +31,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // ErrSponsorRefused: a sponsored mint found the seat it was to sponsor
@@ -138,7 +141,23 @@ func (s *Store) RecordAccountSignIn(ctx context.Context, material string) {
 // by sponsorID, with the sponsor-activity rule, when it is redeemed
 // (ConsumeEnrollmentToken).
 func (s *Store) CreateSponsoredEnrollmentToken(ctx context.Context, tokenHash, identityID, mintedInTenantID, createdBy, sponsorID string, caps []string, expiresAt time.Time, passphraseHash string) error {
-	_, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("create sponsored enrollment token: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	live, err := lockSponsorSeat(ctx, tx, mintedInTenantID, createdBy, sponsorID)
+	if err != nil {
+		return fmt.Errorf("create sponsored enrollment token: sponsor: %w", err)
+	}
+
+	if !live {
+		return ErrSponsorRefused
+	}
+
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO statefs_enrollment_token
 		   (token_hash, identity_id, minted_in_tenant_id, created_by, caps, expires_at, passphrase_hash, sponsor_id, sponsor_signin)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)`,
@@ -147,7 +166,82 @@ func (s *Store) CreateSponsoredEnrollmentToken(ctx context.Context, tokenHash, i
 		return fmt.Errorf("create sponsored enrollment token: %w", err)
 	}
 
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("create sponsored enrollment token: %w", err)
+	}
+
 	return nil
+}
+
+// lockSponsorSeat reads one sponsor seat under a lock until the transaction
+// commits. The order is the tenant, then each identity, then the seat.
+// The seat must be live, in the tenant, and have no sponsor of its own.
+// ok is false when any of those rows is missing.
+func lockSponsorSeat(ctx context.Context, tx *sql.Tx, tenantID, callerID, sponsorID string) (bool, error) {
+	if sponsorID == "" {
+		return false, nil
+	}
+
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR KEY SHARE`, tenantID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	var sponsorIdentity string
+	err = tx.QueryRowContext(ctx, `SELECT identity_id FROM statefs_membership WHERE id = $1`, sponsorID).Scan(&sponsorIdentity)
+	if errors.Is(err, sql.ErrNoRows) {
+		sponsorIdentity = ""
+		err = nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	ids := make([]string, 0, 2)
+	for _, one := range []string{callerID, sponsorIdentity} {
+		if one != "" {
+			ids = append(ids, one)
+		}
+	}
+
+	sort.Strings(ids)
+	seen := map[string]bool{}
+	for _, one := range ids {
+		if seen[one] {
+			continue
+		}
+
+		seen[one] = true
+		err = tx.QueryRowContext(ctx, `SELECT id FROM statefs_identity WHERE id = $1 FOR KEY SHARE`, one).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+
+		if err != nil {
+			return false, err
+		}
+	}
+
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM statefs_membership
+		  WHERE id = $1 AND tenant_id = $2 AND retired_at IS NULL AND sponsor_id IS NULL
+		  FOR SHARE`,
+		sponsorID, tenantID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // sponsorEnrolledSeat applies a sponsored enrollment token to the seat it
@@ -160,12 +254,29 @@ func sponsorEnrolledSeat(ctx context.Context, tx *sql.Tx, identityID, tenantID s
 		return false, nil
 	}
 
+	var callerID string
+	err := tx.QueryRowContext(ctx, `SELECT identity_id FROM statefs_membership WHERE id = $1`, sponsorID.String).Scan(&callerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("sponsor enrolled seat: %w", err)
+	}
+
+	live, err := lockSponsorSeat(ctx, tx, tenantID, callerID, sponsorID.String)
+	if err != nil {
+		return false, fmt.Errorf("sponsor enrolled seat: %w", err)
+	}
+
+	if !live {
+		return false, nil
+	}
+
 	res, err := tx.ExecContext(ctx,
 		`UPDATE statefs_membership m SET sponsor_id = $3, sponsor_signin = true
 		  WHERE m.identity_id = $1 AND m.tenant_id = $2 AND m.retired_at IS NULL
-		    AND (m.sponsor_id IS NULL OR m.sponsor_id = $3)
-		    AND EXISTS (SELECT 1 FROM statefs_membership sm
-		                 WHERE sm.id = $3 AND sm.tenant_id = $2 AND sm.retired_at IS NULL)`,
+		    AND (m.sponsor_id IS NULL OR m.sponsor_id = $3)`,
 		identityID, tenantID, sponsorID.String)
 	if err != nil {
 		return false, fmt.Errorf("sponsor enrolled seat: %w", err)
@@ -212,12 +323,24 @@ func (s *Store) AddSponsoredMembership(ctx context.Context, identityID, tenantID
 		return Membership{}, ErrSponsoredKind
 	}
 
+	callerID := ""
+	if createdBy != nil {
+		callerID = *createdBy
+	}
+
+	live, err := lockSponsorSeat(ctx, tx, tenantID, callerID, sponsorID)
+	if err != nil {
+		return Membership{}, fmt.Errorf("add sponsored membership: sponsor: %w", err)
+	}
+
+	if !live {
+		return Membership{}, ErrSponsorRefused
+	}
+
 	var mid string
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO statefs_membership (identity_id, tenant_id, is_admin, created_by, sponsor_id, sponsor_signin)
-		 SELECT $1, $2, $3, $4, sm.id, $6
-		   FROM statefs_membership sm
-		  WHERE sm.id = $5 AND sm.tenant_id = $2 AND sm.retired_at IS NULL
+		 VALUES ($1, $2, $3, $4, $5, $6)
 		 RETURNING id`,
 		identityID, tenantID, isAdmin, createdBy, sponsorID, sponsorSignIn).Scan(&mid)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -239,39 +362,43 @@ func (s *Store) AddSponsoredMembership(ctx context.Context, identityID, tenantID
 // the caller's transaction: membershipID is the
 // seat, identityID its identity, tenantID its tenant.
 //
-//   - Every live agent or service seat it sponsors is retired the way
-//     RetireMembership retires one: retired_at stamped, the identity's
-//     authenticators and unused enrollment tokens deleted, so its keys no
-//     longer exchange and no new acting token or ticket is minted
-//     (handleTicket re-reads a sponsored seat). Credentials minted in
-//     another tenant survive only while the identity still holds a live
+//   - Every live agent or service seat it stands behind, at every level,
+//     is retired the way RetireMembership retires one: retired_at stamped,
+//     the identity's authenticators and unused enrollment tokens deleted,
+//     so its keys no longer exchange and no new acting token or ticket is
+//     minted (handleTicket re-reads a sponsored seat). Credentials minted
+//     in another tenant survive only while the identity still holds a live
 //     seat elsewhere.
-//   - Every unredeemed invitation it sponsors or minted in this tenant is
-//     revoked, and every unused enrollment token it sponsors or minted in
-//     this tenant is deleted.
+//   - Every unredeemed invitation those seats sponsor or minted in this
+//     tenant is revoked, and every unused enrollment token they sponsor
+//     or minted in this tenant is deleted.
 //
 // The caller runs it BEFORE deleting the seat's row: deleting sets every
 // sponsor_id that names it to NULL.
 func retireSponsoredBy(ctx context.Context, tx *sql.Tx, membershipID, identityID, tenantID string) error {
-	agents, err := retireSponsoredSeats(ctx, tx, membershipID)
+	gone, err := retireSponsoredSeats(ctx, tx, membershipID)
 	if err != nil {
 		return err
 	}
 
-	for _, agent := range agents {
-		if err := dropRetiredCredentials(ctx, tx, agent, tenantID); err != nil {
+	seats := []string{membershipID}
+	idents := []string{identityID}
+	for _, seat := range gone {
+		seats = append(seats, seat.id)
+		idents = append(idents, seat.identity)
+		if err := dropRetiredCredentials(ctx, tx, seat.identity, tenantID); err != nil {
 			return err
 		}
 	}
 
 	steps := []struct{ what, q string }{
 		{"revoke invitations", `UPDATE statefs_invitation SET revoked_at = now()
-		   WHERE revoked_at IS NULL AND (sponsor_id = $1 OR (tenant_id = $3 AND created_by = $2))`},
+		   WHERE revoked_at IS NULL AND (sponsor_id = ANY($1) OR (tenant_id = $2 AND created_by = ANY($3)))`},
 		{"delete enrollment tokens", `DELETE FROM statefs_enrollment_token
-		   WHERE used_at IS NULL AND (sponsor_id = $1 OR (minted_in_tenant_id = $3 AND created_by = $2))`},
+		   WHERE used_at IS NULL AND (sponsor_id = ANY($1) OR (minted_in_tenant_id = $2 AND created_by = ANY($3)))`},
 	}
 	for _, step := range steps {
-		if _, err := tx.ExecContext(ctx, step.q, membershipID, identityID, tenantID); err != nil {
+		if _, err := tx.ExecContext(ctx, step.q, pq.Array(seats), tenantID, pq.Array(idents)); err != nil {
 			return fmt.Errorf("sponsor departs: %s: %w", step.what, err)
 		}
 	}
@@ -279,28 +406,48 @@ func retireSponsoredBy(ctx context.Context, tx *sql.Tx, membershipID, identityID
 	return nil
 }
 
+// sponsoredGone is one seat retired because a sponsor above it departed.
+type sponsoredGone struct {
+	id, identity string
+}
+
 // retireSponsoredSeats stamps retired_at on every live agent or service
-// seat membershipID sponsors and answers their identities.
-func retireSponsoredSeats(ctx context.Context, tx *sql.Tx, membershipID string) ([]string, error) {
+// seat that membershipID stands behind, at every level, and answers
+// their identities.
+func retireSponsoredSeats(ctx context.Context, tx *sql.Tx, membershipID string) ([]sponsoredGone, error) {
 	rows, err := tx.QueryContext(ctx,
-		`UPDATE statefs_membership m SET retired_at = now()
-		   FROM statefs_identity i
-		  WHERE m.identity_id = i.id AND m.sponsor_id = $1 AND m.retired_at IS NULL
-		    AND i.kind IN ('agent', 'service')
-		  RETURNING m.identity_id`, membershipID)
+		`WITH RECURSIVE tree AS (
+		    SELECT m.id, m.identity_id, ARRAY[m.id] AS seen
+		      FROM statefs_membership m
+		      JOIN statefs_identity i ON i.id = m.identity_id
+		     WHERE m.sponsor_id = $1 AND m.retired_at IS NULL
+		       AND i.kind IN ('agent', 'service')
+		    UNION ALL
+		    SELECT m.id, m.identity_id, t.seen || m.id
+		      FROM statefs_membership m
+		      JOIN statefs_identity i ON i.id = m.identity_id
+		      JOIN tree t ON m.sponsor_id = t.id
+		     WHERE m.retired_at IS NULL
+		       AND i.kind IN ('agent', 'service')
+		       AND NOT m.id = ANY (t.seen)
+		)
+		UPDATE statefs_membership m SET retired_at = now()
+		  FROM tree
+		 WHERE m.id = tree.id AND m.retired_at IS NULL
+		 RETURNING m.id, m.identity_id`, membershipID)
 	if err != nil {
 		return nil, fmt.Errorf("sponsor departs: retire seats: %w", err)
 	}
 
 	defer rows.Close()
-	var out []string
+	var out []sponsoredGone
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var seat sponsoredGone
+		if err := rows.Scan(&seat.id, &seat.identity); err != nil {
 			return nil, fmt.Errorf("sponsor departs: retire seats: %w", err)
 		}
 
-		out = append(out, id)
+		out = append(out, seat)
 	}
 
 	return out, rows.Err()
@@ -486,11 +633,7 @@ func sponsorTargetSeat(ctx context.Context, tx *sql.Tx, c SponsoredCredential) e
 		return nil
 	}
 
-	var live bool
-	err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM statefs_membership
-		                 WHERE id = $1 AND identity_id = $2 AND tenant_id = $3 AND retired_at IS NULL)`,
-		c.SponsorID, c.IdentityID, c.TenantID).Scan(&live)
+	live, err := lockSponsorSeat(ctx, tx, c.TenantID, c.IdentityID, c.SponsorID)
 	if err != nil {
 		return fmt.Errorf("sponsored credential: sponsor seat: %w", err)
 	}

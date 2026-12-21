@@ -146,8 +146,31 @@ func encodeLabels(labels map[string]string) []byte {
 // minted with a sponsor is marked sponsored: it redeems only while that
 // seat is live (sponsorLiveSQL).
 func (s *Store) CreateInvitation(ctx context.Context, tokenHash string, v Invitation) (Invitation, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Invitation{}, fmt.Errorf("create invitation: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if v.SponsorID != nil && *v.SponsorID != "" {
+		caller := ""
+		if v.CreatedBy != nil {
+			caller = *v.CreatedBy
+		}
+
+		live, err := lockSponsorSeat(ctx, tx, v.TenantID, caller, *v.SponsorID)
+		if err != nil {
+			return Invitation{}, fmt.Errorf("create invitation: sponsor: %w", err)
+		}
+
+		if !live {
+			return Invitation{}, ErrSponsorRefused
+		}
+	}
+
 	var id string
-	err := s.db.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`INSERT INTO statefs_invitation
 		   (tenant_id, token_hash, kind, caps, name_prefix, uses_left, uses_total,
 		    ephemeral_secs, sponsor_id, sponsor_access, labels, created_by, expires_at, passphrase_hash,
@@ -158,6 +181,10 @@ func (s *Store) CreateInvitation(ctx context.Context, tokenHash string, v Invita
 		v.PassphraseHash, v.SponsorID != nil, v.SponsorSignIn).Scan(&id)
 	if err != nil {
 		return Invitation{}, conflictOr(err, "create invitation")
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Invitation{}, fmt.Errorf("create invitation: %w", err)
 	}
 
 	return s.invitationByID(ctx, id)
@@ -333,6 +360,39 @@ func (s *Store) RedeemInvitation(ctx context.Context, red Redemption) (Enrollmen
 	}
 
 	defer func() { _ = tx.Rollback() }()
+
+	// Lock the sponsor seat before the invitation row. A leave locks the
+	// seat, then revokes the invitation. This path uses that order.
+	var peekTenant string
+	var peekSponsor, peekCreator sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT v.tenant_id, v.sponsor_id, v.created_by FROM statefs_invitation v
+		  WHERE v.token_hash = $1 AND v.revoked_at IS NULL AND v.expires_at > now()
+		    AND (v.uses_left > 0 OR v.uses_left = -1) AND `+sponsorLiveSQL, red.TokenHash).
+		Scan(&peekTenant, &peekSponsor, &peekCreator)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Enrollment{}, ErrInvitationSpent
+	}
+
+	if err != nil {
+		return Enrollment{}, fmt.Errorf("redeem invitation: sponsor: %w", err)
+	}
+
+	if peekSponsor.Valid {
+		caller := ""
+		if peekCreator.Valid {
+			caller = peekCreator.String
+		}
+
+		live, err := lockSponsorSeat(ctx, tx, peekTenant, caller, peekSponsor.String)
+		if err != nil {
+			return Enrollment{}, fmt.Errorf("redeem invitation: sponsor: %w", err)
+		}
+
+		if !live {
+			return Enrollment{}, ErrInvitationSpent
+		}
+	}
 
 	var invID, tenantID, kind, sponsorAccess string
 	var sponsorID, invitationCreatedBy sql.NullString

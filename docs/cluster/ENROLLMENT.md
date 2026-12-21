@@ -293,9 +293,9 @@ become unreadable to them. Rather than a grant per namespace:
 - A sponsor may `read` any namespace owned by a seat it sponsors, and with
   `sponsor_access: own` may act as its **owner** (re-scope, cordon, share,
   delete). One extra lookup in the access path, beside `owner == me`.
-- Sponsorship is one level deep by construction: minting an invitation
-  needs an admin seat with `manage`, which an invited agent never has, so
-  chains cannot arise. It does not run backwards either — an agent gets
+- A seat that has a sponsor cannot sponsor another seat. The end of a
+  sponsor retires every seat it stands behind. A sponsored seat is not
+  an administrator. It does not run backwards either — an agent gets
   nothing on its sponsor's namespaces.
 
 ### 7.5 Ephemeral identities and what they leave behind

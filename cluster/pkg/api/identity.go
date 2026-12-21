@@ -745,6 +745,10 @@ func conflictStatus(err error) int {
 		return http.StatusBadRequest
 	}
 
+	if errors.Is(err, postgres.ErrSponsorRefused) {
+		return http.StatusForbidden
+	}
+
 	// Finding 11: a create_only POST that collided
 	// with an existing identity is a caller fault, never a server one.
 	if errors.Is(err, errIdentityAlreadyExists) || errors.Is(err, errPasswordForExistingIdentity) {
@@ -1332,9 +1336,8 @@ func (s *Server) handleTenantDelete(w http.ResponseWriter, r *http.Request) {
 // creating it if new (this is how one identity joins N tenants). sponsor
 // is "me" or absent. "me" seats an agent or a service, and the sponsor
 // is the caller. A person has no sponsor choice. The answer names the
-// sponsor. sponsor_signin is true only when the caller signed in through
-// an identity provider. Service identities have no password. Seating is
-// admin-only.
+// sponsor. sponsor_signin is true when the session names how it signed
+// in. Service identities have no password. Seating is admin-only.
 func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 	if !s.identityEnabled(w) {
 		return
@@ -1411,9 +1414,24 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Sponsor == "me" && (a.operator || a.MembershipID == "") {
+	if req.Sponsor == "me" && req.IsAdmin {
+		writeError(w, http.StatusBadRequest, `is_admin cannot be set when sponsor is "me"`)
+		return
+	}
+
+	if req.Sponsor == "me" && (a.operator || a.clusterSeated() || a.MembershipID == "") {
 		writeError(w, http.StatusBadRequest, "the caller has no seat in this tenant to sponsor from")
 		return
+	}
+
+	if req.Sponsor == "me" {
+		seat, err := s.identity.MembershipByID(r.Context(), a.MembershipID)
+		if err != nil || seat.RetiredAt != nil || seat.TenantID != a.tenant.ID {
+			writeError(w, http.StatusForbidden, "the caller has no live seat in this tenant to sponsor from")
+			return
+		}
+
+		req.CreateOnly = true
 	}
 
 	// In a self-service tenant, or from an
@@ -1454,10 +1472,10 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 
 	var m postgres.Membership
 	if req.Sponsor == "me" {
-		// The sign-in rule reads an identity-provider sign-in. A password
-		// or a key session still names the sponsor, so the seat ends when
-		// that caller leaves, and the answer omits sponsor_signin.
-		m, err = s.identity.AddSponsoredMembership(r.Context(), id.ID, a.tenant.ID, req.IsAdmin, a.createdBy(), a.MembershipID, a.Via == auth.ViaIDToken)
+		// The sign-in rule is on when the session names how it signed in.
+		// A password session leaves it off. The seat ends when the
+		// sponsor leaves either way.
+		m, err = s.identity.AddSponsoredMembership(r.Context(), id.ID, a.tenant.ID, req.IsAdmin, a.createdBy(), a.MembershipID, a.Via != "")
 	} else {
 		m, err = s.identity.AddMembership(r.Context(), id.ID, a.tenant.ID, req.IsAdmin, a.createdBy())
 	}
@@ -1891,6 +1909,11 @@ func (s *Server) setMemberAdmin(w http.ResponseWriter, r *http.Request, a actor,
 	// is_admin: true.
 	if isAdmin && m.Kind == kindApplication {
 		writeError(w, http.StatusBadRequest, "an application may never hold an admin seat")
+		return
+	}
+
+	if isAdmin && m.SponsorID != nil {
+		writeError(w, http.StatusBadRequest, "a sponsored seat cannot be an administrator")
 		return
 	}
 
@@ -2638,6 +2661,11 @@ func (s *Server) handleEnrollTokens(w http.ResponseWriter, r *http.Request) {
 
 	exp := time.Now().Add(enrollmentTTL)
 	if err := s.createEnrollmentToken(r.Context(), a, m, sponsored, hash, caps, exp, passHash); err != nil {
+		if errors.Is(err, postgres.ErrSponsorRefused) {
+			writeError(w, http.StatusForbidden, "the caller has no live seat in this tenant to sponsor from")
+			return
+		}
+
 		s.writeInternal(w, r, err)
 		return
 	}
