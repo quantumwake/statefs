@@ -38,6 +38,14 @@
   needs `tenant`. `POST /api/v1/tenant/members/{name}/password` also answers
   `tenant`, where the new password signs in.
 
+### Changed
+
+- `POST /api/v1/tenant/members` takes `sponsor` set to `me` for an agent
+  or a service. The sponsor is the caller. The answer names that sponsor.
+  `sponsor_signin` is true only when the caller signed in through an
+  identity provider. A person cannot be sponsored. The seat ends when
+  the sponsor leaves.
+
 - **A password for an identity that exists is refused.**
   `POST /api/v1/tenant/members`, and `POST /api/v1/cluster/tenants` for its
   first administrator, never changed the password of an identity that

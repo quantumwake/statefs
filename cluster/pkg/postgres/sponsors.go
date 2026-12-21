@@ -40,6 +40,10 @@ import (
 // caller answers a refusal, never a server fault.
 var ErrSponsorRefused = errors.New("sponsor: this seat cannot be sponsored by the caller")
 
+// ErrSponsoredKind: the identity is not an agent or a service. A person
+// has no sponsor. The seat would not end when the sponsor leaves.
+var ErrSponsoredKind = errors.New("only an agent or a service can be sponsored")
+
 // signInRecordEvery is how stale last_signin_at must be before a sign-in
 // writes it again: the window it feeds is measured in days, so a sign-in
 // storm costs one write a minute per identity, not one per request.
@@ -169,6 +173,66 @@ func sponsorEnrolledSeat(ctx context.Context, tx *sql.Tx, identityID, tenantID s
 
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// AddSponsoredMembership seats an agent or a service in a tenant and names
+// sponsorID as its sponsor. sponsorID must be a live seat in that same
+// tenant. sponsorSignIn is the sign-in rule. The route sets it only when
+// the caller signed in through an identity provider. The seat ends when
+// that sponsor leaves, with or without the sign-in rule.
+// ErrSponsoredKind: the identity is not an agent or a service.
+// ErrSponsorRefused: sponsorID is not a live seat in the tenant.
+func (s *Store) AddSponsoredMembership(ctx context.Context, identityID, tenantID string, isAdmin bool, createdBy *string, sponsorID string, sponsorSignIn bool) (Membership, error) {
+	if sponsorID == "" {
+		return Membership{}, ErrSponsorRefused
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Membership{}, fmt.Errorf("add sponsored membership: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if err := keepPasswordHome(ctx, tx, identityID); err != nil {
+		return Membership{}, fmt.Errorf("add sponsored membership: %w", err)
+	}
+
+	var kind string
+	err = tx.QueryRowContext(ctx, `SELECT kind FROM statefs_identity WHERE id = $1`, identityID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Membership{}, ErrSponsorRefused
+	}
+
+	if err != nil {
+		return Membership{}, fmt.Errorf("add sponsored membership: identity: %w", err)
+	}
+
+	if kind != "agent" && kind != "service" {
+		return Membership{}, ErrSponsoredKind
+	}
+
+	var mid string
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO statefs_membership (identity_id, tenant_id, is_admin, created_by, sponsor_id, sponsor_signin)
+		 SELECT $1, $2, $3, $4, sm.id, $6
+		   FROM statefs_membership sm
+		  WHERE sm.id = $5 AND sm.tenant_id = $2 AND sm.retired_at IS NULL
+		 RETURNING id`,
+		identityID, tenantID, isAdmin, createdBy, sponsorID, sponsorSignIn).Scan(&mid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Membership{}, ErrSponsorRefused
+	}
+
+	if err != nil {
+		return Membership{}, conflictOr(err, "add sponsored membership")
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Membership{}, conflictOr(err, "add sponsored membership: commit")
+	}
+
+	return s.MembershipByID(ctx, mid)
 }
 
 // retireSponsoredBy ends what one departing seat stands behind, inside
