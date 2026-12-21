@@ -3,6 +3,7 @@
 // section is hidden from a member (the server refuses its calls anyway —
 // hiding it is courtesy, never the guard).
 import { LayoutDashboard, Users, KeyRound, Fingerprint, MailPlus, Share2, UsersRound, Database, TerminalSquare, Radio, Network, Server, Plug, Building2 } from 'lucide-react'
+import { seated } from '../lib/seated'
 
 export const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, blurb: 'the organization at a glance' },
@@ -31,7 +32,7 @@ export function describe(id, g) {
   const live = Object.values(g.session_counts || {}).reduce((a, b) => a + b, 0)
   switch (id) {
     case 'overview': return 'At a glance'
-    case 'members': return plural((g.people || g.members)?.length, 'member', 'members')
+    case 'members': return plural(seated(g.people || g.members).length, 'member', 'members')
     case 'invitations': return 'Links that seat a person'
     case 'credentials': return plural(g.authenticators?.length, 'key or password', 'keys and passwords')
     case 'enrollment': return 'Keys for machines'

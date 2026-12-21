@@ -16,11 +16,11 @@ import { sponsorOf } from '../../lib/sponsors'
 import { navigate } from '../../lib/router'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { trashOf, deletedPath } from '../../lib/trash'
+import { seated } from '../../lib/seated'
 import { leaveError } from '../../account/view'
 import { Page, Prop, Link, Field, DialogActions, ErrorLine, muted } from '../../ui/bits'
 
 const plural = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`
-const live = (people) => people.filter((m) => !m.retired_at)
 const Card = ({ children }) => <div className="bg-studio-card">{children}</div>
 const Said = ({ children }) => <p className={`m-0 px-4 py-2 ${muted}`}>{children}</p>
 
@@ -108,7 +108,7 @@ export default function Organization({ ctx, onLeft }) {
   const slug = session.tenant()
   const name = g.tenant?.display_name || session.orgName(slug)
   const isAdmin = session.isAdmin()
-  const people = live(gi.people || gi.members)
+  const people = seated(gi.people || gi.members)
   const admins = people.filter((m) => m.is_admin)
   const trash = useResource('trash', api.trashedNamespaces)
   const { data: account, error } = useResource(session.hasAccount() ? 'account' : null, api.account.get)
