@@ -12,8 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 
+	"github.com/quantumwake/statefs/pkg/internal/durable"
 	"github.com/quantumwake/statefs/pkg/types"
 )
 
@@ -179,6 +181,12 @@ func (e *Engine) InstallBlockSince(ctx context.Context, token uint64, meta *type
 	err = e.commitIfUnchanged(meta.Namespace, token, func() error {
 		if err := e.renameIntoPlace(tmp, meta.Path); err != nil {
 			e.discardLocalFile(tmp)
+			return err
+		}
+
+		// The rename gave the block a new name, and the manifest names it
+		// next: that name must be durable first.
+		if err := durable.SyncDir(filepath.Dir(filepath.Join(e.config.LocalPath, meta.Path))); err != nil {
 			return err
 		}
 

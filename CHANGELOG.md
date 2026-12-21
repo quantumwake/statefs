@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A sealed block keeps its name after a power loss. The member synced the
+  bytes of a new block file and not its directory, and then removed the WAL
+  file with the same rows. Now each new block file, and each block that a
+  bootstrap installs, has a durable name before the manifest names it. This
+  costs one directory sync for each block.
+
 ## v0.7.5 (2026-12-20)
 
 ### Added
