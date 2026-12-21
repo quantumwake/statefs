@@ -50,6 +50,35 @@ describe('the Teams entry of the menu', () => {
   })
 })
 
+describe('the activity log', () => {
+  it('takes no line from a shell that is gone: it belongs to the next organization then', async () => {
+    teams = []
+    let answer
+    directory('alice')
+    const plain = global.fetch
+    global.fetch = vi.fn((url, init = {}) => (init.method === 'POST' && String(url).endsWith('/tenant/teams') ? new Promise((r) => { answer = r }) : plain(url, init)))
+    await api.login('alice', 'x', 'acme')
+    const activity = { log: vi.fn(), events: [], flash: '' }
+    const make = async (name) => {
+      const view = render(<ThemeProvider theme={defaultTheme}><OrgShell config={{ product: {}, plugins: [] }} route={{ section: 'teams' }} activity={activity} onSwitch={vi.fn()} onAccount={vi.fn()} onSignOut={vi.fn()} /></ThemeProvider>)
+      fireEvent.click((await screen.findAllByRole('button', { name: 'New team' }))[0])
+      fireEvent.change(screen.getByPlaceholderText('reviewers'), { target: { value: name } })
+      fireEvent.keyDown(screen.getByPlaceholderText('reviewers'), { key: 'Enter' })
+      await waitFor(() => expect(answer).toBeTruthy())
+      return view
+    }
+    const send = async (name) => { answer({ ok: true, status: 200, json: async () => ({ team: { name } }) }); answer = null; await new Promise((r) => setTimeout(r, 20)) }
+    await make('one')
+    await send('one')
+    expect(activity.log).toHaveBeenCalledWith('team one made')
+    cleanup(); activity.log.mockClear()
+    const { unmount } = await make('two')
+    unmount()
+    await send('two')
+    expect(activity.log).not.toHaveBeenCalled()
+  })
+})
+
 // A rename must not leave the team pages on "This team is gone" while the list is read again.
 describe('after a team rename', () => {
   const REVIEWERS = { name: 'reviewers', created_at: '2026-12-01T00:00:00Z', seat_count: 0, grant_count: 0, seats: [], grants: [] }

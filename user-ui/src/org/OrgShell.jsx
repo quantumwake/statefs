@@ -19,7 +19,7 @@
 // it, so no page, list, selection or window state of the previous
 // organization survives, and the data cache (lib/cache.js) is dropped by
 // the exchange itself.
-import { Suspense, lazy, useCallback, useMemo, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AppShell, useAppShell, TopMenu, SideMenu, ThemeSwitch, CommandSearch, StatusDot,
   TerminalErrorBoundary, studio,
@@ -118,7 +118,12 @@ function Connection({ state, version }) {
 }
 
 export default function OrgShell({ config: runtime, route, activity, onSwitch, onAccount, onSignOut }) {
-  const { log } = activity
+  // The activity belongs to one organization. An action that ends after the
+  // person left it has nothing to say in the next one's log.
+  const here = useRef(true)
+  useEffect(() => { here.current = true; return () => { here.current = false } }, [])
+  const write = activity.log
+  const log = useCallback((m) => { if (here.current) write(m) }, [write])
   const tenant = session.tenant()
   const isAdmin = session.isAdmin()
   // The teams of the seat, or of all seats for an administrator. A directory
