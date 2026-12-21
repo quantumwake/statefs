@@ -4,8 +4,8 @@ Each row of a namespace has one position, and each block holds a range of
 positions. The blocks and the WAL of a member must have each position one time.
 
 A member checks this for all namespaces when it starts, and for one namespace
-after a bootstrap or a cut. It reads only its manifest for this. `GET /status`
-shows the result:
+after a bootstrap or a cut. It reads its list of blocks for this, and not the
+blocks. `GET /status` shows the result:
 
 ```json
 "row_faults": {"namespaces_missing_rows": 1, "namespaces_doubled_rows": 0, "namespaces_displaced_rows": 0}
@@ -33,7 +33,10 @@ It does not repair doubled or displaced rows.
 
 **A follower has missing rows.** Wait for one follow round. When the log says
 `the namespace has each row one time again`, the repair is complete. When the
-fault stays, the leader lacks the rows too.
+fault stays, no block of the leader has the rows. The leader lacks them too, or
+it has them only in its WAL. A WAL file goes into a block when it is full, and
+at a planned stop of the leader. Restart the follower after that: it asks again.
+Do not make this follower the leader before `namespaces_missing_rows` is 0.
 
 **The leader has missing rows.** A promoted member with this fault logs an
 error. Look at `row_faults` of the other members. If one of them has no fault,

@@ -7,8 +7,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-
-	"github.com/quantumwake/statefs/pkg/wal"
 )
 
 // guideBlock is one shell block of the repair guide, and the heading it is under.
@@ -54,7 +52,8 @@ func guideCommands(t *testing.T, start string, want int) []string {
 }
 
 // TestTheGuideMovesFilesOnlyUnderACase: an operator who reads from the top
-// meets no command that changes a file before the case is known.
+// meets no command that changes a file before the case is known. Case C, on a
+// follower, runs from start to end in node/repair_guide_test.go.
 func TestTheGuideMovesFilesOnlyUnderACase(t *testing.T) {
 	reads := regexp.MustCompile(`^(grep|ls) [^;&|>]*\n$`)
 	cases := map[string]int{}
@@ -67,15 +66,15 @@ func TestTheGuideMovesFilesOnlyUnderACase(t *testing.T) {
 			t.Errorf("under %q, before a case, stands a command that can change files:\n%s", block.heading, block.command)
 		}
 	}
-	if len(cases) != 3 || cases["Case A"] != 1 || cases["Case B"] != 1 || cases["Case C"] != 2 {
-		t.Errorf("the blocks of the cases are %v, want one for A, one for B and two for C", cases)
+	if len(cases) != 3 || cases["Case A"] != 1 || cases["Case B"] != 1 || cases["Case C"] != 1 {
+		t.Errorf("the blocks of the cases are %v, want one for A, B and C", cases)
 	}
 }
 
-// TestTheGuideStopsAnOperatorWithTheWrongCase: the damaged file must not go
-// away while files behind it stand there, or a follower goes on behind a gap.
-// The commands of case A and the last ones of case C say STOP, and the
-// namespace refuses rows as before.
+// TestTheGuideStopsAnOperatorWithTheWrongCase: with files behind the damaged
+// one, a repair as if it were the last file leaves a gap that nobody looks for.
+// So the commands of case A say STOP. The ones of case B and C say it for a
+// wrong FILE, and for a file that did not move.
 func TestTheGuideStopsAnOperatorWithTheWrongCase(t *testing.T) {
 	cfg := noSweepConfig(t.TempDir())
 	paths := threeSegments(t, cfg)
@@ -83,28 +82,27 @@ func TestTheGuideStopsAnOperatorWithTheWrongCase(t *testing.T) {
 	e, _ := openLogged(t, cfg)
 
 	safe := filepath.Join(t.TempDir(), "damaged")
-	later, last := guideCommands(t, "Case C", 2)[0], guideCommands(t, "Case C", 2)[1]
-	for _, move := range []string{guideCommands(t, "Case A", 1)[0], last} {
-		if said := runGuide(t, move, "FILE="+paths[1], "SAFE="+safe); !strings.Contains(said, "STOP") {
-			t.Errorf("a later file stands there, and the commands say %q", said)
-		}
-		refusesNewRows(t, e, "ns", paths[1], 60)
-	}
-
-	// A wrong FILE moves nothing.
-	if said := runGuide(t, later, "FILE="+paths[1]+"x", "SAFE="+safe); !strings.Contains(said, "STOP") {
-		t.Errorf("FILE is wrong, and the commands say %q", said)
-	}
-	// A file that the safe place has already stays, and the commands say so.
 	if err := os.MkdirAll(filepath.Join(safe, "ns"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(safe, "ns", filepath.Base(paths[2])), []byte("older"), 0o600); err != nil {
+	stops := func(move, file, want string) {
+		t.Helper()
+		if said := runGuide(t, move, "FILE="+file, "SAFE="+safe); !strings.Contains(said, want) || strings.Contains(said, "is gone") {
+			t.Errorf("the commands say %q, want %q", said, want)
+		}
+		refusesNewRows(t, e, "ns", paths[1], 60)
+	}
+	stops(guideCommands(t, "Case A", 1)[0], paths[1], "STOP: a file with a higher number")
+
+	move := guideCommands(t, "Case C", 1)[0]
+	if move != guideCommands(t, "Case B", 1)[0] {
+		t.Error("case B and case C move the same file, and their commands are not the same")
+	}
+	stops(move, paths[1]+"x", "STOP: FILE is wrong")
+	if err := os.WriteFile(filepath.Join(safe, "ns", filepath.Base(paths[1])), []byte("older"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if said := runGuide(t, later, "FILE="+paths[1], "SAFE="+safe); !strings.Contains(said, "STOP: 1 files") {
-		t.Errorf("a later file did not move, and the commands say %q", said)
-	}
+	stops(move, paths[1], "STOP: the file is still there")
 	for _, path := range paths[1:] { // the rows of the first one can be in a block now
 		if _, err := os.Stat(path); err != nil {
 			t.Error(err)
@@ -132,6 +130,15 @@ func TestTheRepairGuideOnAPrimary(t *testing.T) {
 	mustAppend(t, e, "ns", makeRecs(60, 1))
 	if rows := readFrom(t, e, "ns", 40); len(rows) != 21 {
 		t.Errorf("%d rows from row 40 on, want the 20 behind the damage and the new one", len(rows))
+	}
+
+	// The next start counts the gap.
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e2, _ := openLogged(t, cfg)
+	if faults := e2.RowFaults(); faults != (RowFaultCounts{Missing: 1}) {
+		t.Errorf("row_faults = %+v, want one namespace with missing rows", faults)
 	}
 }
 
@@ -207,39 +214,5 @@ func TestTheRepairGuide(t *testing.T) {
 	}
 	if n := e.DamagedWALFiles(); n != 0 {
 		t.Errorf("damaged_wal_files = %d, want 0", n)
-	}
-}
-
-// TestTheRepairGuideOnAFollower: files with a higher number stand behind the
-// damaged one. Case C moves those first, restarts, and then moves the
-// damaged one. The follower then takes the rows from the first lost one on,
-// and each file is still there to read.
-func TestTheRepairGuideOnAFollower(t *testing.T) {
-	commands := guideCommands(t, "Case C", 2)
-	cfg := noSweepConfig(t.TempDir())
-	paths := threeSegments(t, cfg)
-	spoil(t, paths[1], spoilHeader)
-	e, _ := openLogged(t, cfg)
-	refusesNewRows(t, e, "ns", paths[1], 60)
-
-	safe := filepath.Join(t.TempDir(), "damaged")
-	if said := runGuide(t, commands[0], "FILE="+paths[1], "SAFE="+safe); !strings.Contains(said, "only the damaged file is left") {
-		t.Fatalf("the commands say %q", said)
-	}
-	refusesNewRows(t, e, "ns", paths[1], 60)
-	if err := e.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	e2, _ := openLogged(t, cfg)
-	if rows := readFrom(t, e2, "ns", 0); len(rows) != 20 {
-		t.Fatalf("%d rows after the restart, want the 20 in front of the damage", len(rows))
-	}
-	if said := runGuide(t, commands[1], "FILE="+paths[1], "SAFE="+safe); !strings.Contains(said, "the file is gone") {
-		t.Fatalf("the commands say %q", said)
-	}
-	applyAndRead(t, e2, "ns", 20, 45)
-	if later, err := wal.Replay(filepath.Join(safe, "ns", filepath.Base(paths[2]))); err != nil || len(later.Records) != 20 {
-		t.Fatalf("the later file in the safe place replays %+v, %v, want its 20 rows", later, err)
 	}
 }
