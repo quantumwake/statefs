@@ -491,6 +491,11 @@ func TestDeparturesStayInOneLine(t *testing.T) {
 // TestInsertsDoNotWaitBehindTheTenantLock is the lock probe: a demotion
 // holds the tenant row, and a new seat and a new invitation do not wait.
 // The lock mode is FOR NO KEY UPDATE.
+//
+// A waiting session is the proof. FOR SHARE of the tenant must be blocked
+// by the demotion. The new seat and the new invitation must finish while
+// that lock is held, and that lock must not block them. The test's own
+// deadline is the time limit.
 func TestInsertsDoNotWaitBehindTheTenantLock(t *testing.T) {
 	s := pgStore(t)
 	ctx := context.Background()
@@ -548,64 +553,48 @@ func TestInsertsDoNotWaitBehindTheTenantLock(t *testing.T) {
 
 	// A granted row lock does not stay in pg_locks. The demotion locks the
 	// tenant row first, then waits on the seat this transaction holds.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		select {
-		case err := <-done:
-			t.Fatalf("demotion returned before it waited on the seat: %v%s", err, describeActivity(ctx, s.db))
-		default:
-		}
-
-		n, err := blockedBy(ctx, s.db, holder)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if n > 0 {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("the demotion did not wait on the seat%s", describeActivity(ctx, s.db))
-		}
-
-		time.Sleep(20 * time.Millisecond)
-	}
+	demotion := awaitWaiter(t, s.db, holder, done, "the demotion")
 
 	// FOR NO KEY UPDATE conflicts with FOR SHARE and not with FOR KEY SHARE.
-	// A share that waits, followed by an insert that does not, is that mode.
+	// A share that is blocked, then an insert that is not, is that mode.
 	shareTx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	shareCtx, cancelShare := context.WithTimeout(context.Background(), time.Second)
-	shareStarted := time.Now()
-	var shareID string
-	shareErr := shareTx.QueryRowContext(shareCtx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR SHARE`, tn.ID).Scan(&shareID)
-	shareWait := time.Since(shareStarted)
+	shareCtx, cancelShare := context.WithCancel(context.Background())
+	t.Cleanup(cancelShare)
+	shareDone := make(chan error, 1)
+	go func() {
+		var shareID string
+		shareDone <- shareTx.QueryRowContext(shareCtx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR SHARE`, tn.ID).Scan(&shareID)
+	}()
+
+	awaitWaiter(t, s.db, demotion, shareDone, "FOR SHARE")
 	cancelShare()
+	if err := <-shareDone; err == nil {
+		t.Fatal("FOR SHARE took the tenant row while the demotion held it")
+	}
+
 	_ = shareTx.Rollback()
-	if shareErr == nil || shareWait < 200*time.Millisecond {
-		t.Fatalf("FOR SHARE did not wait on the tenant row (%s): %v", shareWait, shareErr)
-	}
+	awaitClear(t, s.db, demotion)
 
-	seatCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	_, err = s.AddMembership(seatCtx, fresh.ID, tn.ID, false, nil)
-	cancel()
-	if err != nil {
-		t.Fatalf("seating a member waited behind the tenant lock: %v", err)
-	}
+	seatDone := make(chan error, 1)
+	go func() {
+		_, err := s.AddMembership(context.Background(), fresh.ID, tn.ID, false, nil)
+		seatDone <- err
+	}()
+	awaitFinishWhileHeld(t, s.db, demotion, seatDone, "seating a member")
 
-	invCtx, cancelInv := context.WithTimeout(ctx, 2*time.Second)
-	_, err = s.CreateInvitation(invCtx, "tok-"+run, Invitation{
-		TenantID: tn.ID, Kind: "agent", UsesLeft: 1, SponsorAccess: "own",
-		ExpiresAt: time.Now().Add(time.Hour),
-	})
-	cancelInv()
-	if err != nil {
-		t.Fatalf("an invitation waited behind the tenant lock: %v", err)
-	}
+	invDone := make(chan error, 1)
+	go func() {
+		_, err := s.CreateInvitation(context.Background(), "tok-"+run, Invitation{
+			TenantID: tn.ID, Kind: "agent", UsesLeft: 1, SponsorAccess: "own",
+			ExpiresAt: time.Now().Add(time.Hour),
+		})
+		invDone <- err
+	}()
+	awaitFinishWhileHeld(t, s.db, demotion, invDone, "an invitation")
 
 	if err := block.Rollback(); err != nil {
 		t.Fatal(err)
@@ -826,6 +815,103 @@ func stillThere(t *testing.T, s *Store, identityID, tenantID string, admin bool)
 func isLockDeadlock(err error) bool {
 	var pqe *pq.Error
 	return errors.As(err, &pqe) && pqe.Code == "40P01"
+}
+
+// awaitWaiter returns one backend that waits on a lock holder has.
+// The test deadline is the only time limit.
+func awaitWaiter(t *testing.T, db *sql.DB, holder int, done <-chan error, who string) int {
+	t.Helper()
+	ctx := t.Context()
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("%s returned before it waited: %v%s", who, err, describeActivity(context.Background(), db))
+		default:
+		}
+
+		pid, err := waitingPid(ctx, db, holder)
+		if err == nil {
+			return pid
+		}
+
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("%s: %v%s", who, err, describeActivity(context.Background(), db))
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s did not wait%s", who, describeActivity(context.Background(), db))
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// awaitClear returns when no session waits on blocker.
+func awaitClear(t *testing.T, db *sql.DB, blocker int) {
+	t.Helper()
+	ctx := t.Context()
+	for {
+		n, err := blockedBy(ctx, db, blocker)
+		if err != nil {
+			t.Fatalf("lock wait: %v%s", err, describeActivity(context.Background(), db))
+		}
+
+		if n == 0 {
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("a waiter stayed on the tenant row%s", describeActivity(context.Background(), db))
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// awaitFinishWhileHeld fails when the session in done waits on blocker.
+// A slow finish is allowed. The test deadline is the time limit.
+func awaitFinishWhileHeld(t *testing.T, db *sql.DB, blocker int, done <-chan error, what string) {
+	t.Helper()
+	ctx := t.Context()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+
+			return
+		default:
+		}
+
+		n, err := blockedBy(ctx, db, blocker)
+		if err != nil {
+			t.Fatalf("%s: %v%s", what, err, describeActivity(context.Background(), db))
+		}
+
+		if n > 0 {
+			t.Fatalf("%s waited on the tenant lock%s", what, describeActivity(context.Background(), db))
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s did not finish%s", what, describeActivity(context.Background(), db))
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// waitingPid is one backend waiting on a lock the holder has.
+func waitingPid(ctx context.Context, db *sql.DB, holder int) (int, error) {
+	var pid int
+	err := db.QueryRowContext(ctx,
+		`SELECT a.pid FROM pg_stat_activity a
+		  WHERE a.datname = current_database()
+		    AND a.wait_event_type = 'Lock'
+		    AND $1 = ANY (pg_blocking_pids(a.pid))
+		  ORDER BY a.pid
+		  LIMIT 1`, holder).Scan(&pid)
+	return pid, err
 }
 
 // blockedBy counts sessions waiting on a lock the holder backend has.
