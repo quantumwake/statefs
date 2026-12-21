@@ -4,12 +4,19 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
 	"github.com/quantumwake/statefs/pkg/engine"
+	"github.com/quantumwake/statefs/replication/replicafeedpb"
 )
 
 // logLines keeps a log with all levels and answers its lines.
@@ -125,6 +132,65 @@ func TestFollowersThatWaitLogLittle(t *testing.T) {
 		if warn := check.lines.with("level=WARN"); len(warn) > 0 {
 			t.Errorf("%s: a wait for room is logged as a failure: %s", side, warn[0])
 		}
+	}
+}
+
+// waitMarks is a feed on which the second Subscribe fails. It keeps, for each
+// Subscribe, whether it says that it comes from a wait for room.
+type waitMarks struct {
+	replicafeedpb.ReplicaFeedClient
+	marks chan bool
+	calls int
+}
+
+func (w *waitMarks) Subscribe(ctx context.Context, req *replicafeedpb.SubscribeRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[replicafeedpb.FeedEntry], error) {
+	sent, _ := metadata.FromOutgoingContext(ctx)
+	w.marks <- len(sent.Get(waitedKey)) > 0
+	w.calls++
+	if w.calls == 2 {
+		return nil, status.Error(codes.Unavailable, "injected: the leader is away")
+	}
+	return w.ReplicaFeedClient.Subscribe(ctx, req, opts...)
+}
+
+// TestOnlyTheFollowAfterAWaitHasTheMark: a follow after a failure is news
+// again, also when a wait came some time before it.
+func TestOnlyTheFollowAfterAWaitHasTheMark(t *testing.T) {
+	const limit = 64 << 10
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	leader, _ := budgetEngine(t, 0)
+	follower, _ := budgetEngine(t, limit)
+	if _, err := leader.Append(ctx, "ns", makeRecs(0, 5)); err != nil {
+		t.Fatal(err)
+	}
+	_, conn := startFeed(t, leader)
+	hold := follower.ApplyRoom()
+	if !hold.Take(limit) {
+		t.Fatal("no room in an empty budget")
+	}
+	client := NewFeedClient(conn, follower, "r1", ClientOptions{ReconnectBackoff: time.Millisecond}, testLogger())
+	feed := &waitMarks{ReplicaFeedClient: client.rpc, marks: make(chan bool, 10)}
+	client.rpc = feed
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx, "ns") }()
+	waitFor(t, "the namespace to wait", budgetTestPatience, func() bool {
+		return follower.WriteBudgetStats().AppliesWaiting == 1
+	})
+	hold.Release()
+	waitFor(t, "the rows", budgetTestPatience, func() bool {
+		head, _ := follower.Head(ctx, "ns")
+		return head == 5
+	})
+	cancel()
+	<-done
+	close(feed.marks)
+	var got []bool
+	for mark := range feed.marks {
+		got = append(got, mark)
+	}
+	if want := []bool{false, true, false}; !slices.Equal(got, want) {
+		t.Fatalf("the marks are %v, want %v: new, after the wait, after the failure", got, want)
 	}
 }
 

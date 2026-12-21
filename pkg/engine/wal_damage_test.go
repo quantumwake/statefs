@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/quantumwake/statefs/pkg/types"
 	"github.com/quantumwake/statefs/pkg/wal"
@@ -322,9 +323,16 @@ func TestFileThatCannotBeWritten(t *testing.T) {
 	e2, _ := openLogged(t, cfg)
 	applyAndRead(t, e2, "ns", 60, 1)
 	waitForSealed(t, e2, "ns", 60)
-	waitForRetired(t, e2, "ns")
-	if _, err := os.Stat(paths[2]); !os.IsNotExist(err) {
-		t.Errorf("the sealed file stays (err=%v)", err)
+	deadline := time.Now().Add(testPatience)
+	for { // the file goes a moment after its segment
+		_, err := os.Stat(paths[2])
+		if os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the sealed file stays (err=%v)", err)
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
