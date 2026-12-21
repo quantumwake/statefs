@@ -22,7 +22,7 @@ import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
 import { useSearch, navigate, orgPath } from '../../lib/router'
-import { trashOf } from '../../lib/trash'
+import { trashOf, deletedPath, DELETED } from '../../lib/trash'
 import Trash from './Trash'
 import { afterDelete } from './afterDelete'
 
@@ -55,12 +55,9 @@ export function TeamNamespaces({ team, rows, details }) {
   )
 }
 
-const DELETED = 'deleted'
-const pagePath = (view = '') => orgPath(session.tenant(), 'namespaces') + (view && `?view=${view}`)
-
 export default function Namespaces({ ctx }) {
   const { view } = useSearch()
-  if (view === DELETED) return <Trash ctx={ctx} onBack={() => navigate(pagePath())} />
+  if (view === DELETED) return <Trash ctx={ctx} onBack={() => navigate(orgPath(session.tenant(), 'namespaces'))} />
   return <LiveNamespaces ctx={ctx} />
 }
 
@@ -69,7 +66,7 @@ export default function Namespaces({ ctx }) {
 function TrashButton() {
   const { on, rows } = trashOf(useResource('trash', api.trashedNamespaces))
   if (on === false) return null
-  return <TerminalButton variant="secondary" onClick={() => navigate(pagePath(DELETED))}>Deleted namespaces{rows.length ? ` · ${rows.length.toLocaleString()}` : ''}</TerminalButton>
+  return <TerminalButton variant="secondary" onClick={() => navigate(deletedPath())}>Deleted namespaces{rows.length ? ` · ${rows.length.toLocaleString()}` : ''}</TerminalButton>
 }
 
 function LiveNamespaces({ ctx }) {

@@ -36,6 +36,12 @@ export function leavable(orgs) {
   return (orgs || []).filter((t) => !t.mapped)
 }
 
+// leaveError: the words for a refused "leave an organization".
+export function leaveError(e, slug) {
+  if (e?.code === 'last_admin') return `You are the last admin of ${slug} — make someone else an admin first.`
+  return String(e?.message || e)
+}
+
 // quotaLeft: how many more organizations this account may create, or
 // null when the server did not say.
 export function quotaLeft(account) {

@@ -143,6 +143,13 @@ export default function App() {
   }, [])
   const toAccount = useCallback(() => { setAccountNote({}); navigate('/account') }, [])
 
+  // leftOrg: the person left the organization that they are in. The page goes
+  // first, then the token of the organization, which is worth nothing now.
+  const leftOrg = useCallback((slug) => {
+    setAccountNote({ notice: `You left ${slug}.` }); navigate('/account')
+    api.leaveActing(); setTick((t) => t + 1)
+  }, [])
+
   // Inside an organization, the address names the organization: one the
   // token is not for is entered (when the credential is still held) or
   // corrected back to the token's own.
@@ -166,7 +173,7 @@ export default function App() {
   let screen
   if (!config.loaded || finishing) screen = <Waiting config={config}>{finishing ? 'Signing you in…' : 'Loading…'}</Waiting>
   else if (route.name === 'org' && session.active() && route.org === tenant) {
-    screen = <OrgShell key={tenant} config={config} route={route} activity={activity} onSwitch={switchTo} onAccount={toAccount} onSignOut={out} />
+    screen = <OrgShell key={tenant} config={config} route={route} activity={activity} onSwitch={switchTo} onAccount={toAccount} onSignOut={out} onLeft={leftOrg} />
   } else if (route.name === 'account') {
     screen = <Account key={session.idToken() ? 'in' : 'out'} config={config} notice={accountNote.notice} error={accountNote.error} onOutcome={apply} onSignOut={out} />
   } else if (route.name === 'join') {

@@ -32,7 +32,7 @@ import { personParts } from '../lib/people'
 import * as sso from '../sso'
 import { candidates, redeemAndEnter, joinError, INVITE_ONLY } from '../auth/flow'
 import { parseInvite } from '../lib/invite'
-import { accountView, role, leavable, quotaLeft } from './view'
+import { accountView, role, leavable, leaveError, quotaLeft } from './view'
 import { Card } from '../auth/SignIn'
 import { Field, DialogActions, Section, Tag, Link, muted, errText } from '../ui/bits'
 
@@ -177,7 +177,7 @@ function LeaveDialog({ open, orgs, onClose, onLeft }) {
     if (!chosen || busy) return
     setErr(''); setBusy(true)
     try { await api.account.leave(chosen); close(); onLeft(chosen) } catch (e) {
-      setErr(e.code === 'last_admin' ? `You are the last admin of ${chosen} — make someone else an admin first.` : errText(e))
+      setErr(leaveError(e, chosen))
     } finally { setBusy(false) }
   }
   return (

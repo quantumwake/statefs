@@ -2,7 +2,7 @@
 // the side menu's entries, in order, with who sees them. An admin-only
 // section is hidden from a member (the server refuses its calls anyway —
 // hiding it is courtesy, never the guard).
-import { LayoutDashboard, Users, KeyRound, Fingerprint, MailPlus, Share2, UsersRound, Database, TerminalSquare, Radio, Network, Server, Plug } from 'lucide-react'
+import { LayoutDashboard, Users, KeyRound, Fingerprint, MailPlus, Share2, UsersRound, Database, TerminalSquare, Radio, Network, Server, Plug, Building2 } from 'lucide-react'
 
 export const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, blurb: 'the organization at a glance' },
@@ -17,6 +17,7 @@ export const SECTIONS = [
   { id: 'sessions', label: 'Sessions', icon: Radio, blurb: 'live tokens' },
   { id: 'plugins', label: 'Plugins', icon: Plug, admin: true, needs: 'plugins', blurb: 'connect other tools through plugin services' },
   { id: 'graph', label: 'Identity graph', icon: Network, blurb: 'members, credentials, grants on one canvas' },
+  { id: 'organization', label: 'Organization', icon: Building2, blurb: 'name, role, how people join, leave' },
 ]
 
 // describe: the side menu's second line for a section (App v2's
@@ -41,6 +42,7 @@ export function describe(id, g) {
     case 'sessions': return `${live.toLocaleString()} live`
     case 'plugins': return 'Connect other tools'
     case 'graph': return 'Everything on one canvas'
+    case 'organization': return 'Name, joining, leaving'
     default: return ''
   }
 }

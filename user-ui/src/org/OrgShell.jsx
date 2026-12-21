@@ -49,6 +49,7 @@ import Grants from './pages/Grants'
 import Teams from './pages/Teams'
 import Namespaces from './pages/Namespaces'
 import Sessions from './pages/Sessions'
+import Organization from './pages/Organization'
 
 // The heavy pages load on first visit: the overview's charts, the query
 // workspace and the identity graph's canvas.
@@ -117,7 +118,7 @@ function Connection({ state, version }) {
   )
 }
 
-export default function OrgShell({ config: runtime, route, activity, onSwitch, onAccount, onSignOut }) {
+export default function OrgShell({ config: runtime, route, activity, onSwitch, onAccount, onSignOut, onLeft }) {
   const { log } = activity
   const tenant = session.tenant()
   const isAdmin = session.isAdmin()
@@ -251,6 +252,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
     query: () => <Query ns={ns} nsMeta={nsMeta} onSelect={setQueryNs} log={log} />,
     sessions: () => <Sessions ctx={ctx} />,
     plugins: () => <Plugins ctx={ctx} config={config} />,
+    organization: () => <Organization ctx={ctx} onLeft={onLeft} />,
     graph: () => <Graph ctx={ctx} sel={sel} open={open} setOpen={setOpen} />,
   }
 
