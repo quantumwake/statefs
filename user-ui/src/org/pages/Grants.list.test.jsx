@@ -286,7 +286,7 @@ describe('an action never moves a row', () => {
     expect(order()).toEqual(before)
     expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy()
     const details = open('ana on orders')
-    expect(details.querySelector('[data-result]').textContent).toContain('Saved only for ana.')
+    await waitFor(() => expect(details.querySelector('[data-result]').textContent).toContain('Saved only for ana.')) // the line comes after the list
     // the address does not change
     expect(search()).toBe('?sort=access')
   })
@@ -324,7 +324,7 @@ describe('an action never moves a row', () => {
     expect(order()).toEqual(before)
     expect(order().indexOf('eve on orders')).toBe(at)
     const details = open('eve on orders')
-    expect(details.querySelector('[data-result]').textContent).toContain('eve no longer has a direct grant here.')
+    await waitFor(() => expect(details.querySelector('[data-result]').textContent).toContain('eve no longer has a direct grant here.')) // the line comes after the list
     expect(changeButton(details)).toBeNull()
     expect(details.textContent).toContain('This grant is removed.')
   })
@@ -446,7 +446,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
     await revoke(open('eve on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy(), SLOW)
-    expect(line('eve on orders')).toContain('eve no longer has a direct grant here.')
+    await waitFor(() => expect(line('eve on orders')).toContain('eve no longer has a direct grant here.'), SLOW) // the line comes after the list
     // the same grant again: only the Removed mark tells the rows apart (N22)
     G = [...G, row('eve', 'n-orders', 'direct', 'write')]
     ctx.reread(1)

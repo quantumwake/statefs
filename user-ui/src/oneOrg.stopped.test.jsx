@@ -34,7 +34,7 @@ it('says what stopped, and which steps are done', async () => {
     await inOneOrg('Adding members to writers', async (a) => { await api.switchTenant('acme'); await a.addTeamSeat('writers', 'bob') }).catch(() => {})
   })
   const dialog = () => screen.getByRole('dialog').textContent
-  const close = () => fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  const close = () => fireEvent.click(screen.getByText('Close')) // the word, not the cross of the dialog
   expect(dialog()).toContain('Creating talk')
   close()
   expect(dialog()).toContain('Adding members to writers')

@@ -133,7 +133,7 @@ describe('a new namespace', () => {
     moveAt = CREATE
     click('Create')
     await stopped('Creating talk', ['“talk” was created'])
-    click('Close')
+    fireEvent.click(screen.getByText('Close')) // the word, not the cross of the dialog
     expect(screen.queryByText('An action stopped')).toBeNull()
   })
 
