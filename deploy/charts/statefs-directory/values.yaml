@@ -45,6 +45,10 @@ replicas: 2
 # the first new one starts. RollingUpdate names today's behavior.
 strategy: ""
 
+# Annotations added to the directory pod. A change replaces the pods,
+# because the pod template changed. Empty adds none.
+podAnnotations: {}
+
 image:
   repository: statefs-directory
   tag: dev

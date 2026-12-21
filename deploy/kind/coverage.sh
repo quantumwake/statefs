@@ -11,9 +11,9 @@
 #   1. up.sh with STATEFS_DEMO_COVERAGE=yes: a NEW kind cluster whose
 #      directory, query and member images are built with go build -cover;
 #      their pods write coverage counters to .statefs/<name>/coverage/raw.
-#   1b. directory_strategy.sh: upgrade the directory to Recreate, then
-#      back to the default. Each must succeed, and the directory must
-#      not keep an old pod beside a new one.
+#   1b. directory_strategy.sh: upgrade the directory to Recreate with a
+#      pod annotation, then back to the default. Each must succeed.
+#      During Recreate, an old pod beside a new one fails the step.
 #   2. the smoke drills named in COVER_CHECKS (default: check trash
 #      accounts): check.py, trash_check.py, accounts_check.py.
 #   3. scales every covered Deployment and StatefulSet to zero: a Go binary

@@ -49,6 +49,7 @@ A Secret that `secrets.create` would make must not already exist outside Helm: H
 | `secrets.name` | `statefs-secrets` | The Secret `create` makes. |
 | `replicas` | `2` | Directory instances on the one database. |
 | `strategy` | `""` | How a new image replaces the directory pods. Empty leaves the field off, which is today's render. `Recreate` stops every old pod before the first new one starts. `RollingUpdate` names today's behavior. |
+| `podAnnotations` | `{}` | Annotations on the directory pod. A change replaces the pods. Empty adds none. |
 | `image.repository` / `image.tag` / `image.pullPolicy` | `statefs-directory` / `dev` / `IfNotPresent` | The directory image. |
 | `service.port` | `8090` | The directory Service's port. |
 | `imagePullSecrets` | `[]` | Pull secrets for private registries. |

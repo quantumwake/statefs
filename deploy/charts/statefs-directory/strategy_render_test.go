@@ -80,6 +80,14 @@ func TestDirectoryStrategyRender(t *testing.T) {
 	if !strings.Contains(string(values), "strategy: \"\"") {
 		t.Fatal("values.yaml does not default strategy to empty")
 	}
+
+	if !strings.Contains(string(values), "podAnnotations: {}") {
+		t.Fatal("values.yaml does not default podAnnotations to empty")
+	}
+
+	if !strings.Contains(text, ".Values.podAnnotations") {
+		t.Fatal("directory.yaml does not render podAnnotations")
+	}
 }
 
 type errStrategy string
