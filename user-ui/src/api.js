@@ -326,6 +326,8 @@ export const api = {
   namespacesWithScope: (scope, limit = 100) => get('/api/v1/cluster/namespaces?scope=' + enc(JSON.stringify(scope)) + '&limit=' + limit),
   // trashedNamespaces: the deleted namespaces that can still be restored.
   trashedNamespaces: () => get('/api/v1/cluster/namespaces?deleted=true'),
+  // restoreNamespace: out of the trash, until its last day (then 410).
+  restoreNamespace: (ns) => send('POST', '/api/v1/cluster/namespaces/' + enc(ns) + '/restore'),
   namespaceMeta: (ns) => get('/api/v1/cluster/namespaces/' + enc(ns)),
   // createNamespace: the scope is built by lib/kinds.js (what the
   // namespace is for); the server takes any labels.
