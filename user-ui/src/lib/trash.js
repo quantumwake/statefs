@@ -5,6 +5,12 @@
 // directory decides, home filters nothing.
 import { nsLabel } from '../ui/bits'
 import { holds } from './caps'
+import { session } from '../api'
+import { orgPath } from './router'
+
+// The view of the deleted namespaces, on the Namespaces page.
+export const DELETED = 'deleted'
+export const deletedPath = () => `${orgPath(session.tenant(), 'namespaces')}?view=${DELETED}`
 
 const count = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`
 

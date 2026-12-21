@@ -8,6 +8,7 @@ import {
   TerminalSecretReveal, TerminalDialog, TerminalPagedList, usePagedList, FilterChips,
 } from '@quantumwake/terminal-ux-components'
 import { Plus, Play, Copy, MessagesSquare } from 'lucide-react'
+import { seated } from '../../lib/seated'
 import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
 import { deleteWords } from '../../lib/trash'
@@ -46,7 +47,7 @@ export function TenantProperties({ graph, onSeat, onNewNamespace, onSelect }) {
     <>
       <TerminalTabViewSection look="studio" title={t.display_name || t.slug || 'organization'} items={{
         name: { content: <Prop k="Name" v={t.display_name || '—'} /> },
-        members: { content: <Prop k="Members" v={graph.members.length} /> },
+        members: { content: <Prop k="Members" v={seated(graph.members).length} /> },
         ns: { content: <Prop k="Namespaces" v={<button className="text-studio-link" onClick={() => onSelect({ type: 'namespaces' })}>{(graph.namespace_count || 0).toLocaleString()}</button>} /> },
         live: { content: <Prop k="Live sessions" v={live} /> },
         created: { content: <Prop k="Created" v={fmtDate(t.created_at)} /> },

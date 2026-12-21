@@ -524,7 +524,8 @@ async function route(req, res) {
     const sessions = {}
     for (const t of tokens.values()) if (t.tenant === T) sessions[t.membership.id] = (sessions[t.membership.id] || 0) + 1
     if (!admin) { members = members.filter((m) => m.id === me.id); creds = credsOf(a.identity.id); gs = gs.filter((g) => g.membership_id === me.id) }
-    return json(res, 200, { tenant: tenants.get(T), members, authenticators: creds, grants: gs, namespace_count: tenantNs().length, owned_counts: owned, granted_counts: granted, session_counts: sessions, page_cap: 1000 })
+    // As the directory: the tenant record of a seat has no display name.
+    return json(res, 200, { tenant: { ...tenants.get(T), display_name: '' }, members, authenticators: creds, grants: gs, namespace_count: tenantNs().length, owned_counts: owned, granted_counts: granted, session_counts: sessions, page_cap: 1000 })
   }
   // Access paths (RFC-0039 §6.3 Routes). The routes of one (seat,
   // namespace) pair, by the RFC's rules: a direct grant replaces every team
