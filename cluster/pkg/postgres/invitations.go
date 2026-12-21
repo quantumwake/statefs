@@ -20,10 +20,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
-
-	"github.com/lib/pq"
 )
 
 // Invitation is a policy an admin minted; the raw token is never stored
@@ -522,11 +521,26 @@ func (s *Store) TouchIdentityExpiry(ctx context.Context, identityID string) {
 		  WHERE id = $1 AND idle_secs > 0`, identityID)
 }
 
+// expiredIdentityBefore runs for each candidate after the list and before
+// that identity's transaction. It is nil in production. A test renews the
+// identity here, or fails one identity.
+var expiredIdentityBefore func(identityID string) error
+
 // RetireExpiredIdentities is the sweeper: an ephemeral identity whose idle
 // window has passed loses its authenticators (so no exchange can succeed
 // again) and its seats are stamped retired_at. Nothing about the rows
 // themselves is deleted — ownership, grants and audit still resolve to a
 // name. Answers how many identities were retired.
+//
+// The candidate list is read with no transaction. Each identity then has
+// its own short transaction. The identity row is locked first, as a
+// deletion locks it, and the expiry is read again under that lock. A
+// renewal that committed first keeps the identity. The seats are locked
+// in id order, the same way the other departures lock them.
+//
+// An error at one identity is logged. The sweep goes on with the next
+// one. A second sweep waits on the identity lock, then finds the keys
+// already gone and retires nothing.
 //
 // Each lapsed identity first ends the seats it stands behind, the same
 // way a departure does (retireSponsoredBy). Then its own keys and its
@@ -538,14 +552,7 @@ func (s *Store) TouchIdentityExpiry(ctx context.Context, identityID string) {
 // sweep, handing the redeemer a fresh key onto an identity this very
 // sweep meant to shut down. Swept in the same transaction.
 func (s *Store) RetireExpiredIdentities(ctx context.Context) (int, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("retire identities: %w", err)
-	}
-
-	defer func() { _ = tx.Rollback() }()
-
-	rows, err := tx.QueryContext(ctx,
+	rows, err := s.db.QueryContext(ctx,
 		`SELECT id FROM statefs_identity
 		  WHERE expires_at IS NOT NULL AND expires_at < now()
 		    AND EXISTS (SELECT 1 FROM statefs_authenticator a WHERE a.identity_id = statefs_identity.id)
@@ -570,34 +577,106 @@ func (s *Store) RetireExpiredIdentities(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("retire identities: %w", err)
 	}
 
-	if len(ids) == 0 {
-		return 0, nil
-	}
-
+	n := 0
 	for _, id := range ids {
-		if err := retireSponsoredByIdentity(ctx, tx, id); err != nil {
-			return 0, fmt.Errorf("retire identities: %w", err)
+		if expiredIdentityBefore != nil {
+			if err := expiredIdentityBefore(id); err != nil {
+				slog.Warn("retire identities: one identity", "identity", id, "error", err)
+				continue
+			}
+		}
+
+		retired, err := s.retireOneExpiredIdentity(ctx, id)
+		if err != nil {
+			slog.Warn("retire identities: one identity", "identity", id, "error", err)
+			continue
+		}
+
+		if retired {
+			n++
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM statefs_authenticator WHERE identity_id = ANY($1)`, pq.Array(ids)); err != nil {
-		return 0, fmt.Errorf("retire identities: delete authenticators: %w", err)
+	return n, nil
+}
+
+// retireOneExpiredIdentity retires one candidate, or retires nothing when
+// the identity was renewed or another sweep already took its keys.
+func (s *Store) retireOneExpiredIdentity(ctx context.Context, id string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("retire identities: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	// The identity row first, as DeleteIdentity locks it. The expiry is
+	// read again under that lock. A renewal waits, or it has committed
+	// and this read sees it.
+	var still bool
+	err = tx.QueryRowContext(ctx,
+		`SELECT expires_at IS NOT NULL AND expires_at < now()
+		    AND EXISTS (SELECT 1 FROM statefs_authenticator a WHERE a.identity_id = statefs_identity.id)
+		   FROM statefs_identity
+		  WHERE id = $1
+		    FOR UPDATE`, id).Scan(&still)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("retire identities: %w", err)
+	}
+
+	if !still {
+		return false, nil
+	}
+
+	// The seat, then the seats below it. The same order as a removal.
+	seatRows, err := tx.QueryContext(ctx,
+		`SELECT id FROM statefs_membership
+		  WHERE identity_id = $1 AND retired_at IS NULL
+		  ORDER BY id
+		    FOR NO KEY UPDATE`, id)
+	if err != nil {
+		return false, fmt.Errorf("retire identities: lock seats: %w", err)
+	}
+
+	for seatRows.Next() {
+		var seat string
+		if err := seatRows.Scan(&seat); err != nil {
+			seatRows.Close()
+			return false, fmt.Errorf("retire identities: lock seats: %w", err)
+		}
+	}
+
+	seatRows.Close()
+	if err := seatRows.Err(); err != nil {
+		return false, fmt.Errorf("retire identities: lock seats: %w", err)
+	}
+
+	if err := retireSponsoredByIdentity(ctx, tx, id); err != nil {
+		return false, fmt.Errorf("retire identities: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM statefs_authenticator WHERE identity_id = $1`, id); err != nil {
+		return false, fmt.Errorf("retire identities: delete authenticators: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM statefs_enrollment_token WHERE identity_id = ANY($1) AND used_at IS NULL`, pq.Array(ids)); err != nil {
-		return 0, fmt.Errorf("retire identities: delete enrollment tokens: %w", err)
+		`DELETE FROM statefs_enrollment_token WHERE identity_id = $1 AND used_at IS NULL`, id); err != nil {
+		return false, fmt.Errorf("retire identities: delete enrollment tokens: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE statefs_membership SET retired_at = now()
-		  WHERE identity_id = ANY($1) AND retired_at IS NULL`, pq.Array(ids)); err != nil {
-		return 0, fmt.Errorf("retire identities: retire seats: %w", err)
+		  WHERE identity_id = $1 AND retired_at IS NULL`, id); err != nil {
+		return false, fmt.Errorf("retire identities: retire seats: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("retire identities: %w", err)
+		return false, fmt.Errorf("retire identities: %w", err)
 	}
 
-	return len(ids), nil
+	return true, nil
 }

@@ -493,7 +493,7 @@ func dropRetiredCredentials(ctx context.Context, tx *sql.Tx, identityID, tenantI
 // holds (an identity deleted outright).
 func retireSponsoredByIdentity(ctx context.Context, tx *sql.Tx, identityID string) error {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, tenant_id FROM statefs_membership WHERE identity_id = $1`, identityID)
+		`SELECT id, tenant_id FROM statefs_membership WHERE identity_id = $1 ORDER BY id`, identityID)
 	if err != nil {
 		return fmt.Errorf("sponsor departs: seats: %w", err)
 	}

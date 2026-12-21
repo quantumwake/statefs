@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -259,4 +260,200 @@ func TestAnExpiredIdentityEndsTheSeatsBelowIt(t *testing.T) {
 	if !retired("child-" + run) {
 		t.Fatal("a seat below the expired identity stays live")
 	}
+}
+
+// A renewal between the candidate list and the identity lock keeps the
+// agent. The sweep reads the expiry again under the lock.
+func TestARenewalBeforeTheLockKeepsTheAgent(t *testing.T) {
+	s := pgStore(t)
+	ctx := context.Background()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	tn, err := s.CreateTenant(ctx, "renew-"+run, "Renew", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := expiredAgent(t, s, ctx, tn.ID, "host-"+run, true)
+	child := seatBelow(t, s, ctx, tn.ID, "child-"+run, host.seat)
+
+	expiredIdentityBefore = func(id string) error {
+		if id == host.id {
+			s.TouchIdentityExpiry(ctx, id)
+		}
+
+		return nil
+	}
+	t.Cleanup(func() { expiredIdentityBefore = nil })
+
+	if _, err := s.RetireExpiredIdentities(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if !seatLive(t, s, ctx, tn.ID, "host-"+run) || !seatLive(t, s, ctx, tn.ID, "child-"+run) {
+		t.Fatal("a renewal retired the agent")
+	}
+
+	if keysOf(t, s, ctx, host.id) == 0 || keysOf(t, s, ctx, child) == 0 {
+		t.Fatal("a renewal deleted the keys")
+	}
+}
+
+// Two sweeps at the same time. The second waits, finds the keys gone,
+// and returns no error.
+func TestTwoSweepsAtOnce(t *testing.T) {
+	s := pgStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	tn, err := s.CreateTenant(ctx, "twice-"+run, "Twice", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := expiredAgent(t, s, ctx, tn.ID, "host-"+run, false)
+	seatBelow(t, s, ctx, tn.ID, "child-"+run, host.seat)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	wg.Add(2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			defer wg.Done()
+			_, err := s.RetireExpiredIdentities(ctx)
+			errs <- err
+		}()
+	}
+
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if seatLive(t, s, ctx, tn.ID, "host-"+run) || seatLive(t, s, ctx, tn.ID, "child-"+run) {
+		t.Fatal("the sweep left a seat live")
+	}
+
+	if keysOf(t, s, ctx, host.id) != 0 {
+		t.Fatal("the sweep left a key")
+	}
+}
+
+// An error at one identity is logged. The sweep retires the next one.
+func TestAnErrorAtOneIdentityDoesNotStopTheSweep(t *testing.T) {
+	s := pgStore(t)
+	ctx := context.Background()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	tn, err := s.CreateTenant(ctx, "oneerr-"+run, "One", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bad := expiredAgent(t, s, ctx, tn.ID, "bad-"+run, false)
+	good := expiredAgent(t, s, ctx, tn.ID, "good-"+run, false)
+
+	expiredIdentityBefore = func(id string) error {
+		if id == bad.id {
+			return errors.New("stopped")
+		}
+
+		return nil
+	}
+	t.Cleanup(func() { expiredIdentityBefore = nil })
+
+	if _, err := s.RetireExpiredIdentities(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if !seatLive(t, s, ctx, tn.ID, "bad-"+run) || keysOf(t, s, ctx, bad.id) == 0 {
+		t.Fatal("the failed identity was retired")
+	}
+
+	if seatLive(t, s, ctx, tn.ID, "good-"+run) || keysOf(t, s, ctx, good.id) != 0 {
+		t.Fatal("the next identity was not retired")
+	}
+}
+
+type expiredSeat struct {
+	id, seat string
+}
+
+func expiredAgent(t *testing.T, s *Store, ctx context.Context, tenant, name string, idle bool) expiredSeat {
+	t.Helper()
+	id, err := s.CreateIdentity(ctx, name, "agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var seat string
+	if err := s.db.QueryRowContext(ctx,
+		`INSERT INTO statefs_membership (identity_id, tenant_id, is_admin) VALUES ($1, $2, true) RETURNING id`,
+		id.ID, tenant).Scan(&seat); err != nil {
+		t.Fatal(err)
+	}
+
+	q := `UPDATE statefs_identity SET expires_at = now() - interval '1 hour' WHERE id = $1`
+	if idle {
+		q = `UPDATE statefs_identity SET expires_at = now() - interval '1 hour', idle_secs = 3600 WHERE id = $1`
+	}
+
+	if _, err := s.db.ExecContext(ctx, q, id.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO statefs_authenticator (identity_id, kind, material, caps) VALUES ($1, 'api_key', $2, 'read')`,
+		id.ID, name); err != nil {
+		t.Fatal(err)
+	}
+
+	return expiredSeat{id: id.ID, seat: seat}
+}
+
+func seatBelow(t *testing.T, s *Store, ctx context.Context, tenant, name, sponsor string) string {
+	t.Helper()
+	id, err := s.CreateIdentity(ctx, name, "agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO statefs_membership (identity_id, tenant_id, is_admin, sponsor_id) VALUES ($1, $2, false, $3)`,
+		id.ID, tenant, sponsor); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO statefs_authenticator (identity_id, kind, material, caps) VALUES ($1, 'api_key', $2, 'read')`,
+		id.ID, name); err != nil {
+		t.Fatal(err)
+	}
+
+	return id.ID
+}
+
+func seatLive(t *testing.T, s *Store, ctx context.Context, tenant, name string) bool {
+	t.Helper()
+	var live bool
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT m.retired_at IS NULL
+		   FROM statefs_membership m
+		   JOIN statefs_identity i ON i.id = m.identity_id
+		  WHERE i.username = $1 AND m.tenant_id = $2`, name, tenant).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+
+	return live
+}
+
+func keysOf(t *testing.T, s *Store, ctx context.Context, identityID string) int {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM statefs_authenticator WHERE identity_id = $1`, identityID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+
+	return n
 }
