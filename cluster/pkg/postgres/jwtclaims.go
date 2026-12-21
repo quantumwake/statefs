@@ -233,17 +233,47 @@ func (s *Store) DisableJWTMembership(ctx context.Context, tenantID, username str
 
 	defer func() { _ = tx.Rollback() }()
 
-	var membershipID, identityID string
-	err = tx.QueryRowContext(ctx,
-		`UPDATE statefs_membership m SET retired_at = COALESCE(m.retired_at, now())
-		   FROM statefs_identity i
-		  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2
-		  RETURNING m.id, m.identity_id`, tenantID, username).Scan(&membershipID, &identityID)
+	// Same first lock as leave, demotion and removal.
+	var locked string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR UPDATE`, tenantID).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 
 	if err != nil {
+		return false, fmt.Errorf("disable membership: tenant: %w", err)
+	}
+
+	var membershipID, identityID string
+	var isAdmin bool
+	var retired sql.NullTime
+	err = tx.QueryRowContext(ctx,
+		`SELECT m.id, m.identity_id, m.is_admin, m.retired_at
+		   FROM statefs_membership m JOIN statefs_identity i ON i.id = m.identity_id
+		  WHERE m.tenant_id = $1 AND i.username = $2
+		  FOR UPDATE OF m`, tenantID, username).Scan(&membershipID, &identityID, &isAdmin, &retired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("disable membership: %w", err)
+	}
+
+	if isAdmin && !retired.Valid {
+		others, err := otherLiveAdmins(ctx, tx, tenantID, membershipID, true)
+		if err != nil {
+			return false, fmt.Errorf("disable membership: admins: %w", err)
+		}
+
+		if others == 0 {
+			return false, ErrLastAdmin
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE statefs_membership SET retired_at = COALESCE(retired_at, now()) WHERE id = $1`,
+		membershipID); err != nil {
 		return false, fmt.Errorf("disable membership: %w", err)
 	}
 

@@ -678,11 +678,9 @@ func (s *Store) SetMembershipAdmin(ctx context.Context, tenantID, username strin
 	}
 
 	if currently && !retired.Valid {
-		var others int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM statefs_membership
-			  WHERE tenant_id = $1 AND is_admin AND retired_at IS NULL AND id <> $2`,
-			tenantID, membershipID).Scan(&others); err != nil {
+		// A demotion does not retire the sponsored agents, so they count.
+		others, err := otherLiveAdmins(ctx, tx, tenantID, membershipID, false)
+		if err != nil {
 			return false, fmt.Errorf("set admin: admins: %w", err)
 		}
 
@@ -747,19 +745,46 @@ func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string)
 
 	defer func() { _ = tx.Rollback() }()
 
-	// The seat is read (and locked) first: what it sponsors has to be
+	// Same first lock as leave and demotion, so a removal cannot pass
+	// the count while one of those is between its count and its commit.
+	var locked string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR UPDATE`, tenantID).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("remove membership: tenant: %w", err)
+	}
+
+	// The seat is read (and locked) next: what it sponsors has to be
 	// retired while sponsor_id still names it, because deleting the row
 	// sets every sponsor_id that points at it to NULL.
 	var membershipID, identityID string
+	var isAdmin bool
+	var retired sql.NullTime
 	err = tx.QueryRowContext(ctx,
-		`SELECT m.id, m.identity_id FROM statefs_membership m JOIN statefs_identity i ON i.id = m.identity_id
-		  WHERE m.tenant_id = $1 AND i.username = $2 FOR UPDATE OF m`, tenantID, username).Scan(&membershipID, &identityID)
+		`SELECT m.id, m.identity_id, m.is_admin, m.retired_at
+		   FROM statefs_membership m JOIN statefs_identity i ON i.id = m.identity_id
+		  WHERE m.tenant_id = $1 AND i.username = $2 FOR UPDATE OF m`,
+		tenantID, username).Scan(&membershipID, &identityID, &isAdmin, &retired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 
 	if err != nil {
 		return false, fmt.Errorf("remove membership: %w", err)
+	}
+
+	if isAdmin && !retired.Valid {
+		others, err := otherLiveAdmins(ctx, tx, tenantID, membershipID, true)
+		if err != nil {
+			return false, fmt.Errorf("remove membership: admins: %w", err)
+		}
+
+		if others == 0 {
+			return false, ErrLastAdmin
+		}
 	}
 
 	if err := retireSponsoredBy(ctx, tx, membershipID, identityID, tenantID); err != nil {

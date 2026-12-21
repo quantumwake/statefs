@@ -311,6 +311,42 @@ func (s *Store) CreateAccountTenant(ctx context.Context, identityID, slug, displ
 	return t, nil
 }
 
+// otherLiveAdmins counts the live administrators of tenantID, other than
+// membershipID, who can still sign in after this transaction. The caller
+// holds the tenant row FOR UPDATE, so leave, demotion and removal share
+// one count.
+//
+// retireSponsored is true when this transaction retires every agent and
+// service membershipID sponsors (leave, removal, disable). Those seats
+// are not administrators who remain. A seat with sponsor_signin whose
+// sponsor is membershipID is not one either: the gate refuses it once
+// that sponsor is gone, and a person in that state is not retired.
+//
+// A demotion passes false. It does not retire the seat, and it does not
+// retire what that seat sponsors, so those administrators still count.
+// A sponsor_signin seat whose sponsor is already gone or retired counts
+// on no path.
+func otherLiveAdmins(ctx context.Context, tx *sql.Tx, tenantID, membershipID string, retireSponsored bool) (int, error) {
+	var n int
+	err := tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM statefs_membership m
+		  JOIN statefs_identity i ON i.id = m.identity_id
+		 WHERE m.tenant_id = $1 AND m.is_admin AND m.retired_at IS NULL AND m.id <> $2
+		   AND NOT (
+		     m.sponsor_signin
+		     AND NOT EXISTS (
+		       SELECT 1 FROM statefs_membership sm
+		        WHERE sm.id = m.sponsor_id AND sm.retired_at IS NULL
+		          AND NOT ($3 AND sm.id = $2)))
+		   AND NOT ($3 AND m.sponsor_id = $2 AND i.kind IN ('agent', 'service'))`,
+		tenantID, membershipID, retireSponsored).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("live admins: %w", err)
+	}
+
+	return n, nil
+}
+
 // LeaveAccountTenant retires the account's own live seat in the tenant
 // slug, and what that seat sponsors (retireSponsoredBy). ErrNotMember: no such tenant or no live seat of this account
 // there; ErrLastAdmin: the seat is the tenant's last live admin.
@@ -339,7 +375,9 @@ func (s *Store) LeaveAccountTenant(ctx context.Context, identityID, slug string)
 	var membershipID string
 	var isAdmin bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, is_admin FROM statefs_membership WHERE identity_id = $1 AND tenant_id = $2 AND retired_at IS NULL`,
+		`SELECT id, is_admin FROM statefs_membership
+		  WHERE identity_id = $1 AND tenant_id = $2 AND retired_at IS NULL
+		  FOR UPDATE`,
 		identityID, tenantID).Scan(&membershipID, &isAdmin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotMember
@@ -350,16 +388,8 @@ func (s *Store) LeaveAccountTenant(ctx context.Context, identityID, slug string)
 	}
 
 	if isAdmin {
-		var others int
-		// An agent or a service this seat sponsors is retired later in
-		// this same transaction, so it is not an administrator who remains.
-		// A person stays, sponsored or not, and does count.
-		if err := tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM statefs_membership m
-			  JOIN statefs_identity i ON i.id = m.identity_id
-			  WHERE m.tenant_id = $1 AND m.is_admin AND m.retired_at IS NULL AND m.id <> $2
-			    AND NOT (m.sponsor_id = $2 AND i.kind IN ('agent', 'service'))`,
-			tenantID, membershipID).Scan(&others); err != nil {
+		others, err := otherLiveAdmins(ctx, tx, tenantID, membershipID, true)
+		if err != nil {
 			return fmt.Errorf("account leave: admins: %w", err)
 		}
 

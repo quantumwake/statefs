@@ -4,11 +4,15 @@
 
 ### Fixed
 
-- The last administrator of a tenant cannot give up that role. `PATCH
-  /api/v1/tenant/members/{name}` answers 409 `last_admin`, as leave does.
-  Leave does not count an administrator agent or service that the
-  leaver sponsors: that same leave retires them, so they are not an
-  administrator who remains.
+- The last administrator of a tenant cannot give up that role. Leave,
+  `PATCH /api/v1/tenant/members/{name}` and `DELETE
+  /api/v1/tenant/members/{name}` answer 409 `last_admin`. The delete
+  retires an identity-provider seat instead of removing it, and that
+  path gives the same 409. One count serves all three. It skips an
+  agent or a service the same transaction retires, and a seat with
+  `sponsor_signin` whose sponsor is that seat: the seat stops signing
+  in, and a person in that state is not retired. A demotion retires
+  nothing, so an administrator that seat sponsors still counts.
 
 ## v0.7.5 (2026-12-20)
 

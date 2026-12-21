@@ -1651,6 +1651,11 @@ func (s *Server) removeOrdinaryMember(w http.ResponseWriter, r *http.Request, a 
 
 	removed, err := s.identity.RemoveMembership(r.Context(), a.tenant.ID, m.Username)
 	if err != nil {
+		if errors.Is(err, postgres.ErrLastAdmin) {
+			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot give up that role")
+			return
+		}
+
 		s.writeInternal(w, r, err)
 		return
 	}
@@ -1676,6 +1681,11 @@ func (s *Server) removeOrdinaryMember(w http.ResponseWriter, r *http.Request, a 
 func (s *Server) disableIdentityProviderMember(w http.ResponseWriter, r *http.Request, a actor, m postgres.Membership) {
 	disabled, err := s.identity.DisableJWTMembership(r.Context(), a.tenant.ID, m.Username)
 	if err != nil {
+		if errors.Is(err, postgres.ErrLastAdmin) {
+			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot give up that role")
+			return
+		}
+
 		s.writeInternal(w, r, err)
 		return
 	}
