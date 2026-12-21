@@ -57,6 +57,15 @@ storageClass: ""
 podSecurityContext:
   fsGroup: 10001
 
+# Annotations of the member pods ({} = none). A change of this value restarts
+# the members, as each change of the pod template does. A value must be a
+# string: write "false", not false. For example, to tell the Kubernetes
+# cluster autoscaler not to remove a node that holds a member:
+#   podAnnotations:
+#     cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+# Such a node then stays, also when it has little work.
+podAnnotations: {}
+
 # Members of one group must not share a node (requiredDuringScheduling).
 # OFF for single-node rigs (kind); ON for any real cluster.
 antiAffinity: false

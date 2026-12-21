@@ -52,6 +52,11 @@
 
 ### Added
 
+- statefs-group chart: `podAnnotations`, annotations of the member pods.
+  Empty by default, and the rendered StatefulSet is unchanged. With
+  `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, the cluster
+  autoscaler does not remove a node that holds a member.
+
 - statefs-directory chart: `strategy`. Empty by default, and the rendered
   Deployment is unchanged. `Recreate` stops every old directory pod before
   the first new one starts. `RollingUpdate` names today's behavior.
