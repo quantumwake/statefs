@@ -40,11 +40,12 @@ ingress (the same paths the console and parley use):
       a rollout restart; the users live on a volume): A signs in again with
       its password and exchanges into acme
   19  sponsored agents (RFC-0031 phase 2): F, an admin of acme signed in
-      through the provider, mints an agent invitation (an api key is still
-      refused); an agent enrolls its own key, exchanges a signed
-      assertion, creates a namespace and appends a row
+      through the provider, mints an agent invitation and a sponsored
+      api key (the key names F's seat); an agent enrolls its own key,
+      exchanges a signed assertion, creates a namespace and appends a row
   20  F leaves acme: F's agent no longer exchanges, its live token gets no
-      ticket, and F's invitation no longer redeems
+      ticket, F's api key no longer exchanges (401), and F's invitation
+      no longer redeems
   21  more than one audience: the trust file is narrowed to [parley] (a
       parley device token, aud [parley, statefs] azp parley, is accepted;
       a console token, aud statefs, is refused), then to [statefs] (the
@@ -645,6 +646,8 @@ class Drill:
             f_status, f_out = self.acting(f, acme)
             f_claims, f_tok = f_out.get("claims") or {}, f_out.get("token", "")
             key_status, key_out = self.api("POST", "/api/v1/tenant/authenticators", f_tok, {"kind": "api_key", "label": "x"})
+            auth = key_out.get("authenticator") or {}
+            raw_key = key_out.get("key") or ""
             mint_status, minted = self.api("POST", "/api/v1/tenant/invitations", f_tok, {"kind": "agent", "name_prefix": "bot", "uses": 2})
             agent_inv = minted.get("token", "")
             policy = minted.get("invitation") or {}
@@ -656,11 +659,12 @@ class Drill:
             ns, rows = self.agent_posts(agent_tok)
             self.step(19, "an id_token admin enrolls a sponsored agent that posts",
                       f_status == 200 and f_claims.get("via") == "id_token" and f_claims.get("is_admin") is True
-                      and key_status == 403 and key_out.get("code") == "identity_provider_session"
+                      and key_status == 200 and auth.get("kind") == "api_key" and bool(raw_key)
+                      and auth.get("sponsor_id") == f_claims.get("membership")
                       and mint_status == 200 and policy.get("sponsor_signin") is True and policy.get("sponsor") == f_claims.get("sub")
                       and en_status == 200 and seat.get("sponsor") == f_claims.get("sub") and seat.get("sponsor_signin") is True
                       and ex_status == 200 and (ex_out.get("claims") or {}).get("sponsor_signin") is True and rows == 1,
-                      f"F's api key HTTP {key_status} {key_out.get('code')}; agent invitation HTTP {mint_status}, sponsor "
+                      f"F's api key HTTP {key_status} sponsor {auth.get('sponsor_id')}; agent invitation HTTP {mint_status}, sponsor "
                       f"{policy.get('sponsor')}; {agent_name} enrolled HTTP {en_status}, exchanged HTTP {ex_status}, "
                       f"appended to {ns} and read back {rows} row")
         except Exception as e:  # noqa: BLE001  (the step reports it)
@@ -670,13 +674,14 @@ class Drill:
         leave_status, _ = self.api("DELETE", f"/api/v1/account/tenants/{acme}", f)
         after_status, after = self.agent_exchange(agent_name, priv)
         tk_status, tk_out = self.api("GET", f"/auth/ticket?ns={ns}&verbs=write", agent_tok)
+        key_after, _ = self.api("POST", "/auth/token", body={"api_key": raw_key})
         priv2, pub2 = self.new_agent_key()
         again_status, _ = self.enroll_agent(agent_inv, priv2, pub2)
-        self.step(20, "F leaves acme: F's agent and F's invitation stop",
+        self.step(20, "F leaves acme: F's agent, F's api key and F's invitation stop",
                   leave_status == 204 and after_status == 401 and tk_status == 403 and tk_out.get("code") == "seat_retired"
-                  and again_status == 401,
+                  and bool(raw_key) and key_after == 401 and again_status == 401,
                   f"leave HTTP {leave_status}; agent exchange HTTP {after_status}; live token's ticket HTTP {tk_status} "
-                  f"{tk_out.get('code')}; the invitation's second use HTTP {again_status}")
+                  f"{tk_out.get('code')}; api key exchange HTTP {key_after}; the invitation's second use HTTP {again_status}")
 
     def audiences(self, b_name, b_pw, acme):
         """Step 21: the directory accepts any REGISTERED audience, and a
