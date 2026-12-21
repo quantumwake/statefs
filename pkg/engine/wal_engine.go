@@ -77,19 +77,20 @@ func (e *Engine) ensureActive(ctx context.Context, namespace string, h *nsHandle
 }
 
 // nextSegmentRow is where a namespace with no active segment opens its next
-// one: after its last frozen segment, or at the sealed row count when it has
-// none. A frozen segment with no active one is what a SealTail or a Snapshot
-// leaves when its seal fails. Its rows are not in the sealed count yet, so
-// a segment opened there would start at rows that exist, and its WAL file
-// has the name of the frozen one's.
+// one: after its last frozen segment, or at the sealed row count when that is
+// higher or when it has none. A frozen segment with no active one is what a
+// SealTail or a Snapshot leaves when its seal fails. Its rows are not in the
+// sealed count yet, so a segment opened there would start at rows that exist,
+// and its WAL file has the name of the frozen one's. After a start, such a
+// segment can also stand below blocks (sealUnderBlocks).
 func (e *Engine) nextSegmentRow(ctx context.Context, namespace string, h *nsHandle) (int64, error) {
-	if row, ok := h.view.Load().totalRows(); ok {
-		return row, nil
-	}
-
 	row, err := e.manifest.GetNamespaceRowCount(ctx, namespace)
 	if err != nil {
 		return 0, fmt.Errorf("get row count: %w", err)
+	}
+
+	if tail, ok := h.view.Load().totalRows(); ok {
+		row = max(row, tail)
 	}
 
 	return row, nil
@@ -428,6 +429,13 @@ func (e *Engine) replaceActive(namespace string, h *nsHandle, active *segment) (
 func (e *Engine) logicalRowCount(ctx context.Context, namespace string) (int64, error) {
 	if v := e.loadView(namespace); v != nil {
 		if t, ok := v.totalRows(); ok {
+			if v.active == nil {
+				// Frozen segments only. A recovered one can stand below
+				// blocks when its seal failed (sealUnderBlocks).
+				sealed, err := e.sealedHead(ctx, namespace)
+				return max(t, sealed), err
+			}
+
 			return t, nil
 		}
 	}
@@ -447,8 +455,8 @@ type recovered struct {
 }
 
 // recoverSegment replays one WAL file to its first torn or corrupt record. If
-// the manifest already covers its first row, the seal committed before the
-// crash and the file is stale: it is removed. A file that cannot be taken and
+// blocks have each of its rows, the seal committed before the crash and the
+// file is stale: it is removed. A file that cannot be taken and
 // can hold rows is reported and stays (wal_damage.go).
 func (e *Engine) recoverSegment(ctx context.Context, namespace, path string) recovered {
 	res, err := e.replayWAL(namespace, path)
@@ -468,14 +476,15 @@ func (e *Engine) recoverSegment(ctx context.Context, namespace, path string) rec
 		return out
 	}
 
-	if sealed > res.Header.RowStart && e.inABlock(ctx, namespace, path) {
-		_ = os.Remove(path) // range already sealed → stale
-		out.stale = true
+	rows, err := e.unsealedRows(ctx, namespace, sealed, res)
+	if err != nil {
+		out.damage = e.keepDamaged(ctx, namespace, path, err)
 		return out
 	}
 
-	if sealed > res.Header.RowStart {
-		out.damage = e.keepDamaged(ctx, namespace, path, errRowsInNoBlock)
+	if len(rows) == 0 {
+		_ = os.Remove(path) // every row is in a block → stale
+		out.stale = true
 		return out
 	}
 
@@ -565,6 +574,7 @@ func (e *Engine) recoverWAL(ctx context.Context) error {
 			s.freeze()
 		}
 		h.view.Store(&nsView{pending: append([]*segment{}, pending...), active: active})
+		e.sealUnderBlocks(ctx, ns)
 		e.enforceFloor(ns, h) // bound resident memory if many segments were recovered
 		// Hand recovered pending segments to the seal scheduler (FIFO).
 		if len(pending) > 0 {
@@ -935,6 +945,7 @@ func (e *Engine) recoverNamespace(ctx context.Context, namespace string) error {
 	}
 
 	h.view.Store(&nsView{pending: append([]*segment{}, pending...), active: active})
+	e.sealUnderBlocks(ctx, namespace)
 	e.enforceFloor(namespace, h)
 	if len(pending) > 0 {
 		e.seal.enqueue(ctx, namespace, h)

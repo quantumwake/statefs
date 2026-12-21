@@ -159,6 +159,9 @@ type Engine struct {
 	// unbounded behavior, exactly).
 	writeBudget *writeBudget
 
+	// rowFaults holds what CheckRows found wrong, by namespace.
+	rowFaults sync.Map
+
 	// deleteGens holds each namespace's delete generation (deletegen.go,
 	// RFC-0029 C3 step 9). Never wiped by a delete.
 	deleteGens sync.Map
@@ -177,6 +180,10 @@ type Engine struct {
 	// ("install", "fill", "append-at"), so a test can run DeleteNamespace
 	// in exactly the window the delete generation guards.
 	beforeCommit func(site string)
+
+	// installStep, when set (tests only), runs behind each step of an install
+	// that changes a file or the manifest (coverage.go).
+	installStep func(step string)
 }
 
 // NewEngine creates a new storage engine with local disk storage.
@@ -284,6 +291,10 @@ func newEngineWithDeps(config Config, logger *slog.Logger, m types.Manifest, loc
 	// namespace's Head is a memory read from the first heartbeat on.
 	if err := e.seedHeads(context.Background()); err != nil {
 		e.logger.Warn("seed namespace heads failed; heads will be read on first touch", "error", err)
+	}
+
+	if err := e.checkAllRows(context.Background()); err != nil {
+		e.logger.Warn("check of the block positions failed; the next start does it again", "error", err)
 	}
 
 	// The index janitor starts only once nothing above can fail: a failed

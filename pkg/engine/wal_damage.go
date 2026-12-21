@@ -139,11 +139,6 @@ func (e *Engine) inABlock(ctx context.Context, namespace, path string) bool {
 	return int64(b.RowCount) == b.RowEnd-b.RowStart+1
 }
 
-// errRowsInNoBlock is a file that is good and has no place: rows after it are
-// sealed, and its own are not. An older version, or a file that was away for
-// some time, leaves that. The file is the only copy.
-var errRowsInNoBlock = errors.New("the file is good, but later rows are sealed and its own are in no block")
-
 // behindDamage answers the DamagedWALError of a file in front of the segment,
 // and nil when the segment may seal.
 func (e *Engine) behindDamage(namespace string, s *segment) error {

@@ -9,6 +9,15 @@
   `pressure_seals`. A member also logs `write budget under pressure` when
   it finds 3/4 of the budget held or a write refused, at most once a
   minute.
+- A member looks for rows that its blocks do not have, have two times, or
+  have at another position. It does this for each namespace when it starts,
+  and for one namespace after a bootstrap. It logs one error with the
+  namespace and the rows. `GET /status` answers `row_faults`: how many
+  namespaces have each fault. The other namespaces go on. See
+  [the guide](docs/guides/missing-rows.md).
+- A follower that lacks rows below its head asks its leader for the blocks
+  with these rows. It asks one time for each leader and term, and again when
+  the request fails.
 
 ### Fixed
 
@@ -89,6 +98,24 @@
   failed sync never put on the disk.
 - A seal stops when a WAL file returns fewer rows than it took. Only
   `MemtableMode: "wal-floor"` seals from a file.
+- A bootstrap no longer removes rows that a follower has only in its WAL.
+  When the WAL ended where a block of the leader ended, the follower
+  installed only the blocks behind that point and then removed its WAL. The
+  rows between its own blocks and the new ones were then on the leader only,
+  and the follower answered other rows at their positions. The follower
+  reported the right number of rows, so no check found the gap. Now a row
+  leaves the WAL only when a block of the same member has its position.
+- A start no longer removes a WAL file because a block stands above its
+  first row. It removes the file only when blocks have each of its rows. The
+  start seals the other rows, so a crash inside a bootstrap costs no row.
+- A bootstrap adds no position two times. When a follower's own block ended
+  inside a block of the leader, both blocks were kept. A query counted the
+  shared rows two times, and after a compaction the rows behind them stood at
+  other positions. Now the follower adds only the rows that it lacks.
+- Compaction merges only blocks that follow each other, and only blocks with
+  one row for each position. Before, it merged over a gap or an overlap, and
+  the rows behind it moved to other positions. It logs each block that it
+  passes over, one time.
 
 ## v0.7.5 (2026-12-20)
 

@@ -296,6 +296,11 @@ type Manifest interface {
 	// namespace (PERF-3).
 	NamespaceHeads(ctx context.Context) (map[string]int64, error)
 
+	// NamespacesOutOfRow names the namespaces whose ACTIVE blocks do not have
+	// each row from 0 to the last block's end one time: a gap, an overlap, or
+	// a block whose row count is not its number of positions.
+	NamespacesOutOfRow(ctx context.Context) ([]string, error)
+
 	// DeleteNamespace removes all blocks and the profile for a namespace.
 	// Returns the deleted blocks so the caller can clean up storage tiers.
 	DeleteNamespace(ctx context.Context, namespace string) ([]*Block, error)

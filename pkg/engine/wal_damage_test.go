@@ -618,7 +618,8 @@ func TestAGoodFileComesBack(t *testing.T) {
 }
 
 // TestAFileWhoseRowsAreInNoBlock: the sealed count is above the file's rows,
-// but no block has them. The file is the only copy, so it stays.
+// but no block has them. The start takes them and seals them at their place
+// (sealUnderBlocks).
 func TestAFileWhoseRowsAreInNoBlock(t *testing.T) {
 	cfg := noSweepConfig(t.TempDir())
 	paths := threeSegments(t, cfg)
@@ -633,8 +634,15 @@ func TestAFileWhoseRowsAreInNoBlock(t *testing.T) {
 	if err := os.Rename(away, paths[1]); err != nil {
 		t.Fatal(err)
 	}
-	e2, _ := openLogged(t, cfg)
-	refusesNewRows(t, e2, "ns", paths[1], 60)
+	e2 := openEngine(t, cfg)
+	defer e2.Close()
+	if sealed := sealedRows(t, e2, "ns"); sealed != 60 {
+		t.Fatalf("sealed = %d, want 60", sealed)
+	}
+	if faults := e2.RowFaults(); faults != (RowFaultCounts{}) {
+		t.Fatalf("%+v", faults)
+	}
+	applyAndRead(t, e2, "ns", 60, 5)
 }
 
 // TestTwoDamagedFiles: the repair of one of them is not enough.

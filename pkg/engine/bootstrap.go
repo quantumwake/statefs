@@ -7,15 +7,11 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 
-	"github.com/quantumwake/statefs/pkg/internal/durable"
 	"github.com/quantumwake/statefs/pkg/types"
 )
 
@@ -113,6 +109,10 @@ func (e *Engine) ReadBlockFile(ctx context.Context, namespace, blockID string) (
 // Idempotent: a block already present is skipped, so an interrupted
 // bootstrap simply resumes.
 //
+// Rows of the block that this member has sealed already are not added a
+// second time, and no row that is only in the WAL goes away before a block
+// has its position (commitInstall, coverage.go).
+//
 // InstallBlock takes its delete token on entry; a caller that checks the
 // install guard first uses InstallBlockSince with a token taken before
 // that check.
@@ -172,100 +172,20 @@ func (e *Engine) InstallBlockSince(ctx context.Context, token uint64, meta *type
 		}
 	}
 
-	tmp, _, err := e.stageLocalFile(ctx, meta.Path, bytes.NewReader(data))
-	if err != nil {
-		return fmt.Errorf("install block %s: write: %w", meta.ID, err)
-	}
-
-	if e.beforeCommit != nil {
-		e.beforeCommit("install")
-	}
-
 	install := *meta
 	install.Tier = types.TierLocal
 	install.Status = types.BlockStatusActive
-	err = e.commitIfUnchanged(meta.Namespace, token, func() error {
-		if err := e.renameIntoPlace(tmp, meta.Path); err != nil {
-			e.discardLocalFile(tmp)
-			return err
-		}
-
-		// The rename gave the block a new name, and the manifest names it
-		// next: that name must be durable first.
-		if err := durable.SyncDir(filepath.Dir(filepath.Join(e.config.LocalPath, meta.Path))); err != nil {
-			return err
-		}
-
-		return e.manifest.InsertBlock(ctx, &install)
-	})
+	err = e.installStaged(ctx, token, &install, data)
 	if errors.Is(err, ErrNamespaceDeleted) {
-		e.discardLocalFile(tmp)
 		e.logger.Warn("install block discarded: the namespace was deleted while it ran",
 			"namespace", meta.Namespace, "block_id", meta.ID)
 		return err
 	}
 	if err != nil {
-		return fmt.Errorf("install block %s: commit: %w", meta.ID, err)
+		return fmt.Errorf("install block %s: %w", meta.ID, err)
 	}
 
-	// Metering: the installed bytes join the running size counter exactly
-	// like a locally-sealed block would.
-	e.addSealedBlock(meta.Namespace, meta.RowEnd, int64(len(data)))
-
-	// A LAGGING joiner (live WAL view) whose install just extended past
-	// its own head: every WAL row below the installed coverage is now
-	// shadowed by blocks — adopt the manifest as the namespace's truth.
-	e.adoptInstalledCoverage(install.RowEnd+1, meta.Namespace)
 	return nil
-}
-
-// adoptInstalledCoverage reconciles a namespace's live WAL state with
-// block coverage that grew PAST it (a lagging member's bootstrap: its
-// head sat mid-block, so the boundary block overlaps its own WAL tail).
-// The WAL state — segments, memtable, retained files — is dropped
-// entirely: the manifest now covers everything those rows held, and the
-// next replica-apply lands at the manifest watermark in a fresh segment.
-// Reads never lose a row: they switch from (blocks + WAL tail) to
-// (blocks) covering a superset. No-op when no view exists (fresh joiner)
-// or the view is still at/ahead of the installed coverage.
-func (e *Engine) adoptInstalledCoverage(covered int64, namespace string) {
-	v := e.loadView(namespace)
-	total, ok := v.totalRows()
-	if !ok || covered <= total {
-		return
-	}
-
-	lock := e.getNamespaceLock(namespace)
-	lock.Lock()
-	defer lock.Unlock()
-
-	// Re-check under the lock (an apply may have advanced the view).
-	v = e.loadView(namespace)
-	if total, ok = v.totalRows(); !ok || covered <= total {
-		return
-	}
-
-	// Under held seals: a seal in flight on this tail is waited out, and one
-	// queued behind it finds an empty view instead of committing a block of
-	// rows the installed coverage already holds (STAB-ENG-3, the class fixed
-	// earlier in TruncateToFork). dropLiveState also returns the segments'
-	// write budget (RFC-0022 D-M8): an installed snapshot shadows the whole
-	// unsealed tail, so it is dropped, never sealed, and a follower that
-	// bootstraps repeatedly would otherwise ratchet its budget to nothing.
-	h, releaseSeals := e.holdSeals(namespace)
-	defer releaseSeals()
-	if h != nil {
-		e.dropLiveState(namespace, h)
-	}
-
-	if e.config.WALEnabled {
-		if err := os.RemoveAll(e.walDir(namespace)); err != nil {
-			e.logger.Warn("bootstrap: remove shadowed wal dir failed", "namespace", namespace, "error", err)
-		}
-	}
-
-	// Metering re-derives lazily from the manifest + (now absent) WAL.
-	e.invalidateSizes(namespace)
 }
 
 // ErrInvalidBlockID is a block id that is not one plain token.

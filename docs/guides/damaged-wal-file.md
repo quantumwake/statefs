@@ -33,7 +33,7 @@ The value of `path` is the file: `<data>/blocks/<namespace>/wal/<first row>.wal`
 
 ## 4. Decide
 
-1. Read the cause. If it is `permission denied`, `input/output error` or `row count: …`, the file can be good. Remove the cause and restart the member. Stop here if the error does not come back: the member has each row again. Rows behind the file are not put into blocks while the file cannot be read, so that this works. If the cause is `the file is good, but later rows are sealed`, the member cannot put the rows back: go on with step 2.
+1. Read the cause. If it is `permission denied`, `input/output error` or `row count: …`, the file can be good. Remove the cause and restart the member. Stop here if the error does not come back: the member has each row again. Rows behind the file are not put into blocks while the file cannot be read, so that this works.
 2. Read the head (`total_rows`) of the namespace on each other member of the group.
 3. If another member has more rows, that member has rows that this one lost. If the damaged member is the primary, make the other member the primary first. Then the damaged member is a follower, and it gets the rows from the new primary after the repair.
 4. If no other member has more rows, the rows in the file are only in the file. The repair takes them away from the namespace.
@@ -60,7 +60,7 @@ ls "$(dirname "$FILE")"
 ```
 
 - No higher number: the repair is complete. A restart is not necessary. A follower goes on in 10 seconds at most.
-- A higher number, on a follower: this copy has a gap that the feed cannot fill. Stop the member, give it an empty data volume, and start it. It copies all namespaces from the primary.
+- A higher number, on a follower: this copy has a gap that the feed cannot fill. Restart the member. It finds the gap at the start and copies the blocks with these rows from the primary ([missing rows](missing-rows.md)).
 - A higher number, on the primary: the member keeps the rows behind the damaged file. The positions of the lost rows stay empty. A page that is inside this gap answers `503 rows_unavailable`: start the read behind the gap. A longer page steps over the gap and does not say so: `next_offset` is then larger than the start plus the number of rows. A client that counts rows to get a position is wrong from there on.
 
 ## 6. Check

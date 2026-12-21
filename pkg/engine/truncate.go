@@ -177,6 +177,12 @@ func (e *Engine) TruncateToFork(
 	}
 
 	e.invalidateSizes(namespace)
+	if _, marked := e.rowFaults.Load(namespace); marked {
+		if _, err := e.CheckRows(ctx, namespace); err != nil {
+			e.logger.Warn("truncate: check of the block positions failed", "namespace", namespace, "error", err)
+		}
+	}
+
 	e.logger.Warn("forked suffix archived",
 		"namespace", namespace, "mode", report.Mode, "fork", fork, "cut", cut, "head", head,
 		"rows_archived", report.Rows, "archive", report.Dir)
