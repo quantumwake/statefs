@@ -662,4 +662,36 @@ func TestABlockOverAGapHasNotTheRows(t *testing.T) {
 	if e.inABlock(context.Background(), "ns", e.walFilePath("ns", 20)) {
 		t.Fatal("a block with fewer rows than positions counts as the home of row 20")
 	}
+	e.manifest = noRanges{up}
+	if e.inABlock(context.Background(), "ns", e.walFilePath("ns", 20)) {
+		t.Fatal("with no answer from the manifest, row 20 counts as sealed")
+	}
+}
+
+// noRanges is a manifest whose blocks cannot be read.
+type noRanges struct{ types.Manifest }
+
+func (noRanges) ListBlocksInRange(context.Context, string, int64, int64) ([]*types.Block, error) {
+	return nil, errors.New("injected: the manifest cannot be read")
+}
+
+// TestASealBehindADamagedFileIsNotAFailure: each sweep offers the held rows to
+// the sealer. That is no news, and it must not log an error each time.
+func TestASealBehindADamagedFileIsNotAFailure(t *testing.T) {
+	cfg := noSweepConfig(t.TempDir())
+	paths := threeSegments(t, cfg)
+	spoil(t, paths[1], spoilHeader)
+	e, log := openLogged(t, cfg)
+	h, ok := e.nsHandleFor("ns", false)
+	if !ok {
+		t.Fatal("the namespace has no tail")
+	}
+	e.rotateActive(context.Background(), "ns") // rows 40 to 59 are pending now
+	e.drainSeals(context.Background(), "ns", h)
+	if view := e.loadView("ns"); len(view.pending) != 1 || view.pending[0].startRow() != 40 {
+		t.Fatalf("pending = %d segments, want the one from row 40", len(view.pending))
+	}
+	if line, ok := log.line("ERROR", "seal failed"); ok {
+		t.Fatalf("a held seal is logged as a failure: %s", line)
+	}
 }
