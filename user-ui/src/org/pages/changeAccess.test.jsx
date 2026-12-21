@@ -218,6 +218,36 @@ describe('the window itself', () => {
     expect(save).toHaveBeenCalledTimes(2)
   })
 
+  it('no save before the window can say what it changes', async () => {
+    const real = global.fetch
+    let go
+    const gate = new Promise((r) => { go = r })
+    global.fetch = vi.fn(async (...a) => { await gate; return real(...a) })
+    const { el } = show(byTeam)
+    const win = await openChange(el)
+    fireEvent.click(win.getByRole('radio', { name: 'Read' }))
+    expect(win.getByText('Reading what this changes…')).toBeTruthy()
+    expect(saveButton(win).disabled).toBe(true)
+    go()
+    await waitFor(() => expect(saveButton(win).disabled).toBe(false))
+  })
+
+  it('a person who may not change the team is not offered to take the member out', async () => {
+    const { el } = show(byTeam, { canLeave: () => false })
+    const win = await openChange(el)
+    expect(win.queryByRole('button', { name: /^Take/ })).toBeNull()
+    expect(win.getByRole('button', { name: /^Stop sharing/ })).toBeTruthy()
+  })
+
+  it('more namespaces than it reads: it gives no number that is too low', async () => {
+    const real = global.fetch
+    global.fetch = vi.fn(async (url, init) => (String(url).includes('/access/seat') ? { ok: true, status: 200, json: async () => ({ items: seat, next: 'more' }) } : real(url, init)))
+    const { el } = show(byTeam)
+    const win = await openChange(el)
+    expect(await win.findByText('Changes only coder. It loses what only this team gives.')).toBeTruthy()
+    expect(win.queryByText(/loses \d/)).toBeNull()
+  })
+
   it('a second click during a save sends nothing', async () => {
     const { el, save } = show(byTeam)
     save.mockImplementation(() => new Promise(() => {}))

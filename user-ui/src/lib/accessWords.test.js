@@ -39,6 +39,7 @@ it('leaveWords and stopWords count a loss of write apart, and only through this 
   const items = [
     { username: 'x', display_name: 'one', routes: [t('a', 'write'), t('b', 'read')], effective: { access: 'write' } },
     { username: 'y', display_name: 'two', routes: [t('b', 'write')], effective: { access: 'write' } },
+    { username: 'w', display_name: 'four', routes: [t('a', 'read')], effective: { access: 'none' } }, // it had no access: it loses none
     { username: 'z', namespace: 'n-3', routes: [t('a', 'read')], effective: { access: 'read' } },
   ]
   expect(leaveWords({ who: 'Carol', member: { kind: 'person' }, team: 'a', items })).toBe('Changes only Carol. They lose 1 namespace: n-3. They lose the right to write in 1 namespace.')

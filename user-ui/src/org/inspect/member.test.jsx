@@ -56,3 +56,12 @@ describe('the teams of the seat (RFC-0039)', () => {
     expect(screen.queryByText(/In no team/)).toBeNull()
   })
 })
+
+it.each([[8, false], [9, true]])('%s namespaces of its own: search field %s', async (n, search) => {
+  global.fetch = vi.fn(async (url) => ({ ok: true, status: 200, json: async () => (String(url).includes('/auth/token') ? { token: 't', tenant: 'acme', claims: { sub: 'alice', tenant: 'acme', membership: 'm-alice', is_admin: true, caps: ['read', 'write', 'own', 'manage'] } } : { namespaces: [], grants: [] }) }))
+  await api.login('alice', 'x', 'acme')
+  const no = vi.fn()
+  render(<ThemeProvider theme={defaultTheme}><MemberDetails member={carol} graph={{ ...graph, owned_counts: { 'm-carol': n } }} grantsTick={0} onGrant={no} onCredential={no} onSelect={no} onRefresh={no} onClear={no} onShare={no} onChangeGrant={no} log={no} enrollment={{ url: null }} /></ThemeProvider>)
+  expect(await screen.findByText(new RegExp(`^Their own · ${n}$`))).toBeTruthy()
+  expect(!!screen.queryByPlaceholderText('Search by name or id')).toBe(search)
+})

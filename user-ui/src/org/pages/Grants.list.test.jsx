@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, within, waitFor, act } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
-import { changeButton, noAccess, openChange, revoke } from '../../test/changeAccess'
+import { changeButton, noAccess, openChange, revoke, saveChoice } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import Grants from './Grants'
 
@@ -288,6 +288,29 @@ describe('an action never moves a row', () => {
     expect(details.querySelector('[data-result]').textContent).toContain('ana now has a direct no-access grant here.')
     // the address does not change
     expect(search()).toBe('?sort=access')
+  })
+
+  it('Read from the window: the directory gets it, the row stays, is marked, and says the result', async () => {
+    const ctx = show(); await ready()
+    const before = order()
+    await saveChoice(await openChange(open('ana on orders')), 'Read')
+    await waitFor(() => expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy(), { timeout: 4000 })
+    expect(within(rowEl('ana on orders')).getByText('Read')).toBeTruthy()
+    expect(order()).toEqual(before)
+    expect(global.fetch.mock.calls.filter(([, i]) => i?.method === 'POST' && i.body?.includes('orders')).map(([, i]) => JSON.parse(i.body))).toEqual([{ username: 'ana', namespace: 'n-orders', access: 'read' }])
+    expect(open('ana on orders').querySelector('[data-result]').textContent).toContain('ana now has a grant of its own here.')
+    expect(ctx.log).toHaveBeenCalledWith('ana can read orders')
+  })
+
+  it('a save that the directory refuses: the window stays with the reason, and nothing says it worked', async () => {
+    const ctx = show(); await ready()
+    const real = global.fetch
+    global.fetch = vi.fn(async (url, init = {}) => (init.method === 'POST' ? { ok: false, status: 403, json: async () => ({ error: 'an administrator changes this' }) } : real(url, init)))
+    const win = await openChange(open('ana on orders'))
+    await saveChoice(win, 'Read')
+    expect((await win.findByRole('alert')).textContent).toContain('an administrator changes this')
+    expect(ctx.log).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-result]')).toBeNull()
   })
 
   it('a row that is gone stays where it was, as Removed, with the result line and no actions', async () => {
