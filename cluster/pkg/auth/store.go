@@ -1,12 +1,37 @@
 // Shared credential helpers for the store-backed providers.
 package auth
 
-import "golang.org/x/crypto/bcrypt"
+import (
+	"sync/atomic"
+	"testing"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+// passwordCost is the bcrypt cost of every hash this process makes.
+// It starts at the default cost. A test may set the minimum cost
+// before the first hash. Production has no environment variable,
+// no flag, and no configuration field that changes this cost.
+var passwordCost atomic.Int32
+
+func init() {
+	passwordCost.Store(int32(bcrypt.DefaultCost))
+}
 
 // HashPassword is the management API's hashing half.
 func HashPassword(password string) (string, error) {
-	b, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	b, err := bcrypt.GenerateFromPassword([]byte(password), int(passwordCost.Load()))
 	return string(b), err
+}
+
+// UseMinCostForTests sets the bcrypt cost to the minimum.
+// A test calls it once, before the first hash.
+// A production process panics. The call is not a configuration field.
+func UseMinCostForTests() {
+	if !testing.Testing() {
+		panic("UseMinCostForTests is only for a test")
+	}
+	passwordCost.Store(int32(bcrypt.MinCost))
 }
 
 // cutCredential splits "user:pass" (shared with the env-static provider).

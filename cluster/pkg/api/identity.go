@@ -27,6 +27,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -3928,24 +3930,39 @@ func (s *Server) verifyPassword(ctx context.Context, username, password string) 
 		// answering at once told a caller which usernames exist by the
 		// response time alone. The result is discarded; the refusal is
 		// the same "invalid credentials" either way.
-		s.passwordMatches(unknownUserHash, password)
+		s.passwordMatches(unknownUserHash(), password)
 		return postgres.PasswordMatch{}, false, nil
 	}
 
 	return p, s.passwordMatches(p.Hash, password), nil
 }
 
-// unknownUserHash is a bcrypt hash of nothing anyone presents, made once
-// at startup at the same cost as a stored one, so the unknown-username
-// path spends what a real compare spends.
-var unknownUserHash = func() string {
-	h, err := auth.HashPassword("statefs-unknown-user-" + fmt.Sprint(time.Now().UnixNano()))
-	if err != nil {
-		panic(err) // bcrypt with the default cost cannot fail on a short input
-	}
+// unknownUserHash is a bcrypt hash that no caller presents.
+// The process makes it once, through HashPassword, so an unknown
+// username spends the same compare as a wrong password.
+// Production makes it at startup, at the default cost.
+// A test makes it on first use, after the test sets the minimum cost.
+var (
+	unknownOnce sync.Once
+	unknownHash string
+)
 
-	return h
-}()
+func init() {
+	if !testing.Testing() {
+		unknownUserHash()
+	}
+}
+
+func unknownUserHash() string {
+	unknownOnce.Do(func() {
+		h, err := auth.HashPassword("statefs-unknown-user-" + fmt.Sprint(time.Now().UnixNano()))
+		if err != nil {
+			panic(err) // a short input cannot fail bcrypt
+		}
+		unknownHash = h
+	})
+	return unknownHash
+}
 
 // passwordMatches is auth.CheckPassword behind a seam, so a test can count
 // compares without waiting on bcrypt.
