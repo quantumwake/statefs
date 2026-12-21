@@ -2,7 +2,7 @@
 // late in these tests, and the person moves in between: the request must not
 // run in the new organization, and a late renewal must not move the session.
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { api, session, signOut, onSessionEnd } from './api'
+import { adoptIdTokenExchange, api, session, setIdToken, signOut, onSessionEnd } from './api'
 
 const PATH = '/api/v1/tenant/person-invitations'
 const answer = (status, body) => ({ ok: status < 300, status, json: async () => body })
@@ -69,6 +69,51 @@ describe.each(KINDS)('api: a %s stays in the organization it started in', (_meth
     await last().answer(answer(200, { ok: 1 }))
     expect(await p).toEqual({ value: { ok: 1 } })
     expect(requests(sent)).toEqual(['Bearer tok-acme', 'Bearer tok-acme-2'])
+  })
+
+  it('is not sent again after A to B to A, when the 401 comes late', async () => {
+    const p = start()
+    const first = sent[0]
+    await switchToLab()
+    const back = api.switchTenant('acme')
+    await last().answer(tokenFor('acme', '-back'))
+    await back
+    const before = sent.length
+    await first.answer(expired())
+    expect((await p).error.code).toBe('org_changed')
+    expect(sent.length).toBe(before)
+    expect(sessionStorage.getItem('statefs_token')).toBe('tok-acme-back')
+    expect(ended).not.toHaveBeenCalled()
+  })
+
+  it('a late renewal does not replace the token after A to B to A', async () => {
+    const p = start()
+    await sent[0].answer(expired())
+    const renewal = last()
+    await switchToLab()
+    const back = api.switchTenant('acme')
+    await last().answer(tokenFor('acme', '-back'))
+    await back
+    await renewal.answer(tokenFor('acme', '-old'))
+    expect((await p).error.code).toBe('org_changed')
+    expect(requests(sent)).toEqual(['Bearer tok-acme'])
+    expect(sessionStorage.getItem('statefs_token')).toBe('tok-acme-back')
+  })
+
+  it('is not sent again as the next person of the same organization', async () => {
+    const p = start()
+    const first = sent[0]
+    signOut()
+    const bob = api.login('bob', 'demo', 'acme')
+    await last().answer(answer(200, { token: 'tok-bob', tenant: 'acme', memberships: ['acme'], claims: { sub: 'bob', tenant: 'acme' } }))
+    await bob
+    const before = sent.length
+    await first.answer(expired())
+    expect((await p).error.code).toBe('org_changed')
+    expect(sent.length).toBe(before)
+    expect(session.username()).toBe('bob')
+    expect(sessionStorage.getItem('statefs_token')).toBe('tok-bob')
+    expect(ended).not.toHaveBeenCalled()
   })
 
   it('two requests that expire together both renew and both run', async () => {
@@ -188,18 +233,82 @@ describe.each(KINDS)('api: a %s stays in the organization it started in', (_meth
   })
 })
 
-describe('api: a switch that ends after the sign-out', () => {
-  it('does not sign the person in again', async () => {
-    signOut()
-    const sent = directory()
+describe('api: the last thing that the person asked for wins', () => {
+  let sent
+  const caught = (p) => p.then(() => null, (e) => e)
+  beforeEach(async () => {
+    signOut(); sessionStorage.clear()
+    sent = directory()
     const signedIn = api.login('alice', 'demo', 'acme')
     await sent[0].answer(tokenFor('acme'))
     await signedIn
-    const moving = api.switchTenant('lab').catch((e) => e)
+    sent.length = 0
+  })
+
+  it.each([['the last answers first', [1, 0]], ['the first answers first', [0, 1]]])('two switches: %s', async (_name, order) => {
+    const asked = [caught(api.switchTenant('lab')), caught(api.switchTenant('zed'))]
+    for (const i of order) await sent[i].answer(tokenFor(sent[i].tenant))
+    expect((await asked[0]).code).toBe('org_changed')
+    expect(await asked[1]).toBeNull()
+    expect(session.tenant()).toBe('zed')
+  })
+
+  it('a switch that ends after the sign-out does not sign the person in again', async () => {
+    const moving = caught(api.switchTenant('lab'))
     signOut()
-    await sent[1].answer(tokenFor('lab'))
+    await sent[0].answer(tokenFor('lab'))
     expect((await moving).code).toBe('org_changed')
     expect(session.active()).toBe(false)
     expect(session.canEnter()).toBe(false)
+  })
+
+  it('a switch that ends after the person left for the account screen does not enter', async () => {
+    const moving = caught(api.switchTenant('lab'))
+    api.leaveActing()
+    await sent[0].answer(tokenFor('lab'))
+    expect((await moving).code).toBe('org_changed')
+    expect(session.active()).toBe(false)
+  })
+
+  it('a switch that ends after a sign-in at the provider does not replace it', async () => {
+    const moving = caught(api.switchTenant('lab'))
+    adoptIdTokenExchange('id', { token: 'tok-sso', tenant: 'zed', memberships: ['zed'], claims: { sub: 'bob', tenant: 'zed' } })
+    await sent[0].answer(tokenFor('lab'))
+    expect((await moving).code).toBe('org_changed')
+    expect(session.username()).toBe('bob')
+  })
+
+  it('a renewal is not a thing that the person asked for: it does not stop a switch', async () => {
+    const p = api.personInvitations()
+    await sent[0].answer(expired())
+    const moving = api.switchTenant('lab')
+    await sent[1].answer(tokenFor('acme', '-2'))
+    await sent[2].answer(tokenFor('lab'))
+    await moving
+    await sent[3].answer(answer(200, {}))
+    await p
+    expect(session.tenant()).toBe('lab')
+  })
+
+  it('"choose an organization" keeps the credential of the open session', async () => {
+    const other = caught(api.signIn({ username: 'bob', password: 'demo' }, ''))
+    await sent[0].answer(answer(400, { memberships: ['acme', 'lab'] }))
+    expect((await other).memberships).toEqual(['acme', 'lab'])
+    const p = api.personInvitations()
+    await sent[1].answer(expired())
+    expect(JSON.parse(global.fetch.mock.calls.at(-1)[1].body).username).toBe('alice')
+    await sent[2].answer(tokenFor('acme', '-2'))
+    await sent[3].answer(answer(200, {}))
+    await p
+  })
+
+  it('an account answer that ends after the sign-out is not kept for the next person', async () => {
+    setIdToken('id')
+    const reads = [api.account.get(), api.account.ensure()]
+    signOut()
+    for (const c of [...sent]) await c.answer(answer(200, { email: 'alice@example.test', tenants: [{ slug: 'acme', display_name: 'Acme' }] }))
+    await Promise.all(reads)
+    expect(session.account()).toBeNull()
+    expect(session.displayName()).toBe('')
   })
 })

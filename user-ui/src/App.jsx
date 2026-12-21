@@ -22,7 +22,7 @@
 // nothing read in one organization is ever shown in another.
 import { useCallback, useEffect, useState } from 'react'
 import { ThemeProvider, defaultTheme, TerminalContainer } from '@quantumwake/terminal-ux-components'
-import { api, session, signOut, onSessionEnd } from './api'
+import { api, session, signOut, onSessionEnd, movedAway } from './api'
 import * as sso from './sso'
 import { captureReturn, heldReturn } from './lib/plugins'
 import { connectLink, holdConnect, heldConnect, connectPath } from './lib/pluginPeople'
@@ -128,7 +128,7 @@ export default function App() {
 
   const out = useCallback(() => { signOut(); setChoices(null); setTick((t) => t + 1); navigate('/signin') }, [])
   const switchTo = useCallback(async (tenant) => {
-    try { await api.switchTenant(tenant); setTick((t) => t + 1); navigate(orgPath(tenant)) } catch (e) { activity.log('switch failed: ' + errText(e)) }
+    try { await api.switchTenant(tenant); setTick((t) => t + 1); navigate(orgPath(tenant)) } catch (e) { if (!movedAway(e)) activity.log('switch failed: ' + errText(e)) }
   }, [activity])
   // enterFor: into the organization a plugin's connect link names (the
   // connect card reads the link again there).
@@ -149,7 +149,8 @@ export default function App() {
   const tenant = session.tenant()
   useEffect(() => {
     if (finishing || route.name !== 'org' || !session.active() || !tenant || route.org === tenant) return
-    api.enter(route.org).then(() => setTick((t) => t + 1)).catch(() => navigate(orgPath(tenant), { replace: true }))
+    // Overtaken by a later switch or a sign-out: the address is theirs now.
+    api.enter(route.org).then(() => setTick((t) => t + 1)).catch((e) => { if (!movedAway(e)) navigate(orgPath(tenant), { replace: true }) })
   }, [finishing, route.name, route.org, tenant])
 
   // Where an address with no organization goes.
