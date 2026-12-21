@@ -117,7 +117,7 @@ describe('the actions of an open seat', () => {
     expect(screen.queryByRole('button', { name: 'Remove from organization' })).toBeNull()
     fireEvent.click(row('Carol Diaz'))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove from organization' }))
-    accept()
+    accept('Remove from organization')
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/members/carol', undefined]))
     expect(c.refresh).toHaveBeenCalled()
   })

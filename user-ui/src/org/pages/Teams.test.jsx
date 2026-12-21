@@ -561,6 +561,20 @@ describe('stop sharing a namespace with the team, in the window "Change access"'
     expect(f.onDone).toHaveBeenCalled()
   })
 
+  it('after it, keyboard focus is on the row of the team', async () => {
+    await login('alice')
+    render(wrap(<>
+      <Teams ctx={{ teams, people: PEOPLE, select: vi.fn(), openDialog: vi.fn(), showGraph: vi.fn(), log, routeTeam: '' }} />
+      <TeamGrantDialog target={{ team: 'reviewers', namespace: 'n-orders', label: 'orders' }} team={REVIEWERS} log={log} onClose={vi.fn()} onDone={vi.fn()} />
+    </>))
+    fireEvent.click(await screen.findByRole('button', { name: /^Stop sharing/ }))
+    const seen = vi.spyOn(HTMLElement.prototype, 'focus')
+    accept()
+    // The window is still drawn here (the shell closes it), so ask where focus was sent.
+    await waitFor(() => expect(seen.mock.contexts.some((el) => el.closest?.('[id^="team-"]') && el.hasAttribute('aria-expanded'))).toBe(true))
+    seen.mockRestore()
+  })
+
   it('Cancel goes back to the window and changes nothing', async () => {
     const f = await open()
     fireEvent.click(await screen.findByRole('button', { name: /^Stop sharing/ }))
