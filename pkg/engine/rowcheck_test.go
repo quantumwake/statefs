@@ -3,8 +3,10 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -197,5 +199,39 @@ func TestACutOfANamespaceWithAGap(t *testing.T) {
 		if got := e.NamespacesMissingRows(); len(got) != tc.missing {
 			t.Fatalf("after a cut at %d: %v", tc.row, got)
 		}
+	}
+}
+
+// TestTheStartFindsAGapInsideTheTail: no block has a row yet, and a WAL file
+// in the middle is gone. The query over the blocks sees nothing of this. The
+// start says it, and the member does not wait for a second start.
+func TestTheStartFindsAGapInsideTheTail(t *testing.T) {
+	for name, seal := range map[string]bool{"first rows in the WAL": false, "first rows in a block": true} {
+		t.Run(name, func(t *testing.T) {
+			cfg := coverageConfig(t)
+			cfg.WALRetainUnacked = false
+			e := openEngine(t, cfg)
+			applyRows(t, e, 0, 20)
+			if seal {
+				sealTail(t, e)
+			}
+			e.sealErr = func() error { return errors.New("injected: no seal") }
+			for from := 20; from < 60; from += 20 {
+				e.rotateActive(context.Background(), "ns")
+				applyRows(t, e, from, from+20)
+			}
+			e.stopSealer()
+			crash(e)
+			if err := os.Remove(e.walFilePath("ns", 20)); err != nil {
+				t.Fatal(err)
+			}
+
+			e = openEngine(t, cfg)
+			defer e.Close()
+			stored, _ := e.rowFaults.Load("ns")
+			if want := (RowFaults{Missing: []RowRange{{20, 40}}}); !reflect.DeepEqual(stored, want) {
+				t.Fatalf("the start found %+v, want %+v", stored, want)
+			}
+		})
 	}
 }

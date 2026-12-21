@@ -65,17 +65,23 @@ func (e *Engine) RowsWanted(ctx context.Context, namespace string, end int64) ([
 // heldRows reads the tail before the blocks: a seal between the two moves rows
 // from the first to the second, so no row is missed.
 func (e *Engine) heldRows(ctx context.Context, namespace string) ([]RowRange, []*types.Block, error) {
-	var tail []RowRange
-	for _, s := range e.loadView(namespace).allSegments() {
-		tail = append(tail, RowRange{s.startRow(), s.nextRow()})
-	}
-
+	tail := e.tailRanges(namespace)
 	blocks, err := e.manifest.ListBlocks(ctx, namespace)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list blocks of %s: %w", namespace, err)
 	}
 
 	return tail, blocks, nil
+}
+
+// tailRanges is the rows of each unsealed segment, in row order.
+func (e *Engine) tailRanges(namespace string) []RowRange {
+	var tail []RowRange
+	for _, s := range e.loadView(namespace).allSegments() {
+		tail = append(tail, RowRange{s.startRow(), s.nextRow()})
+	}
+
+	return tail
 }
 
 func inOrder(a, b []RowRange) []RowRange {
