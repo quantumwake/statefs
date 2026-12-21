@@ -78,7 +78,7 @@ func whyUnreadable(headerErr error) string {
 // removeStagedWALs removes the files a crash inside wal.Create left under
 // their staging name. No rows are ever written under that name.
 func (e *Engine) removeStagedWALs(walDirs string) {
-	staged, _ := filepath.Glob(filepath.Join(walDirs, "*.wal"+wal.StagingSuffix))
+	staged, _ := filepath.Glob(filepath.Join(walDirs, wal.StagingPattern))
 	for _, path := range staged {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			e.logger.Warn("wal recovery: remove a staged wal file failed", "path", path, "error", err)

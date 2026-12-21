@@ -40,7 +40,9 @@ func (d *faultDisk) attach(e *Engine) { e.wrapWAL = d.wrap }
 
 func (d *faultDisk) wrap(real wal.File) wal.File {
 	// A file can get its name by a rename; *os.File keeps the one it opened.
-	path := strings.TrimSuffix(real.(*os.File).Name(), ".new")
+	// The file still has its staging name: <path>.<number>.new.
+	path, _, _ := strings.Cut(real.(*os.File).Name(), ".wal.")
+	path = strings.TrimSuffix(path, ".wal") + ".wal"
 	f := &faultFile{File: real, disk: d, path: path}
 	f.cached, _ = os.ReadFile(f.path) // the header, or what recovery wrote again and synced
 	f.clean = len(f.cached)

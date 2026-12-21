@@ -106,7 +106,8 @@ func TestRestartClearsAWALFileWithNoRows(t *testing.T) {
 			}
 			plant(e.walFilePath("quiet", 20))
 			plant(e.walFilePath("newer", 0))
-			plant(e.walFilePath("quiet", 20) + wal.StagingSuffix)
+			plant(e.walFilePath("quiet", 20) + ".new")
+			plant(e.walFilePath("quiet", 20) + ".0123456789abcdef.new")
 			crash(e)
 
 			// A clean stop seals the tail, so the next segment starts at 20.
@@ -119,7 +120,7 @@ func TestRestartClearsAWALFileWithNoRows(t *testing.T) {
 			defer e3.Close()
 			for _, path := range []string{
 				e3.walFilePath("quiet", 20), e3.walFilePath("newer", 0),
-				e3.walFilePath("quiet", 20) + wal.StagingSuffix,
+				e3.walFilePath("quiet", 20) + ".new", e3.walFilePath("quiet", 20) + ".0123456789abcdef.new",
 			} {
 				if _, err := os.Stat(path); !os.IsNotExist(err) {
 					t.Errorf("%s is still there (err=%v)", path, err)

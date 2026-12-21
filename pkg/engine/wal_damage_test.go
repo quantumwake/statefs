@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/quantumwake/statefs/pkg/types"
 	"github.com/quantumwake/statefs/pkg/wal"
@@ -261,11 +262,9 @@ func TestDamagedFileOfSealedRows(t *testing.T) {
 	applyAndRead(t, e2, "ns", 60, 1)
 }
 
-// TestFileThatCannotBeOpened: a file that cannot be read stays and counts as
-// damaged, because nothing is known about it. A file that was read to its
-// end and cannot be opened for more rows is not damaged: its rows are in
-// memory, they seal from there, and the namespace goes on (wal_failed.go).
-func TestFileThatCannotBeOpened(t *testing.T) {
+// TestFileThatCannotBeRead: nothing is known about it, so it stays and counts
+// as damaged. When the cause is gone, a restart has its rows again.
+func TestFileThatCannotBeRead(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens every file")
 	}
@@ -276,37 +275,140 @@ func TestFileThatCannotBeOpened(t *testing.T) {
 	}
 	e, _ := openLogged(t, cfg)
 	refusesNewRows(t, e, "ns", paths[2], 40)
-
-	// It can be read but not written: the replay works, the reopen does not.
-	if err := os.Chmod(paths[2], 0o400); err != nil {
-		t.Fatal(err)
-	}
 	if err := e.Close(); err != nil {
 		t.Fatal(err)
 	}
-	e2, log := openLogged(t, cfg)
-	if n := e2.DamagedWALFiles(); n != 0 {
-		t.Fatalf("DamagedWALFiles = %d, want 0: the file was read to its end", n)
+
+	if err := os.Chmod(paths[2], 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if rows := readFrom(t, e2, "ns", 0); len(rows) != 60 {
-		t.Fatalf("%d rows before the first append, want 60", len(rows))
-	}
-	if _, ok := log.line("ERROR", "a wal file failed and takes no more rows"); !ok {
-		t.Error("no error line for the file that takes no more rows")
-	}
+	e2, _ := openLogged(t, cfg)
 	applyAndRead(t, e2, "ns", 60, 1)
-	if sealed := sealedRows(t, e2, "ns"); sealed != 60 {
-		t.Fatalf("sealed = %d, want 60: the rows of the file seal from memory before the next row is taken", sealed)
+}
+
+// TestFileThatCannotBeWritten: the file was read to its end, and it cannot be
+// opened for more rows. Nothing in it is damaged and its rows are in memory.
+// So they seal from there, and the namespace goes on.
+func TestFileThatCannotBeWritten(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every file")
 	}
-	if _, err := os.Stat(paths[2]); !os.IsNotExist(err) {
-		t.Errorf("the sealed file stays (err=%v)", err)
-	}
-	if err := e2.Close(); err != nil {
+	cfg := noSweepConfig(t.TempDir())
+	paths := threeSegments(t, cfg)
+	if err := os.Chmod(paths[2], 0o400); err != nil {
 		t.Fatal(err)
 	}
 
-	e3, _ := openLogged(t, cfg)
-	applyAndRead(t, e3, "ns", 61, 1)
+	// No seal works in the first run, so the file stays the durable copy of
+	// its rows, and the next start has them again.
+	blocks := filepath.Join(cfg.LocalPath, "ns", "blocks")
+	if err := os.WriteFile(blocks, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, log := openLogged(t, cfg)
+	if _, ok := log.line("ERROR", paths[2]); !ok {
+		t.Error("no error names the file that takes no more rows")
+	}
+	if n := e.DamagedWALFiles(); n != 0 {
+		t.Fatalf("DamagedWALFiles = %d, want 0: the file was read to its end", n)
+	}
+	if rows := readFrom(t, e, "ns", 0); len(rows) != 60 {
+		t.Fatalf("%d rows, want 60", len(rows))
+	}
+	crash(e)
+	if err := os.Remove(blocks); err != nil {
+		t.Fatal(err)
+	}
+
+	e2, _ := openLogged(t, cfg)
+	applyAndRead(t, e2, "ns", 60, 1)
+	waitForSealed(t, e2, "ns", 60)
+	deadline := time.Now().Add(testPatience)
+	for { // the file goes a moment after its segment
+		_, err := os.Stat(paths[2])
+		if os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the sealed file stays (err=%v)", err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// TestAMarkGoesWithARecovery: a truncate fails and stands the namespace up
+// again. The file that could not be read is good by then, so its rows are
+// there and the namespace takes new ones.
+func TestAMarkGoesWithARecovery(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every file")
+	}
+	cfg := noSweepConfig(t.TempDir())
+	paths := threeSegments(t, cfg)
+	if err := os.Chmod(paths[1], 0); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := openLogged(t, cfg)
+	refusesNewRows(t, e, "ns", paths[1], 60)
+	if err := os.Chmod(paths[1], 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A directory has the name that the file would get in the archive.
+	taken := filepath.Join(cfg.LocalPath, "ns", "forked", "t1", filepath.Base(paths[1]))
+	if err := os.MkdirAll(taken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := e.TruncateToFork(context.Background(), "ns", 50, "t1"); err == nil {
+		t.Fatalf("the truncate worked: %+v", report)
+	}
+	if rows := readFrom(t, e, "ns", 0); len(rows) != 60 {
+		t.Fatalf("%d rows, want 60", len(rows))
+	}
+	applyAndRead(t, e, "ns", 60, 1)
+}
+
+// TestAMarkStaysWhenTheLookFails: only a file that is not there is repaired.
+// An error of another kind says nothing about it.
+func TestAMarkStaysWhenTheLookFails(t *testing.T) {
+	cfg := noSweepConfig(t.TempDir())
+	paths := threeSegments(t, cfg)
+	spoil(t, paths[2], spoilHeader)
+	e, _ := openLogged(t, cfg)
+	refusesNewRows(t, e, "ns", paths[2], 40)
+
+	// A file in the place of the directory: the look fails with "not a
+	// directory".
+	walDir, aside := filepath.Dir(paths[2]), filepath.Join(t.TempDir(), "wal")
+	if err := os.Rename(walDir, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(walDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.WALDamage("ns"); !errors.Is(err, ErrWALDamaged) {
+		t.Errorf("WALDamage = %v while nobody can look, want ErrWALDamaged", err)
+	}
+	if err := os.Remove(walDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(aside, walDir); err != nil {
+		t.Fatal(err)
+	}
+	refusesNewRows(t, e, "ns", paths[2], 40)
+}
+
+// TestADamagedFileWithNoRowInItsName: nobody can tell where its rows belong,
+// so no block has them, and the file stays.
+func TestADamagedFileWithNoRowInItsName(t *testing.T) {
+	cfg := noSweepConfig(t.TempDir())
+	paths := threeSegments(t, cfg)
+	path := filepath.Join(filepath.Dir(paths[0]), "copy.wal")
+	if err := os.WriteFile(path, []byte("a file with a header that nobody can read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := openLogged(t, cfg)
+	refusesNewRows(t, e, "ns", path, 60)
 }
 
 // TestTruncateToForkWithADamagedFile: a follower that must give up its rows
@@ -529,7 +631,7 @@ func TestRecoveryThatCannotRemoveAFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{path, path + wal.StagingSuffix} {
+	for _, name := range []string{path, path + ".new"} {
 		if err := os.WriteFile(name, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -543,7 +645,7 @@ func TestRecoveryThatCannotRemoveAFile(t *testing.T) {
 	lock(0o555)
 	defer func() { _ = os.Chmod(filepath.Dir(path), 0o755) }()
 	e2, log := openLogged(t, cfg)
-	if _, ok := log.line("WARN", path+wal.StagingSuffix); !ok {
+	if _, ok := log.line("WARN", path+".new"); !ok {
 		t.Error("no warning names the staging file that stays")
 	}
 	if _, err := e2.Append(context.Background(), "ns", makeRecs(0, 1)); !errors.Is(err, ErrWALDamaged) || !strings.Contains(err.Error(), "permission denied") {
@@ -715,5 +817,14 @@ func TestASealBehindADamagedFileIsNotAFailure(t *testing.T) {
 	}
 	if line, ok := log.line("ERROR", "seal failed"); ok {
 		t.Fatalf("a held seal is logged as a failure: %s", line)
+	}
+	if h.reliefHold.Load() == 0 {
+		t.Error("the relief would pick the held segment again in each round")
+	}
+	if err := e.behindDamage("ns", &segment{rowStart: 20}); !errors.Is(err, ErrWALDamaged) {
+		t.Errorf("a segment at the first damaged row: %v, want ErrWALDamaged", err)
+	}
+	if err := e.behindDamage("ns", &segment{rowStart: 19}); err != nil {
+		t.Errorf("a segment in front of the damage: %v", err)
 	}
 }

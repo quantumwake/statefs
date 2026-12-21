@@ -8,11 +8,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/quantumwake/statefs/pkg/internal/killpoint"
+	"github.com/quantumwake/statefs/pkg/types"
 )
 
 // TestCreateNamesOnlyACompleteFile: at each step of Create a crash leaves
@@ -62,7 +65,7 @@ func TestCreateNamesOnlyACompleteFile(t *testing.T) {
 // stand in the way, and none of its bytes come back.
 func TestCreateOverAStagedFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "0.wal")
-	if err := os.WriteFile(path+StagingSuffix, bytes.Repeat([]byte("x"), 500), 0o600); err != nil {
+	if err := os.WriteFile(path+stagingSuffix, bytes.Repeat([]byte("x"), 500), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	w, err := Create(path, "ns", 0, 0)
@@ -94,7 +97,7 @@ func TestCreateRefusals(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotExist", err)
 	}
 
-	// The rename fails: a directory took the name after the check.
+	// The link fails: a directory took the name after the check.
 	taken := filepath.Join(dir, "1.wal")
 	killpoint.Hook = func(step string) {
 		if step == killpoint.WALHeader {
@@ -105,9 +108,7 @@ func TestCreateRefusals(t *testing.T) {
 	if _, err := Create(taken, "ns", 0, 0); err == nil {
 		t.Fatal("Create over a directory worked")
 	}
-	if _, err := os.Stat(taken + StagingSuffix); !os.IsNotExist(err) {
-		t.Fatalf("a failed Create left its staging file (err=%v)", err)
-	}
+	noStaged(t, dir)
 }
 
 func TestHoldsNoRow(t *testing.T) {
@@ -228,9 +229,7 @@ func TestCreateDoesNotReplaceAFile(t *testing.T) {
 			if got, err := os.ReadFile(path); err != nil || string(got) != "rows" {
 				t.Fatalf("the file holds %q, %v", got, err)
 			}
-			if _, err := os.Stat(path + StagingSuffix); !os.IsNotExist(err) {
-				t.Fatalf("a staging file stays (err=%v)", err)
-			}
+			noStaged(t, filepath.Dir(path))
 		})
 	}
 
@@ -243,6 +242,107 @@ func TestCreateDoesNotReplaceAFile(t *testing.T) {
 	w.Close()
 	if _, err := Replay(path); err != nil {
 		t.Fatal(err)
+	}
+	noStaged(t, filepath.Dir(path))
+}
+
+// TestCreateWithNoHardLinksGivesTheNameBack: the rename behind the claim
+// fails. The empty file that held the name must go, or it would refuse the
+// next Create.
+func TestCreateWithNoHardLinksGivesTheNameBack(t *testing.T) {
+	defer func() { hardLink = os.Link }()
+	hardLink = func(staging, _ string) error {
+		if err := os.Remove(staging); err != nil {
+			t.Fatal(err)
+		}
+		return errors.ErrUnsupported
+	}
+	path := filepath.Join(t.TempDir(), "0.wal")
+	if _, err := Create(path, "ns", 0, 0); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Create = %v, want the error of the rename", err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("the name is still taken (err=%v)", err)
+	}
+}
+
+// TestTwoCreatorsOfOnePath: two calls for one path at the same time. One gets
+// a Writer, and the rows it writes are in the file at the path. The other gets
+// an error.
+func TestTwoCreatorsOfOnePath(t *testing.T) {
+	const rounds, rows = 200, 5
+	defer func() { hardLink = os.Link }()
+	noLinks := func(string, string) error { return errors.ErrUnsupported }
+	for name, link := range map[string]func(string, string) error{"with links": os.Link, "without links": noLinks} {
+		t.Run(name, func(t *testing.T) {
+			hardLink = link
+			dir := t.TempDir()
+			for round := range rounds {
+				path := filepath.Join(dir, fmt.Sprintf("%d.wal", round))
+				winner := oneCreatorWins(t, path, rows)
+				res, err := Replay(path)
+				if err != nil || len(res.Records) != rows {
+					t.Fatalf("round %d: the file replays %+v, %v, want %d rows", round, res, err, rows)
+				}
+				for _, rec := range res.Records {
+					if rec["creator"] != winner {
+						t.Fatalf("round %d: row %v is not of creator %d, which got the Writer", round, rec, winner)
+					}
+				}
+			}
+			noStaged(t, dir)
+		})
+	}
+}
+
+// oneCreatorWins runs two Create calls for path at the same time. The one that
+// gets the Writer writes rows and syncs them. It answers which one that was.
+func oneCreatorWins(t *testing.T, path string, rows int) int64 {
+	t.Helper()
+	errs := make([]error, 2)
+	start := make(chan struct{})
+	var calls sync.WaitGroup
+	for creator := range errs {
+		calls.Go(func() {
+			<-start
+			w, err := Create(path, "ns", 0, 0)
+			if err != nil {
+				errs[creator] = err
+				return
+			}
+			var records []types.Record
+			for i := range rows {
+				records = append(records, types.Record{"creator": int64(creator), "i": int64(i)})
+			}
+			if _, err := w.Append(records); err != nil {
+				t.Error(err)
+			}
+			if err := errors.Join(w.Sync(), w.Close()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	calls.Wait()
+	if (errs[0] == nil) == (errs[1] == nil) {
+		t.Fatalf("the two calls answer %v and %v, want one Writer", errs[0], errs[1])
+	}
+	for creator, err := range errs {
+		if err != nil && !errors.Is(err, os.ErrExist) {
+			t.Fatalf("creator %d: %v, want ErrExist", creator, err)
+		}
+	}
+	if errs[0] == nil {
+		return 0
+	}
+	return 1
+}
+
+// noStaged fails the test if a staging file stands in dir.
+func noStaged(t *testing.T, dir string) {
+	t.Helper()
+	if left, err := filepath.Glob(filepath.Join(dir, StagingPattern)); err != nil || len(left) > 0 {
+		t.Fatalf("staging files stay: %v, %v", left, err)
 	}
 }
 
@@ -261,12 +361,14 @@ func TestStagingNameOfALiveFile(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Link(path, path+StagingSuffix); err != nil {
+	if err := os.Link(path, path+stagingSuffix); err != nil {
 		t.Skipf("no hard links here: %v", err)
 	}
-	if _, err := stage(path+StagingSuffix, Header{Version: formatVer, Namespace: "ns"}); err != nil {
+	f, err := stage(path, Header{Version: formatVer, Namespace: "ns"})
+	if err != nil {
 		t.Fatal(err)
 	}
+	f.Close()
 	if res, err := Replay(path); err != nil || len(res.Records) != 3 {
 		t.Fatalf("the live file replays %+v, %v, want its 3 rows", res, err)
 	}
@@ -329,6 +431,23 @@ func TestRowBehind(t *testing.T) {
 	}
 	if _, behind := ask(append(bytes.Clone(full), 1, 2, 3)); behind {
 		t.Fatal("three stray bytes count as a row")
+	}
+
+	// A record that a crash cut off can have any bytes in its values. These
+	// ones have the shape of a record with no fields: its length, a check and
+	// four zeros. Only the check says what they are.
+	frame := func(check uint32) []byte {
+		cut := append(bytes.Clone(full), 0, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF) // 256 bytes long, it says
+		cut = append(cut, bytes.Repeat([]byte{0xFF}, 16)...)
+		cut = binary.LittleEndian.AppendUint32(cut, 4)
+		cut = binary.LittleEndian.AppendUint32(cut, check)
+		return append(cut, 0, 0, 0, 0)
+	}
+	if _, behind := ask(frame(0xFFFFFFFF)); behind {
+		t.Fatal("bytes with a bad check count as a row")
+	}
+	if _, behind := ask(frame(crc32.Checksum(make([]byte, 4), crcTable))); !behind {
+		t.Fatal("a record with a good check is not seen")
 	}
 }
 

@@ -103,6 +103,24 @@ func TestApplyRoomGoesInOrder(t *testing.T) {
 	}
 }
 
+// TestOneReleaseLetsInAllThatFit: bytes come free once, and there may be no
+// second release after it.
+func TestOneReleaseLetsInAllThatFit(t *testing.T) {
+	b := newWriteBudget(100)
+	b.admit(100)
+	var answers []<-chan error
+	for i := range 3 {
+		answers = append(answers, waitAsync(context.Background(), &ApplyRoom{budget: b}, 20))
+		waitForLine(t, b, i+1)
+	}
+	b.release(50)
+	answered(t, "the first", answers[0], nil)
+	answered(t, "the second", answers[1], nil)
+	waits(t, "the third, with room for a half", answers[2])
+	b.release(50)
+	answered(t, "the third", answers[2], nil)
+}
+
 // TestApplyRoomTurn: a turn is room for a pull and not only for the batch that
 // waited, and it lasts for more than one batch. A stream that wants more than
 // its turn does not pass the ones in line.
@@ -185,9 +203,7 @@ func TestApplyRoomWaitEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 		answered(t, "the wait", wait, ErrClosed)
-		if err := e.ApplyRoom().Wait(context.Background(), 1); !errors.Is(err, ErrClosed) {
-			t.Fatalf("a wait on a closed engine: %v, want ErrClosed", err)
-		}
+		answered(t, "a wait on a closed engine", waitAsync(context.Background(), e.ApplyRoom(), 1), ErrClosed)
 	})
 
 	t.Run("at once without a budget", func(t *testing.T) {
