@@ -218,15 +218,20 @@ func TestBuildSurvivesATruncate(test *testing.T) {
 	}
 }
 
-// The limit's slots bound how many builds run at once: with one slot, a
-// second namespace's build waits (reporting building, holding no rows)
-// until the first finishes, then completes too.
+// The limit's slots bound how many builds run at once. While the one slot
+// is taken, no build reads a row (they report building). After that the two
+// builds run one after the other. The test holds the slot itself and
+// compares states, not times, so a slow machine cannot fail it.
 func TestBuildLimitSlots(test *testing.T) {
 	defer func(old int) { buildStepRows = old }(buildStepRows)
 	buildStepRows = 256
 
 	limit := NewBuildLimit(1, 20000)
-	open := func() (Maintainer, *growingRows) {
+	if err := limit.acquire(context.Background()); err != nil {
+		test.Fatal(err)
+	}
+
+	open := func() Maintainer {
 		scanner := &growingRows{}
 		for seq := 0; seq < 4000; seq++ {
 			scanner.add(userRow(seq))
@@ -238,18 +243,38 @@ func TestBuildLimitSlots(test *testing.T) {
 		}
 
 		test.Cleanup(func() { target.Close() })
-		return target, scanner
+		return target
 	}
 
-	first, _ := open()
-	second, _ := open()
-	time.Sleep(50 * time.Millisecond)
-	if first.States()["by_user"].BuiltThrough >= 0 && second.States()["by_user"].BuiltThrough >= 0 {
-		test.Fatal("two builds progressed at once under a one-slot limit")
+	// running: the build has read rows and is not complete.
+	running := func(state State) bool { return state.State == StateBuilding && state.BuiltThrough >= 0 }
+	state := func(target Maintainer) State { return target.States()["by_user"] }
+
+	first, second := open(), open()
+	time.Sleep(50 * time.Millisecond) // time for a build that does not wait
+	for name, target := range map[string]Maintainer{"first": first, "second": second} {
+		if got := state(target); got.State != StateBuilding || got.BuiltThrough >= 0 {
+			test.Fatalf("the %s build did not wait for the slot: %+v", name, got)
+		}
 	}
 
-	waitIndexReady(test, first, "by_user")
-	waitIndexReady(test, second, "by_user")
+	limit.release()
+	deadline := time.Now().Add(30 * time.Second)
+	for state(first).State != StateReady || state(second).State != StateReady {
+		// The first runs before and after the second is seen running: both
+		// were running at the time of the second look.
+		before, other, after := state(first), state(second), state(first)
+		if running(before) && running(other) && running(after) {
+			test.Fatalf("two builds ran at once under a one-slot limit: %+v and %+v", after, other)
+		}
+
+		if time.Now().After(deadline) {
+			test.Fatalf("the builds did not complete: %+v and %+v", after, other)
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
 	checkUsers(test, first, 4000)
 	checkUsers(test, second, 4000)
 }
