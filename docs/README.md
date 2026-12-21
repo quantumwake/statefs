@@ -15,6 +15,7 @@
 | [cluster/PERMISSIONS.md](cluster/PERMISSIONS.md) | Who may do what to a namespace, and where the check is. Teams and team grants are in §5.8; the design is [RFC-0039](rfcs/cluster/RFC-0039-teams.md). |
 | [Permission matrix](https://statefs.io/developers/security/) | The permission matrix, generated from these tests, on statefs.io: each actor, namespace situation and operation, with the expected answer and its rule. The data is in [cluster/permission-matrix.json](cluster/permission-matrix.json). |
 | [user-console-plugins.md](user-console-plugins.md) | The Plugins section of the user console: the `plugins` setting and the description format for plugin authors. |
+| [cluster/UPGRADE-CREDENTIAL-HOME.md](cluster/UPGRADE-CREDENTIAL-HOME.md) | For the operator, before the first upgrade past v0.7.5: find who needs a new way to sign in, and give it. |
 | [cluster/ENROLLMENT.md](cluster/ENROLLMENT.md) | How a service or an agent registers its own public key. |
 | [rfcs/](rfcs) | The design records (RFCs) that code comments cite. |
 | [phases/](phases) | Two phase records that code comments cite: replication (P3) and indexing (P15). |

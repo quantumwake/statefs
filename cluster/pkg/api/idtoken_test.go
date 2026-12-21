@@ -39,10 +39,8 @@ func (f *fakeIdentity) JWTBindingsByMaterial(_ context.Context, materials []stri
 		}
 
 		i, _ := f.identityByID(a.IdentityID)
-		slug, createdBy := f.mintedInTenantDetails(a.MintedInTenantID)
 		out = append(out, postgres.JWTBinding{Material: a.material, Disabled: a.DisabledAt != nil, KeyMatch: postgres.KeyMatch{
-			Identity: i, Caps: a.Caps, AuthenticatorID: a.ID, MintedInTenantID: a.MintedInTenantID,
-			MintedInTenantSlug: slug, MintedInTenantCreatedByMembershipID: createdBy}})
+			Identity: i, Caps: a.Caps, AuthenticatorID: a.ID, MintedInTenantID: a.MintedInTenantID}})
 	}
 
 	return out, nil
@@ -114,6 +112,10 @@ func (f *fakeIdentity) DisableJWTMembership(_ context.Context, tenantID, usernam
 		f.memberships[id] = m
 		for aid, a := range f.auths {
 			if a.IdentityID != m.IdentityID || a.MintedInTenantID == nil || *a.MintedInTenantID != tenantID {
+				continue
+			}
+
+			if a.Kind == "password" {
 				continue
 			}
 
@@ -288,7 +290,7 @@ func (r *idTokenRig) admin(t *testing.T, tenant string) string {
 	}
 
 	hash, _ := auth.HashPassword("pw")
-	if err := r.ids.SetPassword(ctx, id.ID, hash, nil); err != nil {
+	if err := r.ids.SetPassword(ctx, id.ID, hash, r.ids.tenants[tenant].ID, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -623,6 +625,25 @@ func TestIDTokenHardBound(t *testing.T) {
 	}
 }
 
+// TestIDTokenBindingActsOnlyWhereItWasMade: a binding made in one tenant
+// takes no token into another, even where the token's mapping names the
+// other tenant and the identity has a seat there.
+func TestIDTokenBindingActsOnlyWhereItWasMade(t *testing.T) {
+	r := newIDTokenRig(t)
+	r.bindAs(t, "bob-bound", map[string]string{"seat": "bob"}, auth.DefaultCaps)
+	bob := r.ids.identities["bob-bound"]
+	if _, err := r.ids.AddMembership(context.Background(), bob.ID, r.ids.tenants["other"].ID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	_, out := exchange(t, r.ts, idTokenBody(r.mint(t, "bob", "demo", nil)), http.StatusOK)
+	if c := claimsOf(t, out); c["sub"] != "bob-bound" || c["tenant"] != "demo" {
+		t.Fatalf("where the binding was made: %v", c)
+	}
+
+	mustRefuseUniformly(t, r.ts, idTokenBody(r.mint(t, "bob", "other", nil)))
+}
+
 // ── removal is a disable ─────────────────────────────────
 
 func TestIDTokenRemovedMemberComesBackAsTheSameIdentity(t *testing.T) {
@@ -832,7 +853,7 @@ func TestIDTokenSessionMintsNoDurableCredentialForAnybody(t *testing.T) {
 
 	// The same admin, signed in with a password instead, mints them all.
 	hash, _ := auth.HashPassword("alice-pw")
-	if err := r.ids.SetPassword(context.Background(), m.IdentityID, hash, nil); err != nil {
+	if err := r.ids.SetPassword(context.Background(), m.IdentityID, hash, m.TenantID, nil); err != nil {
 		t.Fatal(err)
 	}
 

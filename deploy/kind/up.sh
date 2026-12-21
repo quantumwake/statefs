@@ -523,7 +523,11 @@ code=$(curl -sS -o "$STATE/tenant.json" -w '%{http_code}' "${resolve[@]}" \
   --data "{\"slug\":\"demo\",\"display_name\":\"Demo\",\"admin\":{\"username\":\"admin\",\"password\":\"$admin_password\"}}")
 case "$code" in
   200|201) echo "created tenant demo with admin \"admin\"" ;;
-  409)     echo "tenant demo already exists" ;;
+  409)
+    if grep -q existing_identity_password "$STATE/tenant.json"; then
+      echo "an identity named \"admin\" exists already, so tenant demo was not created; run down.sh and start again" >&2; exit 1
+    fi
+    echo "tenant demo already exists" ;;
   *)       echo "creating the demo tenant failed (HTTP $code):" >&2; cat "$STATE/tenant.json" >&2; exit 1 ;;
 esac
 }

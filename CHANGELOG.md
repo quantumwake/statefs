@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **A password, an API key or a public key signs in only to the tenant
+  where it was made.** The kind of the tenant and the maker of the
+  credential do not matter. An identity provider sign-in opens each tenant
+  where the account has a seat, and `act_as` does not change. The rule is
+  in `docs/cluster/PERMISSIONS.md` §1b.
+
+  **Before you upgrade,** follow `docs/cluster/UPGRADE-CREDENTIAL-HOME.md`.
+  Its check, `docs/cluster/credential-home-check.sql`, reads only. It
+  counts, and can name, each person or agent whose sign-in stops, each
+  tenant whose last administrator needs a new way in, and the operator's
+  staff with a seat in a tenant. These sign-ins stop:
+
+  - a password in each tenant but the one where it was set. A password from
+    before this release does not record its tenant. It continues when the
+    identity has one seat, and signs in nowhere when there is a second
+    seat, live or retired;
+  - a key in each tenant but the one where it was minted, also between two
+    tenants that the operator made, or that one application made;
+  - a key from before its tenant was recorded, when the data does not say
+    where it was made. It signs in nowhere.
+
+  **What to do:** a person with seats in two tenants needs a credential
+  from each. The operator makes one with `?tenant=<slug>`, or the person
+  signs in through an identity provider. An application makes a key in each
+  of its tenants, or uses `act_as`.
+
+  Answers that change on `POST /auth/token`: a tenant that the credential
+  does not sign in to gets `400 choose a tenant`, the same answer as a
+  tenant with no seat (before: `401`). A credential that signs in nowhere
+  gets `403` with the code `no_tenant`. `memberships` lists only the
+  tenants that the credential signs in to, and a password or a key no longer
+  needs `tenant`. `POST /api/v1/tenant/members/{name}/password` also answers
+  `tenant`, where the new password signs in.
+
+- **A password for an identity that exists is refused.**
+  `POST /api/v1/tenant/members`, and `POST /api/v1/cluster/tenants` for its
+  first administrator, never changed the password of an identity that
+  exists, and they ignored the one in the request. Now they answer `409`
+  with the code `existing_identity_password` and change nothing. Send the
+  request with no password. Then the person signs in through an identity
+  provider, or the operator gives them a credential for that tenant.
+
+  The schema gets one column, `statefs_authenticator.password_stamp`. The
+  change is additive, no row is changed at boot, and an older directory can
+  run beside it. The rule holds when every directory pod runs this release.
+
 ## v0.7.5 (2026-12-20)
 
 ### Added

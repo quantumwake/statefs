@@ -317,7 +317,7 @@ func TestSponsoredAgentPermissionMatrix(t *testing.T) {
 
 	hash, _ := auth.HashPassword("boss-pw")
 	boss, _ := s.store.CreateIdentity(ctx, "boss-"+s.run, "person", nil)
-	_ = s.store.SetPassword(ctx, boss.ID, hash, nil)
+	_ = s.store.SetPassword(ctx, boss.ID, hash, corp.ID, nil)
 	_, _ = s.store.AddMembership(ctx, boss.ID, corp.ID, true, nil)
 	bossTok, _ := exchange(t, s.ts, `{"username":"boss-`+s.run+`","password":"boss-pw"}`, http.StatusOK)
 	adminInv, _ := s.invite(t, bossTok, `{"admin":true}`)
@@ -369,7 +369,7 @@ func TestSponsoredAgentPermissionMatrix(t *testing.T) {
 		{"member password", func(a actor) string { return "/api/v1/tenant/members/" + a.person + "/password" },
 			func(actor) string { return `{"password":"pw-new"}` }, []string{"boss"}},
 		{"member with a password", fixed("/api/v1/tenant/members"), func(a actor) string {
-			return `{"username":"nb-` + strings.ToLower(a.name) + `","password":"pw"}`
+			return `{"username":"nb-` + strings.ToLower(a.name) + `-` + s.run + `","password":"pw"}`
 		}, []string{"boss"}},
 	}
 

@@ -38,8 +38,8 @@ import (
 )
 
 // JWTBinding is a jwt_claims authenticator a token matched: who it
-// proves, the caps bound to it, the tenant it was minted in (the same
-// family data an api key carries), the material that matched, which the
+// proves, the caps bound to it, the tenant it was minted in (nil for an
+// account's binding, which is made in none), the material that matched, which the
 // caller ranks by how many claims it pins, and whether it is disabled
 // (a removal the next valid token undoes).
 type JWTBinding struct {
@@ -64,11 +64,9 @@ func (s *Store) JWTBindingsByMaterial(ctx context.Context, materials []string) (
 
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT a.id, a.caps, a.material, a.minted_in_tenant_id, a.disabled_at IS NOT NULL,
-		        i.id, i.username, i.kind, i.created_by, i.created_at,
-		        mt.slug, mt.created_by_membership_id, coalesce(mt.self_service, false)
+		        i.id, i.username, i.kind, i.created_by, i.created_at
 		   FROM statefs_authenticator a
 		   JOIN statefs_identity i ON i.id = a.identity_id
-		   LEFT JOIN statefs_tenant mt ON mt.id = a.minted_in_tenant_id
 		  WHERE a.kind = $1 AND a.material = ANY($2)
 		    AND (a.expires_at IS NULL OR a.expires_at > now())`,
 		auth.KindJWTClaims, pq.Array(materials))
@@ -97,24 +95,13 @@ func (s *Store) JWTBindingsByMaterial(ctx context.Context, materials []string) (
 func scanJWTBinding(rows *sql.Rows) (JWTBinding, error) {
 	var b JWTBinding
 	var caps string
-	var mintedIn, mintedSlug, mintedCreatedBy sql.NullString
-	err := rows.Scan(&b.AuthenticatorID, &caps, &b.Material, &mintedIn, &b.Disabled,
-		&b.Identity.ID, &b.Identity.Username, &b.Identity.Kind, &b.Identity.CreatedBy, &b.Identity.CreatedAt,
-		&mintedSlug, &mintedCreatedBy, &b.MintedInTenantSelfService)
+	err := rows.Scan(&b.AuthenticatorID, &caps, &b.Material, &b.MintedInTenantID, &b.Disabled,
+		&b.Identity.ID, &b.Identity.Username, &b.Identity.Kind, &b.Identity.CreatedBy, &b.Identity.CreatedAt)
 	if err != nil {
 		return JWTBinding{}, fmt.Errorf("jwt binding scan: %w", err)
 	}
 
 	b.Caps = SplitCaps(caps)
-	b.MintedInTenantSlug = mintedSlug.String
-	if mintedIn.Valid {
-		b.MintedInTenantID = &mintedIn.String
-	}
-
-	if mintedCreatedBy.Valid {
-		b.MintedInTenantCreatedByMembershipID = &mintedCreatedBy.String
-	}
-
 	return b, nil
 }
 
@@ -221,7 +208,7 @@ func (s *Store) ActivateJWTSeat(ctx context.Context, authenticatorID, identityID
 // signs in through an identity provider: the membership is RETIRED (kept,
 // with its grants and the namespaces it owns), the jwt_claims bindings
 // minted through this tenant are stamped disabled_at (kept), and every
-// other credential and unused enrollment token minted through this tenant
+// key and unused enrollment token minted through this tenant
 // is deleted exactly as RemoveMembership deletes them. What the seat
 // sponsors goes with it (retireSponsoredBy). Idempotent: an
 // already-retired seat answers true. ok=false: no such member.
@@ -257,7 +244,7 @@ func (s *Store) DisableJWTMembership(ctx context.Context, tenantID, username str
 		{"disable bindings", `UPDATE statefs_authenticator SET disabled_at = COALESCE(disabled_at, now())
 		   WHERE identity_id = $1 AND minted_in_tenant_id = $2 AND kind = 'jwt_claims'`},
 		{"delete authenticators", `DELETE FROM statefs_authenticator
-		   WHERE identity_id = $1 AND minted_in_tenant_id = $2 AND kind <> 'jwt_claims'`},
+		   WHERE identity_id = $1 AND minted_in_tenant_id = $2 AND kind NOT IN ('jwt_claims', 'password')`},
 		{"delete enrollment tokens", `DELETE FROM statefs_enrollment_token
 		   WHERE identity_id = $1 AND minted_in_tenant_id = $2 AND used_at IS NULL`},
 	}

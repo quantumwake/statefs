@@ -298,6 +298,10 @@ func (s *Store) CreateAccountTenant(ctx context.Context, identityID, slug, displ
 		return Tenant{}, conflictOr(err, "account tenant: create")
 	}
 
+	if err := keepPasswordHome(ctx, tx, identityID); err != nil {
+		return Tenant{}, fmt.Errorf("account tenant: %w", err)
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO statefs_membership (identity_id, tenant_id, is_admin, created_by) VALUES ($1, $2, true, $1)`,
 		identityID, t.ID); err != nil {
@@ -641,6 +645,10 @@ func seatFromInvitation(ctx context.Context, tx *sql.Tx, identityID string, inv 
 		`SELECT retired_at FROM statefs_membership WHERE identity_id = $1 AND tenant_id = $2 FOR UPDATE`,
 		identityID, inv.TenantID).Scan(&retired)
 	if errors.Is(err, sql.ErrNoRows) {
+		if err := keepPasswordHome(ctx, tx, identityID); err != nil {
+			return fmt.Errorf("person invitation: %w", err)
+		}
+
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO statefs_membership (identity_id, tenant_id, is_admin, created_by) VALUES ($1, $2, $3, $4)`,
 			identityID, inv.TenantID, inv.IsAdmin, createdBy); err != nil {
