@@ -75,3 +75,13 @@ func SeatAccess(gated, admin bool, sponsor func() string, grant func() (string, 
 
 	return access, nil
 }
+
+// AccessCovers answers whether an access covers a ticket verb: write covers
+// both verbs, read covers read, and anything else covers nothing.
+func AccessCovers(access, verb string) bool {
+	if verb == GrantWrite {
+		return access == GrantWrite
+	}
+
+	return verb == GrantRead && (access == GrantRead || access == GrantWrite)
+}

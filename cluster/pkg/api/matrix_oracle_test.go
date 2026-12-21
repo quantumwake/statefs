@@ -703,12 +703,12 @@ func (w *mxWorld) oAppNS(a *mxActor, n *mxNS, op string) mxWant {
 func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 	switch op {
 	case "route":
-		// §3: the route answers only for a namespace that the caller may
-		// open; every other one gets the 404 of an unpinned name, so the
-		// route never tells where a namespace lives to a caller who may not
-		// read it.
-		// rule from code: cluster/pkg/api/server.go tenantMayRoute,
-		// applicationMayRoute, seatMayOpen; handleRoute (the trash wall).
+		// §3: the route answers only where the caller could mint a ticket,
+		// for read or for write, with the caps of its key and the access of
+		// its seat (§1a step 3). Every other caller gets the 404 of an
+		// unpinned name, so the route never tells where a namespace lives to
+		// a caller who may do nothing with it. The operator and an
+		// application mint no ticket; their answers are their own rules.
 		if a.op {
 			return wantOK("operator")
 		}
@@ -731,19 +731,30 @@ func (w *mxWorld) oRouting(a *mxActor, n *mxNS, op string) mxWant {
 			return want(http.StatusNotFound, "§3 tenant wall")
 		}
 
-		if !a.can("read") {
-			return want(http.StatusNotFound, "§3 the route serves a read: a key without read gets none")
+		if !a.can("read") && !a.can("write") {
+			return want(http.StatusNotFound, "§3 a key with neither read nor write mints no ticket, so it gets no route")
 		}
 
-		if n.trashed && !w.oTrashSees(a, n) {
+		read, write := w.oReach(a, n)
+		if n.trashed {
+			// The trash gives read tickets only, and only to those who
+			// still see it.
+			read, write = w.oTrashSees(a, n), false
+		}
+
+		if a.can("read") && read {
+			return wantOK("§3 a seat routes where it may mint a read ticket")
+		}
+
+		if a.can("write") && write {
+			return wantOK("§3 a key with write and no read routes where it may mint a write ticket")
+		}
+
+		if n.trashed {
 			return want(http.StatusNotFound, "trash wall")
 		}
 
-		if read, _ := w.oReach(a, n); !read {
-			return want(http.StatusNotFound, "§3 a seat routes only what it may open")
-		}
-
-		return wantOK("§3 a seat routes what it may open")
+		return want(http.StatusNotFound, "§3 a seat routes only where it may mint a ticket")
 	case "create.existing":
 		// §5.1 (fix/create-existing-record-wall): naming an existing
 		// namespace in a create is never a takeover. A bearer that may not

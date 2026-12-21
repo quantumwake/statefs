@@ -3,8 +3,9 @@
 // tenant must not be able to resolve ANOTHER tenant's namespace through it
 // — and the refusal must be the same 404 an unpinned namespace gets, so
 // the route is not an existence oracle either. Inside a tenant, a seat
-// routes only a namespace that it may open, and an application routes
-// only the tenants it created.
+// routes only a namespace that it could mint a ticket for
+// (routemint_test.go), and an application routes only the tenants it
+// created.
 package api_test
 
 import (
@@ -29,6 +30,14 @@ import (
 // t-a's namespace owned by the seat m-owner (m-grantee holds read on it),
 // and t-a as a tenant that the application seat app-m1 created.
 func tenantWallHarness(t *testing.T) (*httptest.Server, *auth.JWT, *fakeIdentity) {
+	t.Helper()
+	ts, minter, ids, _ := tenantWallServer(t)
+	return ts, minter, ids
+}
+
+// tenantWallServer is tenantWallHarness with the server, so a test can add
+// a trash, a transfer store or a sponsor store.
+func tenantWallServer(t *testing.T) (*httptest.Server, *auth.JWT, *fakeIdentity, *api.Server) {
 	t.Helper()
 	dir := inmem.NewDirectory()
 	reg := inmem.NewRegistry()
@@ -68,7 +77,7 @@ func tenantWallHarness(t *testing.T) (*httptest.Server, *auth.JWT, *fakeIdentity
 	srv.ChosenIDs = api.ChosenIDsAny // this rig predates the chosen-id rule
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return ts, minter, ids
+	return ts, minter, ids, srv
 }
 
 func TestRouteAnswer_TenantWall(t *testing.T) {
@@ -90,7 +99,7 @@ func TestRouteAnswer_TenantWall(t *testing.T) {
 	}
 
 	// The namespace's own tenant resolves it.
-	if code, body := get("/api/v1/cluster/route/mine", mint(auth.Claims{"sub": "a-reader", "tenant_id": "t-a", "caps": []string{"read"}})); code != http.StatusOK {
+	if code, body := get("/api/v1/cluster/route/mine", mint(auth.Claims{"sub": "a-reader", "identity": "i-a", "tenant_id": "t-a", "membership": "m-a", "caps": []string{"read"}})); code != http.StatusOK {
 		t.Fatalf("own tenant: %d %s, want 200", code, body)
 	}
 
@@ -131,13 +140,28 @@ func TestRouteAnswer_TenantWall(t *testing.T) {
 
 	// Another tenant is refused — with exactly the body an unpinned
 	// namespace gets, so the route says nothing about existence.
-	codeB, bodyB := get("/api/v1/cluster/route/mine", mint(auth.Claims{"sub": "b-reader", "tenant_id": "t-b", "caps": []string{"read"}}))
-	codeNone, bodyNone := get("/api/v1/cluster/route/nowhere", mint(auth.Claims{"sub": "b-reader", "tenant_id": "t-b", "caps": []string{"read"}}))
+	codeB, bodyB := get("/api/v1/cluster/route/mine", mint(auth.Claims{"sub": "b-reader", "identity": "i-b", "tenant_id": "t-b", "membership": "m-b", "caps": []string{"read"}}))
+	codeNone, bodyNone := get("/api/v1/cluster/route/nowhere", mint(auth.Claims{"sub": "b-reader", "identity": "i-b", "tenant_id": "t-b", "membership": "m-b", "caps": []string{"read"}}))
 	if codeB != http.StatusNotFound {
 		t.Fatalf("another tenant resolving mine: %d %s, want 404 (the route answer is an existence oracle plus that tenant's position)", codeB, bodyB)
 	}
 	if codeNone != http.StatusNotFound || bodyB != bodyNone {
 		t.Fatalf("the refusal must be indistinguishable from an unpinned namespace: got %q vs %q", bodyB, bodyNone)
+	}
+
+	// A token that names the tenant and no seat mints no ticket (401), so
+	// it routes nothing.
+	for name, claims := range map[string]auth.Claims{
+		"no seat":     {"sub": "a-reader", "identity": "i-a", "tenant_id": "t-a", "caps": []string{"read"}},
+		"no identity": {"sub": "a-reader", "tenant_id": "t-a", "membership": "m-a", "caps": []string{"read"}},
+	} {
+		if code, _ := get("/auth/ticket?ns=mine&verbs=read", mint(claims)); code != http.StatusUnauthorized {
+			t.Fatalf("a token with %s: ticket %d, want 401", name, code)
+		}
+
+		if code, body := get("/api/v1/cluster/route/mine", mint(claims)); code != http.StatusNotFound || body != bodyNone {
+			t.Fatalf("a token with %s: route %d %q, want the 404 of an unpinned name", name, code, body)
+		}
 	}
 
 	// The operator's read token is not a tenant: it resolves anything.
@@ -160,9 +184,9 @@ func TestRouteAnswer_TenantWall(t *testing.T) {
 }
 
 // TestRouteAnswer_FailsClosed: every lookup the route's wall makes refuses
-// when it fails, and a pin with no tenant, or a key without read, routes
-// for no seat and no application. Each refusal is the 404 of an unpinned
-// name.
+// when it fails, a pin with no tenant routes for no seat and no
+// application, and a key routes only when it could mint a ticket. Each
+// refusal is the 404 of an unpinned name.
 func TestRouteAnswer_FailsClosed(t *testing.T) {
 	ts, minter, ids := tenantWallHarness(t)
 	mint := func(claims auth.Claims) string {
@@ -196,9 +220,19 @@ func TestRouteAnswer_FailsClosed(t *testing.T) {
 		t.Fatalf("application baseline: %d, want 200", code)
 	}
 
-	// A key without the read cap gets no ticket, so it gets no route.
-	if code := route("owned", seat("m-owner", "own", "write")); code != http.StatusNotFound {
-		t.Fatalf("a key without read: %d, want 404", code)
+	// The owner's key with write and no read mints a write ticket, so it
+	// routes. A key that mints no ticket, and a write key with only a read
+	// grant, get no route (routemint_test.go has every combination).
+	if code := route("owned", seat("m-owner", "own", "write")); code != http.StatusOK {
+		t.Fatalf("the owner's key with write and no read: %d, want 200", code)
+	}
+	for _, c := range []struct {
+		membership string
+		caps       []string
+	}{{"m-owner", []string{"own"}}, {"m-owner", []string{"manage"}}, {"m-grantee", []string{"write"}}} {
+		if code := route("owned", seat(c.membership, c.caps...)); code != http.StatusNotFound {
+			t.Fatalf("%s with %v: %d, want 404", c.membership, c.caps, code)
+		}
 	}
 
 	// A pin with no tenant routes for no seat and no application.
@@ -221,6 +255,7 @@ func TestRouteAnswer_FailsClosed(t *testing.T) {
 		{"owner read, application", func(e error) { ids.ownerErr = e }, app, "mine"},
 		{"creator read (grant gate)", func(e error) { ids.creatorErr = e }, seat("m-peer", "read"), "mine"},
 		{"grant read", func(e error) { ids.grantErr = e }, seat("m-grantee", "read"), "owned"},
+		{"creator read, write key", func(e error) { ids.creatorErr = e }, seat("m-peer", "write"), "mine"},
 		{"tenants of the application", func(e error) { ids.tenantsCreatedErr = e }, app, "mine"},
 	} {
 		c.set(boom)

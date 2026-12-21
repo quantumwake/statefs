@@ -930,6 +930,7 @@ func runMatrix(t *testing.T, w *mxWorld) *mxRun {
 		}
 	}
 
+	w.mxRouteTicket(t, run)
 	w.mxGraphCounts(t, run)
 	w.mxStoreFailure(t, run)
 	w.mxPortTrash(t, run)
