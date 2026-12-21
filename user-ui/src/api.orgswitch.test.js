@@ -280,10 +280,10 @@ describe('api: the last thing that the person asked for wins', () => {
 
   it('a renewal is not a thing that the person asked for: it does not stop a switch', async () => {
     const p = api.personInvitations()
-    await sent[0].answer(expired())
     const moving = api.switchTenant('lab')
-    await sent[1].answer(tokenFor('acme', '-2'))
-    await sent[2].answer(tokenFor('lab'))
+    await sent[0].answer(expired())
+    await sent[2].answer(tokenFor('acme', '-2'))
+    await sent[1].answer(tokenFor('lab'))
     await moving
     await sent[3].answer(answer(200, {}))
     await p
