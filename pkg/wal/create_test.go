@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"sync"
@@ -430,6 +431,23 @@ func TestRowBehind(t *testing.T) {
 	}
 	if _, behind := ask(append(bytes.Clone(full), 1, 2, 3)); behind {
 		t.Fatal("three stray bytes count as a row")
+	}
+
+	// A record that a crash cut off can have any bytes in its values. These
+	// ones have the shape of a record with no fields: its length, a check and
+	// four zeros. Only the check says what they are.
+	frame := func(check uint32) []byte {
+		cut := append(bytes.Clone(full), 0, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF) // 256 bytes long, it says
+		cut = append(cut, bytes.Repeat([]byte{0xFF}, 16)...)
+		cut = binary.LittleEndian.AppendUint32(cut, 4)
+		cut = binary.LittleEndian.AppendUint32(cut, check)
+		return append(cut, 0, 0, 0, 0)
+	}
+	if _, behind := ask(frame(0xFFFFFFFF)); behind {
+		t.Fatal("bytes with a bad check count as a row")
+	}
+	if _, behind := ask(frame(crc32.Checksum(make([]byte, 4), crcTable))); !behind {
+		t.Fatal("a record with a good check is not seen")
 	}
 }
 

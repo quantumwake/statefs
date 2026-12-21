@@ -203,9 +203,7 @@ func TestApplyRoomWaitEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 		answered(t, "the wait", wait, ErrClosed)
-		if err := e.ApplyRoom().Wait(context.Background(), 1); !errors.Is(err, ErrClosed) {
-			t.Fatalf("a wait on a closed engine: %v, want ErrClosed", err)
-		}
+		answered(t, "a wait on a closed engine", waitAsync(context.Background(), e.ApplyRoom(), 1), ErrClosed)
 	})
 
 	t.Run("at once without a budget", func(t *testing.T) {

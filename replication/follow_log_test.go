@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/quantumwake/statefs/pkg/engine"
 )
 
 // logLines keeps a log with all levels and answers its lines.
@@ -124,6 +126,40 @@ func TestFollowersThatWaitLogLittle(t *testing.T) {
 			t.Errorf("%s: a wait for room is logged as a failure: %s", side, warn[0])
 		}
 	}
+}
+
+// TestRoomGoesBackWithAHeartbeat: a stream has room in hand and its rows came
+// by another way, a copy of blocks for example. So no row comes. The first
+// heartbeat says that it is at the head, and the room goes back.
+func TestRoomGoesBackWithAHeartbeat(t *testing.T) {
+	const limit = 64 << 10
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	leader, _ := budgetEngine(t, 0)
+	follower, _ := budgetEngine(t, limit)
+	for _, e := range []*engine.Engine{leader, follower} {
+		if _, err := e.Append(ctx, "ns", makeRecs(0, 5)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, conn := startFeed(t, leader)
+	room := follower.ApplyRoom()
+	if !room.Take(limit / 2) {
+		t.Fatal("no room in an empty budget")
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewFeedClient(conn, follower, "r1", ClientOptions{}, testLogger()).followOnce(ctx, "ns", room, true)
+		done <- err
+	}()
+	waitFor(t, "the room to come back", 20*time.Second, func() bool {
+		other := follower.ApplyRoom()
+		defer other.Release()
+		return other.Take(limit - follower.WriteBudgetStats().HeldBytes)
+	})
+	cancel()
+	<-done
 }
 
 // TestRoomGoesBackAtTheHead: a stream that has the rows it waited for gives
