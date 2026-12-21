@@ -1,9 +1,21 @@
 # Changelog
 
-## Unreleased
+## v0.7.5 (2026-12-20)
 
 ### Added
 
+- home: the **Grants** page is a sortable table: Member, Namespace, Access
+  and Source. Source says if a grant is direct, comes from a team, or
+  replaces a team's grant. Filters (source, access, member, namespace,
+  text) and the sort are in the address. After a change, the row keeps its
+  place and shows the result under it. A `none` on a seat that keeps
+  access by another route (administrator, owner, sponsor) says so.
+- home and ops: the members list puts each sponsored seat under its
+  sponsor. People come first. A seat with administrator rights is always a
+  top-level row. home filters by kind, role, sponsor and text, in the
+  address; ops filters by kind and shows a sponsor column.
+- Both consoles use terminal-ux-components 0.22. The operator console
+  uses terminal-ux-dashboard-components 0.1.38.
 - statefs-group chart: `networkPolicy.enabled` (default `false`) renders
   one NetworkPolicy per group. It limits who can reach each member port:
   the replica feed only from members of the group, the groups listed in
@@ -22,6 +34,15 @@
 - An administrator key with `manage` and no `read` may now use the team
   routes (403 → 200).
 - A direct grant of `none` logs `grant kinds cleared`.
+- home: a plugin's link that is removed, or a plugin that is disconnected,
+  takes a grant back only on the channel whose ID the plugin gives. Before,
+  home could look the channel up by its name, among 50 matches: a renamed
+  channel, or two channels with one name, could cost the grant on the wrong
+  channel, or leave the plugin's access with no message. Now home says
+  which channels the plugin can still reach, and names a channel in the
+  trash.
+- home: the overview asks the directory for channels. Before, it filtered
+  five shared namespaces in the browser, so an older channel was missing.
 - The Go and the Python client: one namespace that is gone no longer turns
   the tickets off for the others. The clients read each 404 of
   `GET /auth/ticket` as "this deployment gives no tickets", and then sent
@@ -107,20 +128,27 @@
   `"vector:<base64>"`.
 - `statefs export --format parquet` types each column from every page; it
   reads the range twice to do so.
-- **Rollout and rollback (step 1 of 2 of exact integers):**
-  1. Upgrade the query service first, before any member, and never roll
-     it back alone. A v0.7.4 query service fails every query that touches
-     a column with a VARCHAR block beside a JSON block.
-  2. Then the replicas, and the leader last. A v0.7.4 member that takes a
-     block sealed or merged by this release (a bootstrap, a namespace
-     move) misreads a JSON column as text, and its compaction then stores
-     every value of that column as `0`.
-  3. Do not roll a member back to v0.7.4 once a seal or a compaction has
-     made a JSON column (the warning in the log; `MixedColumns` for a
-     seal, `mixed_columns` for a merge). If a rollback is needed anyway,
-     stop compaction on every member first.
-  4. The append route still decodes as before. Deploy this release to
-     every member before step 2.
+
+### Upgrade and rollback
+
+No schema change. This release is step 1 of 2 of exact integers.
+
+- Upgrade the query service first, before any member, and never roll it
+  back alone. A v0.7.4 query service fails every query that touches a
+  column with a VARCHAR block beside a JSON block.
+- Then upgrade the members: the replicas, and the leader last. A v0.7.4
+  member that takes a block sealed or merged by this release misreads a
+  JSON column as text, and its compaction then stores every value of that
+  column as `0`. A member takes such a block when it bootstraps from an
+  upgraded leader, or when a namespace moves to it.
+- Do not move a namespace between groups until every group runs this
+  release.
+- Do not roll a member back to v0.7.4 once a seal or a compaction has made
+  a JSON column (the warning in the log; `MixedColumns` for a seal,
+  `mixed_columns` for a merge). If a rollback is needed anyway, stop
+  compaction on every member first.
+- The append route still decodes as before. Deploy this release to every
+  member before step 2.
 
 ## v0.7.4 (2026-12-19)
 
