@@ -216,12 +216,11 @@ func bumpSettingsEpochIfOriginsSet(ctx context.Context, tx *sql.Tx, identityID s
 //
 // Round three review: the handler ALSO refuses (409, tenants_still_linked)
 // while any tenant still links to this seat, before ever reaching here —
-// letting the link fall through to ON DELETE SET NULL would move every
-// tenant this application created into the operator family, and D-A7 lets
-// a credential the application already minted onto a person in one of
-// those tenants follow that move (sameTenantFamily(nil, nil) is true), so
-// the seat is a dangling name in _cluster right up until its tenants are
-// gone. ok=false: no such retired seat.
+// letting the link fall through to ON DELETE SET NULL would turn every
+// tenant this application created into an operator tenant, and the rules
+// that keep an application's tenant to its application (D-A3, D-A6) would
+// stop there without a word, so the seat is a dangling name in _cluster
+// right up until its tenants are gone. ok=false: no such retired seat.
 func (s *Store) PurgeMembership(ctx context.Context, tenantID, username string) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

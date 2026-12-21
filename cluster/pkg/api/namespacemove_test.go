@@ -219,12 +219,12 @@ func setupNamespaceMoveScenario(t *testing.T, ts *httptest.Server, suffix string
 	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", fromAdmin, `{"username":"bob-`+suffix+`","password":"b"}`), "seat bob")
 	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", toAdmin, `{"username":"bob2-`+suffix+`","password":"b"}`), "seat bob2")
 	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", fromAdmin, `{"username":"carol-`+suffix+`","password":"c"}`), "seat carol in from")
-	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", toAdmin, `{"username":"carol-`+suffix+`","password":"c"}`), "seat carol in to")
+	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members", toAdmin, `{"username":"carol-`+suffix+`"}`), "seat carol in to")
 
 	fromOwner, _ := exchange(t, ts, `{"username":"bob-`+suffix+`","password":"b","tenant":"`+from+`"}`, http.StatusOK)
 	toOwner, _ := exchange(t, ts, `{"username":"bob2-`+suffix+`","password":"b","tenant":"`+to+`"}`, http.StatusOK)
 	granteeFrom, _ := exchange(t, ts, `{"username":"carol-`+suffix+`","password":"c","tenant":"`+from+`"}`, http.StatusOK)
-	granteeTo, _ := exchange(t, ts, `{"username":"carol-`+suffix+`","password":"c","tenant":"`+to+`"}`, http.StatusOK)
+	granteeTo := keypairToken(t, ts, "", to, "carol-"+suffix, nil)
 
 	return namespaceMoveScenario{ts: ts, fromAdmin: fromAdmin, toAdmin: toAdmin, fromOwner: fromOwner, toOwner: toOwner, granteeFrom: granteeFrom, granteeTo: granteeTo}
 }

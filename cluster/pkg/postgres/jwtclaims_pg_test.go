@@ -64,7 +64,7 @@ func TestJWTSeatCreatesOnceUnderConcurrency(t *testing.T) {
 	}
 
 	b := bindings[0]
-	if b.Identity.Kind != "person" || !strings.HasPrefix(b.Identity.Username, base) || b.MintedInTenantSlug != tenant.Slug ||
+	if b.Identity.Kind != "person" || !strings.HasPrefix(b.Identity.Username, base) || b.MintedInTenantID == nil || *b.MintedInTenantID != tenant.ID ||
 		strings.Join(b.Caps, ",") != "read,write,own" {
 		t.Fatalf("binding = %+v", b)
 	}

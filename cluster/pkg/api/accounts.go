@@ -934,27 +934,3 @@ func accountSeatCaps(m postgres.Membership) []string {
 
 	return []string{auth.CapRead, auth.CapWrite, auth.CapOwn}
 }
-
-// tenantFamily is the credential family a tenant belongs to (D-A7, R2):
-// the creating application's seat, nil for the operator's tenants, and
-// for a self-service tenant (RFC-0031) the tenant ALONE, so a credential
-// minted in one never enters any other tenant's seat and none minted
-// elsewhere enters it.
-func tenantFamily(createdByMembershipID *string, selfService bool, tenantID string) *string {
-	if !selfService {
-		return createdByMembershipID
-	}
-
-	family := "self-service:" + tenantID
-	return &family
-}
-
-// mintFamily is tenantFamily for the tenant a credential was minted in
-// (nil when it was minted in none).
-func mintFamily(createdByMembershipID *string, selfService bool, tenantID *string) *string {
-	if tenantID == nil {
-		return createdByMembershipID
-	}
-
-	return tenantFamily(createdByMembershipID, selfService, *tenantID)
-}

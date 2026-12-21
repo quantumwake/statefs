@@ -149,7 +149,11 @@ up() {
     --data "{\"slug\":\"demo\",\"display_name\":\"Demo\",\"admin\":{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}}")
   case "$code" in
     200|201) echo "created tenant demo" ;;
-    409)     echo "tenant demo already exists" ;;
+    409)
+      if grep -q existing_identity_password "$STATE/tenant.json"; then
+        echo "an identity named \"admin\" exists already, so tenant demo was not created" >&2; exit 1
+      fi
+      echo "tenant demo already exists" ;;
     *)       echo "creating the demo tenant failed (HTTP $code)" >&2; exit 1 ;;
   esac
 

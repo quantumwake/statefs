@@ -429,7 +429,7 @@ class Client(QueryStreamMixin):
         return self._acting_claims
 
     def memberships(self) -> List[str]:
-        """The tenants this identity belongs to (from the last exchange)."""
+        """The tenants this credential signs in to (from the last exchange)."""
         self._bearer()
         return list(getattr(self, "_acting_claims", {}).get("memberships", []))
 

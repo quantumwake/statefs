@@ -52,7 +52,7 @@ type Credentials struct {
 	Password       string
 	KeyFile        string             // path to an identity file
 	Identity       *identityfile.File // an already-loaded identity (inline env form)
-	Tenant         string             // acting tenant; required when the identity sits in several
+	Tenant         string             // acting tenant; a password or a key signs in only to the tenant where it was made
 }
 
 // Configured answers whether any authenticator is present.
@@ -235,8 +235,8 @@ func (c *Client) exchangeBody(ctx context.Context) ([]byte, error) {
 }
 
 // Whoami presents the durable credential once and answers the seat it
-// opens: the acting claims (sub, tenant, kind, is_admin, caps) and every
-// tenant the identity is seated in. Nothing is cached — it is the
+// opens: the acting claims (sub, tenant, kind, is_admin, caps) and the
+// tenants this credential signs in to. Nothing is cached — it is the
 // `whoami` verb, not a request path.
 func (c *Client) Whoami(ctx context.Context) (Whoami, error) {
 	if c.Directory == "" {

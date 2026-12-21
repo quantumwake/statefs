@@ -161,10 +161,11 @@ func TestOperatorTenantKeepsPasswordAndKey(t *testing.T) {
 	exchange(t, ts, fmt.Sprintf(`{"api_key":%q,"tenant":"ops-creds"}`, key), http.StatusOK)
 }
 
-// TestPasswordStillEntersOperatorSeatBesideApplicationSeat: one person
-// seated in an application's tenant AND an operator tenant is refused
-// only in the first; the same password picks the second.
-func TestPasswordStillEntersOperatorSeatBesideApplicationSeat(t *testing.T) {
+// TestPasswordSetInAnApplicationTenantEntersNoOther: one person seated in
+// an application's tenant AND an operator tenant. A password set in the
+// first is refused there and does not enter the second; one set in the
+// second does.
+func TestPasswordSetInAnApplicationTenantEntersNoOther(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 	appTenantWithOutsideCredentials(t, ts, "app-two", "app-two-t", "app-two-admin", "two-seats")
 	if resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants",
@@ -180,7 +181,12 @@ func TestPasswordStillEntersOperatorSeatBesideApplicationSeat(t *testing.T) {
 		t.Fatalf("password into the application's tenant = %d %q, want 403 application_tenant", status, code)
 	}
 
-	exchange(t, ts, `{"username":"two-seats","password":"pw-from-outside","tenant":"ops-two"}`, http.StatusOK)
+	exchange(t, ts, `{"username":"two-seats","password":"pw-from-outside","tenant":"ops-two"}`, http.StatusBadRequest)
+	if resp := opCall(t, ts, http.MethodPost, "/api/v1/tenant/members/two-seats/password?tenant=ops-two", `{"password":"set-in-ops-two"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("operator sets the password in ops-two: %d %s", resp.StatusCode, bodyOf(t, resp))
+	}
+
+	exchange(t, ts, `{"username":"two-seats","password":"set-in-ops-two"}`, http.StatusOK)
 }
 
 // keypairToken registers a fresh ed25519 key on username in tenant —

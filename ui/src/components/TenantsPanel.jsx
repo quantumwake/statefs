@@ -165,7 +165,7 @@ function CreateTenantDialog({ open, onClose, onDone, onToast }) {
   return (
     <TerminalDialog isOpen={open} onClose={onClose} title="create a tenant" width="32rem">
       <div className="grid gap-3 p-1">
-        <p className={muted}>A tenant is the wall data lives behind. Its first admin then manages members and credentials from the tenant console; an existing identity joins as admin with its password untouched.</p>
+        <p className={muted}>A tenant is the wall data lives behind. Its first admin then manages members and credentials from the tenant console; for an identity that exists, leave the password empty and then make a credential for this tenant.</p>
         <div className="grid grid-cols-2 gap-3">
           <Field title="slug"><TerminalInput placeholder="acme" value={f.slug} onChange={set('slug')} /></Field>
           <Field title="display name"><TerminalInput placeholder="Acme Corp" value={f.display_name} onChange={set('display_name')} /></Field>
@@ -227,7 +227,7 @@ function SeatDialog({ tenant, open, onClose, onDone, onToast }) {
   return (
     <TerminalDialog isOpen={open} onClose={onClose} title={`seat a member · ${tenant}`} width="30rem">
       <div className="grid gap-3 p-1">
-        <p className={muted}>An existing identity joins this tenant (its password is untouched); a new one is created.</p>
+        <p className={muted}>A new identity is created. For one that exists, leave the password empty: a credential from another tenant does not sign in here, so then make one for this tenant.</p>
         <Field title="username"><TerminalInput placeholder="bob" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></Field>
         <Field title="kind"><TerminalSelect value={form.kind} options={TENANT_KINDS.map((k) => ({ value: k, label: `${k} — ${KIND[k].what}` }))} onChange={(v) => setForm({ ...form, kind: v })} /></Field>
         {form.kind === 'person' && (

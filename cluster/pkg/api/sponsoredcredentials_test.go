@@ -298,7 +298,7 @@ func TestSponsoredCredentialStopsAtTheTenantEdge(t *testing.T) {
 	// in both.
 	second := "org2-" + s.run
 	s.createTenant(t, s.anaID, second)
-	if got, out := s.exchangeKey(t, s.anaUser, k, second); got != http.StatusUnauthorized {
+	if got, out := s.exchangeKey(t, s.anaUser, k, second); got != http.StatusBadRequest {
 		t.Fatalf("ana's key exchanged into her other organization: %d %v", got, out)
 	}
 
@@ -307,7 +307,7 @@ func TestSponsoredCredentialStopsAtTheTenantEdge(t *testing.T) {
 	// A key she mints in the second organization works only there.
 	secondTok, _ := s.acting(t, s.anaID, second)
 	k2, _ := s.ownKey(t, secondTok)
-	if got, out := s.exchangeKey(t, s.anaUser, k2, s.slug); got != http.StatusUnauthorized {
+	if got, out := s.exchangeKey(t, s.anaUser, k2, s.slug); got != http.StatusBadRequest {
 		t.Fatalf("a key from the second organization exchanged into the first: %d %v", got, out)
 	}
 

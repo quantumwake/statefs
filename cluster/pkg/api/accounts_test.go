@@ -413,7 +413,7 @@ func TestAccountRoutesCrossTenantIsolation(t *testing.T) {
 
 	admin, _ := r.store.CreateIdentity(ctx, "apptenant-admin-"+r.run, "person", nil)
 	hash, _ := auth.HashPassword("pw")
-	_ = r.store.SetPassword(ctx, admin.ID, hash, nil)
+	_ = r.store.SetPassword(ctx, admin.ID, hash, appTenant.ID, nil)
 	_, _ = r.store.AddMembership(ctx, admin.ID, appTenant.ID, true, nil)
 
 	// The admin's password never signs in there: an application's tenant

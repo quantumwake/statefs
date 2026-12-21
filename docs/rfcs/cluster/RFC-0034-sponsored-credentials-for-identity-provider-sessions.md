@@ -212,7 +212,7 @@ sequenceDiagram
 **Exchange, `POST /auth/token`, and ticket, `GET /auth/ticket`.**
 
 8. A sponsored credential MUST NOT be used with `act_as` (400).
-9. A sponsored credential MUST act only in its sponsor seat's tenant (401 `invalid credentials` otherwise). The existing self-service family rule (`tenantFamily`, D-A7) already confines a key minted in a self-service tenant; this check is the second wall and also guards the ticket route.
+9. A sponsored credential MUST act only in its sponsor seat's tenant (401 `invalid credentials` otherwise). The existing self-service family rule (`tenantFamily`, D-A7) already confines a key minted in a self-service tenant; this check is the second wall and also guards the ticket route. *Since 2026-12-20 each credential signs in only to the tenant where it was made ([PERMISSIONS.md §1b](../../cluster/PERMISSIONS.md#1b-a-credential-acts-in-the-tenant-where-it-was-made)), so another tenant gets that rule's answer (400 or 403) first.*
 10. It MUST be refused with 403 `sponsor_inactive` when the sponsor seat is gone or retired, when the sponsor's identity holds no enabled `jwt_claims` binding, when that binding's issuer is no longer trusted, or when the sponsor's last sign-in is older than that issuer's `sponsor_max_idle` (`refuseSponsoredCredential`).
 11. The ticket route MUST run the same check for a token that carries `sponsor_seat`.
 
