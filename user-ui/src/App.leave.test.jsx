@@ -5,9 +5,9 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import App from './App'
 import { api, session, setIdToken, signOut } from './api'
 
-let calls, hold
+let calls, hold, gone
 beforeEach(() => {
-  signOut(); calls = []; hold = null
+  signOut(); calls = []; hold = null; gone = false
   let mine = [{ slug: 'acme', display_name: 'Acme Research', is_admin: true }, { slug: 'lab', display_name: 'Lab', is_admin: false }]
   global.fetch = vi.fn(async (url, init = {}) => {
     const p = new URL(url, 'http://x').pathname
@@ -15,7 +15,7 @@ beforeEach(() => {
     const ok = (out, status = 200) => ({ ok: true, status, json: async () => out })
     calls.push(`${init.method || 'GET'} ${p}`)
     if (p === '/auth/token') return ok({ token: 't', tenant: want, claims: { sub: 'alice', tenant: want, membership: 'm-alice', is_admin: true } })
-    if (p === '/api/v1/account/tenants/acme') { if (hold) await hold; mine = mine.slice(1); return ok(null, 204) }
+    if (p === '/api/v1/account/tenants/acme') { if (hold) await hold; if (gone) return { ok: false, status: 404, json: async () => ({ error: 'not a member of that tenant', code: 'not_a_member' }) }; mine = mine.slice(1); return ok(null, 204) }
     if (p === '/api/v1/account') return ok({ exists: true, signup: 'open', tenants: mine, mapped_tenants: [] })
     return ok({})
   })
@@ -57,4 +57,14 @@ it('Back into another organization before the answer: the person stays there, wi
   expect((await screen.findAllByText('left acme')).length).toBeGreaterThan(0)
   expect(window.location.pathname).toBe('/o/lab')
   expect(session.tenant()).toBe('lab')
+})
+
+it('the account screen reads "not a member" as left, too', async () => {
+  gone = true
+  setIdToken('id-token')
+  window.history.replaceState(null, '', '/account')
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Leave an organization…' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Leave' }))
+  expect(await screen.findByText(/^You left acme/)).toBeTruthy()
 })
