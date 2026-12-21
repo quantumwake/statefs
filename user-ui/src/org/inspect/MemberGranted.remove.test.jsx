@@ -10,6 +10,7 @@ import { api, signOut } from '../../api'
 import { changeButton, choices, openChange, revoke } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import { GrantedList } from './inspect'
+import { accept } from '../../test/confirm'
 
 const PEOPLE = ['ana', 'cy', 'bob', 'alice'].map((u) => ({ id: 'm-' + u, username: u, kind: 'person' }))
 const NSMETA = { 'n-orders': { namespace: 'n-orders', display_name: 'orders', owner_membership_id: 'm-bob' }, 'n-solo': { namespace: 'n-solo', display_name: 'solo', owner_membership_id: 'm-bob' } }
@@ -63,7 +64,6 @@ function Host({ member }) {
 }
 const show = (name) => render(<ThemeProvider theme={defaultTheme}><Host member={PEOPLE.find((p) => p.username === name)} /></ThemeProvider>)
 const rowOf = async (text) => (await screen.findByText(text)).closest('[id^="granted-"]')
-const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
 
 describe("Granted, in a member's open row", () => {
   it('a team row offers the same actions as the Grants page, to an administrator', async () => {

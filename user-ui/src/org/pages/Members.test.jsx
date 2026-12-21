@@ -8,6 +8,7 @@ import { clear } from '../../lib/cache'
 import { login, wrap, revealed } from '../../test/directory'
 import Members from './Members'
 import { OpenNonce } from '../../lib/openRows'
+import { accept } from '../../test/confirm'
 
 const MEMBERS = [
   { id: 'm-alice', identity_id: 'i-alice', username: 'alice', kind: 'person', is_admin: true, display_name: 'Alice Moreau', created_at: '2026-12-01T00:00:00Z' },
@@ -116,7 +117,7 @@ describe('the actions of an open seat', () => {
     expect(screen.queryByRole('button', { name: 'Remove from organization' })).toBeNull()
     fireEvent.click(row('Carol Diaz'))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove from organization' }))
-    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    accept()
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/members/carol', undefined]))
     expect(c.refresh).toHaveBeenCalled()
   })

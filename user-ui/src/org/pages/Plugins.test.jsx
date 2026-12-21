@@ -6,6 +6,7 @@ import { api, signOut } from '../../api'
 import { clear, invalidate } from '../../lib/cache'
 import * as P from '../../lib/plugins'
 import { CHAT, RELAY, HOSTED } from '../../test/pluginFixtures'
+import { accept } from '../../test/confirm'
 
 const CHAT_URL = 'https://chat-gw.example.com'
 const RELAY_URL = 'https://relay.example.com'
@@ -242,7 +243,7 @@ describe('Plugins page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
     // the member exists: the admin confirms its reuse first
     await screen.findByText('Use the existing member acme.bridge-acme for Chat gateway?')
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    accept()
     await waitFor(() => expect(calls.some((c) => c.key === `POST ${CHAT_URL}/v1/chat/reconnect`)).toBe(true))
     expect(calls.find((c) => c.key === `POST ${CHAT_URL}/v1/chat/reconnect`).body).toEqual({ enroll_url: 'https://dir.example.com/enroll#en_new', username: 'acme.bridge-acme' })
     expect(calls.some((c) => c.key === 'POST /api/v1/tenant/members')).toBe(false)

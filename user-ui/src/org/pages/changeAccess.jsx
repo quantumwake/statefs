@@ -33,7 +33,7 @@ import { directLoss, lockedOwnerWords, LOCKED, mayChange, noneItem, underTeam } 
 import { afterSentence, brief, leaveWords, nounOf, nowSentence, othersSentence, rowWords, stopWords, teamsWords } from '../../lib/accessWords'
 import { nameFor } from '../../lib/people'
 import { Hint, Link, errText, muted } from '../../ui/bits'
-import { ACCESS, AccessChoice } from '../dialogs/grantSteps'
+import { ACCESS, AccessChoice, TeamAction } from '../dialogs/grantSteps'
 import { RefusalNotice } from '../dialogs/RefusalNotice'
 import { PathRows, SeatAccess } from '../inspect/accessPaths'
 import { NO_READ, readView, teamsOf } from './grantRemoval'
@@ -240,17 +240,5 @@ function ChangeWindow({ x, manage, ns: fullName, who, member, people, meta, kept
       </div>
       {why && <WhyWindow x={x} who={who} ns={fullName} kept={kept} whole={seesWhole(x.username)} onSelectNamespace={(id) => { onClose(); onSelectNamespace?.(id) }} onClose={() => setWhy(false)} />}
     </TerminalDialog>
-  )
-}
-
-function TeamAction({ name, what, ok, label, onClick }) {
-  return (
-    <div className="flex flex-wrap items-center gap-3 border-b border-studio-rule px-3 py-2.5 last:border-b-0">
-      <div className="min-w-0 flex-1 break-words max-sm:basis-full">
-        <div className="text-sm text-studio-text">{name}</div>
-        <div className="text-[13px] text-studio-faint">{what}</div>
-      </div>
-      <TerminalButton size="small" variant="ghost" aria-label={label} onClick={onClick}>{ok}</TerminalButton>
-    </div>
   )
 }

@@ -5,19 +5,12 @@
 // one click deeper); a second click closes it; several can be open. A link
 // /o/<org>/namespaces/<id> opens one, also when it is not on the first page.
 //
-// "Show namespaces" on a team (RFC-0039) limits the page to the namespaces
-// that the team has grants on: they are few, so the page lists them from
-// the team's own list, with the access, and not from the server's search.
-// "Show all" ends the limit.
-//
 // "Deleted namespaces" (?view=deleted) shows the ones that can still be
 // restored, in place of the list (Trash.jsx).
 import { TerminalButton, ListRows } from '@quantumwake/terminal-ux-components'
 import { Plus } from 'lucide-react'
 import { NamespaceList, NamespaceDetailsOf, useNamespaceMetas } from '../inspect/inspect'
-import { Page, NamespaceRow, Tag, Empty } from '../../ui/bits'
-import { GrantKinds } from '../inspect/allowedKinds'
-import { rulesOf } from '../../lib/allowedKinds'
+import { Page, NamespaceRow } from '../../ui/bits'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
@@ -31,29 +24,6 @@ const detailsOf = (ctx) => (n) => (
   <NamespaceDetailsOf id={n.namespace} graph={ctx.gi} grantsTick={ctx.grantsTick} onQuery={() => ctx.queryNamespace(n.namespace)} onSelect={ctx.select}
     onRefresh={ctx.refresh} onDeleted={(id) => afterDelete(id, ctx.routeId)} onShare={ctx.share} onChangeGrant={ctx.changeGrant} log={ctx.log} />
 )
-
-// TeamNamespaces: the namespaces of one team, one row each, with the access
-// that the team has there.
-export function TeamNamespaces({ team, rows, details }) {
-  const grants = team?.grants || []
-  const metas = useNamespaceMetas(grants.map((g) => g.namespace))
-  if (!team) return <Empty title="This team is gone">It may have been deleted.</Empty>
-  if (grants.length === 0) return <Empty title="No namespaces">This team has no grant yet.</Empty>
-  return (
-    <ListRows label={`Namespaces of ${team.name}`}>
-      {grants.map((g) => (
-        <NamespaceRow key={g.namespace} id={rowId('namespace', g.namespace)} n={metas[g.namespace] || { namespace: g.namespace }}
-          meta={(
-            <span className="grid justify-items-end gap-0.5">
-              <Tag tone={g.access === 'write' ? 'warn' : 'dim'}>{g.access === 'write' ? 'Write' : 'Read'}</Tag>
-              <GrantKinds kinds={g.kinds} rules={metas[g.namespace] && rulesOf(metas[g.namespace])} />
-            </span>
-          )}
-          expanded={rows.open.has(g.namespace)} onClick={() => rows.toggle(g.namespace)} details={details({ namespace: g.namespace })} />
-      ))}
-    </ListRows>
-  )
-}
 
 export default function Namespaces({ ctx }) {
   const { view } = useSearch()
@@ -70,19 +40,10 @@ function TrashButton() {
 }
 
 function LiveNamespaces({ ctx }) {
-  const { g, openDialog, nsTick, focus, clearFocus, teams, routeId } = ctx
+  const { g, openDialog, nsTick, routeId } = ctx
   const rows = useOpenRows(routeId)
   const n = (g.namespace_count || 0).toLocaleString()
-  const team = focus?.namespaces ? (teams || []).find((t) => t.name === focus.namespaces) : null
   const details = detailsOf(ctx)
-  if (focus?.namespaces) {
-    return (
-      <Page title="Namespaces" description={`The namespaces that the team ${focus.namespaces} has access to, with its access to each.`}
-        actions={<TerminalButton variant="secondary" onClick={clearFocus}>Show all namespaces</TerminalButton>}>
-        <TeamNamespaces team={team} rows={rows} details={details} />
-      </Page>
-    )
-  }
   return (
     <Page fill title="Namespaces"
       description={`${session.isAdmin() ? `${n} in this organization` : `${n} you can open: yours and those shared with you`}. A namespace belongs to whoever creates it. Share one from its row; query it on the Query page.`}

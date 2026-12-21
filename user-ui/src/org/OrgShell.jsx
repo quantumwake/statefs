@@ -58,7 +58,7 @@ const Query = lazy(() => import('./pages/Query'))
 const Graph = lazy(() => import('./pages/Graph'))
 
 // ITEM_SECTION: the page whose row opens each kind of thing.
-const NO_FOCUS = { namespaces: '', graph: '', sessions: '' }
+const NO_FOCUS = { graph: '', sessions: '' }
 const ITEM_SECTION = { team: 'teams', member: 'members', person: 'members', credential: 'credentials', session: 'sessions', namespace: 'namespaces' }
 
 export const EMPTY = { tenant: {}, members: [], authenticators: [], grants: [], namespace_count: 0, owned_counts: {}, granted_counts: {}, session_counts: {}, page_cap: 1000 }
@@ -172,7 +172,6 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   const go = useCallback((id) => { setFocus(NO_FOCUS); navigate(orgPath(tenant, id)) }, [tenant])
   // A team opens in its row on the Teams page (the link form /o/<org>/teams/<name>).
   const openTeam = useCallback((name) => { setFocus(NO_FOCUS); setOpenN((n) => n + 1); navigate(orgPath(tenant, 'teams', name)) }, [tenant])
-  const showNamespaces = useCallback((team) => { setFocus({ ...NO_FOCUS, namespaces: team }); navigate(orgPath(tenant, 'namespaces')) }, [tenant])
   const showGraph = useCallback((team) => { setFocus({ ...NO_FOCUS, graph: team }); navigate(orgPath(tenant, 'graph')) }, [tenant])
   const clearFocus = useCallback(() => setFocus(NO_FOCUS), [])
   // openItem: a thing of a list opens in its row, on its page (the link form
@@ -201,7 +200,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // A rename keeps the page that a team limits: the focus moves from the old name to the stored one.
   const followRename = useCallback((from, to) => {
     if (!from || from === to) return
-    setFocus((f) => ({ ...f, namespaces: f.namespaces === from ? to : f.namespaces, graph: f.graph === from ? to : f.graph }))
+    setFocus((f) => ({ ...f, graph: f.graph === from ? to : f.graph }))
     setRenamed((r) => ({ from, to, n: (r?.n || 0) + 1 }))
   }, [])
   // A saved team opens in its row, under the name the directory stored. After a rename the
@@ -240,7 +239,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
 
   // ctx: what every page may use — the graph, selection, dialogs, the log.
   const ctx = {
-    g, gi, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, teams, focus, clearFocus, openTeam, queryNamespace, showNamespaces, showGraph, renamed, routeTeam: route.section === 'teams' ? route.id : '', routeId: route.section === section.id ? route.id : '', teamsError: teamsRes.error?.status === 404 ? null : teamsRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
+    g, gi, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, teams, focus, clearFocus, openTeam, queryNamespace, showGraph, renamed, routeTeam: route.section === 'teams' ? route.id : '', routeId: route.section === section.id ? route.id : '', teamsError: teamsRes.error?.status === 404 ? null : teamsRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
     openDialog: (kind, extra = {}) => setDialog({ kind, ...extra }), credential, grant, changeGrant, share,
     activity,
   }

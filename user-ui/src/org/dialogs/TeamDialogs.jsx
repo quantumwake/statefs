@@ -6,12 +6,13 @@
 //   TeamDialog        make a team, or rename it
 //   TeamSeatDialog    add seats to a team (one or more)
 //   TeamGrantDialog   give a team read or write on a namespace; an
-//                     administrator also allows more types of posts
+//                     administrator also allows more types of posts; or stop
+//                     sharing the namespace with the team, after a question
 //
 // The seat itself never changes its own place in a team: the list leaves
 // the signed-in seat out, and the directory refuses it too.
 import { useEffect, useState } from 'react'
-import { TerminalButton, TerminalDialog, TerminalInput } from '@quantumwake/terminal-ux-components'
+import { TerminalButton, TerminalDialog, TerminalDialogConfirmation, TerminalInput } from '@quantumwake/terminal-ux-components'
 import { api, session } from '../../api'
 import { invalidate, useResource } from '../../lib/cache'
 import * as Kinds from '../../lib/allowedKinds'
@@ -19,7 +20,9 @@ import { endIfMoved, inOneOrg, stopTold } from '../../lib/oneOrg'
 import { Field, muted, nsLabel, errText } from '../../ui/bits'
 import { nameFor } from '../../lib/people'
 import { Buttons, Result } from '../../kinds/RulesEditor'
-import { AccessChoice, NamespaceStep, PeopleStep } from './grantSteps'
+import { AccessChoice, NamespaceStep, PeopleStep, TeamAction } from './grantSteps'
+import { brief } from '../../lib/accessWords'
+import { focusRow } from '../../lib/openRows'
 import { MoreTypes } from './GrantDialog'
 import { RefusalNotice } from './RefusalNotice'
 
@@ -129,9 +132,10 @@ export function TeamGrantDialog({ target, team, onClose, onDone, log }) {
   const [form, setForm] = useState({ key: '', access: 'read', kinds: [] })
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [stopping, setStopping] = useState(false) // the question before the team loses the namespace
   useEffect(() => {
     setPick(target?.namespace ? { namespace: target.namespace, display_name: target.label } : null)
-    setForm({ key: '', access: 'read', kinds: [] }); setErr(null); setBusy(false)
+    setForm({ key: '', access: 'read', kinds: [] }); setErr(null); setBusy(false); setStopping(false)
   }, [target])
   const meta = useResource(pick ? 'ns:' + pick.namespace : null, () => api.namespaceMeta(pick.namespace))
   const had = pick && (team?.grants || []).find((g) => g.namespace === pick.namespace)
@@ -159,7 +163,19 @@ export function TeamGrantDialog({ target, team, onClose, onDone, log }) {
       onClose()
     } catch (e) { setErr(e); setBusy(false) }
   }
-  const title = `${had ? 'Change' : 'Give'} access for ${team.name}`
+  const title = had ? `Change access · ${team.name} in ${brief(nsLabel(pick))}` : `Give access to ${team.name}`
+  const stopName = pick && `Stop sharing ${brief(nsLabel(pick))} with the team`
+  const stop = async () => {
+    setErr(null); setBusy(true)
+    try {
+      await api.removeTeamGrant(team.name, pick.namespace)
+      log(`team ${team.name} lost its access to ${nsLabel(pick)}`)
+      teamsChanged()
+      onDone()
+      onClose()
+      setTimeout(() => focusRow('team', team.name), 0) // the row of the namespace is gone with its button
+    } catch (e) { setErr(e); setBusy(false) }
+  }
 
   if (!pick) {
     return (
@@ -172,6 +188,12 @@ export function TeamGrantDialog({ target, team, onClose, onDone, log }) {
           <Buttons><TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton></Buttons>
         </div>
       </TerminalDialog>
+    )
+  }
+  if (stopping) {
+    return (
+      <TerminalDialogConfirmation isOpen onClose={() => setStopping(false)} title={`${stopName} ${team.name}`} acceptLabel="Stop sharing" acceptVariant="danger" onAccept={stop}
+        content={`Stop sharing ${nsLabel(pick)} with the team ${team.name}? Its seats lose it, unless another team or their own grant gives it. Tokens already issued keep their access until they expire (15 minutes at most).`} />
     )
   }
   return (
@@ -194,6 +216,14 @@ export function TeamGrantDialog({ target, team, onClose, onDone, log }) {
           <TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton>
           <TerminalButton size="small" disabled={busy || !ready || !!tooMany} onClick={save}>{busy ? 'Saving…' : 'Save'}</TerminalButton>
         </Buttons>
+        {had && manage && (
+          <div className="border-t border-studio-rule pt-3">
+            <div className="bg-studio-card">
+              <TeamAction name={stopName} what="Changes everyone in the team. A member keeps what another team or its own grant gives."
+                ok="Stop sharing…" label={`${stopName} ${team.name}`} onClick={() => !busy && setStopping(true)} />
+            </div>
+          </div>
+        )}
       </div>
     </TerminalDialog>
   )

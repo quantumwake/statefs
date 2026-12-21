@@ -7,6 +7,7 @@ import { api, signOut } from '../../api'
 import { changeButton, noAccess, openChange, revoke, saveChoice } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import Grants from './Grants'
+import { accept as confirmIt } from '../../test/confirm'
 
 const NAMES = { 'n-orders': 'orders', 'n-alpha': 'alpha', 'n-zeta': 'zeta' }
 const row = (username, namespace, source, access, more = {}) => ({ membership_id: 'm-' + username, username, namespace, source, access, kinds: [], ...more })
@@ -270,7 +271,7 @@ describe('the sort', () => {
 })
 
 describe('an action never moves a row', () => {
-  const accept = async () => fireEvent.click(await screen.findByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+  const accept = () => waitFor(() => confirmIt())
   const open = (name) => { const b = screen.getByRole('button', { name }); if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b); return document.getElementById(b.getAttribute('aria-controls')) }
 
   it('a row that changes keeps its index, is marked, and shows the result line', async () => {
@@ -417,7 +418,7 @@ describe('the last used column', () => {
 const SLOW = { timeout: 4000 }
 
 describe('the review of the rework (F1–F4, F8)', () => {
-  const accept = async () => fireEvent.click(await screen.findByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+  const accept = () => waitFor(() => confirmIt())
   const open = (name) => { const b = screen.getByRole('button', { name }); if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b); return document.getElementById(b.getAttribute('aria-controls')) }
   const line = (name) => open(name).querySelector('[data-result]')?.textContent || ''
   const notice = () => screen.queryAllByRole('status').map((s) => s.textContent).join(' ')
@@ -512,7 +513,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
 })
 
 describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
-  const accept = async () => fireEvent.click(await screen.findByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+  const accept = () => waitFor(() => confirmIt())
   const open = (name) => { const b = screen.getByRole('button', { name }); if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b); return document.getElementById(b.getAttribute('aria-controls')) }
   const line = (name) => open(name).querySelector('[data-result]')?.textContent || ''
   const notice = () => screen.queryAllByRole('status').map((s) => s.textContent).join(' ')

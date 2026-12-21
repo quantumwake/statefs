@@ -9,6 +9,7 @@ import Plugins from './Plugins'
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
 import { TALK, HOSTED, CHAT } from '../../test/pluginFixtures'
+import { accept } from '../../test/confirm'
 
 const URL_ = 'https://slack-gw.example.com'
 const PERMS = `${URL_}/v1/slack/links/01ABC/permissions`
@@ -140,7 +141,7 @@ describe('inside the page of a plugin: people and links open under their rows', 
     await page()
     fireEvent.click(screen.getByRole('button', { name: /Dana/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
-    fireEvent.click(await screen.findByRole('button', { name: /^(OK|Accept|Confirm|Yes)$/i }))
+    accept('Remove')
     await waitFor(() => expect(calls).toContain(`DELETE ${URL_}/v1/slack/people/U1`))
   })
 

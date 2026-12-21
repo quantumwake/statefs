@@ -9,6 +9,7 @@ import { api, signOut } from '../../api'
 import { changeButton, choices, chosen, close, noAccess, openChange, revoke, saveButton, stopSharing, takeOut } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import Grants from './Grants'
+import { accept, acceptButton } from '../../test/confirm'
 
 const NS = 'n-orders'
 const SPACE = { namespace: NS, display_name: 'orders', owner_membership_id: 'm-bob' }
@@ -84,7 +85,6 @@ const rowOf = async (name) => {
   if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b)
   return document.getElementById(b.getAttribute('aria-controls'))
 }
-const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
 const status = () => screen.findByRole('status')
 // A removed row stays where it was, marked Removed (the order holds after an action).
 const stays = (name) => waitFor(() => expect(screen.getByRole('button', { name: new RegExp(`^${name} `) }).closest('tr').textContent).toContain('Removed'))
@@ -302,7 +302,7 @@ describe("Remove the grant of team T", () => {
     show()
     const ana = await rowOf('ana')
     await stopSharing(ana, 'orders', 'reviewers')
-    expect(await screen.findByText(/Remove the grant of team reviewers on orders\? It ends for 4 seats in the team\./)).toBeTruthy()
+    expect(await screen.findByText(/Stop sharing orders with the team reviewers\? It ends for 4 seats in the team\./)).toBeTruthy()
     for (const line of ['ana loses access.', 'dee keeps only read access through team writers, not write.', 'cy keeps read access through the direct grant.', 'alice loses access.']) expect(screen.getByText(line)).toBeTruthy()
     // kay holds a direct none: the real view does not list it, and the team grant changes nothing for it
     expect(screen.queryByText('kay has no access, and still has none.')).toBeNull()
@@ -327,7 +327,7 @@ describe('Remove a seat from a team', () => {
   it('lists every namespace the team grants, with the result for each; then the line', async () => {
     show()
     await takeOut(await rowOf('ana'), 'ana', 'reviewers')
-    expect(await screen.findByText('Remove ana from team reviewers? This changes every namespace that the team grants.')).toBeTruthy()
+    expect(await screen.findByText('Take ana out of the team reviewers? This changes every namespace that the team grants.')).toBeTruthy()
     expect(screen.getByText('orders: ana loses access.')).toBeTruthy()
     accept()
     await waitFor(() => expect(calls).toContain('DELETE /api/v1/tenant/teams/reviewers/members/ana'))
@@ -350,7 +350,7 @@ describe('an access view that cannot be read', () => {
     await noAccess(ana)
     await waitFor(() => expect(screen.queryByText(/Give ana no access/)).toBeNull())
     await new Promise((r) => setTimeout(r, 50))
-    expect(screen.queryByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i })).toBeNull()
+    expect(acceptButton()).toBeNull()
     expect(calls).toEqual([])
   })
 })

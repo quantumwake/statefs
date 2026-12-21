@@ -13,7 +13,7 @@ import { nameFor } from '../../lib/people'
 import { accessCounts, teamLine } from '../../lib/teamGrants'
 import { useNamespaceMetas } from '../inspect/inspect'
 import { TeamDetails } from '../inspect/team'
-import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
+import { focusRow, useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { navigate, orgPath } from '../../lib/router'
 
 // AccessTags: the access that a team gives, as tags in the colours of the
@@ -56,7 +56,7 @@ function Content({ teams, error, manage, make, people, open, toggle, details }) 
 }
 
 export default function Teams({ ctx }) {
-  const { teams, teamsError, select, openDialog, people, routeTeam, renamed, showNamespaces, showGraph, log } = ctx
+  const { teams, teamsError, select, openDialog, people, routeTeam, renamed, showGraph, log } = ctx
   const manage = session.canSetKinds()
   const make = () => openDialog('team', { team: '' })
   // The open teams stay open while the page is. A link to one opens it.
@@ -73,10 +73,7 @@ export default function Teams({ ctx }) {
     if (!refocus.current || !(teams || []).some((t) => t.name === refocus.current)) return
     const to = refocus.current
     refocus.current = null
-    const focus = () => {
-      const row = document.getElementById(rowId('team', to))
-      ;(row?.querySelector('button[aria-expanded]') || row)?.focus()
-    }
+    const focus = () => focusRow('team', to)
     focus()
     setTimeout(focus, 0) // the dialog gives focus back as it closes
   }, [teams, renamed])
@@ -84,7 +81,7 @@ export default function Teams({ ctx }) {
   useEffect(() => { if (Array.isArray(teams)) retain(teams.map((t) => t.name)) }, [teams]) // eslint-disable-line react-hooks/exhaustive-deps
   // A team that a link named is gone after Delete: leave its link, so a new team of the same name opens.
   const cleared = (t) => { if (routeTeam === t.name) navigate(orgPath(session.tenant(), 'teams'), { replace: true }) }
-  const details = (t) => <TeamDetails team={t} people={people} onSelect={select} onClear={() => cleared(t)} onDialog={openDialog} onShowNamespaces={showNamespaces} onShowGraph={showGraph} log={log} />
+  const details = (t) => <TeamDetails team={t} people={people} onSelect={select} onClear={() => cleared(t)} onDialog={openDialog} onShowGraph={showGraph} log={log} />
   return (
     <Page title="Teams"
       description={manage

@@ -15,6 +15,7 @@ import { NewNamespaceDialog } from './dialogs/dialogs'
 import { GrantDialog } from './dialogs/GrantDialog'
 import { TeamSeatDialog } from './dialogs/TeamDialogs'
 import Plugins from './pages/Plugins'
+import { accept } from '../test/confirm'
 
 const CHAT_URL = 'https://chat-gw.example.com'
 const SLACK_URL = 'https://slack-gw.example.com'
@@ -321,7 +322,7 @@ describe('a plugin', () => {
     await screen.findByText('support → #support')
     click('Stop showing')
     moveAt = `DELETE ${CHAT_URL}/v1/chat/links/support`
-    click(/^(Accept|OK|Yes|Confirm)/i)
+    accept()
     await stopped('Removing a link of Chat gateway', ['Chat gateway removed the link'])
     expect(log).not.toHaveBeenCalled()
   })
@@ -331,7 +332,7 @@ describe('a plugin', () => {
     await screen.findByText('support → #support')
     click('Disconnect')
     moveAt = `DELETE ${CHAT_URL}/v1/chat`
-    click(/^(Accept|OK|Yes|Confirm)/i)
+    accept()
     await stopped('Disconnecting Chat gateway', ['Chat gateway was disconnected'])
   })
 

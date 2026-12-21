@@ -346,7 +346,7 @@ export function MemberDetails({ member, graph, grantsTick, onCredential, onGrant
       <TerminalDialog isOpen={paths} onClose={() => setPaths(false)} title={`Access · ${personName(member)}`} width="min(96vw, 56rem)">
         <div className="max-h-[70vh] overflow-y-auto">{paths && <SeatAccess member={member} onSelectNamespace={(id) => { setPaths(false); onSelect({ type: 'namespace', id }) }} />}</div>
       </TerminalDialog>
-      <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Remove member"
+      <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Remove from organization" acceptLabel="Remove from organization" acceptVariant="danger"
         content={`Remove ${personName(member)} (${member.username}) from ${session.tenant()}? Their grants here are revoked; the account survives elsewhere.`}
         onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); act(() => api.removeMember(member.username), `${personName(member)} removed`) }} />
     </div>
@@ -416,7 +416,7 @@ export function CredentialDetails({ cred, graph, onSelect, onRefresh, log }) {
         )} /></div>
       </Section>
       {cred.kind !== 'password' && <div><TerminalButton size="small" variant="ghost" onClick={() => setConfirm(true)}>Revoke</TerminalButton></div>}
-      <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Revoke credential"
+      <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Revoke credential" acceptLabel="Revoke" acceptVariant="danger"
         content={`Revoke this ${cred.kind.replace('_', ' ')}? Anything using it stops exchanging for tokens; tokens already issued run to their expiry.`}
         onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); revoke() }} />
     </div>

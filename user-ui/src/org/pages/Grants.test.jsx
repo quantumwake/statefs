@@ -8,6 +8,7 @@ import { revealed } from '../../test/directory'
 import { choices, close, openChange, revoke } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import Grants from './Grants'
+import { accept } from '../../test/confirm'
 
 const SPACE = { namespace: 'n-orders', display_name: 'orders', owner_membership_id: 'm-bob', allowed_kinds: { everyone: ['post.comment'], by_grant: ['post.decision'] } }
 const row = (username, source, access, kinds = [], more = {}) => ({ membership_id: 'm-' + username, username, namespace: 'n-orders', source, access, kinds, ...more })
@@ -110,7 +111,7 @@ describe('one row for each seat and namespace', () => {
     const cy = await rowOf('cy')
     await revoke(cy)
     expect(await screen.findByText(/^Remove the access that is set for cy, so that what the team gives counts again\?/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    accept()
     await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => String(u).includes('/tenant/grants?username=cy') && i?.method === 'DELETE')).toBe(true))
   })
 })
@@ -166,7 +167,7 @@ describe('a direct none over a team grant', () => {
     show()
     await revoke(await rowOf('kay'))
     expect(await screen.findByText(/^Remove the access that is set for kay, so that what the team gives counts again\?/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    accept()
     await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => String(u).includes('/tenant/grants?username=kay') && i?.method === 'DELETE')).toBe(true))
   })
 

@@ -154,16 +154,18 @@ export function ClassTags({ scope }) {
 // something else about the namespace (a team's grant: the access, the kinds)
 // gives `subtitle` and `meta` in place of those, and `trailing` for its
 // buttons; `tone="panel"` is for a row on a card. `expanded` and `details` make
-// it a row that opens in place (the page owns the state).
-export function NamespaceRow({ n, onClick, active = false, subtitle, meta, trailing, tone, expanded, details, id }) {
+// it a row that opens in place (the page owns the state). `phone`: on a phone these
+// words take the second line in place of `meta`, so the name has the width.
+export function NamespaceRow({ n, onClick, active = false, subtitle, meta, phone, trailing, tone, expanded, details, id }) {
   const named = !!n.display_name
   const kind = kindOf(n.scope)
   const Icon = KIND_LOOK[kind].icon
   const own = <span className="flex items-center gap-3"><ClassTags scope={n.scope} /><KindTag kind={kind} /><span className="max-sm:hidden">{fmtDay(n.pinned_at)}</span></span>
+  const second = subtitle ?? ((n.scope?.tags || []).join(' · ') || (named ? <span className="font-mono">{short(n.namespace)}</span> : ''))
   return (
     <ListRow leading={<Icon className="h-4 w-4" />} title={named ? n.display_name : short(n.namespace)} titleMono={!named}
-      subtitle={subtitle ?? ((n.scope?.tags || []).join(' · ') || (named ? <span className="font-mono">{short(n.namespace)}</span> : ''))}
-      meta={meta ?? own} trailing={trailing} tone={tone}
+      subtitle={phone ? <><span className="sm:hidden">{phone}</span><span className="max-sm:hidden">{second}</span></> : second}
+      meta={phone ? <span className="max-sm:hidden">{meta ?? own}</span> : meta ?? own} trailing={trailing} tone={tone}
       onClick={onClick} active={active} tooltip={n.namespace} id={id} expanded={expanded} details={details} />
   )
 }

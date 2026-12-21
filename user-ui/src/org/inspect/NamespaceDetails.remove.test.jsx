@@ -8,6 +8,7 @@ import { api, signOut } from '../../api'
 import { choices, openChange, revoke, stopSharing } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import { NamespaceDetails } from './inspect'
+import { accept } from '../../test/confirm'
 
 const NS = { namespace: 'n-orders', display_name: 'orders', owner_membership_id: 'm-bob', scope: { kind: 'data' }, pinned_at: '2026-01-01T00:00:00Z' }
 const PEOPLE = ['ana', 'cy', 'bob', 'alice'].map((u) => ({ id: 'm-' + u, username: u, kind: 'person' }))
@@ -59,7 +60,6 @@ const show = () => {
   render(<ThemeProvider theme={defaultTheme}><NamespaceDetails ns={NS} graph={graph} grantsTick={0} onQuery={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} /></ThemeProvider>)
 }
 const rowOf = async (name) => (await screen.findByRole('button', { name })).closest('[id^="shared-"]')
-const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
 
 describe('Shared with, in an open namespace', () => {
   it('a team row offers the same actions as the Grants page, to an administrator', async () => {

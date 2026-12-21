@@ -48,7 +48,7 @@ function RevokePanel({ log }) {
         <Field title="Enrollment URL or token"><TerminalInput size="small" placeholder="https://…/enroll#en_…" value={text} onChange={(e) => setText(e.target.value)} /></Field>
         <div><TerminalButton size="small" variant="ghost" disabled={!tokenOf(text)} onClick={() => setConfirm(true)}>Revoke</TerminalButton></div>
       </div>
-      <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Revoke enrollment URL"
+      <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Revoke enrollment URL" acceptLabel="Revoke" acceptVariant="danger"
         content="Revoke this enrollment URL? A host that has not enrolled yet can no longer use it." onCancel={() => setConfirm(false)} onAccept={revoke} />
     </ContentPanel>
   )
@@ -97,7 +97,7 @@ function AgentInvitations({ log, routeId }) {
           )}
         </div>
       )}
-      <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke agent invitation"
+      <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke agent invitation" acceptLabel="Revoke" acceptVariant="danger"
         content="Revoke this agent invitation? It can no longer be redeemed; seats it already made stay." onCancel={() => setRevoke(null)} onAccept={() => doRevoke(revoke)} />
     </ContentPanel>
   )
