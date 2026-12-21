@@ -120,6 +120,10 @@ type FeedClient struct {
 	opts   ClientOptions
 	log    *slog.Logger
 
+	// follows writes the line of each follow, and one line for many that come
+	// after a wait for room.
+	follows *followLog
+
 	// sleep waits out a reconnect backoff without outliving ctx. It is a seam
 	// for tests: overriding it lets a test observe the requested backoff
 	// durations (and assert they grow, then reset) without the test itself
@@ -149,11 +153,12 @@ func NewFeedClient(
 	}
 
 	return &FeedClient{
-		rpc:    replicafeedpb.NewReplicaFeedClient(conn),
-		engine: engine,
-		member: member,
-		opts:   opts.withDefaults(),
-		log:    logger,
+		rpc:     replicafeedpb.NewReplicaFeedClient(conn),
+		engine:  engine,
+		member:  member,
+		opts:    opts.withDefaults(),
+		log:     logger,
+		follows: newFollowLog(logger, "feed: following again after a wait for room in the write budget"),
 		sleep: func(ctx context.Context, d time.Duration) {
 			select {
 			case <-ctx.Done():
@@ -189,6 +194,7 @@ func (c *FeedClient) Run(ctx context.Context, namespace string) error {
 	backoff := c.opts.ReconnectBackoff
 	room := c.engine.ApplyRoom()
 	defer room.Release()
+	waited := false // the next session comes from a wait for room
 
 	for {
 		// A namespace guarded since the last attempt is not re-followed: a
@@ -197,7 +203,8 @@ func (c *FeedClient) Run(ctx context.Context, namespace string) error {
 			return nil
 		}
 
-		progressed, err := c.followOnce(ctx, namespace, room)
+		progressed, err := c.followOnce(ctx, namespace, room, waited)
+		waited = false
 		if progressed {
 			backoff = c.opts.ReconnectBackoff
 		}
@@ -206,6 +213,7 @@ func (c *FeedClient) Run(ctx context.Context, namespace string) error {
 		if errors.As(err, &full) {
 			err = room.Wait(ctx, full.bytes)
 			if err == nil {
+				waited = true
 				continue
 			}
 		}
@@ -248,7 +256,8 @@ func (c *FeedClient) Run(ctx context.Context, namespace string) error {
 //
 // room is the write-budget room this namespace has in hand, from a wait or
 // none. A batch that finds no room ends the session with a noRoomError.
-func (c *FeedClient) followOnce(ctx context.Context, ns string, room *engine.ApplyRoom) (bool, error) {
+// waited says that the session goes on after such a wait.
+func (c *FeedClient) followOnce(ctx context.Context, ns string, room *engine.ApplyRoom, waited bool) (bool, error) {
 	// A namespace with a damaged WAL file takes no rows until an operator
 	// repairs it (engine.WALDamage). Ask before the handshake: that could
 	// answer "bootstrap required", which ends the follow of every namespace,
@@ -284,6 +293,9 @@ func (c *FeedClient) followOnce(ctx context.Context, ns string, room *engine.App
 	// blocked in Send on a stream nobody reads ...
 	subCtx, cancelSub := context.WithCancel(ctx)
 	defer cancelSub()
+	if waited {
+		subCtx = sayWaited(subCtx)
+	}
 
 	sub, err := c.rpc.Subscribe(subCtx, &replicafeedpb.SubscribeRequest{
 		Namespace: ns, Member: c.member, Term: term, From: head,
@@ -351,7 +363,7 @@ func (c *FeedClient) followOnce(ctx context.Context, ns string, room *engine.App
 		return false, fmt.Errorf("register mark: %w", err)
 	}
 
-	c.log.Info("feed: following", "namespace", ns, "member", c.member, "from", head, "term", term)
+	c.follows.add("feed: following", waited, "namespace", ns, "member", c.member, "from", head, "term", term)
 
 	// The apply loop: receive a batch, apply idempotently, ack the new head.
 	// progressed tracks whether ANY batch was applied this session — Run's
