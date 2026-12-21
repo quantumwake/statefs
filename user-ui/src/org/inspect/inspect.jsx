@@ -325,7 +325,7 @@ export function MemberDetails({ member, graph, grantsTick, onCredential, onGrant
         <div className="bg-studio-card pt-1"><GrantedList member={member} graph={graph} onSelect={onSelect} onRefresh={onRefresh} onChangeGrant={onChangeGrant} log={log} /></div>
       </Section>
       <Section title={possessive(member)} count={owns}>
-        <div className="flex max-h-72 flex-col bg-studio-card">
+        <div className={`flex max-h-72 flex-col bg-studio-card ${owns > LONG ? 'pt-3' : ''}`}>
           {owns === 0 ? <p className={`m-0 px-4 py-3 ${muted}`}>No namespace yet. A namespace belongs to the member that makes it.</p>
             : <OwnsList member={member} count={owns} canShare={canShare} shared={shared} onSelect={onSelect} onShare={onShare} />}
         </div>

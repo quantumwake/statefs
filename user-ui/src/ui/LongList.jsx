@@ -15,7 +15,7 @@ export function LongList({ rows, textOf, label, children }) {
   const shown = want ? rows.filter((r) => textOf(r).toLowerCase().includes(want)) : rows
   return (
     <>
-      <div className="flex items-center gap-3 px-4 pb-2">
+      <div className="flex items-center gap-3 px-4 py-3">
         <label className="w-64 max-w-full"><span className="sr-only">Search: {label}</span><TerminalInput size="small" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name" /></label>
         {want && <span role="status" className="text-xs text-studio-faint">{shown.length.toLocaleString()} of {rows.length.toLocaleString()}</span>}
       </div>
