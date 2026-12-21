@@ -10,6 +10,12 @@
   text) and the sort are in the address. After a change, the row keeps its
   place and shows the result under it. A `none` on a seat that keeps
   access by another route (administrator, owner, sponsor) says so.
+- home: the grant window offers **No access** (a direct grant of
+  `none`). A row of the Grants page, a namespace's **Shared with** list
+  and a member's **Granted** list take access away in four ways: no
+  access here, revoke the direct grant, remove a team's grant, remove
+  the seat from a team. Each confirmation says what the seat has after
+  the change. A key without `read` is offered no removal.
 - home and ops: the members list puts each sponsored seat under its
   sponsor. People come first. A seat with administrator rights is always a
   top-level row. home filters by kind, role, sponsor and text, in the
@@ -41,6 +47,8 @@
   channel, or leave the plugin's access with no message. Now home says
   which channels the plugin can still reach, and names a channel in the
   trash.
+  Home reads the plugin's links again before it takes access back, so a
+  link made in another tab keeps its grant.
 - home: the overview asks the directory for channels. Before, it filtered
   five shared namespaces in the browser, so an older channel was missing.
 - The Go and the Python client: one namespace that is gone no longer turns
@@ -114,7 +122,9 @@
     yet in the stats feed) counts the seals; `mixed_columns` in the
     compaction stats counts the merges.
 - An embedder's int8, int16 and unsigned values are stored exactly; they
-  were stored as `0`. A uint64 above the int64 range is refused.
+  were stored as `0`. A uint64 above the int64 range is refused. An
+  embedder's `json.Number` is stored as its int64 or float64 (before, as
+  a string); a number outside both ranges is refused.
 - The query service reads a column whose blocks and WAL tail differ in
   type by the same rule, so it answers what the member's read answers;
   the text of a number in a string column is the seal's text (`7`, not
@@ -122,6 +132,10 @@
   keeps its type. A column named `position`, `file_row_number` or
   `__statefs_position` works in a filtered query. The plan reads block
   footers; it opens a block's column only when the column mixes kinds.
+- The member's schema route answers `json` for a JSON column. For a
+  namespace with no sealed block it answers the type a seal would give
+  each column, from every sampled row; before, the type of the first
+  value.
 - Embedders only: a float32 in a string column is the text of its float64
   (`0.10000000149011612`); a nested number in a JSON column reads back as
   a `json.Number`; in SQL a vector in a JSON column is the string
@@ -133,22 +147,54 @@
 
 No schema change. This release is step 1 of 2 of exact integers.
 
-- Upgrade the query service first, before any member, and never roll it
-  back alone. A v0.7.4 query service fails every query that touches a
-  column with a VARCHAR block beside a JSON block.
-- Then upgrade the members: the replicas, and the leader last. A v0.7.4
-  member that takes a block sealed or merged by this release misreads a
-  JSON column as text, and its compaction then stores every value of that
-  column as `0`. A member takes such a block when it bootstraps from an
-  upgraded leader, or when a namespace moves to it.
+- Upgrade the query service first, before any member. A v0.7.4 query
+  service fails every query that reads a column with a VARCHAR block
+  beside a JSON block.
+- Then upgrade the members: the replicas, and the leader last. A member
+  that gets SIGTERM while it leads tries to hand the lead to a replica
+  before it stops, so a rolling update of a group of two members does
+  this by itself. In a larger group, move the lead to a member that is
+  not yet upgraded before you restart the leader.
+- A v0.7.4 member must not hold a block that this release sealed or
+  merged. It reads a JSON column as text (`10.0`, `true`), and its
+  compaction then changes the stored values for good:
+  - A JSON column merged with a block that holds the column as a number
+    or a bool: every value of the JSON block becomes `0` (or `false`).
+  - A JSON column merged with JSON or string blocks only: every value
+    stays as its JSON text, and the column is a string column from then
+    on.
+  - A string column that this release sealed with numbers in it (`10`
+    beside `"x"`), merged with a block that holds the column as a
+    number: every value of that block becomes `0`, the numbers too.
+    v0.7.4 by itself kept those numbers.
+
+  A member takes such a block when it bootstraps from an upgraded
+  leader, or when a namespace moves to it.
 - Do not move a namespace between groups until every group runs this
   release.
-- Do not roll a member back to v0.7.4 once a seal or a compaction has made
-  a JSON column (the warning in the log; `MixedColumns` for a seal,
-  `mixed_columns` for a merge). If a rollback is needed anyway, stop
-  compaction on every member first.
 - The append route still decodes as before. Deploy this release to every
   member before step 2.
+
+Rollback:
+
+- The directory and the consoles can go back to v0.7.4.
+- Do not roll a member or the query service back to v0.7.4 once a member
+  has sealed or merged a column that mixes kinds: a JSON column, or a
+  string column that holds values that are not strings. The warning in
+  the log says so. `MixedColumns` counts the seals and `mixed_columns`
+  the merges, but both start at 0 when the process starts, and a block
+  that came by bootstrap is not counted. If you are not sure, take it
+  that the member holds such a column.
+- A v0.7.4 query service fails on a column with a VARCHAR block beside a
+  JSON block for as long as those blocks exist. A rollback of the
+  members does not remove them.
+- If a member must go back anyway: turn compaction off on every member
+  in the same change (`COMPACTION_INTERVAL=0`; chart value
+  `compaction.interval: "0"`), and do not call `POST /admin/compact`.
+  Then no stored value changes. The v0.7.4 member answers a JSON column
+  as text and seals new rows by its old rule, and the S3 offload stops
+  with compaction. An upgrade to this release reads every block
+  correctly again. A merge that v0.7.4 has made cannot be undone.
 
 ## v0.7.4 (2026-12-19)
 
