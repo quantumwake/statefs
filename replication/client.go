@@ -227,6 +227,15 @@ func (c *FeedClient) Run(ctx context.Context, namespace string) error {
 // reconnect backoff: a stream that ships real rows before failing is not the
 // hot-loop-on-a-stuck-row case that backoff exists to bound.
 func (c *FeedClient) followOnce(ctx context.Context, ns string) (bool, error) {
+	// A namespace with a damaged WAL file takes no rows until an operator
+	// repairs it (engine.WALDamage). Ask before the handshake: that could
+	// answer "bootstrap required", which ends the follow of every namespace,
+	// and the bootstrap could not install here either. Run tries again with
+	// its backoff, so the repair needs no restart.
+	if err := c.engine.WALDamage(ns); err != nil {
+		return false, err
+	}
+
 	// Resume position = OUR OWN durable head, never remote state.
 	head, err := c.engine.Head(ctx, ns)
 	if err != nil {

@@ -88,6 +88,9 @@ func (b *BlockBootstrap) Bootstrap(ctx context.Context, primary cluster.Instance
 		}
 
 		n, err := b.bootstrapNamespace(ctx, feed, ns.Namespace, token)
+		if errors.Is(err, engine.ErrWALDamaged) {
+			continue // it waits for an operator; the feed logs it. The others go on.
+		}
 		if err != nil {
 			return err
 		}
@@ -272,6 +275,11 @@ func (b *BlockBootstrap) bootstrapNamespace(ctx context.Context, feed replicafee
 // bootstrapNamespaceTo is bootstrapNamespace; with imp set it is an import
 // (see importCheck): the checks run before a block is fetched.
 func (b *BlockBootstrap) bootstrapNamespaceTo(ctx context.Context, feed replicafeedpb.ReplicaFeedClient, namespace string, token uint64, imp *importCheck) (int, error) {
+	// Before a block travels: the engine would refuse to install it.
+	if err := b.Engine.WALDamage(namespace); err != nil {
+		return 0, fmt.Errorf("bootstrap %s: %w", namespace, err)
+	}
+
 	// What does the leader's sealed history look like right now?
 	manifest, err := feed.SnapshotManifest(ctx, &replicafeedpb.SnapshotManifestRequest{Namespace: namespace})
 	if err != nil {

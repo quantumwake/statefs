@@ -39,14 +39,16 @@ func (e *Engine) replayWAL(namespace, path string) (*wal.ReplayResult, error) {
 		return nil, fmt.Errorf("%w: %s (%s)", errUnreadableWAL, path, whyUnreadable(err))
 	}
 
+	info, statErr := os.Stat(path)
 	if err := os.Remove(path); err != nil {
 		return nil, fmt.Errorf("remove a wal file with no rows: %w", err)
 	}
 
-	if err != nil {
-		// Not the everyday empty segment: this one had no whole header.
-		e.logger.Warn("wal recovery: removed a wal file with no header and no rows; a crash left it",
-			"namespace", namespace, "path", path)
+	if err != nil || statErr != nil || info.Size() > res.ValidBytes {
+		// Not the everyday empty segment: this one had a part of a header,
+		// or a part of a first record.
+		e.logger.Warn("wal recovery: removed a wal file with no whole row; a crash in its first write left it",
+			"namespace", namespace, "path", path, "bytes", sizeOf(info))
 	}
 
 	return nil, nil
@@ -54,6 +56,14 @@ func (e *Engine) replayWAL(namespace, path string) (*wal.ReplayResult, error) {
 
 // errUnreadableWAL is a WAL file that is damaged and may hold rows.
 var errUnreadableWAL = fmt.Errorf("wal file is damaged and may hold rows")
+
+func sizeOf(info os.FileInfo) int64 {
+	if info == nil {
+		return 0
+	}
+
+	return info.Size()
+}
 
 // whyUnreadable names the damage: a header that Replay refused, or a first
 // record that failed its check.

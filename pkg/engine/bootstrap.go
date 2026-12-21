@@ -153,6 +153,12 @@ func (e *Engine) InstallBlockSince(ctx context.Context, token uint64, meta *type
 	}
 
 	defer done()
+	// Installed rows that go past the live tail take the WAL directory away
+	// (adoptInstalledCoverage), and a damaged file with it.
+	if err := e.WALDamage(meta.Namespace); err != nil {
+		return err
+	}
+
 	existing, err := e.manifest.ListBlocks(ctx, meta.Namespace)
 	if err != nil {
 		return err
@@ -389,6 +395,12 @@ func (e *Engine) sealTailLocked(ctx context.Context, namespace string, freeze bo
 	lock := e.getNamespaceLock(namespace)
 	lock.Lock()
 	defer lock.Unlock()
+	// The head this answers is what a move copies. Rows in a damaged file
+	// are not under it, and the move would leave them behind in silence.
+	if err := e.WALDamage(namespace); err != nil {
+		return 0, err
+	}
+
 	if err := e.forceRotateLocked(ctx, namespace); err != nil {
 		return 0, err
 	}

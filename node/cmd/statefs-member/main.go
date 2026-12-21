@@ -633,6 +633,7 @@ func apiHandler(member *node.Node, eng *engine.Engine, logger *slog.Logger, admi
 			"sizes":              sizes,
 			"compaction":         eng.CompactionStats(),
 			"write_budget":       eng.WriteBudgetStats(), // RFC-0022 D-M8: how full it is, and what was refused
+			"damaged_wal_files":  eng.DamagedWALFiles(),  // above zero: an operator must act (docs/guides/damaged-wal-file.md)
 			"settings_version":   st.SettingsVersion,
 			"rate_limited_total": adm.counter.total(),
 			"event_streams":      streams.open(), // RFC-0025 live tails open now (0 with the route disabled)

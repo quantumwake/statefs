@@ -168,9 +168,9 @@ func TestRestartKeepsADamagedWALFile(t *testing.T) {
 	if len(rows) != 20 {
 		t.Fatalf("ns has %d rows, want 20", len(rows))
 	}
-	// The row where the damaged file starts is not given to another row.
-	if _, err := e2.Append(context.Background(), "donor", makeRecs(0, 1)); !errors.Is(err, os.ErrExist) {
-		t.Fatalf("append over a damaged file: err = %v, want ErrExist", err)
+	// The rows of a damaged file are not given out again (wal_damage_test.go).
+	if _, err := e2.Append(context.Background(), "donor", makeRecs(0, 1)); !errors.Is(err, ErrWALDamaged) {
+		t.Fatalf("append over a damaged file: err = %v, want ErrWALDamaged", err)
 	}
 	if err := e2.Close(); err != nil {
 		t.Fatal(err)

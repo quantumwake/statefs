@@ -159,6 +159,10 @@ type Engine struct {
 	// RFC-0029 C3 step 9). Never wiped by a delete.
 	deleteGens sync.Map
 
+	// damaged holds, for each namespace with a WAL file that recovery could
+	// not read, those files (wal_damage.go). The namespace takes no new rows.
+	damaged sync.Map
+
 	// tierRetry is the durable list of failed tier deletes and its retry
 	// loop (tierretry.go, RFC-0029 C3 step 8); nil when
 	// Config.PendingTierDeletesPath is empty (the feature is off).

@@ -21,18 +21,29 @@
   was refused, it takes each segment that was open then, until 1/2 is held
   and the refused write fits. A member that starts with a full budget
   recovers the same way. A client can still get this 503 while that runs.
-  Below 3/4 nothing changes. A relief makes small Parquet blocks; compaction
-  merges them once a namespace has two or more.
+  Below 3/4 nothing changes. A relief makes small Parquet blocks. By
+  default, compaction merges the blocks of a namespace when it has five, or
+  when one is older than an hour.
 - A namespace no longer refuses every append after a member stopped at the
   wrong moment. A crash while a WAL file was made could leave that file with
   no header. The file then held the name of the namespace's next segment, and
   each append and each replica apply failed with `file exists`, also after a
   restart. Now a WAL file gets its name only when its header is complete and
-  durable. The start of a member removes such files that an older version
-  left. It removes a file only when the file proves to hold no complete row.
-- A damaged WAL file that can hold rows is never removed. The member keeps it
-  and logs an error with its path. Before, a file whose first record failed
-  its check was removed with no message.
+  durable, and it never replaces a file that has the name. The start of a
+  member removes such files that an older version left. It removes a file only
+  when it finds no complete row in it.
+- A WAL file that cannot be read and can hold rows stays on disk, and its
+  namespace refuses new rows until an operator moves the file away. Before,
+  the file could be removed with no message, and the next append got the
+  position of a row that was in it. The append answers 500 with the code
+  `wal_damaged`, the log names the file, and `GET /status` counts such files
+  in `damaged_wal_files`. Reads of the other rows and the other namespaces go
+  on. No restart is necessary after the repair. See
+  [the repair guide](docs/guides/damaged-wal-file.md).
+- When a damaged record stands before complete rows in a WAL file, the member
+  logs an error and keeps a copy of the whole file (`<file>.kept-1`) before
+  it cuts the file at the damage. Before, those rows went away with no
+  message.
 - An append after a `SealTail` or a snapshot whose seal failed is accepted.
   Before, it failed with `file exists` until the next sweep sealed the rows.
 

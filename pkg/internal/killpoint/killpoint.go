@@ -7,6 +7,7 @@ package killpoint
 const (
 	WALStaged    = "wal-staged"    // the staging file exists, with no header
 	WALHeader    = "wal-header"    // the header is durable, under the staging name
+	WALLinked    = "wal-linked"    // the file has its own name and the staging name
 	WALPublished = "wal-published" // the file has its own name, not yet durable
 )
 

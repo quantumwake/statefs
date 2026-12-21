@@ -17,6 +17,7 @@ package wal
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -69,14 +70,15 @@ const StagingSuffix = ".new"
 // the file already exists, so a stale WAL is never silently appended to.
 //
 // The file gets its name only when its header is complete and durable: Create
-// writes the header to a staging file, fsyncs it, renames it to path, and
-// fsyncs the directory. So a crash at any step leaves either no file at path
-// or one that recovery can read. A file made in place could stay behind with
-// no header, and it then held the name of the namespace's next segment for
-// ever.
+// writes the header to a staging file, fsyncs it, links it to path, removes
+// the staging name, and fsyncs the directory. So a crash at any step leaves
+// either no file at path or one that recovery can read. A file made in place
+// could stay behind with no header, and it then held the name of the
+// namespace's next segment for ever.
 //
-// Two calls for one path must not run at the same time. The engine calls it
-// under the namespace lock.
+// The link fails if path exists, so the check and the creation are one step.
+// Two calls for one path must still not run at the same time, because they
+// share the staging name. The engine calls it under the namespace lock.
 func Create(path, namespace string, rowStart, createdAtUnixNano int64) (*Writer, error) {
 	if _, err := os.Lstat(path); err == nil {
 		return nil, fmt.Errorf("create wal: %w", &os.PathError{Op: "create", Path: path, Err: os.ErrExist})
@@ -104,10 +106,12 @@ func Create(path, namespace string, rowStart, createdAtUnixNano int64) (*Writer,
 }
 
 // stage writes a file with only a header under the staging name and makes its
-// bytes durable. A staging file that a crash left is written over: no reader
-// knows that name.
+// bytes durable. A staging file that a crash left goes away first: no reader
+// knows that name. It must not be written over, because it can be a second
+// name of a file that publish linked.
 func stage(staging string, hdr Header) (*os.File, error) {
-	f, err := os.OpenFile(staging, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	os.Remove(staging)
+	f, err := os.OpenFile(staging, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("create wal %s: %w", staging, err)
 	}
@@ -131,7 +135,7 @@ func stage(staging string, hdr Header) (*os.File, error) {
 // name cannot be made durable the file goes away again, because rows in it
 // could vanish with it after they were acknowledged.
 func publish(staging, path string) error {
-	if err := os.Rename(staging, path); err != nil {
+	if err := link(staging, path); err != nil {
 		return fmt.Errorf("create wal %s: %w", path, err)
 	}
 
@@ -142,6 +146,35 @@ func publish(staging, path string) error {
 	}
 
 	return nil
+}
+
+// hardLink is os.Link; a test puts a file system with no hard links here.
+var hardLink = os.Link
+
+// link moves staging to path, and fails if path exists. On a file system with
+// no hard links it falls back to a check and a rename, which are two steps.
+func link(staging, path string) error {
+	err := hardLink(staging, path)
+	if err == nil {
+		killpoint.At(killpoint.WALLinked)
+		os.Remove(staging) // a leftover is harmless: see stage and recovery
+		return nil
+	}
+
+	if errors.Is(err, os.ErrExist) {
+		return err
+	}
+
+	_, err = os.Lstat(path)
+	if err == nil {
+		return os.ErrExist
+	}
+
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	return os.Rename(staging, path)
 }
 
 // OpenForAppend reopens an existing WAL file for continued appends after crash

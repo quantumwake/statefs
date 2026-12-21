@@ -98,6 +98,10 @@ func (e *Engine) appendWAL(ctx context.Context, namespace string, records []type
 		return nil, ErrNamespaceFrozen
 	}
 
+	if err := e.WALDamage(namespace); err != nil {
+		return nil, err
+	}
+
 	h, _ := e.nsHandleFor(namespace, true)
 	active, err := e.ensureActive(ctx, namespace, h)
 	if err != nil {
@@ -412,12 +416,86 @@ func (e *Engine) logicalRowCount(ctx context.Context, namespace string) (int64, 
 	return e.sealedHead(ctx, namespace)
 }
 
-// recoverWAL replays active-segment WALs left by a prior run. WALs are grouped by
-// namespace and processed in row order. For each: replay to the first torn/corrupt
-// record; if the manifest already covers its first row the seal committed before
-// the crash and the WAL is stale → delete it; otherwise rebuild the memtable. The
-// highest-rowStart survivor resumes as ACTIVE; any earlier survivors are frozen
-// pending segments re-enqueued for sealing (RFC §6.7, multi-WAL).
+// recovered is what recovery made of one WAL file: a segment, or the damage
+// that keeps it from being one, or neither (the file was not needed).
+type recovered struct {
+	namespace string
+	segment   *segment
+	damage    *DamagedWALError
+	stale     bool // its rows are sealed; the file is gone
+}
+
+// recoverSegment replays one WAL file to its first torn or corrupt record. If
+// the manifest already covers its first row, the seal committed before the
+// crash and the file is stale: it is removed. A file that cannot be taken and
+// can hold rows is reported and stays (wal_damage.go).
+func (e *Engine) recoverSegment(ctx context.Context, namespace, path string) recovered {
+	res, err := e.replayWAL(namespace, path)
+	if err != nil {
+		return recovered{namespace: namespace, damage: e.keepDamaged(ctx, namespace, path, err)}
+	}
+
+	if res == nil {
+		return recovered{namespace: namespace}
+	}
+
+	namespace = res.Header.Namespace
+	out := recovered{namespace: namespace}
+	sealed, err := e.manifest.GetNamespaceRowCount(ctx, namespace)
+	if err != nil {
+		out.damage = e.keepDamaged(ctx, namespace, path, fmt.Errorf("row count: %w", err))
+		return out
+	}
+
+	if sealed > res.Header.RowStart {
+		_ = os.Remove(path) // range already sealed → stale
+		out.stale = true
+		return out
+	}
+
+	if err := e.cutTornTail(namespace, path, res); err != nil {
+		out.damage = e.keepDamaged(ctx, namespace, path, err)
+		return out
+	}
+
+	w, _, err := wal.OpenForAppend(path, res.ValidBytes)
+	if err != nil {
+		out.damage = e.keepDamaged(ctx, namespace, path, fmt.Errorf("reopen: %w", err))
+		return out
+	}
+
+	now := time.Now().UTC()
+	unsealed := res.ValidBytes - wal.HeaderSize(namespace)
+	out.segment = &segment{
+		w:        w,
+		rowStart: res.Header.RowStart,
+		state:    segActive,
+		batches:  [][]types.Record{res.Records},
+		rowCount: len(res.Records),
+		memBytes: unsealed,
+		openedAt: now,
+		lastSync: now,
+		// RFC-0022 D-M8: a replayed segment is unsealed data the member
+		// is holding right now, so it must be charged to the write
+		// budget — otherwise a member that restarts with a big unsealed
+		// tail believes it has its whole budget free while already
+		// holding the tail, which is precisely the OOM the budget
+		// exists to prevent. Charged from the WAL's own byte count
+		// (framing included, so slightly above what walEncodedSize
+		// would say); release never recomputes, it hands back exactly
+		// this number, so the two cannot drift.
+		writeBudgetBytes: unsealed,
+	}
+	e.writeBudget.admit(unsealed)
+	e.logger.Info("wal recovery: replayed segment",
+		"namespace", namespace, "rows", len(res.Records), "row_start", res.Header.RowStart, "torn_tail", res.Truncated)
+	return out
+}
+
+// recoverWAL replays active-segment WALs left by a prior run, grouped by
+// namespace and in row order (recoverSegment). The highest-rowStart survivor
+// resumes as ACTIVE; any earlier survivors are frozen pending segments
+// re-enqueued for sealing (RFC §6.7, multi-WAL).
 func (e *Engine) recoverWAL(ctx context.Context) error {
 	recoveryStart := time.Now()
 	e.removeStagedWALs(filepath.Join(e.config.LocalPath, "*", "wal"))
@@ -427,64 +505,26 @@ func (e *Engine) recoverWAL(ctx context.Context) error {
 	}
 	// Group surviving (uncommitted) segments by namespace, in row order.
 	byNS := map[string][]*segment{}
+	damaged := map[string]damagedWALs{}
 	var stale, empty, unreadable int
 	sort.Strings(matches) // {rowStart}.wal zero-padded ⇒ lexical = row order
 	for _, path := range matches {
-		ns := walFileNamespace(path)
-		res, err := e.replayWAL(ns, path)
-		if err != nil {
-			e.logger.Error("wal recovery: skipping unreadable wal; it stays on disk, and its namespace can refuse appends until it is moved away",
-				"namespace", ns, "path", path, "error", err)
+		got := e.recoverSegment(ctx, walFileNamespace(path), path)
+		switch {
+		case got.segment != nil:
+			byNS[got.namespace] = append(byNS[got.namespace], got.segment)
+		case got.damage != nil:
+			damaged[got.namespace] = append(damaged[got.namespace], got.damage)
 			unreadable++
-			continue
-		}
-		if res == nil {
-			empty++
-			continue
-		}
-
-		ns = res.Header.Namespace
-		sealed, err := e.manifest.GetNamespaceRowCount(ctx, ns)
-		if err != nil {
-			e.logger.Warn("wal recovery: row count failed; leaving wal", "namespace", ns, "error", err)
-			continue
-		}
-		if sealed > res.Header.RowStart {
-			_ = os.Remove(path) // range already sealed → stale
+		case got.stale:
 			stale++
-			continue
+		default:
+			empty++
 		}
-		w, _, err := wal.OpenForAppend(path, res.ValidBytes)
-		if err != nil {
-			e.logger.Warn("wal recovery: reopen failed; leaving wal", "namespace", ns, "error", err)
-			continue
-		}
-		now := time.Now().UTC()
-		unsealed := res.ValidBytes - wal.HeaderSize(ns)
-		seg := &segment{
-			w:        w,
-			rowStart: res.Header.RowStart,
-			state:    segActive,
-			batches:  [][]types.Record{res.Records},
-			rowCount: len(res.Records),
-			memBytes: unsealed,
-			openedAt: now,
-			lastSync: now,
-			// RFC-0022 D-M8: a replayed segment is unsealed data the member
-			// is holding right now, so it must be charged to the write
-			// budget — otherwise a member that restarts with a big unsealed
-			// tail believes it has its whole budget free while already
-			// holding the tail, which is precisely the OOM the budget
-			// exists to prevent. Charged from the WAL's own byte count
-			// (framing included, so slightly above what walEncodedSize
-			// would say); release never recomputes, it hands back exactly
-			// this number, so the two cannot drift.
-			writeBudgetBytes: unsealed,
-		}
-		e.writeBudget.admit(unsealed)
-		byNS[ns] = append(byNS[ns], seg)
-		e.logger.Info("wal recovery: replayed segment",
-			"namespace", ns, "rows", len(res.Records), "row_start", res.Header.RowStart, "torn_tail", res.Truncated)
+	}
+
+	for ns, files := range damaged {
+		e.markDamaged(ns, files)
 	}
 
 	var resumed, requeued, recoveredRows int
@@ -826,51 +866,18 @@ func (e *Engine) recoverNamespace(ctx context.Context, namespace string) error {
 
 	sort.Strings(matches)
 	var segs []*segment
+	var damaged damagedWALs
 	for _, path := range matches {
-		res, err := e.replayWAL(namespace, path)
-		if err != nil {
-			e.logger.Error("namespace recovery: skipping unreadable wal; it stays on disk, and the namespace can refuse appends until it is moved away",
-				"namespace", namespace, "path", path, "error", err)
-			continue
+		got := e.recoverSegment(ctx, namespace, path)
+		if got.segment != nil {
+			segs = append(segs, got.segment)
 		}
-
-		if res == nil {
-			continue
+		if got.damage != nil {
+			damaged = append(damaged, got.damage)
 		}
-
-		sealed, err := e.manifest.GetNamespaceRowCount(ctx, namespace)
-		if err != nil {
-			return err
-		}
-
-		if sealed > res.Header.RowStart {
-			_ = os.Remove(path) // range already sealed -> stale
-			continue
-		}
-
-		w, _, err := wal.OpenForAppend(path, res.ValidBytes)
-		if err != nil {
-			return fmt.Errorf("reopen %s: %w", path, err)
-		}
-
-		now := time.Now().UTC()
-		// RFC-0022 D-M8: charge the replayed tail to the write budget —
-		// see recoverWAL's twin of this for why.
-		unsealed := res.ValidBytes - wal.HeaderSize(namespace)
-		e.writeBudget.admit(unsealed)
-		segs = append(segs, &segment{
-			w:                w,
-			rowStart:         res.Header.RowStart,
-			state:            segActive,
-			batches:          [][]types.Record{res.Records},
-			rowCount:         len(res.Records),
-			memBytes:         unsealed,
-			writeBudgetBytes: unsealed,
-			openedAt:         now,
-			lastSync:         now,
-		})
 	}
 
+	e.markDamaged(namespace, damaged)
 	if len(segs) == 0 {
 		return nil // nothing unsealed survived — manifest is the whole truth
 	}

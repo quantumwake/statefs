@@ -48,7 +48,7 @@ const (
 )
 
 var crashSteps = []string{
-	killpoint.WALStaged, killpoint.WALHeader, killpoint.WALPublished,
+	killpoint.WALStaged, killpoint.WALHeader, killpoint.WALLinked, killpoint.WALPublished,
 	dieBeforeSeal, dieSnapshot, dieBlock, dieCommitted,
 	dieAnyTime, dieAnyTime, dieAtTheEnd, stopClean,
 }
