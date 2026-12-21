@@ -622,3 +622,44 @@ func TestAFileWhoseRowsAreInNoBlock(t *testing.T) {
 	e2, _ := openLogged(t, cfg)
 	refusesNewRows(t, e2, "ns", paths[1], 60)
 }
+
+// TestTwoDamagedFiles: the repair of one of them is not enough.
+func TestTwoDamagedFiles(t *testing.T) {
+	cfg := noSweepConfig(t.TempDir())
+	paths := threeSegments(t, cfg)
+	spoil(t, paths[1], spoilHeader)
+	spoil(t, paths[2], spoilFirstRecord)
+	e, _ := openLogged(t, cfg)
+	if n := e.DamagedWALFiles(); n != 2 {
+		t.Fatalf("DamagedWALFiles = %d, want 2", n)
+	}
+	if err := os.Remove(paths[1]); err != nil {
+		t.Fatal(err)
+	}
+	refusesNewRows(t, e, "ns", paths[2], 20)
+	if err := os.Remove(paths[2]); err != nil {
+		t.Fatal(err)
+	}
+	applyAndRead(t, e, "ns", 20, 1)
+}
+
+// mergedOverAGap is a manifest with one block over the rows 0 to 59 that has
+// only 40 of them: compaction merged the blocks on both sides of a gap.
+type mergedOverAGap struct{ types.Manifest }
+
+func (mergedOverAGap) ListBlocksInRange(context.Context, string, int64, int64) ([]*types.Block, error) {
+	return []*types.Block{{RowStart: 0, RowEnd: 59, RowCount: 40}}, nil
+}
+
+// TestABlockOverAGapHasNotTheRows: such a block does not prove that the rows
+// of a file in the gap are sealed.
+func TestABlockOverAGapHasNotTheRows(t *testing.T) {
+	e := openEngine(t, noSweepConfig(t.TempDir()))
+	defer e.Close()
+	up := e.manifest
+	defer func() { e.manifest = up }()
+	e.manifest = mergedOverAGap{up}
+	if e.inABlock(context.Background(), "ns", e.walFilePath("ns", 20)) {
+		t.Fatal("a block with fewer rows than positions counts as the home of row 20")
+	}
+}
