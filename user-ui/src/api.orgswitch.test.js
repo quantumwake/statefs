@@ -1,0 +1,179 @@
+// A request belongs to the organization it started in. The directory answers
+// late in these tests, and the person moves in between: the request must not
+// run in the new organization, and a late renewal must not move the session.
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { api, session, signOut, onSessionEnd } from './api'
+
+const PATH = '/api/v1/tenant/person-invitations'
+const answer = (status, body) => ({ ok: status < 300, status, json: async () => body })
+const tokenFor = (tenant, n = '') => answer(200, { token: 'tok-' + tenant + n, tenant, memberships: ['acme', 'lab'], claims: { sub: 'alice', tenant, is_admin: true }, expires_in: 900 })
+const expired = () => answer(401, { error: 'token expired', code: 'invalid_credentials' })
+const settle = () => new Promise((r) => setTimeout(r, 0))
+
+// directory: every fetch waits until the test answers it. `sent` holds the
+// calls in order, each with the token (or the tenant asked for) it carried.
+function directory() {
+  const sent = []
+  global.fetch = vi.fn((url, init = {}) => new Promise((resolve) => {
+    const path = String(url).split('?')[0]
+    sent.push({
+      what: `${init.method || 'GET'} ${path}`,
+      token: init.headers?.Authorization || '',
+      tenant: path === '/auth/token' ? JSON.parse(init.body).tenant : undefined,
+      answer: async (res) => { resolve(res); await settle() },
+    })
+  }))
+  return sent
+}
+
+const requests = (sent) => sent.filter((c) => c.what.endsWith(PATH)).map((c) => c.token)
+
+const KINDS = [
+  ['GET', () => api.personInvitations()],
+  ['POST', () => api.createPersonInvitation({ email: 'ana@example.test' })],
+]
+
+describe.each(KINDS)('api: a %s stays in the organization it started in', (_method, call) => {
+  let sent, ended, stop
+  beforeEach(async () => {
+    vi.stubGlobal('localStorage', { setItem: () => {}, getItem: () => null, removeItem: () => {}, clear: () => {}, key: () => null, length: 0 })
+    signOut(); sessionStorage.clear()
+    sent = directory()
+    ended = vi.fn()
+    stop?.()
+    stop = onSessionEnd(ended)
+    const signedIn = api.login('alice', 'demo', 'acme')
+    await sent[0].answer(tokenFor('acme'))
+    await signedIn
+    sent.length = 0
+  })
+
+  const last = () => sent[sent.length - 1]
+  const start = () => { const p = call().then((v) => ({ value: v }), (e) => ({ error: e })); return p }
+  const switchToLab = async () => {
+    const p = api.switchTenant('lab')
+    await last().answer(tokenFor('lab'))
+    await p
+  }
+  const inLab = () => {
+    expect(session.tenant()).toBe('lab')
+    expect(sessionStorage.getItem('statefs_token')).toBe('tok-lab')
+    expect(ended).not.toHaveBeenCalled()
+  }
+
+  it('renews an expired token and sends it again when nothing moved', async () => {
+    const p = start()
+    await sent[0].answer(expired())
+    expect(last()).toMatchObject({ what: 'POST /auth/token', tenant: 'acme' })
+    await last().answer(tokenFor('acme', '-2'))
+    await last().answer(answer(200, { ok: 1 }))
+    expect(await p).toEqual({ value: { ok: 1 } })
+    expect(requests(sent)).toEqual(['Bearer tok-acme', 'Bearer tok-acme-2'])
+  })
+
+  it('is not sent again when the 401 comes after the switch', async () => {
+    const p = start()
+    const first = sent[0]
+    await switchToLab()
+    const before = sent.length
+    await first.answer(expired())
+    expect(sent.length).toBe(before) // no renewal, no second request
+    expect((await p).error.code).toBe('org_changed')
+    expect(requests(sent)).toEqual(['Bearer tok-acme'])
+    inLab()
+  })
+
+  it('is not sent again when the renewal ends after the switch, and the session stays', async () => {
+    const p = start()
+    await sent[0].answer(expired())
+    const renewal = last()
+    await switchToLab()
+    await renewal.answer(tokenFor('acme', '-2'))
+    expect((await p).error.code).toBe('org_changed')
+    expect(requests(sent)).toEqual(['Bearer tok-acme'])
+    inLab()
+  })
+
+  it('a renewal that is refused after the switch does not end the new session', async () => {
+    const p = start()
+    await sent[0].answer(expired())
+    const renewal = last()
+    await switchToLab()
+    await renewal.answer(expired())
+    expect((await p).error.code).toBe('org_changed')
+    inLab()
+  })
+
+  it('a second 401 that comes after the switch does not end the new session', async () => {
+    const p = start()
+    await sent[0].answer(expired())
+    await last().answer(tokenFor('acme', '-2'))
+    const second = last()
+    await switchToLab()
+    await second.answer(expired())
+    expect((await p).error.code).toBe('org_changed')
+    inLab()
+  })
+
+  it('runs in its own organization when the renewal ends before the switch does', async () => {
+    const p = start()
+    await sent[0].answer(expired())
+    const renewal = last()
+    const moving = api.switchTenant('lab')
+    const change = last()
+    await renewal.answer(tokenFor('acme', '-2'))
+    const second = last()
+    expect(second.token).toBe('Bearer tok-acme-2')
+    await change.answer(tokenFor('lab'))
+    await moving
+    await second.answer(answer(200, { ok: 1 }))
+    expect(await p).toEqual({ value: { ok: 1 } })
+    inLab()
+  })
+
+  it('a renewal that ends after the sign-out does not sign the person in again', async () => {
+    const p = start()
+    await sent[0].answer(expired())
+    signOut()
+    await last().answer(tokenFor('acme', '-2'))
+    expect((await p).error.code).toBe('org_changed')
+    expect(session.active()).toBe(false)
+    expect(session.canEnter()).toBe(false)
+    expect(sessionStorage.getItem('statefs_token')).toBeFalsy()
+    expect(requests(sent)).toEqual(['Bearer tok-acme'])
+  })
+
+  it('is not sent again after the person left for the account screen', async () => {
+    const p = start()
+    api.leaveActing()
+    await sent[0].answer(expired())
+    expect((await p).error.code).toBe('org_changed')
+    expect(sent.length).toBe(1)
+    expect(session.canEnter()).toBe(true) // still signed in
+  })
+
+  it('does not enter an organization by itself when none is open', async () => {
+    api.leaveActing()
+    const p = start()
+    await sent[0].answer(expired())
+    expect((await p).error.code).toBe('org_changed')
+    expect(sent.length).toBe(1)
+    expect(session.active()).toBe(false)
+  })
+})
+
+describe('api: a switch that ends after the sign-out', () => {
+  it('does not sign the person in again', async () => {
+    signOut()
+    const sent = directory()
+    const signedIn = api.login('alice', 'demo', 'acme')
+    await sent[0].answer(tokenFor('acme'))
+    await signedIn
+    const moving = api.switchTenant('lab').catch((e) => e)
+    signOut()
+    await sent[1].answer(tokenFor('lab'))
+    expect((await moving).code).toBe('org_changed')
+    expect(session.active()).toBe(false)
+    expect(session.canEnter()).toBe(false)
+  })
+})

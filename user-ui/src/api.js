@@ -35,6 +35,15 @@ let ID_TOKEN = '' // the provider's id_token, for the account plane; memory only
 let ACCOUNT = null // the last account answer (email, organizations' names); memory only
 const ENDED = new Set() // listeners told when the session ends on its own
 
+// ROUND counts the times the session moved: a sign-in, a switch, a leave, a
+// sign-out. A renewal of the token does not count. An answer that left in
+// one round and arrives in another belongs to an organization the person is
+// no longer in: it must not run there, and must not move the session back.
+// SIGN_OUTS counts the sign-outs alone: a sign-in or a switch still on its
+// way when the person signs out must not sign them in again.
+let ROUND = 0
+let SIGN_OUTS = 0
+
 if (CLAIMS && CLAIMS.tenant) cache.setScope(CLAIMS.tenant)
 
 // LAST_TENANT: the organization this tab last acted in (kept across a
@@ -42,7 +51,8 @@ if (CLAIMS && CLAIMS.tenant) cache.setScope(CLAIMS.tenant)
 // install started in the first (lib/plugins.js clearHandoff).
 let LAST_TENANT = (CLAIMS && CLAIMS.tenant) || ''
 
-function remember(out) {
+function remember(out, { renewal = false } = {}) {
+  if (!renewal) ROUND++
   const tenant = (out.claims && out.claims.tenant) || out.tenant || ''
   if (LAST_TENANT && tenant && tenant !== LAST_TENANT) clearHandoff()
   if (tenant) LAST_TENANT = tenant
@@ -61,6 +71,7 @@ function remember(out) {
 // dropActing forgets the acting token (an organization was left) but
 // keeps the person signed in with their id_token.
 function dropActing() {
+  ROUND++
   TOKEN = ''; CLAIMS = null; MEMBERSHIPS = []; TOKEN_EXP = 0
   sessionStorage.removeItem('statefs_token')
   sessionStorage.removeItem('statefs_token_exp')
@@ -73,6 +84,7 @@ function dropActing() {
 // read.
 export function signOut() {
   dropActing()
+  SIGN_OUTS++
   LAST_TENANT = ''
   clearHandoff()
   clearConnect() // a plugin's connect code belongs to the person who opened it
@@ -186,21 +198,30 @@ async function jsonOrThrow(res) {
   return data
 }
 
-// exchange presents a credential at /auth/token for a tenant.
-async function exchange(credential, tenant) {
+// orgChanged: the session moved while a request was on its way. A 401 means
+// the request did not run, so nothing was done in either organization.
+const orgChanged = () => new ApiError('The organization changed or the session ended, so this did not run.', 0, 'org_changed')
+
+// exchange presents a credential at /auth/token for a tenant. The answer is
+// kept only if the session did not move past it on the way: any move for a
+// renewal, a sign-out for the rest.
+async function exchange(credential, tenant, { renewal = false } = {}) {
+  const round = ROUND
+  const signOuts = SIGN_OUTS
   const res = await fetch(DIR + '/auth/token', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...credential, tenant: tenant || undefined }),
   })
   let data = null
   try { data = await res.json() } catch { /* empty */ }
+  if (renewal ? round !== ROUND : signOuts !== SIGN_OUTS) throw orgChanged()
   if (res.status === 400 && data && data.memberships) {
     CREDENTIAL = credential
     throw new ChooseTenant(data.memberships)
   }
   if (!res.ok) throw new ApiError((data && data.error) || `HTTP ${res.status}`, res.status, data && data.code, data && data.signup)
   CREDENTIAL = credential
-  remember(data)
+  remember(data, { renewal })
   return data
 }
 
@@ -217,6 +238,12 @@ const refused = (e) => e && (e.status === 401 || e.status === 403)
 // /auth/token refuses it (401/403); any other failure of the re-exchange
 // (the network, a 429, a 5xx) is thrown and the session kept.
 //
+// A request stays in the organization it started in. If the person moved
+// before the 401 or before the new token came, it is not sent again, and it
+// does not end the session they are in now (code "org_changed"). With no
+// organization open there is nothing to renew: a renewal with no tenant
+// would enter one by itself.
+//
 // A foreign service (a plugin) is different: its 401 is its own answer
 // (the token is not one it accepts for that call), so the credential is
 // presented again only when the acting token is within a minute of its
@@ -226,14 +253,21 @@ const EXPIRY_SLACK_MS = 60 * 1000
 const expiresSoon = () => TOKEN_EXP > 0 && TOKEN_EXP - Date.now() <= EXPIRY_SLACK_MS
 
 async function authed(url, init = {}, { foreign = false } = {}) {
-  const run = () => fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: 'Bearer ' + TOKEN } })
-  let res = await run()
+  const round = ROUND
+  const org = session.tenant()
+  const mustStay = () => { if (round !== ROUND || !org) throw orgChanged() }
+  const run = (token) => fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: 'Bearer ' + token } })
+  let res = await run(TOKEN)
+  if (res.status === 401) mustStay()
   if (res.status === 401 && CREDENTIAL && (!foreign || expiresSoon())) {
-    const renewed = await exchange(CREDENTIAL, session.tenant()).then(() => true, (e) => {
-      if (refused(e)) return false
+    // The token of this renewal, not TOKEN: a switch can end in between.
+    const token = await exchange(CREDENTIAL, org, { renewal: true }).then((out) => out.token, (e) => {
+      if (refused(e)) return ''
       throw e
     })
-    if (renewed) res = await run()
+    mustStay()
+    if (token) res = await run(token)
+    if (res.status === 401) mustStay()
   }
 
   // A foreign service (a plugin) that refuses the token says so; that is
