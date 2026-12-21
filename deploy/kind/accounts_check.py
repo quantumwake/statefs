@@ -41,7 +41,7 @@ ingress (the same paths the console and parley use):
       its password and exchanges into acme
   19  sponsored agents (RFC-0031 phase 2): F, an admin of acme signed in
       through the provider, mints an agent invitation and a sponsored
-      api key (the key names F's seat); an agent enrolls its own key,
+      api key (the key names F's seat and exchanges, 200); an agent enrolls its own key,
       exchanges a signed assertion, creates a namespace and appends a row
   20  F leaves acme: F's agent no longer exchanges, its live token gets no
       ticket, F's api key no longer exchanges (401), and F's invitation
@@ -648,6 +648,7 @@ class Drill:
             key_status, key_out = self.api("POST", "/api/v1/tenant/authenticators", f_tok, {"kind": "api_key", "label": "x"})
             auth = key_out.get("authenticator") or {}
             raw_key = key_out.get("key") or ""
+            key_ex, _ = self.api("POST", "/auth/token", body={"api_key": raw_key})
             mint_status, minted = self.api("POST", "/api/v1/tenant/invitations", f_tok, {"kind": "agent", "name_prefix": "bot", "uses": 2})
             agent_inv = minted.get("token", "")
             policy = minted.get("invitation") or {}
@@ -660,11 +661,11 @@ class Drill:
             self.step(19, "an id_token admin enrolls a sponsored agent that posts",
                       f_status == 200 and f_claims.get("via") == "id_token" and f_claims.get("is_admin") is True
                       and key_status == 200 and auth.get("kind") == "api_key" and bool(raw_key)
-                      and auth.get("sponsor_id") == f_claims.get("membership")
+                      and auth.get("sponsor_id") == f_claims.get("membership") and key_ex == 200
                       and mint_status == 200 and policy.get("sponsor_signin") is True and policy.get("sponsor") == f_claims.get("sub")
                       and en_status == 200 and seat.get("sponsor") == f_claims.get("sub") and seat.get("sponsor_signin") is True
                       and ex_status == 200 and (ex_out.get("claims") or {}).get("sponsor_signin") is True and rows == 1,
-                      f"F's api key HTTP {key_status} sponsor {auth.get('sponsor_id')}; agent invitation HTTP {mint_status}, sponsor "
+                      f"F's api key HTTP {key_status} sponsor {auth.get('sponsor_id')} exchange HTTP {key_ex}; agent invitation HTTP {mint_status}, sponsor "
                       f"{policy.get('sponsor')}; {agent_name} enrolled HTTP {en_status}, exchanged HTTP {ex_status}, "
                       f"appended to {ns} and read back {rows} row")
         except Exception as e:  # noqa: BLE001  (the step reports it)
