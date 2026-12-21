@@ -323,10 +323,10 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
     setErr('')
     try {
       const out = await api.addMember({ username: name, kind: form.kind, password: form.kind === 'person' ? form.password : '', is_admin: form.kind === 'person' && form.is_admin, ...(sponsoring ? { sponsor: 'me' } : {}) })
-      const name = (out && out.username) || shown
+      const seated = (out && out.username) || shown
       const kept = sponsoring && out?.member?.sponsor === session.username()
-      log(`${name} seated${sponsoring ? (kept ? ', sponsored by you' : ' with no sponsor') : ''}`); onDone()
-      if (sponsoring && (!kept || out.member.sponsor_signin)) return setMade({ name, kept })
+      log(`${seated} seated${sponsoring ? (kept ? ', sponsored by you' : ' with no sponsor') : ''}`); onDone()
+      if (sponsoring && (!kept || out.member.sponsor_signin)) return setMade({ name: seated, kept })
       close()
     } catch (e) {
       setErr(e.code === 'identity_exists' ? `${shown} already exists — pick another name${sponsoring && !restricted ? ', or turn off Sponsored by me to seat the one that exists' : ''}.` : String(e.message || e))
