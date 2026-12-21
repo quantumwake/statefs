@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The last administrator of a tenant cannot give up that role. `PATCH
+  /api/v1/tenant/members/{name}` answers 409 `last_admin`, as leave does.
+  Leave does not count an administrator agent or service that the
+  leaver sponsors: that same leave retires them, so they are not an
+  administrator who remains.
+
 ## v0.7.5 (2026-12-20)
 
 ### Added

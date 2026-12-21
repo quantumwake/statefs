@@ -351,9 +351,15 @@ func (s *Store) LeaveAccountTenant(ctx context.Context, identityID, slug string)
 
 	if isAdmin {
 		var others int
+		// An agent or a service this seat sponsors is retired later in
+		// this same transaction, so it is not an administrator who remains.
+		// A person stays, sponsored or not, and does count.
 		if err := tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM statefs_membership
-			  WHERE tenant_id = $1 AND is_admin AND retired_at IS NULL AND id <> $2`, tenantID, membershipID).Scan(&others); err != nil {
+			`SELECT count(*) FROM statefs_membership m
+			  JOIN statefs_identity i ON i.id = m.identity_id
+			  WHERE m.tenant_id = $1 AND m.is_admin AND m.retired_at IS NULL AND m.id <> $2
+			    AND NOT (m.sponsor_id = $2 AND i.kind IN ('agent', 'service'))`,
+			tenantID, membershipID).Scan(&others); err != nil {
 			return fmt.Errorf("account leave: admins: %w", err)
 		}
 

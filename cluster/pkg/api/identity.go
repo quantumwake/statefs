@@ -1815,6 +1815,11 @@ func (s *Server) setMemberAdmin(w http.ResponseWriter, r *http.Request, a actor,
 	}
 
 	if _, err := s.identity.SetMembershipAdmin(r.Context(), a.tenant.ID, m.Username, isAdmin); err != nil {
+		if errors.Is(err, postgres.ErrLastAdmin) {
+			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot give up that role")
+			return
+		}
+
 		s.writeInternal(w, r, err)
 		return
 	}

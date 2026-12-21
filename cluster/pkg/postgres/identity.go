@@ -626,17 +626,80 @@ func (s *Store) memberships(ctx context.Context, q string, arg any) ([]Membershi
 }
 
 // SetMembershipAdmin flips a seat's admin flag (tenant-bounded).
+// Demoting the tenant's last live administrator returns ErrLastAdmin.
+// A seat that is not a live administrator can still be set false.
 func (s *Store) SetMembershipAdmin(ctx context.Context, tenantID, username string, isAdmin bool) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE statefs_membership m SET is_admin = $3 FROM statefs_identity i
-		  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2`,
-		tenantID, username, isAdmin)
+	if isAdmin {
+		res, err := s.db.ExecContext(ctx,
+			`UPDATE statefs_membership m SET is_admin = true FROM statefs_identity i
+			  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2`,
+			tenantID, username)
+		if err != nil {
+			return false, fmt.Errorf("set admin: %w", err)
+		}
+
+		n, _ := res.RowsAffected()
+		return n > 0, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("set admin: %w", err)
 	}
 
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	defer func() { _ = tx.Rollback() }()
+
+	// Same first lock as LeaveAccountTenant, so a leave and a demotion
+	// cannot both pass the count.
+	var locked string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR UPDATE`, tenantID).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("set admin: tenant: %w", err)
+	}
+
+	var membershipID string
+	var currently bool
+	var retired sql.NullTime
+	err = tx.QueryRowContext(ctx,
+		`SELECT m.id, m.is_admin, m.retired_at FROM statefs_membership m
+		  JOIN statefs_identity i ON i.id = m.identity_id
+		  WHERE m.tenant_id = $1 AND i.username = $2 FOR UPDATE OF m`,
+		tenantID, username).Scan(&membershipID, &currently, &retired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	if currently && !retired.Valid {
+		var others int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT count(*) FROM statefs_membership
+			  WHERE tenant_id = $1 AND is_admin AND retired_at IS NULL AND id <> $2`,
+			tenantID, membershipID).Scan(&others); err != nil {
+			return false, fmt.Errorf("set admin: admins: %w", err)
+		}
+
+		if others == 0 {
+			return false, ErrLastAdmin
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE statefs_membership SET is_admin = false WHERE id = $1`, membershipID); err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	return true, nil
 }
 
 // SetMembershipActAs flips a seat's act_as grant (RFC-0019 amendment §17,
