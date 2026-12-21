@@ -9,6 +9,11 @@
 // adds rows asks here first: client appends, the feed, installed blocks and a
 // transfer. Reads of the other rows go on.
 //
+// The rows behind such a file do not seal while it stands there. The sealed
+// count would pass the rows in it, and recovery removes a file whose rows are
+// sealed. An operator can find that the file is good and only could not be
+// read; a restart then has each row again.
+//
 // An operator moves the file away (docs/guides/damaged-wal-file.md). The next
 // append sees that it is gone and goes on, with no restart.
 package engine
@@ -125,18 +130,29 @@ func (e *Engine) inABlock(ctx context.Context, namespace, path string) bool {
 		return false
 	}
 
-	blocks, err := e.manifest.ListBlocks(ctx, namespace)
-	if err != nil {
+	blocks, err := e.manifest.ListBlocksInRange(ctx, namespace, row, row)
+	if err != nil || len(blocks) == 0 {
 		return false
 	}
 
-	for _, b := range blocks {
-		if b.RowStart <= row && row <= b.RowEnd {
-			return int64(b.RowCount) == b.RowEnd-b.RowStart+1
-		}
+	b := blocks[0]
+	return int64(b.RowCount) == b.RowEnd-b.RowStart+1
+}
+
+// errRowsInNoBlock is a file that is good and has no place: rows after it are
+// sealed, and its own are not. An older version, or a file that was away for
+// some time, leaves that. The file is the only copy.
+var errRowsInNoBlock = errors.New("the file is good, but later rows are sealed and its own are in no block")
+
+// behindDamage answers the DamagedWALError of a file in front of the segment,
+// and nil when the segment may seal.
+func (e *Engine) behindDamage(namespace string, s *segment) error {
+	row, damaged := e.firstDamagedRow(namespace)
+	if !damaged || s.startRow() < row {
+		return nil
 	}
 
-	return false
+	return e.WALDamage(namespace)
 }
 
 // firstDamagedRow is the first row of the first file that recovery could not

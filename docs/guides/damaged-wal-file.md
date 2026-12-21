@@ -33,7 +33,7 @@ The value of `path` is the file: `<data>/blocks/<namespace>/wal/<first row>.wal`
 
 ## 4. Decide
 
-1. Read the cause. If it is `permission denied`, `input/output error` or `row count: …`, the file can be good. Remove the cause and restart the member. Stop here if the error does not come back.
+1. Read the cause. If it is `permission denied`, `input/output error` or `row count: …`, the file can be good. Remove the cause and restart the member. Stop here if the error does not come back: the member has each row again. Rows behind the file are not put into blocks while the file cannot be read, so that this works. If the cause is `the file is good, but later rows are sealed`, the member cannot put the rows back: go on with step 2.
 2. Read the head (`total_rows`) of the namespace on each other member of the group.
 3. If another member has more rows, that member has rows that this one lost. If the damaged member is the primary, make the other member the primary first. Then the damaged member is a follower, and it gets the rows from the new primary after the repair.
 4. If no other member has more rows, the rows in the file are only in the file. The repair takes them away from the namespace.

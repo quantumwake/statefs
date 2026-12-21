@@ -447,9 +447,14 @@ func (e *Engine) recoverSegment(ctx context.Context, namespace, path string) rec
 		return out
 	}
 
-	if sealed > res.Header.RowStart {
+	if sealed > res.Header.RowStart && e.inABlock(ctx, namespace, path) {
 		_ = os.Remove(path) // range already sealed → stale
 		out.stale = true
+		return out
+	}
+
+	if sealed > res.Header.RowStart {
+		out.damage = e.keepDamaged(ctx, namespace, path, errRowsInNoBlock)
 		return out
 	}
 

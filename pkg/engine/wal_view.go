@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -210,6 +211,9 @@ func (e *Engine) drainSeals(ctx context.Context, namespace string, h *nsHandle) 
 	attempts := 0
 	for {
 		progressed, err := e.sealHead(ctx, namespace, h)
+		if errors.Is(err, ErrWALDamaged) {
+			return // it waits for an operator; recovery logged it
+		}
 		if err != nil {
 			attempts++
 			if attempts >= maxSealAttempts {
@@ -242,6 +246,11 @@ func (e *Engine) sealHead(ctx context.Context, namespace string, h *nsHandle) (b
 		return false, nil
 	}
 	head := v.pending[0]
+	if err := e.behindDamage(namespace, head); err != nil {
+		h.holdRelief()
+		return false, err
+	}
+
 	if e.beforeSeal != nil {
 		e.beforeSeal() // test seam: hold the head in the SEALING state
 	}

@@ -46,7 +46,9 @@
   position of a row that was in it. The append answers 500 with the code
   `wal_damaged`, the log names the file, and `GET /status` counts such files
   in `damaged_wal_files`. Reads of the other rows and the other namespaces go
-  on. No restart is necessary after the repair. See
+  on. No restart is necessary after the repair. If the file was good and only
+  its reading failed (a file permission, for example), a restart has each row
+  again. Before, that restart could delete the file. See
   [the repair guide](docs/guides/damaged-wal-file.md).
 - When a damaged record stands before complete rows in a WAL file, the member
   logs an error and keeps a copy of the whole file (`<file>.kept-1`) before

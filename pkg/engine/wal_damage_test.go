@@ -173,9 +173,8 @@ func TestDamagedFileRefusesNewRows(t *testing.T) {
 	}
 }
 
-// TestDamagedFileBetweenGoodOnes: the rows behind it stay readable and can
-// seal. The sealed count is then above the damaged rows, and that must not make
-// the file look like one that a seal left behind.
+// TestDamagedFileBetweenGoodOnes: the rows behind it stay readable. They do not
+// seal while the file is there, and a restart does not change that.
 func TestDamagedFileBetweenGoodOnes(t *testing.T) {
 	ctx := context.Background()
 	cfg := noSweepConfig(t.TempDir())
@@ -183,7 +182,7 @@ func TestDamagedFileBetweenGoodOnes(t *testing.T) {
 	spoil(t, paths[1], spoilHeader)
 	e := openEngine(t, cfg)
 	refusesNewRows(t, e, "ns", paths[1], 60)
-	if err := e.Close(); err != nil { // seals 0-19 and 40-59
+	if err := e.Close(); err != nil { // seals 0-19
 		t.Fatal(err)
 	}
 
@@ -192,8 +191,11 @@ func TestDamagedFileBetweenGoodOnes(t *testing.T) {
 	if head, err := e2.Head(ctx, "ns"); err != nil || head != 60 {
 		t.Fatalf("head = %d, %v, want 60", head, err)
 	}
-	if sealed := sealedRows(t, e2, "ns"); sealed != 60 {
-		t.Fatalf("sealed = %d, want 60: the case is not the one this test is for", sealed)
+	if sealed := sealedRows(t, e2, "ns"); sealed != 20 {
+		t.Fatalf("sealed = %d, want 20: the rows in front of the file and no more", sealed)
+	}
+	if err := e2.forceRotate(ctx, "ns"); !errors.Is(err, ErrWALDamaged) {
+		t.Fatalf("a seal of the whole tail: %v, want ErrWALDamaged", err)
 	}
 	refusesNewRows(t, e2, "ns", paths[1], 60)
 
@@ -202,6 +204,9 @@ func TestDamagedFileBetweenGoodOnes(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustAppend(t, e2, "ns", makeRecs(60, 5))
+	if head, err := e2.SealTail(ctx, "ns", false); err != nil || head != 65 {
+		t.Fatalf("SealTail = %d, %v, want 65", head, err)
+	}
 	if rows := readFrom(t, e2, "ns", 40); len(rows) != 25 {
 		t.Fatalf("%d rows from 40 on, want 25", len(rows))
 	}
@@ -380,6 +385,35 @@ func TestWholeRowsBehindADamagedRecord(t *testing.T) {
 		applyAndRead(t, e2, "ns", 46, 1)
 	})
 
+	t.Run("the second, and no room for a copy", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root writes into every directory")
+		}
+		cfg := noSweepConfig(t.TempDir())
+		paths := threeSegments(t, cfg)
+		content, err := os.ReadFile(paths[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		spoil(t, paths[2], tooLong(start+8+int(binary.LittleEndian.Uint32(content[start:]))))
+		damaged, err := os.ReadFile(paths[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(paths[2])
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(dir, 0o755) }()
+		e, _ := openLogged(t, cfg)
+		if _, err := e.Append(context.Background(), "ns", makeRecs(41, 1)); !errors.Is(err, ErrWALDamaged) || !strings.Contains(err.Error(), "keep a copy") {
+			t.Errorf("append = %v, want ErrWALDamaged with the cause", err)
+		}
+		if after, err := os.ReadFile(paths[2]); err != nil || !bytes.Equal(after, damaged) {
+			t.Errorf("the file was cut with no copy (err=%v)", err)
+		}
+	})
+
 	t.Run("none: a cut write", func(t *testing.T) {
 		cfg := noSweepConfig(t.TempDir())
 		paths := threeSegments(t, cfg)
@@ -534,4 +568,57 @@ func TestRecoveryWithNoRowCount(t *testing.T) {
 	if err := e.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestAGoodFileComesBack is the other half of the repair: the file is good,
+// and only its reading failed. When the cause is gone, a restart has each row.
+// So nothing behind the file may seal while it is out of reach: the sealed
+// count would pass its rows, and the restart would take it for a leftover.
+func TestAGoodFileComesBack(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads each file")
+	}
+	cfg := noSweepConfig(t.TempDir())
+	paths := threeSegments(t, cfg)
+	if err := os.Chmod(paths[1], 0); err != nil {
+		t.Fatal(err)
+	}
+	e := openEngine(t, cfg)
+	refusesNewRows(t, e, "ns", paths[1], 60)
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(paths[1], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e2 := openEngine(t, cfg)
+	applyAndRead(t, e2, "ns", 60, 5)
+	if err := e2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e3 := openEngine(t, cfg)
+	defer e3.Close()
+	if sealed := sealedRows(t, e3, "ns"); sealed != 65 {
+		t.Fatalf("sealed = %d after the repair, want 65", sealed)
+	}
+}
+
+// TestAFileWhoseRowsAreInNoBlock: the sealed count is above the file's rows,
+// but no block has them. The file is the only copy, so it stays.
+func TestAFileWhoseRowsAreInNoBlock(t *testing.T) {
+	cfg := noSweepConfig(t.TempDir())
+	paths := threeSegments(t, cfg)
+	away := filepath.Join(t.TempDir(), "away.wal")
+	if err := os.Rename(paths[1], away); err != nil {
+		t.Fatal(err)
+	}
+	e := openEngine(t, cfg)
+	if err := e.Close(); err != nil { // seals 0-19 and 40-59
+		t.Fatal(err)
+	}
+	if err := os.Rename(away, paths[1]); err != nil {
+		t.Fatal(err)
+	}
+	e2, _ := openLogged(t, cfg)
+	refusesNewRows(t, e2, "ns", paths[1], 60)
 }
