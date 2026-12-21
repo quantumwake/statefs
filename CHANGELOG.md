@@ -73,10 +73,10 @@
   Every other caller gets the same 404 as for a name that does not exist.
   The answers of `GET /auth/ticket` do not change.
 
-- A tenant that has an administrator who can still sign in keeps one.
-  Leave, a demotion, a removal, and the disable of an identity-provider
-  seat each count those administrators after the tenant lock and again
-  before the commit. The answer is 409 `last_admin` when the first count
+- A leave, a demotion, a removal, or the disable of an identity-provider
+  seat no longer takes the last administrator who can sign in from a
+  tenant. Each counts those administrators after the tenant lock and again
+  before the commit. The expiry of an agent's seat is not counted. The answer is 409 `last_admin` when the first count
   was not zero and the second is zero. An agent or a service counts when
   it can still sign in after the change, including one with no sponsor.
   A seat with `sponsor_signin` whose sponsor is gone does not count. The
