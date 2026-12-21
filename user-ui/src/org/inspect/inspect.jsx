@@ -12,7 +12,7 @@ import { ended, seated } from '../../lib/seated'
 import { api, session } from '../../api'
 import { onClearing, peek, useResource } from '../../lib/cache'
 import { deleteWords } from '../../lib/trash'
-import { Prop, Actions, Empty, Section, Hint, DialogActions, CapsPicker, NamespaceRow, Person, KindTag, CodeLine, Link, shellWord, muted, short, nsLabel, fmtDate, fmtDay } from '../../ui/bits'
+import { Prop, Actions, Empty, Section, Hint, DialogActions, CapsPicker, NamespaceRow, Person, KindTag, CodeLine, LoginLine, Link, shellWord, muted, short, nsLabel, fmtDate, fmtDay } from '../../ui/bits'
 import { kindOf, canConvert, KIND_CHANNEL, KIND_LOG, KIND_DATA } from '../../lib/kinds'
 import { personName, nameFor, onBehalfOf } from '../../lib/people'
 import { focusRow, rowId } from '../../lib/openRows'
@@ -137,8 +137,9 @@ export function EnrollmentInline({ enrollment, member }) {
   return (
     <div className="grid gap-2 px-3 pb-2">
       <TerminalSecretReveal value={e.value} label={`${e.protected ? '🔒 ' : ''}one-time link (enrollment URL) — 15 minutes · ${e.caps.join(' · ')}`}
-        note={<>On the host: <code>statefs keygen --username {member.username}</code> then <code>statefs enroll &lt;this URL&gt;</code>. The URL names this installation and carries the token; the private key never leaves that machine.</>}
+        note="Run the line below on the machine of this member. It makes a key there and enrolls it; the private key never leaves that machine."
         onDone={e.passphrase ? undefined : enrollment.dismiss} />
+      <LoginLine link={e.value} name={member.username} />
       {e.passphrase && (
         <TerminalSecretReveal value={e.passphrase} label="🔒 passphrase — shown once"
           note={<>Send this by a <b className="text-studio-text">different channel</b> than the URL. The host is prompted for it, or reads it from <code>STATEFS_ENROLL_PASSPHRASE</code>. Five wrong tries destroy the token.</>}

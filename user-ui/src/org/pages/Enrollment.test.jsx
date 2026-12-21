@@ -65,3 +65,11 @@ describe('a link brings its row into view', () => {
     expect(seen).toContain('agent-invitation-g2')
   })
 })
+
+describe('the text about the link', () => {
+  it('promises one line, and names no command that fails on a new machine', async () => {
+    await show()
+    expect((await screen.findByText(/^For a service or agent member/)).textContent).toContain('You get one line to run on its machine')
+    expect(document.body.textContent).not.toMatch(/statefs (enroll|keygen)/)
+  })
+})

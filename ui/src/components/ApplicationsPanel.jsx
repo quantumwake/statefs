@@ -6,7 +6,7 @@ import {
 import { AppWindow, Building2, Plus, Search, Ban, Trash2 } from 'lucide-react'
 import { api } from '../api'
 import {
-  Panel, Card, Field, DialogActions, Empty, CapsPicker, MemberInspector,
+  Panel, Card, Field, DialogActions, Empty, CapsPicker, MemberInspector, LoginLine,
   fmtDate, muted, RAISED_ON_PANEL,
 } from './TenantsPanel'
 import { useOpenRows, useReveal, rowId } from '../lib/openRows'
@@ -102,9 +102,10 @@ function RegisterApplicationDialog({ open, onClose, onDone, onToast }) {
       <div className="grid gap-3 p-1">
         {minted ? (
           <>
-            <p className={muted}>Shown once. Hand these to the platform; it runs <code>statefs keygen</code> then <code>statefs enroll &lt;url&gt;</code> — the private key never leaves it.</p>
+            <p className={muted}>Shown once. Hand these to the platform; it runs the line below, which makes a key there and enrolls it. The private key never leaves it.</p>
             <TerminalSecretReveal value={minted.enrollUrl} label="enrollment URL — single use, 15 minutes"
               onDone={minted.passphrase ? undefined : () => finish(name.trim())} />
+            <LoginLine url={minted.enrollUrl} name={name.trim()} />
             {minted.passphrase && <TerminalSecretReveal value={minted.passphrase} label="passphrase — travels by a second channel, never in the URL" onDone={() => finish(name.trim())} />}
           </>
         ) : (

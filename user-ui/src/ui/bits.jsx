@@ -209,3 +209,18 @@ export function CodeLine({ label, code, onCopied }) {
 
 // shellWord quotes a word for a POSIX shell when it needs it.
 export const shellWord = (w) => (/^[\w.@:/-]+$/.test(w) ? w : `'${String(w).replace(/'/g, "'\\''")}'`)
+
+// LoginLine: the one command that uses an enrollment link on another machine. It
+// makes the key there and enrolls it, and works with every version of statefs that
+// people have (`statefs enroll` before v0.7.7 fails on a new machine). It also
+// changes who the statefs command is there, so it says that, and the way back.
+// A directory that sends a bare token gives no line: the command needs the link.
+export function LoginLine({ link, name, onCopied }) {
+  if (!link?.includes('://')) return null
+  return (
+    <div>
+      <CodeLine code={`statefs login ${shellWord(link)} --username ${shellWord(name)}`} onCopied={onCopied} />
+      <p className={`m-0 px-4 pb-2 ${muted}`}>That computer then uses {name} for the <code>statefs</code> command. To go back to another sign-in there, run <code>statefs context use</code>.</p>
+    </div>
+  )
+}
