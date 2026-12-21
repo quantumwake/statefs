@@ -131,6 +131,20 @@ describe.each(KINDS)('api: a %s stays in the organization it started in', (_meth
     inLab()
   })
 
+  it('carries its own token when the renewal and the switch end at the same moment', async () => {
+    const p = start()
+    await sent[0].answer(expired())
+    const renewal = last()
+    const moving = api.switchTenant('lab')
+    const change = last()
+    await Promise.all([renewal.answer(tokenFor('acme', '-2')), change.answer(tokenFor('lab'))])
+    await moving
+    expect(requests(sent)).toEqual(['Bearer tok-acme', 'Bearer tok-acme-2'])
+    await last().answer(answer(200, { ok: 1 }))
+    expect(await p).toEqual({ value: { ok: 1 } })
+    inLab()
+  })
+
   it('a renewal that ends after the sign-out does not sign the person in again', async () => {
     const p = start()
     await sent[0].answer(expired())

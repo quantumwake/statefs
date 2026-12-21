@@ -260,12 +260,12 @@ async function authed(url, init = {}, { foreign = false } = {}) {
   let res = await run(TOKEN)
   if (res.status === 401) mustStay()
   if (res.status === 401 && CREDENTIAL && (!foreign || expiresSoon())) {
-    // The token of this renewal, not TOKEN: a switch can end in between.
+    // The token of this renewal, not TOKEN: a switch that ends right after
+    // the renewal has already put its own there.
     const token = await exchange(CREDENTIAL, org, { renewal: true }).then((out) => out.token, (e) => {
       if (refused(e)) return ''
       throw e
     })
-    mustStay()
     if (token) res = await run(token)
     if (res.status === 401) mustStay()
   }
