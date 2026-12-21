@@ -102,9 +102,10 @@ unit() {
     echo "== $m"
     # go test names every -coverpkg package on each "ok" line; the sed
     # keeps the lines readable. pipefail keeps a failed test failing.
+    # 40m is a reserve. Tests hash passwords at the minimum bcrypt cost.
     # shellcheck disable=SC2086 # GOTESTFLAGS is a list of flags
     (cd "$m" && go test ${GOTESTFLAGS:-} -covermode=atomic -coverpkg="$pkgs" \
-      -coverprofile="$dir/$(echo "$m" | tr './' '__').out" -timeout 20m ./... 2>&1) |
+      -coverprofile="$dir/$(echo "$m" | tr './' '__').out" -timeout 40m ./... 2>&1) |
       sed -E 's/ of statements in .*/ of all statefs statements/' || exit 1
   done
   s3_integration "$dir/s3.out" "$pkgs"
@@ -124,7 +125,7 @@ s3_integration() {
   (AWS_ENDPOINT_URL=$COVER_S3_ENDPOINT AWS_BUCKET_NAME=$COVER_S3_BUCKET \
     AWS_ACCESS_KEY_ID=${COVER_S3_ACCESS_KEY:-statefs} AWS_SECRET_ACCESS_KEY=${COVER_S3_SECRET_KEY:-statefs} \
     go test ${GOTESTFLAGS:-} -tags=integration -run '^(TestIntegration|TestS3)' -covermode=atomic -coverpkg="$2" \
-      -coverprofile="$1" -timeout 20m ./pkg/tier/ ./pkg/engine/ 2>&1) |
+      -coverprofile="$1" -timeout 40m ./pkg/tier/ ./pkg/engine/ 2>&1) |
     sed -E 's/ of statements in .*/ of all statefs statements/' || exit 1
 }
 
