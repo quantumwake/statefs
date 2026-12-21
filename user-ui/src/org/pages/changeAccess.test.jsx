@@ -372,7 +372,7 @@ describe('the limits of the namespace', () => {
   it('cannot be read: it says so, the save stays off, and "Read the limits again" ends it. "No access" does not wait', async () => {
     let down = true
     answer(async () => (down ? { ok: false, status: 500, json: async () => ({ error: 'down' }) } : record))
-    const win = await openChange(show(byTeam, { meta: undefined }).el)
+    const win = await openChange(show(byTeam, { meta: undefined, ns: 'df1a6c9c…' }).el)
     fireEvent.click(win.getByRole('radio', { name: 'Read and write' }))
     expect(await win.findByText('The console could not read the limits of this namespace.')).toBeTruthy()
     expect(saveButton(win).disabled).toBe(true)
@@ -384,6 +384,7 @@ describe('the limits of the namespace', () => {
     fireEvent.click(win.getByRole('button', { name: 'Read the limits again' }))
     expect(await win.findByText('coder can no longer approve requests.')).toBeTruthy()
     expect(saveButton(win).disabled).toBe(false)
+    expect(screen.getByRole('dialog').textContent).toContain('coder in release-notes') // the page had only the id
   })
 
   it('"Same as the team" names the types that go and the types that come', async () => {

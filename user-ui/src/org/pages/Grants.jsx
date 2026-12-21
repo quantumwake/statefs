@@ -33,8 +33,8 @@ import { useResource } from '../../lib/cache'
 import { useSearch, setSearch, useQueryText } from '../../lib/router'
 import { useNamespaceMetas } from '../inspect/inspect'
 import { GrantKinds } from '../inspect/allowedKinds'
-import { rulesOf, effectiveGrants } from '../../lib/allowedKinds'
-import { sourceParts, keptWords } from '../../lib/teamGrants'
+import { effectiveGrants } from '../../lib/allowedKinds'
+import { limitsOf, sourceParts, keptWords } from '../../lib/teamGrants'
 import { ended } from '../../lib/seated'
 import { filtersFrom, anyFilter, matches, sortFrom, sortRows, holdOrder, heldRows, hasLastUsed, agoWords, NO_FILTERS, teamsNamed, sameRow } from '../../lib/grantList'
 import { useGrantRemoval, RemovalNotice, ownsNamespace, keptFor } from './grantRemoval'
@@ -199,7 +199,7 @@ export default function Grants({ ctx }) {
     const x = r.x
     const meta = metas[x.namespace] || { namespace: x.namespace }
     const owner = g.members.find((m) => m.id === metas[x.namespace]?.owner_membership_id)
-    const rules = metas[x.namespace] && rulesOf(metas[x.namespace])
+    const rules = limitsOf(metas[x.namespace])
     const gone = r.mark === 'removed'
     // A changed row that the filters no longer match stays in its place too (F4).
     const stray = r.mark === 'changed' && !matches(x, filters, label(x))
@@ -217,7 +217,7 @@ export default function Grants({ ctx }) {
           <Prop k="From" v={<AccessWords only {...pair} />} />
           {used && <Prop k="Last used" v={x.last_used_at ? `${agoWords(x.last_used_at)} (${new Date(x.last_used_at).toLocaleString()})` : 'never'} />}
           <Prop k="Owner" v={owner ? personName(owner) : '\u2014'} />
-          {x.kinds?.length > 0 && <div className="px-4 py-2"><span className="text-[13px] text-studio-faint">More types of posts</span><GrantKinds kinds={x.kinds} rules={rules} /></div>}
+          {x.kinds?.length > 0 && rules !== undefined && <div className="px-4 py-2"><span className="text-[13px] text-studio-faint">More types of posts</span><GrantKinds kinds={x.kinds} rules={rules} /></div>}
         </div>
         {!gone && (
           <div>

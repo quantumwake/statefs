@@ -126,7 +126,8 @@ describe("Granted, in a member's open row", () => {
     await takeOut(await rowOf('orders'), 'ana', 'writers')
     expect(await screen.findByText(/^Take ana out of the team writers\?/)).toBeTruthy()
     accept('Take out of the team')
-    await waitFor(() => expect(calls).toEqual(['DELETE /api/v1/tenant/teams/writers/members/ana']))
+    await screen.findByRole('status') // the line comes after the change
+    expect(calls).toEqual(['DELETE /api/v1/tenant/teams/writers/members/ana'])
     calls.length = 0
     dir.teams[1].seats = ['ana']
     await stopSharing(await rowOf('orders'), 'orders', 'writers')
@@ -181,4 +182,17 @@ describe("Granted, in a member's open row", () => {
     await waitFor(() => expect(calls).toEqual(['DELETE /api/v1/tenant/grants?username=cy&namespace=n-solo']))
     expect((await screen.findByRole('status')).textContent).toContain('Nothing is set for cy here now.')
   })
+})
+
+it('a record that was not read: the row makes no claim about the types of posts', async () => {
+  const real = global.fetch
+  global.fetch = vi.fn(async (url, init) => {
+    if (String(url).includes('/cluster/namespaces/')) return { ok: false, status: 500, json: async () => ({ error: 'down' }) }
+    const out = await real(url, init)
+    if (!String(url).includes('/tenant/grants')) return out
+    return { ...out, json: async () => ({ grants: (await out.json()).grants.map((g) => ({ ...g, access: 'write', kinds: ['post.decision'] })) }) }
+  })
+  show('ana')
+  await screen.findByText(/can write/)
+  expect(document.body.textContent).not.toContain('Not active here')
 })

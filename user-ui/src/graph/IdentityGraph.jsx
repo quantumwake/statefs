@@ -139,7 +139,7 @@ function SessionsNode({ data }) {
 function NamespacesNode({ id, data }) {
   return (
     <Card data={data} tint={data.tints.namespaces} icon={<Layers size={15} aria-hidden />} kind="Namespaces" mono dashed
-      title={data.count.toLocaleString()} sub="Click to search · drop a member to grant"
+      title={data.count.toLocaleString()} sub="Click to search · drop a member to give access"
       data-handleid={IN} data-nodeid={id} data-handletype="target">
       <Handle id={IN} type="target" position="left" />
     </Card>
@@ -420,7 +420,7 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
         <TerminalButton size="small" variant="secondary" onClick={() => (anyFolded ? compound.expandAll() : compound.collapseAll())}>
           {anyFolded ? 'Unfold all' : 'Fold all'}
         </TerminalButton>
-        <span className="ml-auto hidden text-xs text-studio-faint lg:inline">Hover to trace · click to open · drag a member onto the namespaces to grant · right-click for more</span>
+        <span className="ml-auto hidden text-xs text-studio-faint lg:inline">Hover to trace · click to open · drag a member onto the namespaces to give access · right-click for more</span>
       </div>
       <div ref={box} className="relative min-h-0 flex-1" style={{ opacity: ready ? 1 : 0, transition: 'opacity 200ms' }}>
         <KGraphCanvas

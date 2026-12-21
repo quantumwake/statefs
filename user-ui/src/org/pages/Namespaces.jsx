@@ -46,7 +46,7 @@ function LiveNamespaces({ ctx }) {
   const details = detailsOf(ctx)
   return (
     <Page fill title="Namespaces"
-      description={`${session.isAdmin() ? `${n} in this organization` : `${n} you can open: yours and those shared with you`}. A namespace belongs to whoever creates it. Share one from its row; query it on the Query page.`}
+      description={`${session.isAdmin() ? `${n} in this organization` : `${n} you can open: yours and those shared with you`}. A namespace belongs to whoever creates it. Give access from its row; query it on the Query page.`}
       actions={<><TrashButton /><TerminalButton icon={<Plus className="h-4 w-4" />} onClick={() => openDialog('namespace')}>New namespace</TerminalButton></>}>
       {routeId && (
         <ListRows label="Opened from a link">

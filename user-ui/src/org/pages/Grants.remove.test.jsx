@@ -356,6 +356,14 @@ describe('an access view that cannot be read', () => {
   })
 })
 
+it('a seat that ended: the table and the row say it, and not the access that is still set', async () => {
+  show({ members: MEMBERS.map((m) => (m.username === 'eve' ? { ...m, retired_at: '2026-12-01T00:00:00Z' } : m)) })
+  const line = (await head('eve')).closest('tr').textContent
+  expect(line).toContain('The seat ended')
+  expect(line).not.toMatch(/Read and write|Write/)
+  expect((await rowOf('eve')).textContent).toContain('the seat ended')
+})
+
 describe('when a read or a change fails, the page says it', () => {
   const answer = (test, reply) => { const real = global.fetch; global.fetch = vi.fn(async (url, init) => (test(new URL(url, 'http://x'), init) ? reply(new URL(url, 'http://x')) : real(url, init))) }
 

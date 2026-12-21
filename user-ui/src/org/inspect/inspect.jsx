@@ -32,6 +32,7 @@ import { SeatAccess, NamespaceAccess } from './accessPaths'
 import { AllowedKindsSection, GrantKinds } from './allowedKinds'
 import * as Kinds from '../../lib/allowedKinds'
 import { rulesOf, effectiveGrants } from '../../lib/allowedKinds'
+import { limitsOf } from '../../lib/teamGrants'
 
 // useNamespaceMetas: the records of the namespaces a list names, read
 // through the organization's cache (dropped on a switch, like all data). A list
@@ -238,7 +239,7 @@ export function GrantedList({ member, graph, onSelect, onRefresh, onChangeGrant,
           const pair = { x: g, who: personName(member), ns: labelOf(g), member, meta, kept: kept(member.username, g.namespace), onSelectNamespace: (id) => onSelect({ type: 'namespace', id }) }
           return (
             <AccessRow key={g.namespace} id={rowId('granted', `${member.id}:${g.namespace}`)} name={labelOf(g)} onOpen={() => onSelect({ type: 'namespace', id: g.namespace })}
-              words={<AccessWords {...pair} />} kinds={<GrantKinds kinds={g.kinds} rules={meta && rulesOf(meta)} />}
+              words={<AccessWords {...pair} />} kinds={<GrantKinds kinds={g.kinds} rules={limitsOf(meta)} />}
               action={mine && (
                 <ChangeAccess {...pair} people={everyone(graph)} manage={manage} owner={ownsNamespace(meta)} self={member.username === session.username()}
                   canLeave={(t) => (teamList || []).some((tm) => tm.name === t)}
@@ -253,17 +254,13 @@ export function GrantedList({ member, graph, onSelect, onRefresh, onChangeGrant,
   )
 }
 
-// landOn: after a change, the row comes into view. The window that made the change
-// is gone, and its row can be gone too: keyboard focus then falls to the page, so it
-// goes to the button of the row, or to what `orElse` picks when there is no row.
+// landOn: after a change, the row comes into view, and the window gives keyboard
+// focus back to its button. When the change took the row away, focus would fall to
+// the page: it goes to what `orElse` picks.
 function landOn(id, orElse) {
-  document.getElementById(id)?.scrollIntoView?.({ block: 'center' })
-  setTimeout(() => {
-    if (document.activeElement && document.activeElement !== document.body) return
-    const row = document.getElementById(id)
-    if (row) row.querySelector('button[aria-label]')?.focus()
-    else orElse()
-  }, 0)
+  const row = document.getElementById(id)
+  if (row) return row.scrollIntoView?.({ block: 'center' })
+  setTimeout(() => { if (!document.activeElement || document.activeElement === document.body) orElse() }, 0)
 }
 
 // AccessRow: one line of a list of access: the name (a link), the words that say

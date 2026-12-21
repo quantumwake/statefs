@@ -55,9 +55,9 @@ beforeEach(async () => {
 })
 afterEach(cleanup)
 const as = async (name) => { signOut(); clear(); who = name; await api.login(name, 'x', 'acme') }
-const show = () => {
-  const graph = { members: PEOPLE, grants: rows() }
-  render(<ThemeProvider theme={defaultTheme}><NamespaceDetails ns={NS} graph={graph} grantsTick={0} onQuery={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} /></ThemeProvider>)
+const show = ({ people = PEOPLE, onRefresh = vi.fn() } = {}) => {
+  const graph = { members: people, grants: rows() }
+  render(<ThemeProvider theme={defaultTheme}><NamespaceDetails ns={NS} graph={graph} grantsTick={0} onQuery={vi.fn()} onSelect={vi.fn()} onRefresh={onRefresh} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} /></ThemeProvider>)
 }
 const rowOf = async (name) => (await screen.findByRole('button', { name })).closest('[id^="shared-"]')
 
@@ -106,6 +106,24 @@ describe('Shared with, in an open namespace', () => {
     expect(screen.getByText('cy keeps read access through the direct grant.')).toBeTruthy()
     accept()
     expect((await screen.findByRole('status')).textContent).toContain('Team reviewers no longer gives access on orders. 1 member lost access.')
+  })
+
+  it('a change is sent one time, and asks for no record of a namespace again', async () => {
+    const onRefresh = vi.fn()
+    show({ onRefresh })
+    await revoke((await screen.findAllByText('cy'))[0].closest('[id^="shared-"]'))
+    await screen.findByText(/more than now/)
+    accept('Save “Same as the team”')
+    await screen.findByRole('status') // the line comes after the change
+    expect(calls).toEqual(['DELETE /api/v1/tenant/grants?username=cy&namespace=n-orders'])
+    expect(onRefresh.mock.calls).toEqual([[{ records: false }]])
+  })
+
+  it('a seat that ended is in the list, says so, and is not in the count', async () => {
+    show({ people: PEOPLE.map((p) => (p.username === 'cy' ? { ...p, retired_at: '2026-12-01T00:00:00Z' } : p)) })
+    const cy = (await screen.findAllByText('cy'))[0].closest('[id^="shared-"]')
+    expect(cy.textContent).toContain('no access · the seat ended')
+    expect(screen.getByRole('heading', { name: /^Shared with/ }).textContent).toMatch(/1$/)
   })
 
   it('an owner without manage: the locked words and the team-grant removal only', async () => {

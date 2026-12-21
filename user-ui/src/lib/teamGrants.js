@@ -274,6 +274,10 @@ export function noneItem(rows, kept = []) {
 // only { namespace }: it says nothing about the owner or the limits.
 export const recordRead = (meta) => !!(meta?.pinned_at || meta?.owner_membership_id || meta?.created_by_membership_id || meta?.display_name || meta?.allowed_kinds)
 
+// limitsOf: the limits of a namespace from its record: null = no limits,
+// undefined = the record is not read, so nothing can be said about them.
+export const limitsOf = (meta) => (recordRead(meta) ? Kinds.rulesOf(meta) : undefined)
+
 // keptRoutes: the routes that a direct none never replaces, as far as the
 // members and the record of the namespace show them: the administrator, the
 // owner, a namespace open to all, the sponsor of the owner. A sponsor reads

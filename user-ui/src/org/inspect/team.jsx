@@ -11,8 +11,7 @@ import { Plus, UserPlus } from 'lucide-react'
 import { api, session } from '../../api'
 import { NamespaceRow, Tag, Empty, Link, Section, nsLabel, errText, fmtDay } from '../../ui/bits'
 import { nameFor, personName } from '../../lib/people'
-import { rulesOf } from '../../lib/allowedKinds'
-import { teamHeadline } from '../../lib/teamGrants'
+import { limitsOf, teamHeadline } from '../../lib/teamGrants'
 import { focusRow } from '../../lib/openRows'
 import { liveTeam } from '../../lib/seated'
 import { LongList } from '../../ui/LongList'
@@ -72,7 +71,7 @@ export function TeamDetails({ team, people, onSelect, onClear = () => {}, onDial
       meta={(
         <span className="grid justify-items-end gap-0.5">
           <Tag tone={g.access === 'write' ? 'warn' : 'dim'}>{g.access === 'write' ? 'Write' : 'Read'}</Tag>
-          <GrantKinds kinds={g.kinds} rules={metas[g.namespace] && rulesOf(metas[g.namespace])} />
+          <GrantKinds kinds={g.kinds} rules={limitsOf(metas[g.namespace])} />
         </span>
       )}
       onClick={() => onSelect({ type: 'namespace', id: g.namespace })}

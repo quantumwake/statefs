@@ -207,12 +207,13 @@ function EndedWindow({ x, ns: fullName, who, member, locked, ask, onClose }) {
   )
 }
 
-function ChangeWindow({ x: row, manage, ns: fullName, who, member, people, meta, kept, self, canLeave, locked, readable, ask, save, onMore, onSelectNamespace, onClose: shut }) {
-  const ns = brief(fullName)
+function ChangeWindow({ x: row, manage, ns: rowName, who, member, people, meta, kept, self, canLeave, locked, readable, ask, save, onMore, onSelectNamespace, onClose: shut }) {
   const canTake = (t) => !locked && !self && canLeave(t)
   const rowTeams = teamsOf(row)
   const facts = useFacts({ x: row, kept, readable, wantAll: rowTeams.length > 0, wantSeat: (locked || manage) && !Kinds.isDirect(row) && rowTeams.some(canTake) })
   const { record, failed, again } = useRecord(row.namespace, meta, readable)
+  const fullName = (!recordRead(meta) && record?.display_name) || rowName // the page had only the id
+  const ns = brief(fullName)
   const [pick, setPick] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -299,7 +300,7 @@ function ChangeWindow({ x: row, manage, ns: fullName, who, member, people, meta,
                 {facts.ready && waits && !failed && ' Reading which types of posts this takes away…'}
               </p>
             )}
-            {waits && failed && <Notice lead="The console could not read the limits of this namespace.">So it cannot say which types of posts {who} loses, and you cannot save this choice now. <Link onClick={again}>Read the limits again</Link></Notice>}
+            {waits && failed && <Notice lead="The console could not read the limits of this namespace.">So it cannot say which types of posts {who} can lose, and you cannot save this choice now. <Link onClick={again}>Read the limits again</Link></Notice>}
             {types.lost.length > 0 && <Notice lead={kindsWords(who, { lost: types.lost, gained: [] })}>{keep}</Notice>}
             <RefusalNotice error={error} />
             {manage && readable && onMore && <div className="text-[13px]"><Link onClick={() => { onClose(); onMore() }}>Types of posts and limits</Link></div>}

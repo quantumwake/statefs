@@ -63,6 +63,11 @@ describe('buildIdentity', () => {
     expect(edge('also:3:writers')).toMatchObject({ source: 'm:3', target: 'team:writers', data: { kind: 'alsoIn' } })
   })
 
+  it('does not count a seat that ended in its team', () => {
+    const members = g.members.map((m) => (m.username === 'coder' ? { ...m, retired_at: '2026-12-01T00:00:00Z' } : m))
+    expect(buildIdentity({ g: { ...g, members }, teams }).nodes.find((n) => n.id === 'team:reviewers').data.seats).toBe(1)
+  })
+
   it('does not draw a team with nothing to frame', () => {
     expect(node('team:empty')).toBeUndefined()
     expect(graph.edges.some((e) => e.target === 'team:empty' || e.source === 'team:empty')).toBe(false)
