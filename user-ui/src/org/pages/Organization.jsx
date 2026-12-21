@@ -17,7 +17,7 @@ import { navigate } from '../../lib/router'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { trashOf, deletedPath } from '../../lib/trash'
 import { seated } from '../../lib/seated'
-import { leaveError } from '../../account/view'
+import { hasLeft, leaveError } from '../../account/view'
 import { Page, Prop, Link, Field, DialogActions, ErrorLine, muted } from '../../ui/bits'
 
 const plural = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`
@@ -36,8 +36,8 @@ function Joining({ account, mapped, isAdmin, go }) {
     <Card>
       {word && <Prop k="New accounts" v={word} />}
       {word && <Prop k="Set by" v="the operator" />}
-      {more && <Said>{more}</Said>}
-      <Said>A person joins with an invitation link, or an administrator seats them. An administrator seats or enrolls an agent or a service.</Said>
+      {more && <Said>{more} This is for people who sign in where you signed in.</Said>}
+      <Said>A person joins with an invitation link, or an administrator seats them. An organization that an application made takes no invitation links. An administrator seats or enrolls an agent or a service.</Said>
       {mapped && <Said>Your identity provider also seats people here when they sign in. The operator sets that.</Said>}
       {isAdmin && <div className="flex gap-4 px-4 py-2 text-[13px]"><Link onClick={() => go('invitations')}>Invitations</Link><Link onClick={() => go('enrollment')}>Enrollment</Link></div>}
     </Card>
@@ -67,14 +67,22 @@ const keptWords = (res) => {
 // is not one of the reasons: the directory counts them, and refuses.
 function cannotLeave({ account, error, slug }) {
   if (!session.hasAccount()) return 'You signed in with a password or a key. To leave, sign in through your identity provider, or ask an administrator to remove your seat.'
-  if (error) return 'Home could not read your account. Sign in again to leave.'
+  if (error) return 'Home could not read your account. Load the page again, or sign in again, to leave.'
   if (!account) return 'Loading…'
-  if ((account.tenants || []).some((t) => t.slug === slug)) return ''
+  // First: in a mapped organization the person acts on the mapped seat, also when
+  // the account has a seat of its own there. Leave would end that other one.
   if ((account.mapped_tenants || []).includes(slug)) return 'Your identity provider gives you this seat, so it cannot be left here. Ask the operator.'
+  if ((account.tenants || []).some((t) => t.slug === slug)) return ''
   return 'This organization is managed by an application or by the operator. Ask them to remove your seat.'
 }
 
-function LeaveDialog({ open, slug, name, sponsored, onClose, onLeft }) {
+// sponsorWords: the seats that end too, by name when home knows them. An empty
+// list can also be one that was not read, so it is never told as "none".
+const sponsorWords = (sponsored) => (sponsored.length
+  ? `${plural(sponsored.length, 'seat')} that you sponsor ${sponsored.length === 1 ? 'ends' : 'end'} too: ${sponsored.map((m) => m.username).join(', ')}.`
+  : 'The agents and services that you sponsor here end too.')
+
+function LeaveDialog({ open, slug, name, sponsored, mine, onClose, onLeft }) {
   const [typed, setTyped] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
@@ -82,18 +90,22 @@ function LeaveDialog({ open, slug, name, sponsored, onClose, onLeft }) {
   const close = () => { setTyped(''); setErr(''); onClose() }
   const leave = async () => {
     if (!ready) return
+    const who = session.username()
     setErr(''); setBusy(true)
-    try { await api.account.leave(slug) } catch (e) { setErr(leaveError(e, slug)); return setBusy(false) }
-    onLeft(slug)
+    try { await api.account.leave(slug) } catch (e) {
+      if (!hasLeft(e)) { setErr(leaveError(e, slug)); return setBusy(false) }
+    }
+    if (session.username() === who) onLeft(slug) // not for the next person at this tab
   }
   return (
     <TerminalDialog isOpen={open} onClose={close} title={`Leave ${name}`} width="min(92vw, 30rem)">
       <div className="grid gap-3 p-1">
         <ul className={`m-0 grid list-disc gap-1 pl-5 ${muted}`}>
           <li>Your seat ends now. An administrator can invite you again.</li>
-          <li>{sponsored.length ? `${plural(sponsored.length, 'seat')} that you sponsor ${sponsored.length === 1 ? 'ends' : 'end'} too: ${sponsored.map((m) => m.username).join(', ')}.` : 'You sponsor no agent or service here.'}</li>
-          <li>The invitations that you made and that are not used stop.</li>
+          <li>{sponsorWords(sponsored)}</li>
+          <li>The invitations that you made stop.</li>
           <li>Your namespaces stay in the organization.</li>
+          {mine && <li>You made this organization. It still counts in the number of organizations that you can make.</li>}
         </ul>
         <Field title={`Type ${slug} to confirm`}><TerminalInput autoFocus placeholder={slug} value={typed} onChange={(e) => { setTyped(e.target.value); setErr('') }} onKeyDown={(e) => e.key === 'Enter' && leave()} /></Field>
         {err && <div className="text-[13px] text-studio-danger" role="alert">{err}</div>}
@@ -106,7 +118,6 @@ function LeaveDialog({ open, slug, name, sponsored, onClose, onLeft }) {
 export default function Organization({ ctx, onLeft }) {
   const { g, gi, go, routeId } = ctx
   const slug = session.tenant()
-  const name = g.tenant?.display_name || session.orgName(slug)
   const isAdmin = session.isAdmin()
   const people = seated(gi.people || gi.members)
   const admins = people.filter((m) => m.is_admin)
@@ -115,6 +126,9 @@ export default function Organization({ ctx, onLeft }) {
   const [leaving, setLeaving] = useState(false)
   const rows = useOpenRows(routeId)
   useReveal('organization', routeId)
+  const seat = (account?.tenants || []).find((t) => t.slug === slug)
+  // The tenant record of a seat has no name: only an account sign-in knows it.
+  const known = g.tenant?.display_name || seat?.display_name || ''
   const why = cannotLeave({ account, error, slug })
   const mapped = (account?.mapped_tenants || []).includes(slug)
 
@@ -125,18 +139,18 @@ export default function Organization({ ctx, onLeft }) {
   return (
     <Page title="Organization" description="What this organization is set to, and who sets it. The operator is who runs this installation.">
       <ListRows label="Settings of the organization">
-        {row('name', 'Name', Building2, `${name}${name === slug ? '' : ` · ${slug}`}`, (
+        {row('name', 'Name', Building2, known && known !== slug ? `${known} · ${slug}` : slug, (
           <Card>
-            <Prop k="Name" v={name} />
+            {known && <Prop k="Name" v={known} />}
             <Prop k="Short name" v={slug} mono />
-            <Said>The name was set when the organization was made. The operator can change it. The short name is in every link and in every sign-in. It never changes.</Said>
+            <Said>The operator sets the name. If an application made the organization, the application sets it. The short name is in every link and in every sign-in. It never changes.</Said>
           </Card>
         ))}
         {row('role', 'Your role', UserRound, isAdmin ? 'Administrator' : 'Member', (
           <Card>
             <Prop k="Your role" v={isAdmin ? 'Administrator' : 'Member'} />
             <Prop k="Set by" v="an administrator, or the operator" />
-            <Prop k="Administrators" v={admins.map((m) => personName(m)).join(', ') || '—'} />
+            {admins.length > 0 && <Prop k="Administrators" v={admins.map((m) => personName(m)).join(', ')} />}
           </Card>
         ))}
         {row('joining', 'How people join', DoorOpen, 'Invitations, and seats that an administrator makes', <Joining account={account} mapped={mapped} isAdmin={isAdmin} go={go} />)}
@@ -152,7 +166,7 @@ export default function Organization({ ctx, onLeft }) {
           </Card>
         ))}
       </ListRows>
-      <LeaveDialog open={leaving} slug={slug} name={name} sponsored={people.filter((m) => sponsorOf(m) === session.username())} onClose={() => setLeaving(false)} onLeft={onLeft} />
+      <LeaveDialog open={leaving} slug={slug} name={known || slug} mine={!!seat?.created_by_me} sponsored={people.filter((m) => sponsorOf(m) === session.username())} onClose={() => setLeaving(false)} onLeft={onLeft} />
     </Page>
   )
 }

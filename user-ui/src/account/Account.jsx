@@ -32,7 +32,7 @@ import { personParts } from '../lib/people'
 import * as sso from '../sso'
 import { candidates, redeemAndEnter, joinError, INVITE_ONLY } from '../auth/flow'
 import { parseInvite } from '../lib/invite'
-import { accountView, role, leavable, leaveError, quotaLeft } from './view'
+import { accountView, role, leavable, hasLeft, leaveError, quotaLeft } from './view'
 import { Card } from '../auth/SignIn'
 import { Field, DialogActions, Section, Tag, Link, muted, errText } from '../ui/bits'
 
@@ -166,7 +166,7 @@ function InviteOnly({ who, onOutcome }) {
 }
 
 // LeaveDialog: pick one of the organizations the person holds a seat in,
-// and leave it. "The last admin" is refused by the server and said here.
+// and leave it. "The last administrator" is refused by the server and said here.
 function LeaveDialog({ open, orgs, onClose, onLeft }) {
   const [slug, setSlug] = useState('')
   const [err, setErr] = useState('')
@@ -176,7 +176,7 @@ function LeaveDialog({ open, orgs, onClose, onLeft }) {
   const leave = async () => {
     if (!chosen || busy) return
     setErr(''); setBusy(true)
-    try { await api.account.leave(chosen); close(); onLeft(chosen) } catch (e) {
+    try { await api.account.leave(chosen).catch((e) => { if (!hasLeft(e)) throw e }); close(); onLeft(chosen) } catch (e) {
       setErr(leaveError(e, chosen))
     } finally { setBusy(false) }
   }

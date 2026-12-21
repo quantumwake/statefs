@@ -144,11 +144,14 @@ export default function App() {
   const toAccount = useCallback(() => { setAccountNote({}); navigate('/account') }, [])
 
   // leftOrg: the person left the organization that they are in. The page goes
-  // first, then the token of the organization, which is worth nothing now.
+  // first, then the token of the organization, which is worth nothing now. With
+  // Back or Forward they can be in another one when the answer comes: they stay
+  // there, with its token.
   const leftOrg = useCallback((slug) => {
+    if (session.tenant() !== slug) return activity.log(`left ${slug}`)
     setAccountNote({ notice: `You left ${slug}.` }); navigate('/account')
     api.leaveActing(); setTick((t) => t + 1)
-  }, [])
+  }, [activity.log]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Inside an organization, the address names the organization: one the
   // token is not for is entered (when the credential is still held) or
