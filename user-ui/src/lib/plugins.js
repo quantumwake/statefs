@@ -468,6 +468,7 @@ export async function runInstall(desc, base, deps) {
     await revokeEnroll(deps, enroll_token)
     throw e
   }
+  if (deps.stay) deps.stay() // the person is in another organization now: this tab must not leave it
   holdPending({ plugin: desc.name, url: base, tenant: deps.tenant, enroll_token })
   step('redirect')
   deps.navigate(target)

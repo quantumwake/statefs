@@ -25,6 +25,7 @@ import { nameFor } from '../../lib/people'
 import { LEVEL, afterWords, noneKept, nowWords, openToAll, sponsorsOwner, standing } from '../../lib/access'
 import { directLoss, noneItem, sourceWords } from '../../lib/teamGrants'
 import * as Kinds from '../../lib/allowedKinds'
+import { endIfMoved, inOneOrg, stopTold } from '../../lib/oneOrg'
 import { Buttons, Problem, Result, TypeName } from '../../kinds/RulesEditor'
 import { AccountPicture, exampleRows } from '../../kinds/pictures'
 import { LimitsButton, LimitsDialog } from '../inspect/allowedKinds'
@@ -229,8 +230,13 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   // window stays open with only those, and says why. When the window closes
   // during a save, the accounts that are left are not saved, and the window
   // that opens after it is not touched.
-  const save = async () => {
+  // A switch of the organization in between stops the rest (lib/oneOrg.js).
+  const save = () => {
     if (warn && !warned) return setWarned(true)
+    const nameIt = (x) => (x === pick.namespace ? nsLabel(pick) : nameOf(x))
+    return inOneOrg(`Sharing ${nsLabel(pick)}`, saveEach, { nameOf: nameIt }).catch(stopTold)
+  }
+  const saveEach = async (a) => {
     const mine = run.current
     const gone = () => run.current !== mine
     setErr('')
@@ -242,9 +248,10 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
       }
       setBusy(who.length > 1 ? `Saving ${i + 1} of ${who.length}…` : 'Saving…')
       try {
-        await api.addGrant(u, pick.namespace, access, admin && writes && kindsChanged ? kinds : undefined)
+        await a.addGrant(u, pick.namespace, access, admin && writes && kindsChanged ? kinds : undefined)
         log(none ? `${nameOf(u)} has no access to ${nsLabel(pick)} (overrides team grants)` : `${nameOf(u)} can ${writes ? 'read and write' : 'read'} ${nsLabel(pick)}`)
       } catch (e) {
+        endIfMoved(e)
         failed.push([u, String(e.message || e)]); log(`sharing with ${nameOf(u)} failed: ${e.message || e}`)
       }
     }

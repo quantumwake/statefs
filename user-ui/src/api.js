@@ -465,3 +465,35 @@ export const api = {
 // joinLink builds the invitation link the person sends: the token rides
 // in the FRAGMENT, so it never reaches a server's access log.
 export const joinLink = (token, origin = window.location.origin) => `${origin}/join#${token}`
+
+// movedAway: the call was refused here because the session moved. A server
+// that answers the same code has an HTTP status.
+export const movedAway = (e) => e instanceof ApiError && e.code === 'org_changed' && e.status === 0
+
+// boundApi: the same client, held to the organization of this moment, for an
+// action of many steps (lib/oneOrg.js). After any move of the session it
+// refuses every call. The check and the read of the token are one
+// synchronous run, so no switch can end between them.
+//   onDone(method, args, answer)  after each call that succeeded
+// Answers { api, stay, stopped, samePerson }: stay() refuses like a call, for
+// a step that is no call; stopped() is true once something was refused for a
+// move; samePerson() is false after a sign-out.
+export function boundApi(onDone = () => {}) {
+  const round = ROUND
+  const signOuts = SIGN_OUTS
+  let refusedOne = false
+  const stay = () => { if (round !== ROUND) { refusedOne = true; throw orgChanged() } }
+  const hold = (method, fn) => async (...args) => {
+    try {
+      stay()
+      const out = await fn(...args)
+      onDone(method, args, out)
+      return out
+    } catch (e) {
+      if (movedAway(e)) refusedOne = true
+      throw e
+    }
+  }
+  const holdAll = (calls, prefix = '') => Object.fromEntries(Object.entries(calls).map(([k, v]) => [k, typeof v === 'function' ? hold(prefix + k, v) : holdAll(v, prefix + k + '.')]))
+  return { api: holdAll(api), stay, stopped: () => refusedOne, samePerson: () => signOuts === SIGN_OUTS }
+}
