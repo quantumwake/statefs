@@ -240,3 +240,18 @@ func walFilesOf(e *Engine) []string {
 	files, _ := filepath.Glob(filepath.Join(e.walDir("ns"), "*.wal"))
 	return files
 }
+
+// TestACutOfATailThatBlocksReachInto: the WAL file starts below the last
+// block's end. A cut above that end keeps the file's other rows.
+func TestACutOfATailThatBlocksReachInto(t *testing.T) {
+	leader := leaderOf(t, 30)
+	f := openEngine(t, coverageConfig(t))
+	defer f.Close()
+	applyRows(t, f, 0, 45)
+	installFrom(t, leader, f, 0)
+	holdsRows(t, f, 45)
+	if _, err := f.TruncateToFork(context.Background(), "ns", 40, "test"); err != nil {
+		t.Fatal(err)
+	}
+	holdsRows(t, f, 40)
+}
