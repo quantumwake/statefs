@@ -15,11 +15,13 @@
 - A key file that names a directory stays with it. `statefs enroll` with an
   enrollment of another directory is refused, and nothing is sent. Use
   `statefs login <enrollment URL> --username <name>`: it makes a separate
-  key. `statefs login --identity <file> --directory <url>` is refused when
+  key. With a bare token, make a second key file: `statefs keygen --out
+  <file>`, then `statefs enroll --identity <file>`. `statefs login --identity <file> --directory <url>` is refused when
   the file names another directory.
 - **`statefs enroll` and `statefs login <enrollment URL>` need `https://`.**
   `http://` is accepted for this machine, and on a private network with
-  `--allow-http`.
+  `--allow-http`. A script that enrolls over `http://` on a private network
+  must add `--allow-http`.
 - `statefs` shows the host of an enrollment URL in ASCII (`xn--…`), and
   names it when it asks for the passphrase. Control characters in the words
   of a directory are shown as escapes.

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -62,7 +63,7 @@ func NewEnrollCmd() *cobra.Command {
 			}
 
 			if f.Directory != "" && !sameAddress(f.Directory, directory) {
-				return fmt.Errorf("%s is the key of %s, and this enrollment is for %s: use `statefs login '<enrollment-url>' --username <name>`, which makes a separate key; nothing was sent", identity, client.Printable(f.Directory), directory)
+				return fmt.Errorf("%s is the key of %s, and this enrollment is for %s: use `statefs login '<enrollment-url>' --username <name>`, which makes a separate key. With a bare token, make a second key file: `statefs keygen --out <file>`, then `statefs enroll --identity <file>`. Nothing was sent", identity, client.Printable(f.Directory), directory)
 			}
 
 			var capList []string
@@ -103,11 +104,12 @@ func NewEnrollCmd() *cobra.Command {
 // file, and answers a note for the person. A command with no context uses
 // it when neither the shell nor the build names a directory.
 //
-// When they name another one, nothing is recorded: a key with no recorded
-// directory stays with the default of this machine.
+// Nothing is recorded when this machine names another directory for the
+// key: the default, a context that uses the key file, or STATEFS_DIRECTORY
+// of the client libraries. A key with no recorded directory stays with it.
 func recordDirectory(path string, f identityfile.File, directory string) (string, error) {
-	if d := DefaultDirectory(); d != "" && !sameAddress(d, directory) {
-		return fmt.Sprintf("not recorded: the default directory here is %s; if no other directory uses this key, set DIRECTORY_URL=%s to use it", d, directory), nil
+	if d, by := otherDirectory(path, directory); d != "" {
+		return fmt.Sprintf("not recorded: %s names the directory %s for this key; if no other directory uses this key, set DIRECTORY_URL=%s to use it", by, client.Printable(d), directory), nil
 	}
 
 	f.Directory = directory
@@ -116,6 +118,45 @@ func recordDirectory(path string, f identityfile.File, directory string) (string
 	}
 
 	return "recorded in " + path, nil
+}
+
+// otherDirectory answers a directory, other than directory, that this
+// machine names for the key file at path, and what names it; "" when there
+// is none.
+func otherDirectory(path, directory string) (string, string) {
+	other := func(d string) bool { return d != "" && !sameAddress(d, directory) }
+	if d := DefaultDirectory(); other(d) {
+		return d, "the default of this machine"
+	}
+
+	if d := os.Getenv("STATEFS_DIRECTORY"); other(d) {
+		return d, "STATEFS_DIRECTORY"
+	}
+
+	cfg, err := contexts.Load()
+	if err != nil {
+		return "", ""
+	}
+
+	for _, name := range cfg.Names() {
+		x := cfg.Contexts[name]
+		if samePath(x.IdentityFile(), path) && other(x.Directory) {
+			return x.Directory, "the context " + client.Printable(name)
+		}
+	}
+
+	return "", ""
+}
+
+// samePath reports whether two paths name one file.
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+
+	x, errA := filepath.Abs(a)
+	y, errB := filepath.Abs(b)
+	return errA == nil && errB == nil && x == y
 }
 
 // shown is a value of a directory's answer, safe for a terminal.

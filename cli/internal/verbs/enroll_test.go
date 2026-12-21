@@ -1,10 +1,16 @@
 package verbs
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
+	"github.com/quantumwake/statefs/client"
 	"github.com/quantumwake/statefs/pkg/contexts"
 	"github.com/quantumwake/statefs/pkg/identityfile"
 )
@@ -173,6 +179,10 @@ func TestSameAddress(t *testing.T) {
 		}
 	}
 
+	if !sameAddress("https://b\u00fccher.example", "https://xn--bcher-kva.example:443") {
+		t.Error("the Unicode and the ASCII form of one host are one address")
+	}
+
 	if !sameAddress("http://directory.example.com:80", "http://directory.example.com") {
 		t.Error("port 80 is the port of http")
 	}
@@ -180,4 +190,92 @@ func TestSameAddress(t *testing.T) {
 	if sameAddress("", "") || sameAddress("directory.example.com", "directory.example.com") {
 		t.Error("two values that are no address are not the same address")
 	}
+}
+
+// The passphrase prompt names the directory that asks for it.
+func TestThePassphrasePromptNamesTheDirectory(t *testing.T) {
+	d := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"code":"passphrase_required","error":"passphrase required"}`, http.StatusUnauthorized)
+	}))
+	defer d.Close()
+	saved, savedAsk := Conn, askSecret
+	t.Cleanup(func() { Conn, askSecret = saved, savedAsk })
+	t.Setenv(enrollPassphraseEnv, "")
+	Conn.Directory, Conn.Ingress, Conn.Domain = d.URL, "", ""
+	var asked []string
+	askSecret = func(prompt string) (string, error) { asked = append(asked, prompt); return "", nil }
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	_, _ = redeemWithPassphrase(cmd, client.Redemption{Token: "en_abc", PublicKey: "a2V5", Alg: "ed25519"}, passphraseFlags{})
+	if len(asked) != 1 || asked[0] != "passphrase for the enrollment at "+d.URL+": " {
+		t.Errorf("prompts = %q", asked)
+	}
+}
+
+// A directory is not recorded when this machine names another one for the
+// key: by a context that uses the key file, or by STATEFS_DIRECTORY. A new
+// key from keygen, which nothing names, gets it.
+func TestRecordDirectoryWhenTheMachineNamesTheKey(t *testing.T) {
+	saved := DefaultDomain
+	t.Cleanup(func() { DefaultDomain = saved })
+	DefaultDomain = ""
+	const link, other = "https://directory.own.example", "https://directory.other.example"
+	for name, c := range map[string]struct {
+		context, env string
+		elsewhere    bool // the context uses another key file
+		want         string
+	}{
+		"a new key":                         {want: link},
+		"a context of the same directory":   {context: link + "/", want: link},
+		"a context of another directory":    {context: other},
+		"a context of another key file":     {context: other, elsewhere: true, want: link},
+		"STATEFS_DIRECTORY of the same one": {env: link, want: link},
+		"STATEFS_DIRECTORY of another one":  {env: other},
+		"a context with no directory":       {context: "", want: link},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv(contexts.EnvHome, home)
+			t.Setenv("DIRECTORY_URL", "")
+			t.Setenv("STATEFS_DOMAIN", "")
+			t.Setenv("STATEFS_DIRECTORY", c.env)
+			path := filepath.Join(home, "identity")
+			f, err := identityfile.Generate("helper")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := identityfile.Write(path, f); err != nil {
+				t.Fatal(err)
+			}
+
+			if name != "a new key" && c.env == "" {
+				cfg, _ := contexts.Load()
+				used := "identity" // relative to the home folder, as login writes it
+				if c.elsewhere {
+					used = filepath.Join(home, "another.key")
+				}
+
+				cfg.Set("person", contexts.Context{Kind: contexts.KindTenant, Directory: c.context, Identity: used})
+				if err := cfg.Save(); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			note, err := recordDirectory(path, f, link)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, _ := identityfile.Read(path)
+			if got.Directory != c.want {
+				t.Errorf("recorded %q, want %q (%s)", got.Directory, c.want, note)
+			}
+
+			if c.want == "" && !strings.Contains(note, other) {
+				t.Errorf("the note does not name the other directory: %q", note)
+			}
+		})
+	}
+
 }

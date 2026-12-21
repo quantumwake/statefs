@@ -512,7 +512,7 @@ func redeemWithPassphrase(cmd *cobra.Command, req client.Redemption, pf passphra
 		return nil, err // we sent one and it was still refused
 	}
 
-	if req.Passphrase, err = promptSecret("passphrase for the enrollment at " + Conn.Directory + ": "); err != nil {
+	if req.Passphrase, err = askSecret("passphrase for the enrollment at " + Conn.Directory + ": "); err != nil {
 		return nil, err
 	}
 
@@ -821,6 +821,9 @@ func NewLogoutCmd() *cobra.Command {
 
 // promptHidden reads a secret from the terminal without echo, or from
 // stdin when piped.
+// askSecret asks a person for a secret; a test puts its own in its place.
+var askSecret = promptSecret
+
 func promptSecret(prompt string) (string, error) {
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprint(os.Stderr, prompt)
