@@ -179,7 +179,7 @@ spec:
               gives 0 its meaning for this one key.
             */}}
             {{- $limits := $v.limits | default dict }}
-            {{- range $env, $key := dict "READ_MAX_ROWS" "readMaxRows" "READ_MAX_BYTES" "readMaxBytes" "MEMBER_EVENTS_MAX_STREAMS" "eventsMaxStreams" "APPEND_MAX_BYTES" "appendMaxBytes" "APPEND_MAX_ROWS" "appendMaxRows" "APPEND_MAX_ROW_BYTES" "appendMaxRowBytes" "BLOCK_LOAD_BUDGET_BYTES" "blockLoadBudgetBytes" "WRITE_BUDGET_BYTES" "writeBudgetBytes" "INDEX_OPEN_CONCURRENCY" "indexOpenConcurrency" "INDEX_SYNC_BUILD_ROWS" "indexSyncBuildRows" "INDEX_BUILD_CONCURRENCY" "indexBuildConcurrency" "INDEX_BUILD_ROWS_PER_SECOND" "indexBuildRowsPerSecond" }}
+            {{- range $env, $key := dict "READ_MAX_ROWS" "readMaxRows" "READ_MAX_BYTES" "readMaxBytes" "MEMBER_EVENTS_MAX_STREAMS" "eventsMaxStreams" "MEMBER_EVENTS_MAX_PER_IDENTITY" "eventsMaxPerIdentity" "MEMBER_EVENTS_MAX_PER_TENANT" "eventsMaxPerTenant" "APPEND_MAX_BYTES" "appendMaxBytes" "APPEND_MAX_ROWS" "appendMaxRows" "APPEND_MAX_ROW_BYTES" "appendMaxRowBytes" "BLOCK_LOAD_BUDGET_BYTES" "blockLoadBudgetBytes" "BLOCK_LOAD_IDENTITY_SHARE_BYTES" "blockLoadIdentityShareBytes" "BLOCK_LOAD_TENANT_SHARE_BYTES" "blockLoadTenantShareBytes" "WRITE_BUDGET_BYTES" "writeBudgetBytes" "WRITE_IDENTITY_SHARE_BYTES" "writeIdentityShareBytes" "WRITE_TENANT_SHARE_BYTES" "writeTenantShareBytes" "INDEX_OPEN_CONCURRENCY" "indexOpenConcurrency" "INDEX_SYNC_BUILD_ROWS" "indexSyncBuildRows" "INDEX_BUILD_CONCURRENCY" "indexBuildConcurrency" "INDEX_BUILD_ROWS_PER_SECOND" "indexBuildRowsPerSecond" }}
             {{- $value := index $limits $key }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
             - name: {{ $env }}

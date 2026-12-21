@@ -69,6 +69,11 @@ type segment struct {
 	// bytes. Released exactly once, in full, when the segment retires
 	// (retireHead) or its namespace is deleted (DeleteNamespace).
 	writeBudgetBytes int64
+	// writeCharges is the part of writeBudgetBytes that clients wrote: one
+	// total for each identity and tenant, however many appends made it. A
+	// replica apply and a recovered tail add to writeBudgetBytes and leave
+	// this empty. takeWriteBudget hands both out once.
+	writeCharges map[writeHolder]int64
 
 	// WAL-floor (RFC §6.13): once a frozen segment is evicted, its rows are dropped
 	// from memory (batches=nil) and served via the pread reader instead. rowCount is
@@ -261,18 +266,30 @@ func (s *segment) dropLast(n int) {
 // reservation (write_budget.go) — called once per accepted append,
 // alongside memBytes. See the writeBudgetBytes field comment for why it is
 // tracked separately from memBytes rather than reusing it.
-func (s *segment) reserveWriteBudget(n int64) {
+func (s *segment) reserveWriteBudget(n int64, h writeHolder) {
 	s.mu.Lock()
 	s.writeBudgetBytes += n
+	if h != (writeHolder{}) {
+		if s.writeCharges == nil {
+			s.writeCharges = map[writeHolder]int64{}
+		}
+		s.writeCharges[h] += n
+	}
 	s.mu.Unlock()
 }
 
 // releaseWriteBudget undoes a reserveWriteBudget call whose WAL write or sync
-// then failed — the rows were refused, so the reservation must not outlive
-// the failed attempt. appendWALLocked is the only caller.
-func (s *segment) releaseWriteBudget(n int64) {
+// then failed. The rows are refused, so they are not durable, and the
+// reservation must not outlive the failed attempt. appendWALLocked is the
+// only caller.
+func (s *segment) releaseWriteBudget(n int64, h writeHolder) {
 	s.mu.Lock()
 	s.writeBudgetBytes -= n
+	if left := s.writeCharges[h] - n; left > 0 {
+		s.writeCharges[h] = left
+	} else {
+		delete(s.writeCharges, h) // also when the map is nil
+	}
 	s.mu.Unlock()
 }
 
@@ -287,12 +304,28 @@ func (s *segment) releaseWriteBudget(n int64) {
 // empty active) can genuinely race: the async sealer holds only sealMu, never
 // the per-namespace write lock the drop paths hold (wal_view.go's sealMu
 // comment). Pinned by TestWriteBudgetDeleteRacingSealReleasesOnce.
-func (s *segment) takeWriteBudget() int64 {
+func (s *segment) takeWriteBudget() writeReservation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := s.writeBudgetBytes
+	r := writeReservation{bytes: s.writeBudgetBytes, byHolder: s.writeCharges}
 	s.writeBudgetBytes = 0
-	return n
+	s.writeCharges = nil
+	return r
+}
+
+// eachShare calls f with what this segment holds of each share, an identity
+// or a tenant. It may call f more than once for one share.
+func (s *segment) eachShare(f func(share writeHolder, n int64)) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for h, n := range s.writeCharges {
+		if h.identity != "" {
+			f(writeHolder{identity: h.identity}, n)
+		}
+		if h.tenant != "" {
+			f(writeHolder{tenant: h.tenant}, n)
+		}
+	}
 }
 
 // writeBudgetReserved answers this segment's outstanding write-budget

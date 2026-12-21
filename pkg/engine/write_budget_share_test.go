@@ -1,0 +1,196 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/quantumwake/statefs/pkg/types"
+)
+
+// One identity's unsealed bytes stop at its share. The same tenant's other
+// identity stops at the tenant share, even when no other tenant holds
+// bytes. Another tenant is still admitted, because the member budget is
+// larger than the tenant share. Deleting the namespaces gives the share back.
+func TestWriteShareStopsOneIdentity(t *testing.T) {
+	ctx := context.Background()
+	one := bigRecs(0, 1, 3000)
+	size := walEncodedSize(one)
+	share := 2 * size
+	cfg := writeBudgetConfig(t.TempDir(), share*8)
+	cfg.WriteIdentityShareBytes = share
+	cfg.WriteTenantShareBytes = share
+	e := openEngine(t, cfg)
+	defer e.Close()
+
+	alice := WithWriteHolder(ctx, "alice", "acme")
+	bob := WithWriteHolder(ctx, "bob", "other")
+	carol := WithWriteHolder(ctx, "carol", "acme")
+
+	var held []string
+	for i := 0; i < 20; i++ {
+		ns := fmt.Sprintf("a%d", i)
+		_, err := e.Append(alice, ns, bigRecs(i, 1, 3000))
+		if errors.Is(err, ErrOverWriteBudget) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, ns)
+	}
+	if len(held) == 0 {
+		t.Fatal("alice admitted nothing")
+	}
+	if got := budgetHeld(e); got > share {
+		t.Fatalf("alice holds %d bytes, the share is %d and the member budget is larger", got, share)
+	}
+	if _, err := e.Append(carol, "carol", one); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("same tenant once the tenant share is full: %v, want ErrOverWriteBudget", err)
+	}
+	if _, err := e.Append(bob, "bob", one); err != nil {
+		t.Fatalf("another tenant: %v", err)
+	}
+	if _, err := e.Append(carol, "carol-more", one); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("same tenant while another tenant holds bytes: %v, want ErrOverWriteBudget", err)
+	}
+	if _, err := e.Append(alice, "a-more", one); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("alice past her share: %v", err)
+	}
+
+	for _, ns := range held {
+		if err := e.DeleteNamespace(ctx, ns); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.Append(alice, "a-after", one); err != nil {
+		t.Fatalf("alice after the namespaces were deleted: %v", err)
+	}
+}
+
+// A lone writer of three namespaces keeps writing past the identity share.
+// No size rotation is set. Each record is at least the share-seal floor, so
+// the namespace being written can be sealed without cutting a one-row block.
+// The test counts refusals and wants none.
+func TestALoneWriterIsNotRefused(t *testing.T) {
+	ctx := context.Background()
+	one := []types.Record{{"p": strings.Repeat("x", int(minSealBytes))}}
+	size := walEncodedSize(one)
+	if size < minSealBytes {
+		t.Fatalf("record is %d bytes, the floor is %d", size, minSealBytes)
+	}
+	share := 3 * size
+	cfg := writeBudgetConfig(t.TempDir(), share*4)
+	cfg.SegmentMaxBytes = 0
+	cfg.MaxRowsPerFile = 0
+	cfg.MemtableMaxBytes = 0
+	cfg.FlushThreshold = 1000
+	cfg.WriteIdentityShareBytes = share
+	cfg.WriteTenantShareBytes = share * 2
+	e := openEngine(t, cfg)
+	defer e.Close()
+
+	alice := WithWriteHolder(ctx, "alice", "acme")
+	namespaces := []string{"n0", "n1", "n2"}
+	var admitted int64
+	target := share + 3*size
+	var n int
+	for admitted < target {
+		ns := namespaces[n%len(namespaces)]
+		n++
+		if n > 30 {
+			t.Fatalf("still short after %d appends; admitted %d share %d held %d", n, admitted, share, budgetHeld(e))
+		}
+		_, err := e.Append(alice, ns, one)
+		if errors.Is(err, ErrOverWriteBudget) {
+			t.Fatalf("refused append %d to %s; admitted %d share %d held %d", n, ns, admitted, share, budgetHeld(e))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		admitted += size
+	}
+	if admitted <= share {
+		t.Fatalf("admitted %d, share %d", admitted, share)
+	}
+	for _, ns := range namespaces {
+		waitForSealed(t, e, ns, 1)
+	}
+}
+
+// A segment under the floor is not sealed to free a share. One small row
+// stays one row, and the next append is refused.
+func TestAShareSealDoesNotMakeATinyBlock(t *testing.T) {
+	ctx := context.Background()
+	one := []types.Record{{"p": "x"}}
+	size := walEncodedSize(one)
+	cfg := writeBudgetConfig(t.TempDir(), size*8)
+	cfg.FlushThreshold = 1000
+	cfg.WriteIdentityShareBytes = size
+	cfg.WriteTenantShareBytes = size * 8
+	e := openEngine(t, cfg)
+	defer e.Close()
+
+	alice := WithWriteHolder(ctx, "alice", "acme")
+	if _, err := e.Append(alice, "ns", one); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Append(alice, "ns", one); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("second append = %v, want ErrOverWriteBudget", err)
+	}
+	rows, err := e.logicalRowCount(ctx, "ns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Fatalf("rows = %d, want 1 (a one-row segment was sealed and rewritten)", rows)
+	}
+	if got := budgetHeld(e); got != size {
+		t.Fatalf("held %d, want %d", got, size)
+	}
+}
+
+// A WAL write that fails after the share was taken gives the share back.
+// The next append of the same identity is admitted.
+func TestAFailedWALWriteGivesTheShareBack(t *testing.T) {
+	ctx := context.Background()
+	one := bigRecs(0, 1, 3000)
+	size := walEncodedSize(one)
+	cfg := writeBudgetConfig(t.TempDir(), size*8)
+	cfg.WriteIdentityShareBytes = size * 2
+	cfg.WriteTenantShareBytes = size * 8
+	e := openEngine(t, cfg)
+	defer e.Close()
+
+	alice := WithWriteHolder(ctx, "alice", "acme")
+	if _, err := e.Append(alice, "ns", one); err != nil {
+		t.Fatal(err)
+	}
+	h, ok := e.nsHandleFor("ns", false)
+	if !ok || h.view.Load() == nil || h.view.Load().active == nil {
+		t.Fatal("no active segment")
+	}
+	active := h.view.Load().active
+	active.walMu.Lock()
+	active.walClosed = true
+	active.walMu.Unlock()
+
+	if _, err := e.Append(alice, "ns", one); err == nil {
+		t.Fatal("a closed wal accepted the append")
+	}
+	if got := budgetHeld(e); got != size {
+		t.Fatalf("held %d after the failed append, want %d", got, size)
+	}
+	if got := active.writeBudgetReserved(); got != size {
+		t.Fatalf("segment holds %d, want %d", got, size)
+	}
+
+	active.walMu.Lock()
+	active.walClosed = false
+	active.walMu.Unlock()
+	if _, err := e.Append(alice, "ns", one); err != nil {
+		t.Fatalf("the share was not given back: %v", err)
+	}
+}

@@ -722,7 +722,7 @@ func TestCloseWaitsForASealOfTheRelief(t *testing.T) {
 		<-release
 	}
 	setBudget(e, budgetHeld(e))
-	if err := e.writeBudget.tryAdmit(1); !errors.Is(err, ErrOverWriteBudget) {
+	if err := e.writeBudget.tryAdmit(1, writeHolder{}); !errors.Is(err, ErrOverWriteBudget) {
 		t.Fatal(err)
 	}
 	<-entered
@@ -767,9 +767,9 @@ func TestReliefRoundPassesFailuresBetweenSuccesses(t *testing.T) {
 		h, _ := e.nsHandleFor(name, false)
 		picks = append(picks, pressureSeal{namespace: name, handle: h, segment: e.loadView(name).active})
 	}
-	relief.round(context.Background(), picks)
-	if want := n - n/every; relief.sealed != want {
-		t.Errorf("%d segments sealed, want %d", relief.sealed, want)
+	sealed := relief.round(context.Background(), picks, &relief.reliefPause)
+	if want := n - n/every; sealed != want {
+		t.Errorf("%d segments sealed, want %d", sealed, want)
 	}
 	if relief.failedRounds != 0 || !relief.notBefore.IsZero() {
 		t.Errorf("failed rounds %d, next look at %v: the round counts as failed", relief.failedRounds, relief.notBefore)
@@ -782,7 +782,7 @@ func TestTheLargestRefusalCounts(t *testing.T) {
 	b := newWriteBudget(100)
 	b.admit(95)
 	for _, size := range []int64{20, 60, 30, 500} {
-		if err := b.tryAdmit(size); !errors.Is(err, ErrOverWriteBudget) {
+		if err := b.tryAdmit(size, writeHolder{}); !errors.Is(err, ErrOverWriteBudget) {
 			t.Fatalf("%d bytes: %v", size, err)
 		}
 	}
@@ -801,9 +801,10 @@ func TestReliefStopsInARound(t *testing.T) {
 	seedQuiet(t, e, 12)
 	ctx, cancel := context.WithCancel(context.Background())
 	e.beforeSeal = cancel // the first seal of the round
-	relief.round(ctx, e.choosePressureSeals(budgetUse{limit: 1 << 20, held: budgetHeld(e)}, 0, time.Now(), time.Time{}))
-	if relief.sealed < 1 || relief.sealed > reliefWorkers {
-		t.Fatalf("%d segments sealed after the stop, want 1 to %d (one in the hands of each worker)", relief.sealed, reliefWorkers)
+	picks := e.choosePressureSeals(budgetUse{limit: 1 << 20, held: budgetHeld(e)}, 0, time.Now(), time.Time{})
+	sealed := relief.round(ctx, picks, &relief.reliefPause)
+	if sealed < 1 || sealed > reliefWorkers {
+		t.Fatalf("%d segments sealed after the stop, want 1 to %d (one in the hands of each worker)", sealed, reliefWorkers)
 	}
 }
 

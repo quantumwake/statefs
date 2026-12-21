@@ -633,7 +633,7 @@ func (e *Engine) acquireLoadBudget(blockID string, size int64, budgeted bool) (f
 		return noopRelease, nil
 	}
 
-	return e.loadBudget.acquire(blockID, size)
+	return e.loadBudget.acquire(blockID, size, ReadHolder{})
 }
 
 // AcquireReadBytes charges size bytes that a read is about to hold in
@@ -643,7 +643,28 @@ func (e *Engine) acquireLoadBudget(blockID string, size int64, budgeted bool) (f
 // (ErrOverMemoryBudget, ErrBlockExceedsBudget), which every read route
 // already maps; the release must be called once the bytes are gone.
 func (e *Engine) AcquireReadBytes(label string, size int64) (func(), error) {
-	return e.loadBudget.acquire(label, size)
+	return e.loadBudget.acquire(label, size, ReadHolder{})
+}
+
+// AcquireTailBytes charges a live-tail batch to the block-load budget and
+// to the identity and tenant shares. An empty identity or tenant is not
+// counted against that share. The release must be called once the batch
+// is flushed or the reader is gone. The errors are the block-load budget's
+// own errors.
+func (e *Engine) AcquireTailBytes(size int64, identity, tenant string) (func(), error) {
+	return e.loadBudget.acquire("events", size, ReadHolder{Identity: identity, Tenant: tenant})
+}
+
+// TailShareAllows reports whether a tail charge of size would pass the
+// identity share and the tenant share. It does not take the charge and it
+// does not look at the member semaphore. An empty identity or tenant is
+// not in that share. A disabled budget allows the charge.
+func (e *Engine) TailShareAllows(size int64, identity, tenant string) bool {
+	if e == nil || e.loadBudget == nil {
+		return true
+	}
+
+	return e.loadBudget.shareAllows(size, ReadHolder{Identity: identity, Tenant: tenant})
 }
 
 // IndexRangeCap is the effective Config.IndexMaxRangePostings: what a

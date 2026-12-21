@@ -246,8 +246,8 @@ func newEngineWithDeps(config Config, logger *slog.Logger, m types.Manifest, loc
 		compactor:   comp,
 		config:      config,
 		logger:      logger,
-		loadBudget:  newLoadBudget(config.BlockLoadBudgetBytes),
-		writeBudget: newWriteBudget(config.WriteBudgetBytes),
+		loadBudget:  newLoadBudget(config.BlockLoadBudgetBytes, config.BlockLoadIdentityShareBytes, config.BlockLoadTenantShareBytes),
+		writeBudget: newWriteBudgetWithShares(config.WriteBudgetBytes, config.WriteIdentityShareBytes, config.WriteTenantShareBytes),
 	}
 	if config.PendingTierDeletesPath != "" {
 		retry, err := e.openTierRetry(config.PendingTierDeletesPath)

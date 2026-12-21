@@ -72,17 +72,17 @@ func TestApplyRoomGoesInOrder(t *testing.T) {
 	smallWait := waitAsync(ctx, small, 7)
 	waitForLine(t, b, 2)
 
-	b.release(10) // enough for the small one, which is second
+	b.release(writeReservation{bytes: 10}) // enough for the small one, which is second
 	waits(t, "the large batch", largeWait)
 	waits(t, "the small batch behind it", smallWait)
 	if late.Take(1) {
 		t.Fatal("a batch went past the ones in line")
 	}
 
-	b.release(30) // held 60: the large one fits exactly, the small one does not
+	b.release(writeReservation{bytes: 30}) // held 60: the large one fits exactly, the small one does not
 	answered(t, "the large batch", largeWait, nil)
 	waits(t, "the small batch", smallWait)
-	if err := b.tryAdmit(1); !errors.Is(err, ErrOverWriteBudget) {
+	if err := b.tryAdmit(1, writeHolder{}); !errors.Is(err, ErrOverWriteBudget) {
 		t.Fatalf("a client append took room that is promised: %v", err)
 	}
 
@@ -90,7 +90,7 @@ func TestApplyRoomGoesInOrder(t *testing.T) {
 	b.admit(40)
 	large.Spend(40)
 	waits(t, "the small batch in a full budget", smallWait)
-	b.release(7)
+	b.release(writeReservation{bytes: 7})
 	answered(t, "the small batch", smallWait, nil)
 	small.Release()
 	small.Release() // nothing in hand: no effect
@@ -113,11 +113,11 @@ func TestOneReleaseLetsInAllThatFit(t *testing.T) {
 		answers = append(answers, waitAsync(context.Background(), &ApplyRoom{budget: b}, 20))
 		waitForLine(t, b, i+1)
 	}
-	b.release(50)
+	b.release(writeReservation{bytes: 50})
 	answered(t, "the first", answers[0], nil)
 	answered(t, "the second", answers[1], nil)
 	waits(t, "the third, with room for a half", answers[2])
-	b.release(50)
+	b.release(writeReservation{bytes: 50})
 	answered(t, "the third", answers[2], nil)
 }
 
@@ -131,9 +131,9 @@ func TestApplyRoomTurn(t *testing.T) {
 	first, second := &ApplyRoom{budget: b}, &ApplyRoom{budget: b}
 	firstWait := waitAsync(ctx, first, 20)
 	waitForLine(t, b, 1)
-	b.release(89) // 99 free
+	b.release(writeReservation{bytes: 89}) // 99 free
 	waits(t, "the first", firstWait)
-	b.release(1) // 100 free, a sixteenth
+	b.release(writeReservation{bytes: 1}) // 100 free, a sixteenth
 	answered(t, "the first", firstWait, nil)
 	if first.bytes != 100 || b.promised != 100 {
 		t.Fatalf("in hand %d, promised %d, want 100", first.bytes, b.promised)
@@ -152,11 +152,11 @@ func TestApplyRoomTurn(t *testing.T) {
 		t.Fatalf("in hand %d, promised %d, held %d after the turn", first.bytes, b.promised, b.current)
 	}
 
-	b.release(200)
+	b.release(writeReservation{bytes: 200})
 	if first.Take(1) {
 		t.Fatal("it passed the one in line")
 	}
-	b.release(100)
+	b.release(writeReservation{bytes: 100})
 	answered(t, "the second", secondWait, nil)
 	second.Release()
 	if !first.Take(300) || !first.Take(200) || b.promised != 300 || first.Take(301) {
@@ -229,9 +229,9 @@ func TestApplyRoomForABatchLargerThanTheBudget(t *testing.T) {
 	if use := b.takeUse(); use.refused != 50 || use.waiting != 1 {
 		t.Fatalf("the relief sees %+v, want a demand of half the budget from 1", use)
 	}
-	b.release(9)
+	b.release(writeReservation{bytes: 9})
 	waits(t, "the batch", wait)
-	b.release(1)
+	b.release(writeReservation{bytes: 1})
 	answered(t, "the batch", wait, nil)
 	if (&ApplyRoom{budget: b}).Take(1) {
 		t.Fatal("a second batch went in beside it")

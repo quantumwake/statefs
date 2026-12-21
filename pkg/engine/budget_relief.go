@@ -104,10 +104,18 @@ type budgetRelief struct {
 	started time.Time // of the relief in progress
 	sealed  int       // segments the relief in progress sealed
 
-	failedRounds int           // rounds in a row that ended on failed seals
-	wait         time.Duration // the pause after the last failed round
+	reliefPause           // after failed rounds for the member's total
+	warned      time.Time // the last pressure warning
+
+	shares     map[writeHolder]*shareRelief // the refused shares it still works for (share_relief.go)
+	sharePause reliefPause                  // after failed rounds for the shares
+}
+
+// reliefPause is the wait after rounds in which each seal failed.
+type reliefPause struct {
+	failedRounds int           // such rounds in a row
+	wait         time.Duration // the pause after the last one
 	notBefore    time.Time     // the end of that pause
-	warned       time.Time     // the last pressure warning
 }
 
 // startBudgetRelief starts the check loop. It does nothing when the budget
@@ -148,9 +156,16 @@ func (e *Engine) stopBudgetRelief() {
 	e.reliefStop = nil
 }
 
-// check is one look at the budget, and at most one round of seals. now is
-// the time of the look.
+// check is one look at the budget: at most one round of seals for the
+// member's total, and then one for the refused shares. Each part reads what
+// is held when it starts and has its own wait. now is the time of the look.
 func (r *budgetRelief) check(ctx context.Context, now time.Time) {
+	r.checkTotal(ctx, now)
+	r.checkShares(ctx, now)
+}
+
+// checkTotal is the part for the member's total.
+func (r *budgetRelief) checkTotal(ctx context.Context, now time.Time) {
 	if now.Before(r.notBefore) {
 		return // after failed seals; a refusal stays recorded for the next look
 	}
@@ -168,7 +183,7 @@ func (r *budgetRelief) check(ctx context.Context, now time.Time) {
 	picks := r.e.choosePressureSeals(use, r.target, now, r.refusedAt)
 	r.warn(use, len(picks))
 	if len(picks) > 0 {
-		r.round(ctx, picks)
+		r.sealed += r.round(ctx, picks, &r.reliefPause)
 		return
 	}
 
@@ -229,9 +244,10 @@ func (r *budgetRelief) warn(use budgetUse, picks int) {
 		"applies_waiting", use.waiting, "segments_to_seal", picks)
 }
 
-// round seals the picks, reliefWorkers at a time. It ends early when the
-// engine closes or when seals keep failing.
-func (r *budgetRelief) round(ctx context.Context, picks []pressureSeal) {
+// round seals the picks, reliefWorkers at a time, and answers how many it
+// sealed. It ends early when the engine closes or when seals keep failing. If
+// each of them failed, it sets the pause.
+func (r *budgetRelief) round(ctx context.Context, picks []pressureSeal, pause *reliefPause) int {
 	var next, sealed, failed, failedInRow atomic.Int64
 	var wg sync.WaitGroup
 	for range min(reliefWorkers, len(picks)) {
@@ -257,21 +273,21 @@ func (r *budgetRelief) round(ctx context.Context, picks []pressureSeal) {
 	}
 	wg.Wait()
 
-	r.sealed += int(sealed.Load())
 	if failed.Load() == 0 || sealed.Load() > 0 {
-		r.failedRounds = 0
-		return
+		pause.failedRounds = 0
+		return int(sealed.Load())
 	}
 
-	r.failedRounds++
-	r.wait = reliefMaxWait
-	if r.failedRounds < 5 {
-		r.wait = min(r.wait, reliefCheckInterval<<r.failedRounds)
+	pause.failedRounds++
+	pause.wait = reliefMaxWait
+	if pause.failedRounds < 5 {
+		pause.wait = min(pause.wait, reliefCheckInterval<<pause.failedRounds)
 	}
 
-	r.notBefore = time.Now().Add(r.wait)
+	pause.notBefore = time.Now().Add(pause.wait)
 	r.e.logger.Error("write budget relief: seals fail; the rows stay in the WAL and hold their budget",
-		"failed_rounds", r.failedRounds, "next_try_in", r.wait)
+		"failed_rounds", pause.failedRounds, "next_try_in", pause.wait)
+	return 0
 }
 
 // holdRelief keeps the relief away from the namespace after a failure there.

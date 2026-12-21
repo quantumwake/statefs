@@ -175,12 +175,31 @@ limits:
   # RFC-0025 live tail (GET /api/v1/state/{ns}/events): streams open at once per member.
   # 0 leaves the route unregistered (clients poll); the member default when unset is 256.
   eventsMaxStreams: 0
+  # Live tails one identity may hold. Empty uses the member default, 64.
+  # 0 means no per-identity cap.
+  eventsMaxPerIdentity: ""
+  # Live tails one tenant may hold. Empty uses the member default, 128,
+  # half of the member-wide cap of 256. 0 means no per-tenant cap.
+  eventsMaxPerTenant: ""
   readMaxBytes: ""
   appendMaxBytes: ""
   appendMaxRows: ""
   appendMaxRowBytes: ""
   blockLoadBudgetBytes: ""
+  # Empty uses the member default: one eighth of the block-load budget.
+  # 0 is not accepted.
+  blockLoadIdentityShareBytes: ""
+  # Empty uses the member default: one quarter of the block-load budget.
+  # 0 is not accepted.
+  blockLoadTenantShareBytes: ""
   writeBudgetBytes: ""
+  # Empty uses the member default: two segment maxima plus one append,
+  # clamped to the write budget. 0 is not accepted.
+  writeIdentityShareBytes: ""
+  # Empty uses the member default: one half of the write budget. The bound
+  # always applies. The rest of the write budget stays free for other
+  # tenants. 0 is not accepted.
+  writeTenantShareBytes: ""
   indexOpenConcurrency: ""
   indexSyncBuildRows: ""
   indexBuildConcurrency: ""

@@ -471,12 +471,12 @@ func TestWriteBudgetDeleteRacingSealReleasesOnce(t *testing.T) {
 // so two release paths meeting on one segment can never double-release.
 func TestTakeWriteBudgetIsOnce(t *testing.T) {
 	s := &segment{}
-	s.reserveWriteBudget(4096)
-	if got := s.takeWriteBudget(); got != 4096 {
-		t.Fatalf("first take = %d, want 4096", got)
+	s.reserveWriteBudget(4096, writeHolder{})
+	if got := s.takeWriteBudget(); got.bytes != 4096 {
+		t.Fatalf("first take = %d, want 4096", got.bytes)
 	}
-	if got := s.takeWriteBudget(); got != 0 {
-		t.Fatalf("second take = %d, want 0", got)
+	if got := s.takeWriteBudget(); got.bytes != 0 {
+		t.Fatalf("second take = %d, want 0", got.bytes)
 	}
 }
 

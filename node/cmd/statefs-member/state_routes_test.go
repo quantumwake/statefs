@@ -12,6 +12,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,14 +23,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/quantumwake/statefs/node"
 	"github.com/quantumwake/statefs/node/directory"
+	"github.com/quantumwake/statefs/node/door"
 	"github.com/quantumwake/statefs/pkg/engine"
 	"github.com/quantumwake/statefs/pkg/index"
+	"github.com/quantumwake/statefs/pkg/ticket"
 	"github.com/quantumwake/statefs/pkg/types"
 )
 
@@ -824,6 +830,102 @@ func TestReadHandlerRefusalRecordsNothing(t *testing.T) {
 
 	if requests, rows := reads.Totals(); requests != 0 || rows != 0 {
 		t.Fatalf("refused read recorded (%d, %d), want (0, 0)", requests, rows)
+	}
+}
+
+// admitWrites opens the member's write door. A node that never joined a
+// directory stays a follower, and the append route refuses before the
+// engine sees the ticket.
+func admitWrites(member *node.Node) {
+	field := reflect.ValueOf(member).Elem().FieldByName("door")
+	opened := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
+	opened.Interface().(*door.Door).Open()
+}
+
+// The append route charges the verified ticket. With the holder removed,
+// the identity share does not apply and the second append is accepted.
+func TestTheAppendRouteChargesTheTicket(t *testing.T) {
+	dir := t.TempDir()
+	cfg := engine.DefaultConfig()
+	cfg.LocalPath = filepath.Join(dir, "blocks")
+	cfg.ManifestPath = filepath.Join(dir, "statefs.db")
+	cfg.WALEnabled = true
+	cfg.WriteBudgetBytes = 1 << 20
+	cfg.WriteIdentityShareBytes = 1
+	cfg.WriteTenantShareBytes = 1 << 20
+	eng, err := engine.NewEngine(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Close() })
+
+	member := newCapsTestMember(t, eng)
+	admitWrites(member)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	gate := newTicketGate(ticket.NewVerifier(pub, 30*time.Second), nil, admission{})
+	mux := http.NewServeMux()
+	registerStateRoutes(mux, member, eng, gate, defaultTestCaps(), &node.ReadMeter{})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	post := func(user, tenant, ns string) (int, string) {
+		t.Helper()
+		body := []byte(`[{"k":"v"}]`)
+		now := time.Now()
+		raw, err := ticket.Mint(priv, ticket.Payload{
+			User: user, Sub: user, Namespace: ns, Tenant: tenant,
+			Verbs: []string{ticket.VerbWrite}, Exp: now.Add(time.Minute).Unix(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/state/"+ns, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ticket.SignRequest(req, raw, body, now); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return resp.StatusCode, string(msg)
+	}
+
+	if code, msg := post("alice", "acme", "ns-a"); code != http.StatusOK {
+		t.Fatalf("first append = %d %s", code, msg)
+	}
+	if code, msg := post("alice", "acme", "ns-b"); code != http.StatusServiceUnavailable {
+		t.Fatalf("same identity past its share = %d %s", code, msg)
+	}
+	if code, msg := post("bob", "other", "ns-c"); code != http.StatusOK {
+		t.Fatalf("another identity = %d %s", code, msg)
+	}
+}
+
+func TestWriteIdentityShareCoversTwoSegments(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	t.Setenv("WRITE_IDENTITY_SHARE_BYTES", "")
+	const segment = int64(4 << 10)
+	const appendMax = int64(1 << 10)
+	const budget = int64(64 << 10)
+	want := 2*segment + appendMax
+	if got := writeIdentityShareDefault(budget, segment, appendMax); got != want {
+		t.Fatalf("default = %d, want %d", got, want)
+	}
+	if got := shareBytesOr(logger, "WRITE_IDENTITY_SHARE_BYTES", budget, want); got != want {
+		t.Fatalf("unset env = %d, want %d", got, want)
+	}
+	if got := writeIdentityShareDefault(appendMax, segment, appendMax); got != appendMax {
+		t.Fatalf("clamped = %d, want the budget %d", got, int64(appendMax))
+	}
+	seg := engine.DefaultConfig().SegmentMaxBytes
+	wide := 2*seg + appendMax + 1
+	if got := writeIdentityShareDefault(wide, 0, appendMax); got != 2*seg+appendMax {
+		t.Fatalf("zero segment = %d, want two engine segment maxima plus one append", got)
 	}
 }
 

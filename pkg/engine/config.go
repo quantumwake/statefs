@@ -292,6 +292,31 @@ type Config struct {
 	// not either. See budget_relief.go.
 	WriteBudgetBytes int64
 
+	// BlockLoadIdentityShareBytes is the most of the block-load budget one
+	// identity may hold in live-tail batches at once. 0 means one eighth of
+	// BlockLoadBudgetBytes. Block loads and index ranges do not count
+	// against it. The first charge is still admitted when the identity holds
+	// nothing, so one oversized row can move. The next charge waits.
+	BlockLoadIdentityShareBytes int64
+
+	// BlockLoadTenantShareBytes is the same bound for one tenant. 0 means
+	// one quarter of BlockLoadBudgetBytes.
+	BlockLoadTenantShareBytes int64
+
+	// WriteIdentityShareBytes is the most unsealed bytes one identity may
+	// hold. 0 means one half of WriteBudgetBytes at this layer. The member
+	// sets two segment maxima plus one append, clamped to the write budget,
+	// so a writer can fill the next segment while the previous one is still
+	// sealing. A recovered tail and a replica apply are not in this share.
+	WriteIdentityShareBytes int64
+
+	// WriteTenantShareBytes is the same bound for one tenant. 0 means one
+	// half of WriteBudgetBytes. The bound always applies, so the rest of
+	// the write budget stays free for other tenants. A recovered tail and
+	// a replica apply count on the member total only. They have no live
+	// ticket to charge.
+	WriteTenantShareBytes int64
+
 	// SealRowGroupBytes is the byte target streamSealBlock (wal_view.go,
 	// RFC-0022 D-M7) flushes a Parquet row group at while sealing a frozen
 	// segment, in addition to the streaming writer's own row-count trigger.
@@ -477,7 +502,11 @@ func (c Config) Validate() error {
 		{"InMemTailMaxBytes", c.InMemTailMaxBytes},
 		{"InMemTailMaxRows", c.InMemTailMaxRows},
 		{"BlockLoadBudgetBytes", c.BlockLoadBudgetBytes},
+		{"BlockLoadIdentityShareBytes", c.BlockLoadIdentityShareBytes},
+		{"BlockLoadTenantShareBytes", c.BlockLoadTenantShareBytes},
 		{"WriteBudgetBytes", c.WriteBudgetBytes},
+		{"WriteIdentityShareBytes", c.WriteIdentityShareBytes},
+		{"WriteTenantShareBytes", c.WriteTenantShareBytes},
 		{"SealRowGroupBytes", c.SealRowGroupBytes},
 	}
 	for _, f := range negI64 {

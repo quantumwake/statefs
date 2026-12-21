@@ -103,6 +103,8 @@ func TestAHeldBatchStaysChargedUntilItIsFlushed(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	ev := fastEvents()
 	ev.WriteTimeout = 20 * time.Second // the stalled write must outlive the second open
+	// BatchBytes is above this page, so the cap does not split it.
+	ev.BatchBytes = 8 << 20
 	// Small socket buffers on both ends, or Linux absorbs the whole 2 MiB
 	// frame and the first tail's write never blocks (events_socket_test.go).
 	srv, _, hc := eventsServerSmallBuffers(t, eng, newTicketGate(ticket.NewVerifier(pub, 30*time.Second), nil, admission{}), ev)
