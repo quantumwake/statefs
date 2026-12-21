@@ -589,7 +589,8 @@ async function route(req, res) {
     }
     if (!identities.has(b.username)) identity(b.username, b.kind || 'person', { password: b.password, ...(mine ? { sponsor: a.identity.username } : {}) })
     if (inTenant(T).some((m) => m.username === b.username)) return fail(res, 409, 'already_member')
-    return json(res, 200, { member: seat(T, b.username, !!b.is_admin, 0), username: b.username, prefixed: false })
+    // The mock signs in with a password here, so the seat does not depend on a sign-in.
+    return json(res, 200, { member: { ...seat(T, b.username, !!b.is_admin, 0), sponsor_signin: false }, username: b.username, prefixed: false })
   }
   const member = /^\/api\/v1\/tenant\/members\/([^/]+)$/.exec(p)
   if (member) {

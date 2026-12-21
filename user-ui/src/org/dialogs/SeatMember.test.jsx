@@ -1,7 +1,7 @@
 // Seat a member: an agent or a service is sponsored by the person who seats it.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react'
-import { signOut, session } from '../../api'
+import { signOut } from '../../api'
 import { login, wrap } from '../../test/directory'
 import { SeatMemberDialog } from './dialogs'
 
@@ -54,16 +54,22 @@ describe('Sponsored by me', () => {
     expect(d.sent()[0]).not.toHaveProperty('sponsor')
   })
 
-  it('the 7 days are named only for a sign-in through the identity provider: the rule reads that sign-in', async () => {
-    await show()
-    kind('agent')
+  it('the 7 days come from the answer: before it nothing claims them, and without them the window closes', async () => {
+    const seated = (sponsor_signin) => ({ username: 'scout', member: { username: 'scout', sponsor: 'alice', sponsor_signin } })
+    const d = await show(seated(true))
+    name('scout'); kind('agent')
     expect(screen.queryByText(/7 days/)).toBeNull()
+    seat()
+    expect((await screen.findByRole('alert')).textContent).toContain('It stops when you do not sign in for 7 days (the default), and works again when you sign in.')
+    expect(screen.getByText('Seated, sponsored by you')).toBeTruthy()
+    expect(d.log).toHaveBeenCalledWith('scout seated, sponsored by you')
+    expect(d.onClose).not.toHaveBeenCalled()
+    fireEvent.click(screen.getAllByRole('button', { name: /^Close/ }).at(-1))
+    expect(d.onClose).toHaveBeenCalledTimes(1)
     cleanup()
-    await show()
-    const claims = session.claims()
-    vi.spyOn(session, 'claims').mockReturnValue({ ...claims, via: 'id_token' })
-    kind('agent')
-    expect(screen.getByText(/It stops when you do not sign in for 7 days \(the default\), and works again when you sign in\./)).toBeTruthy()
+    const plain = await show(seated(false))
+    name('scout'); kind('agent'); seat()
+    await waitFor(() => expect(plain.onClose).toHaveBeenCalled())
   })
 
   it.each([
