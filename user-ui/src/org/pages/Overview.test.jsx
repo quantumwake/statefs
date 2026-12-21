@@ -14,13 +14,24 @@ const NS = (i, scope = { kind: 'data' }) => ({ namespace: `n${i}`, display_name:
 const CHANNEL = { ...NS(9, { kind: 'conversation', mode: 'shared', class: ['shared'] }), display_name: 'support' }
 let shared
 
+// find answers as the directory does: ?scope= (without q) keeps the namespaces
+// whose scope holds every pair, ?class= those of a class; then the limit cuts.
+function find(p) {
+  const limit = Number(p.get('limit') || 100)
+  if (!p.has('q')) {
+    const want = Object.entries(JSON.parse(p.get('scope') || '{}'))
+    return shared.filter((n) => want.every(([k, v]) => n.scope[k] === v)).slice(0, limit)
+  }
+  return (p.get('class') ? shared.filter((n) => n.scope.class?.includes(p.get('class'))) : [1, 2, 3, 4, 5].map((i) => NS(i))).slice(0, limit)
+}
+
 function directory(who) {
   const admin = who === 'alice'
   const routes = {
     'POST /auth/token': () => [200, { token: 't', tenant: 'acme', claims: { sub: who, tenant: 'acme', membership: 'm-' + who, is_admin: admin, caps: ['read', 'write', 'own', 'manage'] } }],
     'GET /api/v1/cluster/namespaces/n1': () => [200, { ...NS(1), owner: 'm-alice' }],
     'DELETE /api/v1/cluster/namespaces/n1': () => [200, {}],
-    'GET /api/v1/cluster/namespaces': (url) => [200, { namespaces: url.includes('class=') ? shared : [1, 2, 3, 4, 5].map((i) => NS(i)) }],
+    'GET /api/v1/cluster/namespaces': (url) => [200, { namespaces: find(new URL(url, 'http://x').searchParams) }],
   }
   global.fetch = vi.fn(async (url, init = {}) => {
     const r = routes[`${init.method || 'GET'} ${String(url).split('?')[0]}`]
@@ -118,5 +129,24 @@ describe('the overview', () => {
     const step = await screen.findByRole('region', { name: 'Make a channel' })
     expect(within(step).queryByRole('button', { name: 'Mark as done' })).toBeNull()
     expect(within(step).getByRole('button', { name: 'New namespace' })).toBeTruthy()
+  })
+})
+
+describe('the channels of the guide', () => {
+  it('finds an older channel behind five newer shared namespaces that are not channels', async () => {
+    const other = (i) => ({ ...NS(20 + i, { kind: 'data', class: ['shared'] }), display_name: `shared-data-${i}` })
+    shared = [1, 2, 3, 4, 5].map(other).concat(CHANNEL)
+    await show('alice')
+    // the channel job is done, so the next step is the agents
+    expect(await screen.findByRole('region', { name: 'Connect your agents' })).toBeTruthy()
+  })
+
+  it('asks the directory for channels only, five at most, and keeps none back itself', async () => {
+    await show('alice')
+    const asked = global.fetch.mock.calls.map(([u]) => new URL(String(u), 'http://x')).filter((u) => u.pathname.endsWith('/cluster/namespaces') && u.searchParams.has('scope'))
+    expect(asked).toHaveLength(1)
+    expect(JSON.parse(asked[0].searchParams.get('scope'))).toEqual({ kind: 'conversation', mode: 'shared' })
+    expect(asked[0].searchParams.get('limit')).toBe('5')
+    expect(asked[0].searchParams.has('q')).toBe(false) // with q the directory ignores scope
   })
 })

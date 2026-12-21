@@ -15,6 +15,8 @@ function fakeApi(over = {}) {
     grants: rec('grants', () => ({ grants: [] })),
     addGrant: rec('addGrant', () => ({})),
     revokeGrant: rec('revokeGrant', () => ({})),
+    namespaceMeta: async (id) => ({ namespace: id }), // live: not in the trash
+    trashedNamespaces: async () => ({ namespaces: [] }),
     plugin: { call: rec('plugin.call', () => ({ connected: true })) },
     ...over,
   }
@@ -181,8 +183,8 @@ describe('links', () => {
   it('removes at the plugin, then revokes the grant it made; the path is encoded', async () => {
     const { api, calls } = fakeApi({ grants: async () => ({ grants: [{ username: 'm', namespace: 'ns-1', access: 'write' }] }) })
     const call = vi.spyOn(api.plugin, 'call')
-    const item = { conversation: 'a b' }
-    await P.removeLink(d, 'https://p.example.com', item, 'ns-1', 'm', [item], { api, tenant: 'acme' })
+    const item = { conversation: 'a b', conversation_id: 'ns-1' }
+    await P.removeLink(d, 'https://p.example.com', item, 'm', [item], { api, tenant: 'acme' })
     expect(calls).toEqual(['plugin.call', 'revokeGrant'])
     expect(call).toHaveBeenCalledWith('https://p.example.com', 'DELETE', '/v1/chat/links/a%20b')
   })
@@ -200,12 +202,12 @@ describe('links', () => {
     expect(calls).toEqual([])
   })
   it('an unlink revokes only the direct grant that home made, never a team row', async () => {
-    const item = { conversation: 'a' }
+    const item = { conversation: 'a', conversation_id: 'ns-1' }
     const only = fakeApi({ grants: async () => ({ grants: [team('write')] }) })
-    await P.removeLink(d, 'https://p.example.com', item, 'ns-1', 'm', [item], { api: only.api, tenant: 'acme' })
+    await P.removeLink(d, 'https://p.example.com', item, 'm', [item], { api: only.api, tenant: 'acme' })
     expect(only.calls).toEqual(['plugin.call'])
     const both = fakeApi({ grants: async () => ({ grants: [team('write'), { ...team('write'), source: 'direct' }] }) })
-    await P.removeLink(d, 'https://p.example.com', item, 'ns-1', 'm', [item], { api: both.api, tenant: 'acme' })
+    await P.removeLink(d, 'https://p.example.com', item, 'm', [item], { api: both.api, tenant: 'acme' })
     expect(both.calls).toEqual(['plugin.call', 'revokeGrant'])
   })
   it('words a refusal with the description text and the channel name', () => {

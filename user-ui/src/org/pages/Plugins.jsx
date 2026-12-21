@@ -380,11 +380,15 @@ function useChannelPicker(enabled) {
 // A list a plugin answers for a picker: an array, or an object holding one.
 const choiceList = (a) => (Array.isArray(a) ? a : Object.values(a || {}).find(Array.isArray) || [])
 
+// pluginDeps: what the steps of lib/plugins.js need. Only an administrator with
+// "manage" sees every grant; another credential sees the ones it may share.
+const pluginDeps = () => ({ api, tenant: session.tenant(), seesAllGrants: session.canSetKinds() })
+
 // The plugin's member, found by the rules of lib/plugins.js (never another).
 const memberName = async (d) => (d.member ? P.memberOf(d, (await api.members())?.members, session.tenant())?.username || '' : '')
 
 // Links: what the plugin shows, with Remove, and the "show one" form.
-function Links({ d, url, answer, reload, log }) {
+function Links({ d, url, answer, reload, readLinks, log }) {
   const add = d.links.add
   const conv = P.channelField(d)
   const picker = useChannelPicker(!!add && !!conv)
@@ -399,7 +403,7 @@ function Links({ d, url, answer, reload, log }) {
   // A link opens under its row: its types of posts and its permissions (version 3).
   const rows = useOpenRows()
   const items = Array.isArray(answer?.links) ? answer.links : []
-  const deps = () => ({ api, tenant: session.tenant() })
+  const deps = () => ({ ...pluginDeps(), readLinks })
   const convOf = (it) => (typeof it?.conversation === 'string' ? it.conversation : '')
 
   const loadLists = useCallback(async () => {
@@ -438,12 +442,13 @@ function Links({ d, url, answer, reload, log }) {
   const remove = async (item) => {
     setRemoving(null); setErr('')
     try {
-      const m = await memberName(d)
-      const channelId = m && d.links.remove?.revoke ? await P.channelIdOf(d, item, deps()) : ''
-      await P.removeLink(d, url, item, channelId, m, items, deps())
+      await P.removeLink(d, url, item, await memberName(d), items, deps())
       log(`${d.title}: link removed`)
       reload()
-    } catch (e) { setErr(P.errorWords(d, e)) }
+    } catch (e) {
+      setErr(P.errorWords(d, e))
+      if (e?.code === 'access_left') { log(`${d.title}: link removed; check the plugin's access in Grants`); reload() }
+    }
   }
 
   return (
@@ -511,7 +516,7 @@ function Links({ d, url, answer, reload, log }) {
       )}
       {!add && err && <div className="px-4 pb-3"><ErrorLine error={err} /></div>}
       <TerminalDialogConfirmation isOpen={!!removing} onClose={() => setRemoving(null)} title={d.links.remove?.label || 'Remove'}
-        content={`Remove the link ${removing ? P.linkLabel(d, removing) : ''}? The access given to the plugin for it is taken back when no other link uses the channel.`}
+        content={`Remove the link ${removing ? P.linkLabel(d, removing) : ''}? ${removing && conv && d.links.remove?.revoke && !P.linkedId(d, removing) ? 'The plugin does not say which channel it is on, so the access stays: check it in Grants after.' : 'The access given to the plugin for it is taken back when no other link uses the channel.'}`}
         onCancel={() => setRemoving(null)} onAccept={() => remove(removing)} />
     </ContentPanel>
   )
@@ -544,13 +549,18 @@ export function PluginScreen({ entry, onBack, log, ret }) {
   const reason = answer?.reason ? P.reasonText(d, answer.reason, answer) : ''
   const canReconnect = up && !!d.reconnect && word.word !== 'connected' && word.word !== 'running'
   const items = Array.isArray(answer?.links) ? answer.links : []
+  // readLinks: the plugin's links as they are now, not as the page last saw them.
+  const readLinks = async () => (await readState())?.links || []
   const doDisconnect = async () => {
     setConfirm(false); setErr('')
     try {
       const m = d.member ? P.memberOf(d, (await api.members())?.members, session.tenant())?.username || '' : ''
-      await P.disconnect(d, url, items, m, { api, tenant: session.tenant() })
+      await P.disconnect(d, url, items, m, { ...pluginDeps(), readLinks })
       log(`${d.title}: disconnected`); reload()
-    } catch (e) { setErr(P.errorWords(d, e)) }
+    } catch (e) {
+      setErr(P.errorWords(d, e))
+      if (e?.code === 'access_left') { log(`${d.title}: disconnected; check the plugin's access in Grants`); reload() }
+    }
   }
   const showConnect = down && settled
   const both = !!d.install && !!d.connect && !d.advanced
@@ -593,7 +603,7 @@ export function PluginScreen({ entry, onBack, log, ret }) {
             <Access d={d} url={url} which="connect" onDone={reload} log={log} intro={<Steps d={d} />} />
           </ContentPanel>
         )}
-        {up && <Links d={d} url={url} answer={answer} reload={reload} log={log} />}
+        {up && <Links d={d} url={url} answer={answer} reload={reload} readLinks={readLinks} log={log} />}
         {up && d.people?.list && <PeoplePanel d={d} url={url} log={log} />}
       </PanelGrid>
       <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title={`${d.disconnect?.label || 'Disconnect'} ${d.title}`}

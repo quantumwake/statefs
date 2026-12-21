@@ -332,3 +332,102 @@ describe('Plugins page: review fixes', () => {
     })
   })
 })
+
+describe('Plugins page: a link whose channel ID the plugin does not give', () => {
+  beforeEach(() => { signOut(); clear(); log.mockClear(); P.clearReturn(); P.clearPending?.() })
+  afterEach(cleanup)
+  const member = 'acme.bridge-acme'
+  const open = async (over = {}, link = {}) => {
+    let state = { connected: true, team_name: 'acme.chat.example.com', links: [{ conversation: 'support', channel: 'C1', channel_name: '#support', state: 'running', ...link }] }
+    const calls = await signIn(base({
+      [`GET ${CHAT_URL}/v1/chat`]: () => [200, state],
+      'GET /api/v1/tenant/members': [200, { members: [{ username: member, kind: 'service' }] }],
+      'GET /api/v1/cluster/namespaces/ns-2': [200, ns('ns-2', 'support')],
+      'GET /api/v1/tenant/grants': [200, { grants: [{ username: member, namespace: 'ns-2', access: 'write', source: 'direct' }] }],
+      [`DELETE ${CHAT_URL}/v1/chat/links/support`]: () => { state = { ...state, links: [] }; return [204, null] },
+      [`DELETE ${CHAT_URL}/v1/chat`]: () => { state = { connected: false }; return [204, null] },
+      ...over,
+    }))
+    show([CHAT_URL])
+    fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
+    await screen.findByText('support → #support')
+    return calls
+  }
+  const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+  const kept = async (calls) => {
+    await waitFor(() => expect(screen.queryByText('support → #support')).toBeNull())
+    expect(screen.getByText(/still has write access to: support \(ns-2\)/)).toBeTruthy() // the words stay after the new read
+    expect(calls.some((c) => c.key === 'DELETE /api/v1/tenant/grants')).toBe(false)
+  }
+
+  it('Stop showing: the link goes from the list, the grant stays, the page says where, and the log has a line', async () => {
+    const calls = await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop showing' }))
+    expect(screen.getByText(/does not say which channel it is on, so the access stays/)).toBeTruthy()
+    accept()
+    expect(await screen.findByText(/^The link is removed, but check the access in Grants\./)).toBeTruthy()
+    await kept(calls)
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/link removed; check the plugin's access in Grants/))
+  })
+
+  it('F9: an administrator whose sign-in has no manage reads that the check is partial', async () => {
+    await open({
+      'POST /auth/token': [200, { token: 'acting-token', tenant: 'acme', memberships: ['acme'], claims: { sub: 'alice', tenant: 'acme', is_admin: true, caps: ['read', 'write', 'own'] }, expires_in: 900 }],
+      'GET /api/v1/tenant/grants': [200, { grants: [] }],
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop showing' }))
+    accept()
+    expect(await screen.findByText(/Your sign-in shows only a part of the grants/)).toBeTruthy()
+  })
+
+  it('N18b: a link with an ID: the question says that the access is taken back, and it is', async () => {
+    const calls = await open({ 'DELETE /api/v1/tenant/grants': [200, {}] }, { conversation_id: 'ns-2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop showing' }))
+    expect(screen.getByText(/access given to the plugin for it is taken back when no other link uses the channel/)).toBeTruthy()
+    accept()
+    await waitFor(() => expect(calls.some((c) => c.key === 'DELETE /api/v1/tenant/grants' && c.url.includes('namespace=ns-2'))).toBe(true))
+    await waitFor(() => expect(screen.queryByText('support → #support')).toBeNull())
+    expect(screen.queryByText(/check the access in Grants/)).toBeNull()
+  })
+
+  it('N3: the page reads the links again after the unlink: a link made in another tab keeps its access', async () => {
+    let unlinked = false
+    const one = { conversation: 'support', conversation_id: 'ns-2', channel: 'C1', channel_name: '#support', state: 'running' }
+    const calls = await open({
+      [`GET ${CHAT_URL}/v1/chat`]: () => [200, { connected: true, team_name: 'acme.chat.example.com', links: unlinked ? [{ ...one, channel: 'C2', channel_name: '#help' }] : [one] }],
+      [`DELETE ${CHAT_URL}/v1/chat/links/support`]: () => { unlinked = true; return [204, null] },
+      'DELETE /api/v1/tenant/grants': [200, {}],
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop showing' }))
+    accept()
+    expect(await screen.findByText('support → #help')).toBeTruthy()
+    await waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringMatching(/link removed$/)))
+    expect(calls.some((c) => c.key === 'DELETE /api/v1/tenant/grants')).toBe(false)
+  })
+
+  it('N3: Disconnect takes back the access of a link that another tab made', async () => {
+    const one = { conversation: 'support', conversation_id: 'ns-2', channel: 'C1', channel_name: '#support', state: 'running' }
+    let state = { connected: true, team_name: 'acme.chat.example.com', links: [one] }
+    const calls = await open({
+      [`GET ${CHAT_URL}/v1/chat`]: () => [200, state],
+      [`DELETE ${CHAT_URL}/v1/chat`]: () => { state = { connected: false }; return [204, null] },
+      'GET /api/v1/tenant/grants': (init, url) => [200, { grants: ['ns-2', 'ns-9'].filter((id) => url.includes('namespace=' + id)).map((namespace) => ({ username: member, namespace, access: 'write', source: 'direct' })) }],
+      'DELETE /api/v1/tenant/grants': [200, {}],
+    })
+    state = { ...state, links: [one, { conversation: 'ops', conversation_id: 'ns-9', channel: 'C2', state: 'running' }] } // the other tab
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    accept()
+    const back = () => calls.filter((c) => c.key === 'DELETE /api/v1/tenant/grants').map((c) => new URL(c.url, 'http://x').searchParams.get('namespace'))
+    await waitFor(() => expect(back()).toEqual(['ns-2', 'ns-9']))
+  })
+
+  it('F4: Disconnect: the page shows the plugin as disconnected, with the words, and the log has a line', async () => {
+    const calls = await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    accept()
+    expect(await screen.findByText(/^Disconnected, but check the access in Grants\./)).toBeTruthy()
+    await kept(calls)
+    expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull()
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/disconnected; check the plugin's access in Grants/))
+  })
+})

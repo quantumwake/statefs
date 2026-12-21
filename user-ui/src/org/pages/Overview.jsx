@@ -16,8 +16,7 @@ import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
 import { Page, Empty, Link, NamespaceRow } from '../../ui/bits'
 import { guideFor, guideHidden, hideGuide, allDone, withMarks, guideMarks, markGuide } from '../../lib/guide'
-import { GROUP_SHARED, groupParams } from '../../lib/groups'
-import { kindOf, KIND_CHANNEL } from '../../lib/kinds'
+import { CHANNEL_MATCH } from '../../lib/kinds'
 import { visibleSections } from '../sections'
 import Guide from './Guide'
 import { NamespaceDetailsOf } from '../inspect/inspect'
@@ -48,8 +47,10 @@ export default function Overview({ ctx, config }) {
   const { g, go, select, openDialog, loaded, log } = ctx
   const isAdmin = session.isAdmin()
   const recent = useResource('ns-recent', () => api.namespaces('', 5))
-  const shared = useResource('ns-guide', () => api.namespaces('', 5, 0, '', groupParams(GROUP_SHARED)))
-  const channels = shared.data && (shared.data.namespaces || []).filter((n) => kindOf(n.scope) === KIND_CHANNEL)
+  // The directory finds the channels: five shared namespaces, filtered here,
+  // would miss a channel that is older than them.
+  const shared = useResource('ns-guide', () => api.namespacesWithScope(CHANNEL_MATCH, 5))
+  const channels = shared.data && (shared.data.namespaces || [])
   const [hidden, setHidden] = useState(guideHidden)
   const [marks, setMarks] = useState(guideMarks)
   // asked: the person clicked "Show the guide" after every job was done.

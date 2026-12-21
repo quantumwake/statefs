@@ -888,6 +888,20 @@ async function route(req, res) {
     const limit = Number(url.searchParams.get('limit') || 100)
     const offset = Number(url.searchParams.get('offset') || 0)
     const inTags = (n) => url.searchParams.get('tags') === 'true' && (n.scope?.tags || []).some((t) => t.toLowerCase().includes(q))
+    // The trash: this mock deletes for good, so it is always empty.
+    if (url.searchParams.get('deleted') === 'true') return json(res, 200, { count: 0, namespaces: [], retention_days: 30 })
+    // ?scope= without q: the namespaces whose scope contains every pair, as
+    // jsonb @> does; newest first, no offset, no page_cap (FindByScope).
+    if (!url.searchParams.has('q')) {
+      let want
+      try { want = JSON.parse(url.searchParams.get('scope') || '{}') } catch { want = null }
+      if (!want || typeof want !== 'object' || Array.isArray(want)) return json(res, 400, { error: 'scope must be a JSON object' })
+      const holds = (have, w) => (Array.isArray(w) ? Array.isArray(have) && w.every((x) => have.some((h) => holds(h, x)))
+        : w && typeof w === 'object' ? !!have && typeof have === 'object' && !Array.isArray(have) && Object.entries(w).every(([k, v]) => Object.hasOwn(have, k) && holds(have[k], v))
+          : have === w)
+      const rows = tenantNs().filter((n) => holds(n.scope || {}, want)).sort((x, y) => y.pinned_at.localeCompare(x.pinned_at)).slice(0, limit)
+      return json(res, 200, { count: rows.length, namespaces: rows })
+    }
     const searched = tenantNs().filter((n) => (!q || n.display_name.toLowerCase().includes(q) || n.namespace.startsWith(q) || inTags(n)) && (!owner || n.owner_membership_id === owner))
       .sort((x, y) => y.pinned_at.localeCompare(x.pinned_at))
     // Namespace groups: class=<name> | unclassified=true, and counts=true

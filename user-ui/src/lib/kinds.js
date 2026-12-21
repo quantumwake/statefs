@@ -94,13 +94,17 @@ export function scopeFor(purpose, form) {
   return build(form || {})
 }
 
+// CHANNEL_MATCH: the pairs that make a namespace a channel, for a search in the
+// directory. kindOf reads the same two.
+export const CHANNEL_MATCH = { kind: 'conversation', mode: 'shared' }
+
 // kindOf classifies a namespace by its scope, for the list's badge and
 // filter: a shared conversation is a channel; a log, or parley's own
 // per-session agent log (conversation + mode agent), is an activity log;
 // everything else — no kind at all included — is data.
 export function kindOf(scope) {
   const s = scope || {}
-  if (s.kind === 'conversation' && s.mode === 'shared') return KIND_CHANNEL
+  if (s.kind === CHANNEL_MATCH.kind && s.mode === CHANNEL_MATCH.mode) return KIND_CHANNEL
   if (s.kind === 'conversation' && s.mode === 'agent') return KIND_LOG
   if (s.kind === KIND_LOG) return KIND_LOG
   return KIND_DATA
