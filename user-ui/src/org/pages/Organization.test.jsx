@@ -39,7 +39,6 @@ describe('the values', () => {
     expect(within(li('deleted')).getByText('the operator')).toBeTruthy()
     await open('Your role')
     expect(within(li('role')).getByText('Alice Moreau')).toBeTruthy() // a retired administrator does not count
-    expect(within(li('role')).getByText('4')).toBeTruthy()
     expect(within(li('deleted')).getByText('14 days')).toBeTruthy() // the first row stays open
     fireEvent.click(screen.getByText('Show the deleted namespaces'))
     expect(window.location.pathname + window.location.search).toBe('/o/acme/namespaces?view=deleted')
@@ -51,9 +50,10 @@ describe('the values', () => {
     expect(screen.getByRole('button', { name: /^Name/ }).getAttribute('aria-expanded')).toBe('false')
   })
 
-  it.each([['open', 'Open; set by the operator'], ['invite', 'By invitation; set by the operator'], ['closed', 'Closed; set by the operator']])('sign-up %s', async (signup, words) => {
+  it.each([['open', 'Open'], ['invite', 'By invitation'], ['closed', 'Closed']])('sign-up %s', async (signup, words) => {
     await show({ routeId: 'joining', account: { ...ACCOUNT, signup } })
     expect(await screen.findByText(words)).toBeTruthy()
+    expect(within(li('joining')).getByText('the operator')).toBeTruthy()
   })
 
   it('a password sign-in has no account: no line on new accounts, and no call for it', async () => {
@@ -66,10 +66,10 @@ describe('the values', () => {
   it('the identity provider shows only when it seats people here', async () => {
     await show({ routeId: 'joining' })
     await screen.findByText('New accounts')
-    expect(screen.queryByText('Your identity provider')).toBeNull()
+    expect(screen.queryByText(/^Your identity provider also seats/)).toBeNull()
     cleanup(); signOut(); clear()
     await show({ routeId: 'joining', account: { ...ACCOUNT, mapped_tenants: ['acme'] } })
-    expect(await screen.findByText('Your identity provider')).toBeTruthy()
+    expect(await screen.findByText(/^Your identity provider also seats/)).toBeTruthy()
   })
 
   it('an administrator gets the ways to Invitations and Enrollment; a member does not', async () => {

@@ -34,11 +34,11 @@ function Joining({ account, mapped, isAdmin, go }) {
   const [word, more] = SIGNUP[account?.signup] || []
   return (
     <Card>
-      <Prop k="People" v="with an invitation link, or seated by an administrator" />
-      <Prop k="Agents and services" v="seated or enrolled by an administrator" />
-      {mapped && <Prop k="Your identity provider" v="seats people here when they sign in; set by the operator" />}
-      {word && <Prop k="New accounts" v={`${word}; set by the operator`} />}
+      {word && <Prop k="New accounts" v={word} />}
+      {word && <Prop k="Set by" v="the operator" />}
       {more && <Said>{more}</Said>}
+      <Said>A person joins with an invitation link, or an administrator seats them. An administrator seats or enrolls an agent or a service.</Said>
+      {mapped && <Said>Your identity provider also seats people here when they sign in. The operator sets that.</Said>}
       {isAdmin && <div className="flex gap-4 px-4 py-2 text-[13px]"><Link onClick={() => go('invitations')}>Invitations</Link><Link onClick={() => go('enrollment')}>Enrollment</Link></div>}
     </Card>
   )
@@ -128,16 +128,14 @@ export default function Organization({ ctx, onLeft }) {
         {row('name', 'Name', Building2, `${name}${name === slug ? '' : ` · ${slug}`}`, (
           <Card>
             <Prop k="Name" v={name} />
-            <Prop k="Set by" v="who made the organization; the operator can change it" />
             <Prop k="Short name" v={slug} mono />
-            <Said>The short name is in every link and in every sign-in. It never changes.</Said>
+            <Said>The name was set when the organization was made. The operator can change it. The short name is in every link and in every sign-in. It never changes.</Said>
           </Card>
         ))}
         {row('role', 'Your role', UserRound, isAdmin ? 'Administrator' : 'Member', (
           <Card>
             <Prop k="Your role" v={isAdmin ? 'Administrator' : 'Member'} />
             <Prop k="Set by" v="an administrator, or the operator" />
-            <Prop k="Members" v={people.length.toLocaleString()} />
             <Prop k="Administrators" v={admins.map((m) => personName(m)).join(', ') || '—'} />
           </Card>
         ))}
