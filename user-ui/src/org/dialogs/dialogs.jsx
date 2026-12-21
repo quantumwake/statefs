@@ -283,9 +283,23 @@ async function countNamespaceRows(namespace) {
 // always made: an account that exists elsewhere is never pulled in (a
 // person who already has one is invited instead). Elsewhere an existing
 // account joins as before.
+//
+// An agent or a service is sponsored by the person who seats it, unless they
+// turn that off. The directory takes "me" and no other member. An older
+// directory does not know the field and seats with no sponsor: the answer
+// tells, and then the dialog says so.
+const NEW_SEAT = { username: '', kind: 'person', password: '', is_admin: false, sponsored: true }
+const sponsorWords = (on) => {
+  if (!on) return 'The seat has no sponsor. It stays when you leave, until an administrator removes it.'
+  return `The seat ends when you leave this organization.${providerSession(session.claims()) ? ' It stops when you do not sign in for 7 days (the default), and works again when you sign in.' : ''}`
+}
+
 export function SeatMemberDialog({ open, onClose, onDone, log }) {
-  const [form, setForm] = useState({ username: '', kind: 'person', password: '', is_admin: false })
+  const [form, setForm] = useState(NEW_SEAT)
   const [err, setErr] = useState('')
+  const [alone, setAlone] = useState('') // the seat that was made with no sponsor, against the choice
+  const sponsoring = form.kind !== 'person' && form.sponsored
+  const close = () => { setErr(''); setAlone(''); setForm(NEW_SEAT); onClose() }
   const restricted = session.hasAccount()
   const name = form.username.trim()
   const shown = restricted && name ? `${session.tenant()}.${name}` : name
@@ -293,14 +307,28 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
     if (!name) return setErr('a name is required')
     setErr('')
     try {
-      const out = await api.addMember({ username: name, kind: form.kind, password: form.kind === 'person' ? form.password : '', is_admin: form.kind === 'person' && form.is_admin })
-      log(`${(out && out.username) || shown} seated`); setForm({ username: '', kind: 'person', password: '', is_admin: false }); onClose(); onDone()
+      const out = await api.addMember({ username: name, kind: form.kind, password: form.kind === 'person' ? form.password : '', is_admin: form.kind === 'person' && form.is_admin, ...(sponsoring ? { sponsor: 'me' } : {}) })
+      const made = (out && out.username) || shown
+      const kept = sponsoring && out?.member?.sponsor === session.username()
+      log(`${made} seated${sponsoring ? (kept ? ', sponsored by you' : ' with no sponsor') : ''}`); onDone()
+      if (sponsoring && !kept) return setAlone(made)
+      close()
     } catch (e) {
-      setErr(e.code === 'identity_exists' ? `${shown} already exists — pick another name.` : String(e.message || e))
+      setErr(e.code === 'identity_exists' ? `${shown} already exists — pick another name${sponsoring && !restricted ? ', or turn off Sponsored by me to seat the one that exists' : ''}.` : String(e.message || e))
     }
   }
+  if (alone) {
+    return (
+      <TerminalDialog isOpen={open} onClose={close} title="Seated with no sponsor" width="30rem">
+        <div className="grid gap-3">
+          <p role="alert" className="m-0 text-[13px] text-studio-text"><code>{alone}</code> is seated, but you do not sponsor it: this directory does not know that choice yet. The seat stays when you leave. If you do not want that, remove it on the Members page.</p>
+          <div className="flex justify-end"><TerminalButton size="small" onClick={close}>Close</TerminalButton></div>
+        </div>
+      </TerminalDialog>
+    )
+  }
   return (
-    <TerminalDialog isOpen={open} onClose={onClose} title="Seat a member" width="30rem">
+    <TerminalDialog isOpen={open} onClose={close} title="Seat a member" width="30rem">
       <div className="grid gap-3">
         <p className={muted}>{restricted
           ? <>A new identity is made for this organization only, named <code>{session.tenant()}.&lt;name&gt;</code>. An account that exists elsewhere is never pulled in — invite a person who already has one.</>
@@ -314,8 +342,9 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
             <TerminalToggle size="small" label="Organization admin" checked={form.is_admin} onChange={(v) => setForm({ ...form, is_admin: v })} />
           </>
         )}
+        {form.kind !== 'person' && <TerminalToggle size="small" label="Sponsored by me" description={sponsorWords(form.sponsored)} checked={form.sponsored} onChange={(v) => setForm({ ...form, sponsored: v })} />}
         {err && <div className="text-[13px] text-studio-danger" role="alert">{err}</div>}
-        <DialogActions onCancel={onClose} onOk={seat} ok="Seat" />
+        <DialogActions onCancel={close} onOk={seat} ok="Seat" />
       </div>
     </TerminalDialog>
   )

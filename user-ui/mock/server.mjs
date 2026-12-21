@@ -574,6 +574,10 @@ async function route(req, res) {
   if (p === '/api/v1/tenant/members' && M === 'POST') {
     if (!admin) return fail(res, 403, 'admin_required')
     const b = await readBody(req)
+    // sponsor: "me" for an agent or a service, never another member. MOCK_SPONSOR_ME=off: an older directory, which does not know the field.
+    const mine = b.sponsor !== undefined && process.env.MOCK_SPONSOR_ME !== 'off'
+    if (mine && (b.sponsor !== 'me' || !['agent', 'service'].includes(b.kind) || b.is_admin)) return json(res, 400, { error: 'sponsor must be "me", for an agent or a service that is no administrator' })
+    if (mine && identities.has(b.username)) return fail(res, 409, 'identity_exists', 'that name is already used by another identity')
     // create_only: a name that exists is refused, never seated (the
     // directory's rule); an organization's own names are prefixed <slug>.
     if (b.create_only) {
@@ -583,10 +587,9 @@ async function route(req, res) {
       seat(T, wanted, !!b.is_admin, 0)
       return json(res, 200, { ok: true, username: wanted })
     }
-    if (!identities.has(b.username)) identity(b.username, b.kind || 'person', { password: b.password })
+    if (!identities.has(b.username)) identity(b.username, b.kind || 'person', { password: b.password, ...(mine ? { sponsor: a.identity.username } : {}) })
     if (inTenant(T).some((m) => m.username === b.username)) return fail(res, 409, 'already_member')
-    seat(T, b.username, !!b.is_admin, 0)
-    return json(res, 200, { ok: true })
+    return json(res, 200, { member: seat(T, b.username, !!b.is_admin, 0), username: b.username, prefixed: false })
   }
   const member = /^\/api\/v1\/tenant\/members\/([^/]+)$/.exec(p)
   if (member) {
