@@ -708,6 +708,92 @@ func TestCloseStopsTheRelief(t *testing.T) {
 	}
 }
 
+// TestCloseWaitsForASealOfTheRelief: Close goes on to the seals of the tails
+// and to the manifest. A seal of the relief that still ran would meet both.
+func TestCloseWaitsForASealOfTheRelief(t *testing.T) {
+	cfg := reliefConfig(t.TempDir(), 1<<20)
+	cfg.SegmentMaxAge = 0 // no sweep: only the relief seals
+	e := openEngine(t, cfg)
+	mustAppend(t, e, "ns", makeRecs(0, 20))
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e.beforeSeal = func() {
+		once.Do(func() { close(entered) })
+		<-release
+	}
+	setBudget(e, budgetHeld(e))
+	if err := e.writeBudget.tryAdmit(1); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatal(err)
+	}
+	<-entered
+
+	stopped := make(chan struct{})
+	go func() {
+		e.stopBudgetRelief()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Error("the stop did not wait for the seal in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-stopped
+	if rows := sealedRows(t, e, "ns"); rows != 20 {
+		t.Errorf("sealed rows = %d after the stop, want 20: the seal in flight was given up", rows)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReliefRoundPassesFailuresBetweenSuccesses: some namespaces cannot seal,
+// more than would end a round if they came in a row. The others all seal, and
+// the relief does not wait before the next round.
+func TestReliefRoundPassesFailuresBetweenSuccesses(t *testing.T) {
+	cfg := reliefConfig(t.TempDir(), 1<<20)
+	e, relief := openManual(t, cfg)
+	const n, every = 48, 8
+	seedQuiet(t, e, n)
+	for i := every / 2; i < n; i += every {
+		// A file where the block directory belongs.
+		if err := os.WriteFile(filepath.Join(cfg.LocalPath, fmt.Sprintf("quiet-%04d", i), "blocks"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var picks []pressureSeal
+	for i := range n {
+		name := fmt.Sprintf("quiet-%04d", i)
+		h, _ := e.nsHandleFor(name, false)
+		picks = append(picks, pressureSeal{namespace: name, handle: h, segment: e.loadView(name).active})
+	}
+	relief.round(context.Background(), picks)
+	if want := n - n/every; relief.sealed != want {
+		t.Errorf("%d segments sealed, want %d", relief.sealed, want)
+	}
+	if relief.failedRounds != 0 || !relief.notBefore.IsZero() {
+		t.Errorf("failed rounds %d, next look at %v: the round counts as failed", relief.failedRounds, relief.notBefore)
+	}
+}
+
+// TestTheLargestRefusalCounts: the relief must make room for each append that
+// was refused since its last look, and it hears of one size only.
+func TestTheLargestRefusalCounts(t *testing.T) {
+	b := newWriteBudget(100)
+	b.admit(95)
+	for _, size := range []int64{20, 60, 30, 500} {
+		if err := b.tryAdmit(size); !errors.Is(err, ErrOverWriteBudget) {
+			t.Fatalf("%d bytes: %v", size, err)
+		}
+	}
+	if use := b.takeUse(); use.refused != 60 || use.refusedTotal != 4 {
+		t.Fatalf("use = %+v, want the refusal of 60 bytes and 4 in all", use)
+	}
+	if use := b.takeUse(); use.refused != 0 {
+		t.Fatalf("the refusal is handed over twice: %+v", use)
+	}
+}
+
 // TestReliefStopsInARound: a round ends when the engine closes. The picks that
 // are left belong to Close.
 func TestReliefStopsInARound(t *testing.T) {

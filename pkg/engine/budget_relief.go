@@ -26,6 +26,9 @@
 //     rounds as it needs, and it needs no second refusal. A member that
 //     starts with a full budget comes back this way: a recovered segment is
 //     as old as the process.
+//   - A replica apply waits for room (apply_room.go), or the use is over the
+//     limit. Both count as a refusal at each check. A follower refuses
+//     nothing, so without this rule nothing would tell its relief to start.
 //
 // # What stops a storm of small blocks
 //
@@ -189,7 +192,10 @@ func (r *budgetRelief) begin(use budgetUse, now time.Time) bool {
 		r.started, r.sealed = now, 0
 	}
 
-	if use.refused > 0 {
+	// A replica apply is never refused, so a follower can stand over the limit
+	// with no refusal (a recovered tail, a batch larger than the limit). Over
+	// the limit counts as one.
+	if use.refused > 0 || use.held > use.limit {
 		r.refusedAt = now
 		// The refused append can need more room than the low mark leaves. Its
 		// Retry-After must come true too.
@@ -220,7 +226,7 @@ func (r *budgetRelief) warn(use budgetUse, picks int) {
 	r.warned = time.Now()
 	r.e.logger.Warn("write budget under pressure: unsealed rows hold most of it; small segments seal early",
 		"held_bytes", use.held, "limit_bytes", use.limit, "refused_total", use.refusedTotal,
-		"segments_to_seal", picks)
+		"applies_waiting", use.waiting, "segments_to_seal", picks)
 }
 
 // round seals the picks, reliefWorkers at a time. It ends early when the
@@ -432,6 +438,9 @@ type WriteBudgetStats struct {
 	HeldBytes     int64 `json:"held_bytes"`     // unsealed bytes now, over all namespaces
 	RefusedTotal  int64 `json:"refused_total"`  // client appends refused since the start
 	PressureSeals int64 `json:"pressure_seals"` // small segments sealed early since the start
+	// AppliesWaiting is how many namespaces of a follower wait for room now.
+	// The follower lags its leader while they wait.
+	AppliesWaiting int `json:"applies_waiting"`
 }
 
 // WriteBudgetStats answers how full the write budget is. An operator who

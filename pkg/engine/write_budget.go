@@ -45,6 +45,10 @@ type writeBudget struct {
 	limit   int64
 	current int64
 
+	promised int64         // room given to replica applies that have not written yet (apply_room.go)
+	waiting  []*roomWaiter // replica applies that wait for room, the first in first out
+	closed   bool          // the engine closed: nobody gets room or waits for it
+
 	refusedTotal int64 // appends refused since the start
 	// refusedBytes is the largest append refused since the last takeUse. An
 	// append larger than the whole budget is not recorded: no seal can make
@@ -57,6 +61,7 @@ type budgetUse struct {
 	limit, held  int64
 	refused      int64 // the largest append refused since the last look, 0 = none
 	refusedTotal int64
+	waiting      int // replica applies that wait for room now
 }
 
 // highMark is the use at which small quiet segments start to seal early:
@@ -94,7 +99,7 @@ func (b *writeBudget) tryAdmit(size int64) error {
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.current+size > b.limit {
+	if b.current+b.promised+size > b.limit {
 		b.noteRefusal(size)
 		return ErrOverWriteBudget
 	}
@@ -114,12 +119,17 @@ func (b *writeBudget) noteRefusal(size int64) {
 }
 
 // takeUse answers the use now and hands over the refusal recorded since the
-// last call.
+// last call. A replica apply that waits for room counts as a refusal at each
+// call, for as long as it waits: nothing repeats its request.
 func (b *writeBudget) takeUse() budgetUse {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	use := budgetUse{limit: b.limit, held: b.current, refused: b.refusedBytes, refusedTotal: b.refusedTotal}
+	use := budgetUse{limit: b.limit, held: b.current, refused: b.refusedBytes, refusedTotal: b.refusedTotal, waiting: len(b.waiting)}
 	b.refusedBytes = 0
+	if len(b.waiting) > 0 {
+		use.refused = max(use.refused, b.demand(b.waiting[0].size))
+	}
+
 	return use
 }
 
@@ -131,14 +141,15 @@ func (b *writeBudget) stats() WriteBudgetStats {
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return WriteBudgetStats{LimitBytes: b.limit, HeldBytes: b.current, RefusedTotal: b.refusedTotal}
+	return WriteBudgetStats{LimitBytes: b.limit, HeldBytes: b.current, RefusedTotal: b.refusedTotal, AppliesWaiting: len(b.waiting)}
 }
 
 // admit reserves size bytes UNCONDITIONALLY — the replica-apply entry
 // point (AppendAt), which must never be refused. It is not "unbudgeted": a
 // replica's reservation still counts against current and is still released
-// at retire, so the budget's number stays a true account of unsealed bytes;
-// it simply cannot be the reason a replica falls behind its leader.
+// at retire, so the budget's number stays a true account of unsealed bytes.
+// What keeps a follower inside its budget is the feed, which asks for room
+// before it applies a batch (apply_room.go).
 func (b *writeBudget) admit(size int64) {
 	if b == nil {
 		return
@@ -164,6 +175,7 @@ func (b *writeBudget) release(size int64) {
 	if b.current < 0 {
 		b.current = 0
 	}
+	b.giveRoom()
 	b.mu.Unlock()
 }
 

@@ -24,6 +24,14 @@
   Below 3/4 nothing changes. A relief makes small Parquet blocks. By
   default, compaction merges the blocks of a namespace when it has five, or
   when one is older than an hour.
+- A follower keeps its unsealed rows inside its write budget. Before, the
+  rows that it copied had no limit. Now, when its budget is full, the feed of
+  a namespace waits while the member seals small segments early, and then
+  goes on at the same row. No row is skipped or refused, and a follower that
+  waits stays a member of its group. While it waits it is behind, and the
+  primary keeps the WAL files that it still needs on disk. An append with
+  durability `sync` can time out if it needs that follower. `GET /status`
+  answers `applies_waiting` in `write_budget`: how many namespaces wait.
 - A namespace no longer refuses every append after a member stopped at the
   wrong moment. A crash while a WAL file was made could leave that file with
   no header. The file then held the name of the namespace's next segment, and

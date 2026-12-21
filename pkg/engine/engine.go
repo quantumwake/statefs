@@ -414,6 +414,7 @@ func (e *Engine) Close() error {
 
 	e.closed = true
 	e.closeMu.Unlock()
+	e.writeBudget.close()
 
 	e.stopCompactor()
 	e.stopTierRetry()
