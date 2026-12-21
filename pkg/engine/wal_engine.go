@@ -323,41 +323,9 @@ func (e *Engine) maxPending() int {
 // forever on the async sealer. A persistent seal failure logs and proceeds (the
 // rows stay durable in the WAL); it never deadlocks the namespace.
 func (e *Engine) rotate(ctx context.Context, namespace string, h *nsHandle, active *segment) {
-	newActive, err := e.openSegment(namespace, active.nextRow())
+	pendingLen, err := e.replaceActive(namespace, h, active)
 	if err != nil {
-		// Could not open the replacement WAL; leave the (full) active in place. The
-		// rows are durable + readable; the next append retries the rotation.
-		e.logger.Warn("wal: open replacement segment failed; deferring rotation", "namespace", namespace, "error", err)
-		return
-	}
-
-	h.viewMu.Lock()
-	active.freeze()
-	var pending []*segment
-	if old := h.view.Load(); old != nil {
-		pending = old.pending
-	}
-	newPending := make([]*segment, 0, len(pending)+1)
-	newPending = append(newPending, pending...)
-	newPending = append(newPending, active)
-	h.view.Store(&nsView{pending: newPending, active: newActive})
-	pendingLen := len(newPending)
-	h.viewMu.Unlock()
-
-	// Rotation is a durability point for every policy that page-caches
-	// within a segment: "rotate" by definition, and "interval" too
-	// (STAB-ENG-6) — under interval the ticker only ever reaches the
-	// segment being appended to, so a frozen segment's last rows were
-	// never fsynced and an OS crash left a permanent hole below rows the
-	// newer segment had synced. One fsync per segment, outside the view
-	// lock so appends never stall on it; the segment is frozen (no more
-	// writes), so this races nothing. "always" synced every append; "off"
-	// promises nothing.
-	if e.config.WALSync == "rotate" || e.config.WALSync == "interval" {
-		if err := active.sync(); err != nil {
-			e.logger.Warn("wal: rotate-sync failed; segment durability deferred to close",
-				"namespace", namespace, "row_start", active.startRow(), "error", err)
-		}
+		return // logged; the next append retries the rotation
 	}
 
 	// Hand the frozen tail to the seal scheduler (FIFO per namespace; coalescing +
@@ -382,6 +350,51 @@ func (e *Engine) rotate(ctx context.Context, namespace string, h *nsHandle, acti
 			}
 		}
 	}
+}
+
+// replaceActive freezes the active segment into the pending list and opens a
+// fresh one after it. It answers the length of the pending list. It tells no
+// sealer: the caller either enqueues the namespace (rotate) or seals it
+// itself (the write-budget relief). On an error nothing changed, and the
+// active segment stays writable. The caller holds the namespace write lock.
+func (e *Engine) replaceActive(namespace string, h *nsHandle, active *segment) (int, error) {
+	newActive, err := e.openSegment(namespace, active.nextRow())
+	if err != nil {
+		// Could not open the replacement WAL; leave the (full) active in place. The
+		// rows are durable + readable.
+		e.logger.Warn("wal: open replacement segment failed; deferring rotation", "namespace", namespace, "error", err)
+		return 0, err
+	}
+
+	h.viewMu.Lock()
+	active.freeze()
+	var pending []*segment
+	if old := h.view.Load(); old != nil {
+		pending = old.pending
+	}
+	newPending := make([]*segment, 0, len(pending)+1)
+	newPending = append(newPending, pending...)
+	newPending = append(newPending, active)
+	h.view.Store(&nsView{pending: newPending, active: newActive})
+	h.viewMu.Unlock()
+
+	// Rotation is a durability point for every policy that page-caches
+	// within a segment: "rotate" by definition, and "interval" too
+	// (STAB-ENG-6) — under interval the ticker only ever reaches the
+	// segment being appended to, so a frozen segment's last rows were
+	// never fsynced and an OS crash left a permanent hole below rows the
+	// newer segment had synced. One fsync per segment, outside the view
+	// lock so appends never stall on it; the segment is frozen (no more
+	// writes), so this races nothing. "always" synced every append; "off"
+	// promises nothing.
+	if e.config.WALSync == "rotate" || e.config.WALSync == "interval" {
+		if err := active.sync(); err != nil {
+			e.logger.Warn("wal: rotate-sync failed; segment durability deferred to close",
+				"namespace", namespace, "row_start", active.startRow(), "error", err)
+		}
+	}
+
+	return len(newPending), nil
 }
 
 // logicalRowCount is the total row count a reader sees: sealed blocks plus the
@@ -555,6 +568,11 @@ func (e *Engine) startWALSweeper() {
 // 1 MiB, because FlushThreshold exists to stop a near-idle namespace
 // sealing TINY blocks, and a megabyte is not tiny. The two gates are an OR:
 // a few small rows still wait for FlushThreshold exactly as before.
+//
+// Many namespaces of a few small rows are the same hole seen from the other
+// side, and no fixed gate closes it: any gate leaves something below it.
+// budget_relief.go closes it, by what the budget holds and not by the size of
+// one segment.
 const minSealBytes = 1 << 20
 
 // sweepAgedSegments rotates (freeze + async-seal) every active segment past

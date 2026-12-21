@@ -32,7 +32,8 @@ type Config struct {
 	// (SegmentMaxAge) rotation will bother to seal an active segment. It stops a
 	// near-idle namespace from sealing 1-row Parquet blocks on every age tick. The
 	// row-count seal threshold is MaxRowsPerFile; byte/memory thresholds are
-	// SegmentMaxBytes/MemtableMaxBytes. Only consulted when WALEnabled.
+	// SegmentMaxBytes/MemtableMaxBytes. Only consulted when WALEnabled. A full
+	// write budget overrides it (WriteBudgetBytes).
 	FlushThreshold int
 
 	// MaxRowsPerFile is the hard cap on rows per parquet file. With WALEnabled it
@@ -283,6 +284,12 @@ type Config struct {
 	// already does for APPEND_MAX_BYTES (see node/cmd/statefs-member/main.go)
 	// — this field's zero value must stay meaningful as "disabled" for any
 	// other embedder that never sets it. See write_budget.go.
+	//
+	// Under pressure (3/4 of the budget is held, or an append was refused)
+	// the engine seals small segments early, the largest first, until 1/2 is
+	// held, so quiet namespaces cannot keep the budget. FlushThreshold does
+	// not hold a segment back then, and after a refusal SegmentMaxAge does
+	// not either. See budget_relief.go.
 	WriteBudgetBytes int64
 
 	// SealRowGroupBytes is the byte target streamSealBlock (wal_view.go,

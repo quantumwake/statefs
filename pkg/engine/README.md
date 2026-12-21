@@ -54,7 +54,7 @@ Engine config — [`config.go`](config.go) (`engine.Config`, defaults from `Defa
 |-------|---------|---------|
 | `LocalPath` | `./data/blocks` | Root dir for local Parquet blocks + WALs (any mounted block storage). |
 | `ManifestPath` | `./data/statefs.db` | SQLite manifest path (`:memory:` for tests). |
-| `FlushThreshold` | `1000` | With `WALEnabled`, the minimum buffered rows before an **age-triggered** rotation will seal a block (avoids near-zero-row Parquet blocks on an idle namespace). Without the WAL, `Append` writes one block per call and this knob is unused. |
+| `FlushThreshold` | `1000` | With `WALEnabled`, the minimum buffered rows before an **age-triggered** rotation will seal a block (avoids near-zero-row Parquet blocks on an idle namespace). With `WriteBudgetBytes` set, small segments can seal early when 3/4 of it is held or an append was refused (`budget_relief.go`). Without the WAL, `Append` writes one block per call and this knob is unused. |
 | `MaxRowsPerFile` | `50_000` | Hard cap on rows per Parquet file. |
 | `MemCacheEnabled` | `false` | Opt-in in-memory block LRU (a small hot tier in front of the disk cache). Off by default — it holds whole blocks in RAM, an OOM risk for large states. |
 | `MemCacheMaxSize` | `100` | In-memory LRU capacity — **count of blocks**. Only used when `MemCacheEnabled`. |

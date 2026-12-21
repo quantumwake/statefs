@@ -2,8 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- `GET /status` on a member answers `write_budget`: `limit_bytes`,
+  `held_bytes` (unsealed bytes now), `refused_total` and
+  `pressure_seals`. A member also logs `write budget under pressure` when
+  it finds 3/4 of the budget held or a write refused, at most once a
+  minute.
+
 ### Fixed
 
+- A member no longer stays in a state where it refuses every write with
+  503 `over_write_budget`. Unsealed rows of quiet namespaces count against
+  the member's write budget, and small ones were never sealed, so enough of
+  them kept the budget full until a restart. Now the member seals small
+  segments early, the largest first. When 3/4 of the budget is held, it
+  takes quiet segments, if they alone can bring the use to 1/2. When a write
+  was refused, it takes each segment that was open then, until 1/2 is held
+  and the refused write fits. A member that starts with a full budget
+  recovers the same way. A client can still get this 503 while that runs.
+  Below 3/4 nothing changes. A relief makes small Parquet blocks; compaction
+  merges them once a namespace has two or more.
 - A namespace no longer refuses every append after a member stopped at the
   wrong moment. A crash while a WAL file was made could leave that file with
   no header. The file then held the name of the namespace's next segment, and

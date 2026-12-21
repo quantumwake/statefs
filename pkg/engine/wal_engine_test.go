@@ -47,6 +47,7 @@ func openEngine(t *testing.T, cfg Config) *Engine {
 // sealing active segments, leaving WAL files on disk for recovery to replay.
 func crash(e *Engine) {
 	e.stopWALSweeper()
+	e.stopBudgetRelief()
 	_ = e.manifest.Close()
 }
 
@@ -82,11 +83,33 @@ func assertContiguous(t *testing.T, records []types.Record, start int) {
 	}
 }
 
+// testPatience is how long a test waits for something that must happen. A
+// slow machine may need much of it. Only a test that fails uses all of it.
+const testPatience = 3 * time.Minute
+
+// waitForRetired waits until no frozen segment of a namespace is left. The
+// rows of a seal show in the manifest a moment before its segment is gone,
+// so a test that needs the segment gone cannot wait for the rows.
+func waitForRetired(t *testing.T, e *Engine, ns string) {
+	t.Helper()
+	deadline := time.Now().Add(testPatience)
+	for {
+		view := e.loadView(ns)
+		if view == nil || len(view.pending) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s still has %d frozen segments", ns, len(view.pending))
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 // waitForSealed polls the manifest's sealed row count until it reaches want (the
 // seal is asynchronous), failing the test on timeout.
 func waitForSealed(t *testing.T, e *Engine, ns string, want int64) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testPatience)
 	for time.Now().Before(deadline) {
 		n, _ := e.manifest.GetNamespaceRowCount(context.Background(), ns)
 		if n >= want {

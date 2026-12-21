@@ -143,6 +143,9 @@ admission:
 #                         GOMEMLIMIT before the read side is counted. Unlike
 #                         blockLoadBudgetBytes, "0" is NOT "disabled": the
 #                         member warns and uses the computed default instead.
+#                         At 3/4 held, or after a refusal, the member seals
+#                         small segments early; GET /status shows
+#                         write_budget (held and limit).
 #   indexOpenConcurrency  8  how many namespaces' index stores may be OPENING
 #                         at once (a Pebble open + replay each). A first
 #                         touch that finds every slot taken is refused 503 +

@@ -632,6 +632,7 @@ func apiHandler(member *node.Node, eng *engine.Engine, logger *slog.Logger, admi
 			"in_flight":          st.InFlight,
 			"sizes":              sizes,
 			"compaction":         eng.CompactionStats(),
+			"write_budget":       eng.WriteBudgetStats(), // RFC-0022 D-M8: how full it is, and what was refused
 			"settings_version":   st.SettingsVersion,
 			"rate_limited_total": adm.counter.total(),
 			"event_streams":      streams.open(), // RFC-0025 live tails open now (0 with the route disabled)

@@ -124,6 +124,11 @@ type Engine struct {
 	walStop chan struct{}
 	walDone chan struct{}
 
+	// reliefStop ends the write-budget relief (budget_relief.go); nil when
+	// it is not running. reliefDone is closed when its goroutine has exited.
+	reliefStop context.CancelFunc
+	reliefDone chan struct{}
+
 	// nsSizes holds the per-namespace running size counters (sizes.go):
 	// seeded once from the manifest, then fed by seals, invalidated by
 	// compaction. Never touched on the write path.
@@ -264,6 +269,7 @@ func newEngineWithDeps(config Config, logger *slog.Logger, m types.Manifest, loc
 			return nil, fmt.Errorf("wal recovery: %w", err)
 		}
 		e.startWALSweeper()
+		e.startBudgetRelief()
 	}
 
 	// PERF-3: every namespace's sealed head in one query, so a cold
@@ -386,7 +392,8 @@ func (e *Engine) enter() (func(), error) {
 //  1. GATE: mark closed under the write lock — this waits for every
 //     in-flight public operation to finish and refuses (ErrClosed) all
 //     that follow. Idempotent: a second Close returns nil immediately.
-//  2. Stop the age sweeper (no new rotation-driven seals).
+//  2. Stop the age sweeper and the write-budget relief (no new
+//     rotation-driven seals).
 //  3. Stop the sealer (drains its queue: pending segments seal+retire).
 //  4. Synchronously seal remaining ACTIVE segments — no unsealed tail is
 //     left for the next start's recovery.
@@ -413,6 +420,7 @@ func (e *Engine) Close() error {
 		// the WAL + recovery. Stopping the sealer before sealAllSegments avoids
 		// a double-seal race.
 		e.stopWALSweeper()
+		e.stopBudgetRelief()
 		e.stopSealer()
 		e.sealAllSegments(context.Background())
 		e.stopMetrics()

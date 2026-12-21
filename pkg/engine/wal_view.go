@@ -135,6 +135,13 @@ type nsHandle struct {
 	// namespace and stops a hot namespace from monopolizing the worker pool.
 	sealQueued atomic.Bool
 
+	// reliefHold is the UnixNano time before which the write-budget relief
+	// leaves this namespace alone (budget_relief.go), because a seal of its
+	// FIFO head failed or its active segment could not be rotated. 0 = no
+	// failure. A head that seals clears it. The age sweep does not look at
+	// it: it retries each pending head on each sweep.
+	reliefHold atomic.Int64
+
 	// WAL retention slot (seam 2a.2, see replica_retention.go). floorSet marks a
 	// registered replication slot: retireHead then RETAINS sealed segments' WAL
 	// files (in retained, FIFO by rowStart) instead of deleting them, until the
@@ -242,9 +249,11 @@ func (e *Engine) sealHead(ctx context.Context, namespace string, h *nsHandle) (b
 		if e.metrics != nil {
 			e.metrics.SealFails.Add(1)
 		}
+		h.holdRelief()
 		return false, err
 	}
 	e.retireHead(namespace, h, head)
+	h.reliefHold.Store(0)
 	if e.metrics != nil {
 		e.metrics.Seals.Add(1)
 	}

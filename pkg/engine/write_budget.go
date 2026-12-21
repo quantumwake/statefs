@@ -30,7 +30,8 @@ import (
 // would take the member's running unsealed-bytes total over
 // Config.WriteBudgetBytes. Transient in the same sense ErrOverMemoryBudget
 // is: once enough unsealed segments seal and retire, the budget has room
-// again and a retry can succeed. Never returned to a replica apply
+// again and a retry can succeed. budget_relief.go makes sure that they do,
+// whatever their size. Never returned to a replica apply
 // (AppendAt) — see this file's package doc comment.
 var ErrOverWriteBudget = errors.New("statefs: over the write memory budget")
 
@@ -43,7 +44,30 @@ type writeBudget struct {
 	mu      sync.Mutex
 	limit   int64
 	current int64
+
+	refusedTotal int64 // appends refused since the start
+	// refusedBytes is the largest append refused since the last takeUse. An
+	// append larger than the whole budget is not recorded: no seal can make
+	// room for it.
+	refusedBytes int64
 }
+
+// budgetUse is one look at the budget by the relief (budget_relief.go).
+type budgetUse struct {
+	limit, held  int64
+	refused      int64 // the largest append refused since the last look, 0 = none
+	refusedTotal int64
+}
+
+// highMark is the use at which small quiet segments start to seal early:
+// 3/4 of the budget. The quarter above it is the room for the appends that
+// arrive while they seal.
+func (u budgetUse) highMark() int64 { return u.limit - u.limit/4 }
+
+// lowMark is the use at which that ends: 1/2 of the budget. The gap
+// between the marks is a quarter of the budget, and it must fill again before
+// the next small block is made.
+func (u budgetUse) lowMark() int64 { return u.limit / 2 }
 
 // newWriteBudget builds a budget of limitBytes, or answers nil (disabled)
 // when limitBytes <= 0. Config.Validate rejects a negative value before
@@ -71,11 +95,43 @@ func (b *writeBudget) tryAdmit(size int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.current+size > b.limit {
+		b.noteRefusal(size)
 		return ErrOverWriteBudget
 	}
 
 	b.current += size
 	return nil
+}
+
+// noteRefusal records a refused append for the relief. The caller holds mu.
+func (b *writeBudget) noteRefusal(size int64) {
+	b.refusedTotal++
+	if size > b.limit {
+		return
+	}
+
+	b.refusedBytes = max(b.refusedBytes, size)
+}
+
+// takeUse answers the use now and hands over the refusal recorded since the
+// last call.
+func (b *writeBudget) takeUse() budgetUse {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	use := budgetUse{limit: b.limit, held: b.current, refused: b.refusedBytes, refusedTotal: b.refusedTotal}
+	b.refusedBytes = 0
+	return use
+}
+
+// stats answers the budget's numbers; a disabled budget answers zeros.
+func (b *writeBudget) stats() WriteBudgetStats {
+	if b == nil {
+		return WriteBudgetStats{}
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return WriteBudgetStats{LimitBytes: b.limit, HeldBytes: b.current, RefusedTotal: b.refusedTotal}
 }
 
 // admit reserves size bytes UNCONDITIONALLY — the replica-apply entry

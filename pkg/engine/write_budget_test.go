@@ -166,7 +166,7 @@ func TestWriteBudgetNoLeakOnSealFailure(t *testing.T) {
 // the rows can append in between and be refused (CI run 47702818061).
 func waitForBudgetReleased(t *testing.T, e *Engine) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testPatience)
 	for {
 		e.writeBudget.mu.Lock()
 		cur := e.writeBudget.current
@@ -519,6 +519,7 @@ func TestWriteBudgetRecoveryChargesReplayedTail(t *testing.T) {
 		t.Fatalf("force rotate: %v", err)
 	}
 	waitForSealed(t, e2, ns, 20)
+	waitForRetired(t, e2, ns)
 	if held := budgetHeld(e2); held != 0 {
 		t.Fatalf("budget held after the replayed tail sealed = %d, want 0", held)
 	}
@@ -559,6 +560,8 @@ func TestWriteBudgetIdleLargeRowTailDrains(t *testing.T) {
 
 	e := openEngine(t, cfg)
 	defer e.Close()
+	e.stopBudgetRelief() // this test is about the sweep's byte gate alone
+	e.stopWALSweeper()   // until the budget is full: a slow disk must not let it run before that
 	ctx := context.Background()
 
 	// Four namespaces, 8 rows of 256 KiB each = ~2 MiB apiece: over
@@ -587,7 +590,8 @@ func TestWriteBudgetIdleLargeRowTailDrains(t *testing.T) {
 
 	// Nothing else appends to the idle namespaces. Within the age plus a
 	// seal, the sweep must rotate and seal them, releasing their budget.
-	deadline := time.Now().Add(10 * time.Second)
+	e.startWALSweeper()
+	deadline := time.Now().Add(testPatience)
 	for time.Now().Before(deadline) {
 		if budgetHeld(e) == 0 {
 			break
