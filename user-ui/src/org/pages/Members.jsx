@@ -141,7 +141,7 @@ export default function Members({ ctx }) {
       actions={isAdmin && (
         <>
           <TerminalButton icon={<MailPlus className="h-4 w-4" />} onClick={() => openDialog('invite')}>Invite a person</TerminalButton>
-          <TerminalButton variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => openDialog('seat')}>Seat a member</TerminalButton>
+          <TerminalButton variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => openDialog('seat')}>Add a member</TerminalButton>
         </>
       )}>
       <div className="flex flex-col gap-2" role="search" aria-label="Filter the members">

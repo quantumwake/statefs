@@ -84,7 +84,7 @@ export function directLoss({ who, item, access, kinds, rules }) {
   return {
     lostKinds: lost,
     lead: `${who} is in ${teamWords(names)}, which ${names.length === 1 ? 'gives' : 'give'} access here.`,
-    text: `A direct grant replaces what the team gives, all of it. ${changes.length ? changes.join(' ') : `Nothing changes for ${who} now.`}`,
+    text: `What you set for this member replaces what the team gives, all of it. ${changes.length ? changes.join(' ') : `Nothing changes for ${who} now.`}`,
   }
 }
 
@@ -214,9 +214,13 @@ export function afterChange(item, change) {
   return { access, via }
 }
 
+// OWN: the member's own grant, in a sentence. The words "direct grant" are for
+// the code and the directory, not for the person.
+export const OWN = 'what is set for this member'
+
 // routeWord: one route, as the end of "through …".
 function routeWord(r) {
-  const words = { team: `team ${r.team}`, direct: 'the direct grant', owner: 'ownership', admin: 'administrator rights', sponsor: 'sponsorship', operator_pin: 'open access to the organization', join: 'joining' }
+  const words = { team: `team ${r.team}`, direct: OWN, owner: 'ownership', admin: 'administrator rights', sponsor: 'sponsorship', operator_pin: 'open access to the organization', join: 'joining' }
   return words[r.type] || r.type
 }
 

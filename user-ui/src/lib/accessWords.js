@@ -9,7 +9,7 @@
 // This file decides nothing: the directory has the rules (RFC-0039 §6.3), and
 // lib/teamGrants.js shapes its answer. This only says it.
 import * as Kinds from './allowedKinds'
-import { afterChange, keptWords, kindsChange } from './teamGrants'
+import { OWN, afterChange, keptWords, kindsChange } from './teamGrants'
 
 const CAN = { write: 'can write', read: 'can read', none: 'no access' }
 const RANK = { none: 0, read: 1, write: 2 }
@@ -74,7 +74,7 @@ export function afterSentence({ who, ns, item, choice, under }) {
   if (!access) return `${who} cannot open ${ns}.`
   const teams = via.filter((v) => v.startsWith('team ')).map((v) => v.slice(5))
   const ways = [teams.length > 0 && teamsWords(teams), ...via.filter((v) => !v.startsWith('team '))].filter(Boolean)
-  const through = via.includes('the direct grant') ? '' : `, through ${Kinds.join(ways)}`
+  const through = via.includes(OWN) ? '' : `, through ${Kinds.join(ways)}`
   const unsure = (item.routes || []).some((r) => r.atLeast) ? ' A sponsor may have more access than the console can see.' : ''
   return `${who} can ${access === 'write' ? 'read and write' : 'read, but not write to,'} ${ns}${through}.${unsure}`
 }

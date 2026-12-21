@@ -20,7 +20,7 @@ export const ROUTES = {
   admin: { label: 'administrator', tone: 'accent-bright' },
   sponsor: { label: 'sponsor', tone: 'electric' },
   operator_pin: { label: 'open to the organization', tone: 'text-muted' },
-  direct: { label: 'direct grant', tone: 'info-bright' },
+  direct: { label: 'set for this member', tone: 'info-bright' },
   team: { label: 'team', tone: 'warning-bright' },
   join: { label: 'joined', tone: 'text-label' },
 }
@@ -56,7 +56,7 @@ export function routeLabel(r) {
 export function replacedNote(item, r) {
   if (!r.replaced) return ''
   const direct = (item.routes || []).some((x) => x.type === 'direct' && !x.replaced)
-  return r.type !== 'direct' && direct ? '(replaced by the direct grant)' : '(replaced)'
+  return r.type !== 'direct' && direct ? '(replaced by what is set for this member)' : '(replaced)'
 }
 
 // NONE_WORDS: a direct grant of access none. It takes the seat out of what

@@ -129,7 +129,7 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {
         : `Revoke the ${a.access} access of ${name}? Tokens already issued keep it until they expire (15 minutes at most).`
       // The words of the choice that the person saved in the window.
       const choice = revokeChoice(a)
-      return { title: `${choice} for ${name} here`, ok: `Save “${choice}”`, look: choice === 'No access' ? 'danger' : 'primary', content: <Body lead={lead} tail={result} />, run: () => api.revokeGrant(a.username, a.namespace), done: gone ? revokedNoneWords(name, nsName(a.namespace), gone.teams, gone.kept) : `${a.access} access of ${name} on ${nsName(a.namespace)} revoked`, after: async () => `${name} no longer has a direct grant here. ${stateWords(name, await readView(a.namespace, a.username))}` }
+      return { title: `${choice} for ${name} here`, ok: `Save “${choice}”`, look: choice === 'No access' ? 'danger' : 'primary', content: <Body lead={lead} tail={result} />, run: () => api.revokeGrant(a.username, a.namespace), done: gone ? revokedNoneWords(name, nsName(a.namespace), gone.teams, gone.kept) : `${a.access} access of ${name} on ${nsName(a.namespace)} revoked`, after: async () => `Nothing is set for ${name} here now. ${stateWords(name, await readView(a.namespace, a.username))}` }
     }
     if (a.kind === 'team-grant') {
       const members = (await readView(a.namespace)).filter((it) => (it.routes || []).some((r) => r.type === 'team' && r.team === a.team))

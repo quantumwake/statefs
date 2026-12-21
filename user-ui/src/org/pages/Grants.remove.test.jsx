@@ -207,7 +207,7 @@ describe('Revoke', () => {
     await revoke(eve)
     expect(await screen.findByText('eve loses access.')).toBeTruthy()
     accept('Save “No access”')
-    expect((await status()).textContent).toContain('eve no longer has a direct grant here. eve has no access here now.')
+    expect((await status()).textContent).toContain('Nothing is set for eve here now. eve has no access here now.')
     await stays('eve')
     expect(calls).toContain(`DELETE /api/v1/tenant/grants?username=eve&namespace=${NS}`)
   })
@@ -219,7 +219,7 @@ describe('Revoke', () => {
     const up = await screen.findByText('cy then has write access through team reviewers (more than now).')
     expect(up.className).toContain('font-semibold')
     accept('Save “Same as the team”')
-    expect((await status()).textContent).toContain('cy no longer has a direct grant here. cy has write access here through team reviewers.')
+    expect((await status()).textContent).toContain('Nothing is set for cy here now. cy has write access here through team reviewers.')
     const row = await head('cy')
     await waitFor(() => expect(row.getAttribute('aria-expanded')).toBe('true'))
     const text = document.getElementById(row.getAttribute('aria-controls')).textContent
@@ -304,7 +304,7 @@ describe("Remove the grant of team T", () => {
     const ana = await rowOf('ana')
     await stopSharing(ana, 'orders', 'reviewers')
     expect(await screen.findByText(/Stop sharing orders with the team reviewers\? It ends for 4 members of the team\./)).toBeTruthy()
-    for (const line of ['ana loses access.', 'dee keeps only read access through team writers, not write.', 'cy keeps read access through the direct grant.', 'alice loses access.']) expect(screen.getByText(line)).toBeTruthy()
+    for (const line of ['ana loses access.', 'dee keeps only read access through team writers, not write.', 'cy keeps read access through what is set for this member.', 'alice loses access.']) expect(screen.getByText(line)).toBeTruthy()
     // kay holds a direct none: the real view does not list it, and the team grant changes nothing for it
     expect(screen.queryByText('kay has no access, and still has none.')).toBeNull()
     expect(screen.getByText('2 members lose access.')).toBeTruthy()

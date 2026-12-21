@@ -8,8 +8,8 @@ import { signedInCount } from '../lib/accessWords'
 
 export const SECTIONS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, blurb: 'the organization at a glance' },
-  { id: 'members', label: 'Members', icon: Users, blurb: 'people, services and agents seated here' },
-  { id: 'invitations', label: 'Invitations', icon: MailPlus, admin: true, blurb: 'links that seat a person who signs in with them' },
+  { id: 'members', label: 'Members', icon: Users, blurb: 'people, services and agents here' },
+  { id: 'invitations', label: 'Invitations', icon: MailPlus, admin: true, blurb: 'links that add a person who signs in with them' },
   { id: 'credentials', label: 'Credentials', icon: KeyRound, blurb: 'API keys, public keys and passwords' },
   { id: 'enrollment', label: 'Enrollment', icon: Fingerprint, admin: true, blurb: 'enrollment URLs and agent invitations (PKI)' },
   { id: 'grants', label: 'Grants', icon: Share2, blurb: 'who may read or write which namespace' },
@@ -34,7 +34,7 @@ export function describe(id, g) {
   switch (id) {
     case 'overview': return 'At a glance'
     case 'members': return plural(seated(g.people || g.members).length, 'member', 'members')
-    case 'invitations': return 'Links that seat a person'
+    case 'invitations': return 'Links that add a person'
     case 'credentials': return plural(g.authenticators?.length, 'key or password', 'keys and passwords')
     case 'enrollment': return 'Keys for machines'
     case 'grants': return 'Who may read or write'

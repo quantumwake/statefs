@@ -73,7 +73,7 @@ export function TenantProperties({ graph, onSeat, onNewNamespace, onSelect }) {
       <TerminalTabViewSection look="studio" title="Actions" depth={1} items={{
         a: { content: (
           <Actions>
-            {session.isAdmin() && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onSeat}>Seat a member</TerminalButton>}
+            {session.isAdmin() && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={onSeat}>Add a member</TerminalButton>}
             <TerminalButton size="small" variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={onNewNamespace}>New namespace</TerminalButton>
           </Actions>
         ) },

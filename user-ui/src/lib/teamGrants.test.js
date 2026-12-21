@@ -82,7 +82,7 @@ describe('directLoss', () => {
 
   it('cy has a direct read over the team: no change is no loss; raised to write is a gain', () => {
     const cy = item('read', ['post.comment'], [{ type: 'direct', access: 'read', kinds: [], replaced: false }, { ...team, replaced: true }])
-    expect(directLoss({ who: 'cy', item: cy, access: 'read', kinds: [], rules: RULES }).text).toBe('A direct grant replaces what the team gives, all of it. Nothing changes for cy now.')
+    expect(directLoss({ who: 'cy', item: cy, access: 'read', kinds: [], rules: RULES }).text).toBe('What you set for this member replaces what the team gives, all of it. Nothing changes for cy now.')
     const up = directLoss({ who: 'cy', item: cy, access: 'write', kinds: [], rules: RULES })
     expect(up.text).toContain('cy can then write.')
     expect(up.text).not.toContain('no longer')

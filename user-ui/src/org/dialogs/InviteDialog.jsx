@@ -52,7 +52,7 @@ export function InviteDialog({ open, onClose, onDone, log }) {
             onDone={finish} />
         ) : (
           <>
-            <p className={muted}>A link that seats a person when they sign in with it. Leave the email empty to let anyone with the link join.</p>
+            <p className={muted}>A link that adds a person when they sign in with it. Leave the email empty to let anyone with the link join.</p>
             <Field title="Email (optional — only this verified email may use it)"><TerminalInput placeholder="ana@example.com" value={form.email} onChange={(e) => set('email')(e.target.value)} /></Field>
             <div className="grid grid-cols-2 gap-3">
               <Field title="Uses"><TerminalInput value={form.uses} onChange={(e) => set('uses')(e.target.value.replace(/\D/g, ''))} /></Field>

@@ -22,7 +22,7 @@ function MintPanel({ ctx }) {
     <ContentPanel span={6} padding={0} title="Mint an enrollment URL" subtitle="Single use, 15 minutes, optionally passphrase-protected.">
       <div className="grid gap-3 px-4 py-3">
         <p className={`m-0 ${muted}`}>For a service or agent member. On the host: <code>statefs keygen --username &lt;member&gt;</code>, then <code>statefs enroll &lt;URL&gt;</code>. The private key never leaves that machine.</p>
-        {machines.length === 0 ? <Empty title="No service or agent members yet">Seat one on the Members page.</Empty> : (
+        {machines.length === 0 ? <Empty title="No service or agent members yet">Add one on the Members page.</Empty> : (
           <Field title="Member">
             <TerminalSelect size="small" value={picked?.id || ''} onChange={choose}
               options={[{ value: '', label: 'Choose a service or agent…' }, ...machines.map((m) => ({ value: m.id, label: `${personName(m)}${personName(m) !== m.username ? ` — ${m.username}` : ''} · ${m.kind}` }))]} />

@@ -341,7 +341,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const teamNotes = !admin || !read || !access || !seatItems ? [] : who.map((u) => {
     // A seat with a direct none is not in the access view: its row is made from the grants list.
     const item = seatItems.get(u) || (ownOf(u)?.access === 'none' ? noneItem(at.rows.filter((g) => g.username === u)) : seatItems.get(u))
-    if (item === undefined) return { lead: `Could not check the teams of ${nameOf(u)}.`, text: 'A direct grant replaces what a team gives, all of it.' }
+    if (item === undefined) return { lead: `Could not check the teams of ${nameOf(u)}.`, text: 'What you set for this member replaces what a team gives, all of it.' }
     return directLoss({ who: nameOf(u), item, access, kinds: u === one ? kinds : ownOf(u)?.kinds || [], rules })
   }).filter(Boolean)
   return (

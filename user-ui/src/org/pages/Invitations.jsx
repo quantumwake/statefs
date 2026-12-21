@@ -69,7 +69,7 @@ export default function Invitations({ ctx }) {
         </ListRows>
       )}
       <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke invitation" acceptLabel="Revoke" acceptVariant="danger"
-        content={`Revoke the invitation${revoke?.email ? ' for ' + revoke.email : ''}? The link stops working at once; anyone it already seated stays.`}
+        content={`Revoke the invitation${revoke?.email ? ' for ' + revoke.email : ''}? The link stops working at once; anyone it already added stays.`}
         onCancel={() => setRevoke(null)} onAccept={() => doRevoke(revoke)} />
     </Page>
   )

@@ -52,7 +52,7 @@ import { FRAME_HEADER, FRAME_PADDING, drawEdges, fitFor, foldedHome, freshFolds,
 //   Find my seat, Trace, a click on the canvas → onPin(selection)  the selection stays
 //                                             in the graph and pins the trace
 //   chevron          → onToggle(memberId)     show or hide its credentials
-//   `+` organization → onSeat()               seat a member
+//   `+` organization → onSeat()               add a member
 //   `+` member       → onCredential(memberId) key · public key · enrollment
 //   drag a member's right handle onto the namespaces → onGrant(memberId)
 // Nothing on the canvas mutates; the `+` and the drag open dialogs.
@@ -147,12 +147,12 @@ function NamespacesNode({ id, data }) {
 }
 
 // OrgNode: the organization, at the root (the topology's Directory).
-// Its `+` seats a member.
+// Its `+` adds a member.
 function OrgNode({ data }) {
   const words = `${data.members} member${data.members === 1 ? '' : 's'} · ${data.namespaces.toLocaleString()} namespace${data.namespaces === 1 ? '' : 's'}`
   return (
     <Card data={data} tint={data.tints.namespaces} icon={<Building2 size={15} aria-hidden />} kind="Organization" title={data.label} mono sub={words}>
-      {data.admin && <button type="button" aria-label="Seat a member" title="Seat a member" onMouseDown={noDrag} onClick={stop(data.onSeat)} className={iconButton}><Plus size={14} aria-hidden /></button>}
+      {data.admin && <button type="button" aria-label="Add a member" title="Add a member" onMouseDown={noDrag} onClick={stop(data.onSeat)} className={iconButton}><Plus size={14} aria-hidden /></button>}
     </Card>
   )
 }
@@ -238,7 +238,7 @@ function menuFor(target, defaults, ctx) {
       { label: 'Unfold every team', onSelect: () => compound.expandAll() },
       { type: 'separator' },
       ...(selfId ? [{ label: 'Find me', onSelect: () => onPin({ type: 'member', id: selfId }) }] : []),
-      ...(viewer.is_admin ? [{ label: 'Seat a member…', icon: '+', onSelect: handlers.onSeat }] : []),
+      ...(viewer.is_admin ? [{ label: 'Add a member…', icon: '+', onSelect: handlers.onSeat }] : []),
       { label: 'Browse namespaces', onSelect: () => handlers.onSelect({ type: 'namespaces' }) },
       { type: 'separator' },
       ...viewOnly(defaults).filter((i) => i.label !== 'Select all'),
@@ -260,7 +260,7 @@ function menuFor(target, defaults, ctx) {
     case 'org':
       return tidy([
         { label: 'Open the organization', onSelect: () => handlers.onSelect(open) },
-        ...(d.admin ? [{ label: 'Seat a member…', icon: '+', onSelect: handlers.onSeat }] : []),
+        ...(d.admin ? [{ label: 'Add a member…', icon: '+', onSelect: handlers.onSeat }] : []),
         trace,
         { type: 'separator' },
         { label: 'Copy organization short name', onSelect: () => copyText(d.label, 'organization short name', say) },

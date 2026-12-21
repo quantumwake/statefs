@@ -324,7 +324,7 @@ describe('an action never moves a row', () => {
     expect(order()).toEqual(before)
     expect(order().indexOf('eve on orders')).toBe(at)
     const details = open('eve on orders')
-    await waitFor(() => expect(details.querySelector('[data-result]').textContent).toContain('eve no longer has a direct grant here.')) // the line comes after the list
+    await waitFor(() => expect(details.querySelector('[data-result]').textContent).toContain('Nothing is set for eve here now.')) // the line comes after the list
     expect(changeButton(details)).toBeNull()
     expect(details.textContent).toContain('This grant is removed.')
   })
@@ -427,8 +427,8 @@ describe('the review of the rework (F1–F4, F8)', () => {
     const ctx = show(); await ready()
     await revoke(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
-    expect(notice()).toContain('cy no longer has a direct grant here.')
+    await waitFor(() => expect(line('cy on orders')).toContain('Nothing is set for cy here now.'), SLOW)
+    expect(notice()).toContain('Nothing is set for cy here now.')
     // The types of posts in the same row: the dialog is the shell's; the line goes at once
     fireEvent.click((await openChange(open('cy on orders'))).getByRole('button', { name: 'Types of posts and limits' }))
     expect(ctx.changeGrant).toHaveBeenCalled()
@@ -438,7 +438,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
     ctx.reread(1)
     await waitFor(() => expect(within(rowEl('cy on orders')).getByText('Write')).toBeTruthy(), SLOW)
     expect(line('cy on orders')).toBe('')
-    expect(notice()).not.toContain('no longer has a direct grant')
+    expect(notice()).not.toContain('Nothing is set for')
   })
 
   it('F1: a result line goes when a later answer changes the row (granted again from the Grant access dialog)', async () => {
@@ -446,20 +446,20 @@ describe('the review of the rework (F1–F4, F8)', () => {
     await revoke(open('eve on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy(), SLOW)
-    await waitFor(() => expect(line('eve on orders')).toContain('eve no longer has a direct grant here.'), SLOW) // the line comes after the list
+    await waitFor(() => expect(line('eve on orders')).toContain('Nothing is set for eve here now.'), SLOW) // the line comes after the list
     // the same grant again: only the Removed mark tells the rows apart (N22)
     G = [...G, row('eve', 'n-orders', 'direct', 'write')]
     ctx.reread(1)
     await waitFor(() => expect(within(rowEl('eve on orders')).queryByText('Removed')).toBeNull(), SLOW)
     expect(line('eve on orders')).toBe('')
-    expect(notice()).not.toContain('eve no longer has')
+    expect(notice()).not.toContain('Nothing is set for eve')
   })
 
   it('F1: a sort ends the hold, and the line with it', async () => {
     show(); await ready()
     await revoke(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
+    await waitFor(() => expect(line('cy on orders')).toContain('Nothing is set for cy here now.'), SLOW)
     sortBy('Namespace')
     expect(line('cy on orders')).toBe('')
     sortBy('Namespace')
@@ -529,7 +529,7 @@ describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
     show(); await ready()
     await revoke(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
+    await waitFor(() => expect(line('cy on orders')).toContain('Nothing is set for cy here now.'), SLOW)
     await noAccess(open('cy on orders'))
     expect(line('cy on orders')).toBe('')
     await accept()
@@ -540,7 +540,7 @@ describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
     show(); await ready()
     await revoke(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
+    await waitFor(() => expect(line('cy on orders')).toContain('Nothing is set for cy here now.'), SLOW)
     sortBy('Namespace')
     // a new hold: an action in another row
     await revoke(open('eve on orders'))
@@ -553,7 +553,7 @@ describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
     show(); await ready()
     await revoke(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(notice()).toContain('cy no longer has a direct grant here.'), SLOW)
+    await waitFor(() => expect(notice()).toContain('Nothing is set for cy here now.'), SLOW)
     const was = global.fetch
     global.fetch = vi.fn(async (url, init = {}) => (init.method === 'POST' && String(url).includes('/api/v1/tenant/grants') ? { ok: false, status: 500, json: async () => ({ error: 'boom' }) } : was(url, init)))
     await noAccess(open('cy on orders'))

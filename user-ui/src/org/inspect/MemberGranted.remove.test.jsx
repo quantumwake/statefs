@@ -86,7 +86,7 @@ describe("Granted, in a member's open row", () => {
     expect(await screen.findByText('cy then has write access through team reviewers (more than now).')).toBeTruthy()
     accept()
     await waitFor(() => expect(calls).toContain('DELETE /api/v1/tenant/grants?username=cy&namespace=n-orders'))
-    expect((await screen.findByRole('status')).textContent).toContain('cy no longer has a direct grant here. cy has write access here through team reviewers.')
+    expect((await screen.findByRole('status')).textContent).toContain('Nothing is set for cy here now. cy has write access here through team reviewers.')
     await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
     expect((await rowOf('orders')).textContent).toContain('can write · through the team “reviewers”')
   })

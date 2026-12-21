@@ -80,7 +80,7 @@ describe('Shared with, in an open namespace', () => {
     accept()
     await waitFor(() => expect(calls).toContain('DELETE /api/v1/tenant/grants?username=cy&namespace=n-orders'))
     const line = await screen.findByRole('status')
-    expect(line.textContent).toContain('cy no longer has a direct grant here. cy has write access here through team reviewers.')
+    expect(line.textContent).toContain('Nothing is set for cy here now. cy has write access here through team reviewers.')
     await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
     // the row stays, now a team row
     const again = (await screen.findAllByText('cy'))[0].closest('[id^="shared-"]')
@@ -95,7 +95,7 @@ describe('Shared with, in an open namespace', () => {
     expect(await screen.findByText(/^ana gets write access through team reviewers \(more than now\)\./)).toBeTruthy()
     accept()
     await waitFor(() => expect(calls).toContain('DELETE /api/v1/tenant/grants?username=ana&namespace=n-orders'))
-    expect((await screen.findByRole('status')).textContent).toContain('ana no longer has a direct grant here. ana has write access here through team reviewers.')
+    expect((await screen.findByRole('status')).textContent).toContain('Nothing is set for ana here now. ana has write access here through team reviewers.')
   })
 
   it('removing the team grant lists the seats and ends with the line', async () => {
@@ -103,7 +103,7 @@ describe('Shared with, in an open namespace', () => {
     await stopSharing((await screen.findAllByText('ana'))[0].closest('[id^="shared-"]'), 'orders', 'reviewers')
     expect(await screen.findByText(/It ends for 2 members of the team\./)).toBeTruthy()
     expect(screen.getByText('ana loses access.')).toBeTruthy()
-    expect(screen.getByText('cy keeps read access through the direct grant.')).toBeTruthy()
+    expect(screen.getByText('cy keeps read access through what is set for this member.')).toBeTruthy()
     accept()
     expect((await screen.findByRole('status')).textContent).toContain('Team reviewers no longer gives access on orders. 1 member lost access.')
   })

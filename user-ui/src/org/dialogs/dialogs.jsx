@@ -298,19 +298,19 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
     setErr('')
     try {
       const out = await api.addMember({ username: name, kind: form.kind, password: form.kind === 'person' ? form.password : '', is_admin: form.kind === 'person' && form.is_admin })
-      log(`${(out && out.username) || shown} seated`); setForm({ username: '', kind: 'person', password: '', is_admin: false }); onClose(); onDone()
+      log(`${(out && out.username) || shown} added`); setForm({ username: '', kind: 'person', password: '', is_admin: false }); onClose(); onDone()
     } catch (e) {
       setErr(e.code === 'identity_exists' ? `${shown} already exists — pick another name.` : String(e.message || e))
     }
   }
   return (
-    <TerminalDialog isOpen={open} onClose={onClose} title="Seat a member" width="30rem">
+    <TerminalDialog isOpen={open} onClose={onClose} title="Add a member" width="30rem">
       <div className="grid gap-3">
         <p className={muted}>{restricted
           ? <>A new identity is made for this organization only, named <code>{session.tenant()}.&lt;name&gt;</code>. An account that exists elsewhere is never pulled in — invite a person who already has one.</>
           : <>A new account is created. For one that exists, leave the password empty: a password or a key from another organization does not sign in here. In an organization made from an account, the name becomes <code>&lt;organization&gt;.&lt;name&gt;</code> and is always new.</>}</p>
         <Field title={restricted ? 'Name' : 'Username'}><TerminalInput placeholder="bob" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></Field>
-        {restricted && name && <p className={muted}>seated as <code className="text-studio-text">{shown}</code></p>}
+        {restricted && name && <p className={muted}>added as <code className="text-studio-text">{shown}</code></p>}
         <Field title="Kind"><TerminalSelect value={form.kind} options={[{ value: 'person', label: 'person — signs in' }, { value: 'service', label: 'service — keys only' }, { value: 'agent', label: 'agent — keys only, acts for someone' }]} onChange={(v) => setForm({ ...form, kind: v })} /></Field>
         {form.kind === 'person' && (
           <>
@@ -319,7 +319,7 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
           </>
         )}
         {err && <div className="text-[13px] text-studio-danger" role="alert">{err}</div>}
-        <DialogActions onCancel={onClose} onOk={seat} ok="Seat" />
+        <DialogActions onCancel={onClose} onOk={seat} ok="Add" />
       </div>
     </TerminalDialog>
   )
