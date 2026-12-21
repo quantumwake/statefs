@@ -155,6 +155,7 @@ func (e *Engine) DeleteNamespace(ctx context.Context, namespace string) error {
 
 	// Drop the namespace's size counter (metering).
 	e.nsSizes.Delete(namespace)
+	e.rowFaults.Delete(namespace)
 
 	// Delete block files from each tier and evict from the caches. A failed
 	// S3 delete is logged and recorded for the retry loop (RFC-0029 C3

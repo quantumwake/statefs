@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.7.6 (2026-12-21)
+
+Two things need your attention before you update: where a password or a key signs
+in (Security), and the order of the update for the members. Read "Upgrade and
+rollback" below.
 
 ### Security
 
@@ -52,11 +56,65 @@
 
 ### Added
 
+Sign-in, consoles and charts:
+
+- home: the **Namespaces** page shows the deleted namespaces, with the days
+  that are left and **Restore**. The delete windows of home and of the
+  operator console say for how long a namespace can be restored.
+- home: an **Organization** page: the name, how people join, how long deleted
+  namespaces are kept, who sets each value, and **Leave**.
+- statefs-group chart: `podAnnotations`, annotations of the member pods.
+  Empty by default, and the rendered StatefulSet is unchanged. With
+  `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, the cluster
+  autoscaler does not remove a node that holds a member.
 - statefs-directory chart: `strategy`. Empty by default, and the rendered
   Deployment is unchanged. `Recreate` stops every old directory pod before
   the first new one starts. `RollingUpdate` names today's behavior.
 
+Members:
+
+- `GET /status` on a member answers `write_budget`: `limit_bytes`,
+  `held_bytes` (unsealed bytes now), `refused_total`, `pressure_seals` and
+  `applies_waiting` (how many namespaces of a follower wait for room). A
+  member also logs `write budget under pressure` when it finds 3/4 of the
+  budget held or a write refused, at most once a minute.
+- A member looks for rows that its blocks do not have, have two times, or
+  have at another position. It does this for each namespace when it starts,
+  and for one namespace after a bootstrap or a cut. It logs the
+  namespace and the rows one time. `GET /status` answers `row_faults`: how many
+  namespaces have each fault. A member that gets the lead with missing rows,
+  or with rows at another position, logs one error for each of the two
+  faults, with the names of the first namespaces. The other namespaces go on.
+  See [the guide for missing rows](docs/guides/missing-rows.md).
+- A follower that lacks rows below its head asks its leader for the blocks
+  with these rows. It asks one time for each leader and term. If the request
+  fails, it asks again the next time that it connects to its leader.
+- `GET /status` answers `damaged_wal_files`: how many WAL files the member
+  could not read. Above zero, an operator must act. See
+  [the repair guide](docs/guides/damaged-wal-file.md).
+
+### Changed
+
+- A namespace with a WAL file that cannot be read, and that can hold rows,
+  refuses new rows until an operator moves the file away. The append answers
+  500 with the code `wal_damaged`, and the log names the file. The file stays
+  on disk. Reads of the other rows and the other namespaces go on. Before,
+  the member passed over the file, and new rows could get the positions of
+  the rows in it. If the file is good and only its reading failed (a file
+  permission, for example), a restart has each row again. On the primary no
+  restart is necessary after the repair. A follower with rows behind the file
+  needs one: it then gets the lost rows from its leader.
+- When a damaged record stands before complete rows in a WAL file, the member
+  logs an error and keeps a copy of the whole file (`<file>.kept-1`) before
+  it cuts the file at the damage. Before, there was no message and no copy.
+  The guide says how to read these rows and append them again.
+- Compaction merges only blocks that follow each other, and only blocks with
+  one row for each position. It logs each block that it passes over, one
+  time.
+
 ### Fixed
+
+Sign-in, access and consoles:
 
 - `GET /api/v1/cluster/route/{id}` answers a seat only where that seat
   could mint a ticket with the same key, for read or for write:
@@ -87,6 +145,172 @@
   created the tenant does not get this 409: it cannot delete the tenant,
   and it can seat another administrator. The operator does get it, and
   can seat another administrator first or delete the tenant.
+
+- home: a request, and an action of many steps, stays in the organization
+  where it started, also when the person changes to another one. An action
+  that stops says which of its steps ran.
+
+Write budget:
+
+- A member no longer stays in a state where it refuses every write with
+  503 `over_write_budget` until a restart. Unsealed rows of quiet namespaces
+  count against the write budget, and small ones were never sealed. Now the
+  member seals small segments early, the largest first. When 3/4 of the
+  budget is held, it takes quiet segments, if they alone can bring the use to
+  1/2. When a write was refused, it takes each segment that was open then,
+  until 1/2 is held and the refused write fits. A client can still get this
+  503 while that runs. Below 3/4 nothing changes. This makes small Parquet
+  blocks. By default, compaction merges the blocks of a namespace when it has
+  five, or when one is older than an hour.
+- A follower keeps its unsealed rows inside its write budget. Before, the
+  rows that it copied had no limit. When its budget is full, the feed of a
+  namespace waits while the member seals, and then goes on at the same row.
+  No row is skipped, and the follower stays a member of its group. While it
+  waits it is behind, and the primary keeps the WAL files that it still needs
+  on disk. An append with durability `sync` can time out if it needs that
+  follower. A namespace that goes on after a wait is a DEBUG line on both
+  members, and one INFO line counts them, at most each 30 seconds.
+
+Rows and positions:
+
+- A follower keeps the rows that it has only in its WAL when it copies blocks
+  from its leader. Before, a bootstrap could remove such rows, and the
+  follower then answered other rows at their positions, with the right number
+  of rows. Now a row leaves the WAL only when a block of the same member has
+  its position. A bootstrap also adds no position two times.
+- The start of a member removes a WAL file only when blocks have each of its
+  rows. It seals the other rows.
+- A row that was refused never takes the position of an acknowledged row. A
+  WAL file takes no more rows after a failed write or sync. The member seals
+  the acknowledged rows from memory, and accepts the next append of that
+  namespace when that block is committed. Until then appends to the namespace
+  answer 500, as the failed one did. The member logs one error for the file,
+  with its path. A follower that still needs rows of that file gets the block.
+- A request that ends during a seal makes no second block with the same rows.
+  Before, a query could count these rows two times.
+- A seal stops when a WAL file returns fewer rows than it took. Only
+  `MemtableMode: "wal-floor"` seals from a file.
+
+Files after a stop or a power loss:
+
+- A namespace no longer refuses every append with `file exists` after a
+  member stopped while it made a WAL file, or after a failed seal. A WAL file
+  gets its name only when its header is complete and durable, and it never
+  replaces a file that has the name. The start of a member removes
+  incomplete files that an older version left. It removes such a file only
+  when it finds no complete row in it.
+- A WAL file that a member can read to its end but cannot open for writes
+  does not stop its namespace, and its rows can be read. The rows seal from
+  memory, and the next row goes into a new file. Before, the member passed
+  over the file and did not have its rows.
+- The start of a member writes the rows of each WAL file again before it goes
+  on in that file. The operating system can call bytes written that a failed
+  sync never put on the disk.
+- A sealed block keeps its name after a power loss. Each new block file, and
+  each block that a bootstrap installs, has a durable name before the
+  manifest names it. This costs one directory sync for each block.
+
+### Known limits
+
+- After a damaged or cut WAL file, the primary can report fewer rows of that
+  namespace than before. The directory uses this number for an automatic
+  promotion. Before a promotion, find the member with the most rows of the
+  namespace, and compare the other namespaces.
+- A follower that connects compares only the number of rows with its primary.
+  If it was not connected while the primary was repaired, it can keep other
+  rows at the same positions, and no log line says so. Compare the rows, not
+  only the heads.
+- A member does not repair blocks of an older version that have rows two
+  times or at another position. It reports them in `row_faults`. For the
+  first, a read by position is right and a query counts the rows two times.
+  For the second, a read can answer other rows.
+- A follower that copies blocks from a leader with rows at another position
+  gets that block too. It then answers the same other rows, also at positions
+  where its own rows were right. Give the lead to a member without this fault
+  before another member copies blocks.
+- A follower gets missing rows only from blocks of its leader. If the leader
+  has them only in its WAL, the gap stays until the leader seals them and the
+  follower asks again.
+
+v0.7.5 has the first two limits too. The two guides have the checks and the
+steps.
+
+### Upgrade and rollback
+
+The format of the WAL files, the blocks and the manifest does not change.
+
+**The directory first.** Follow `docs/cluster/UPGRADE-CREDENTIAL-HOME.md`: run
+its check, then stop every old directory pod before the first new one starts
+(statefs-directory chart: `strategy: Recreate`). The directory is away for a
+short time. The query service and the consoles need no special order.
+
+**Then the members,** as follows.
+
+Before you update a member from v0.7.5:
+
+1. Check that each follower is connected and has the same number of rows as
+   the leader. Do not start the update while a follower is behind.
+2. Look in the log of each member, from its last start on, for
+   `wal recovery: skipping unreadable wal` and for
+   `leaving wal`. v0.7.5 passed over a WAL file there. After the update, the
+   member can refuse new rows for this namespace. Read sections 3 and 4 of
+   [the repair guide](docs/guides/damaged-wal-file.md) before the update, and
+   copy the file to a place outside the member.
+3. Look for `below the leader's retained WAL — bootstrapping from blocks`. A
+   member with this line copied blocks from its leader, and v0.7.5 does not
+   check them. Do not make this member the leader before its update and the
+   check of `row_faults`. Do not start this member again with v0.7.5: update
+   it directly. A start of v0.7.5 removes a WAL file when the first row of the
+   file is in front of the end of the blocks, and the file can have rows that
+   no block of the member has. The start of this release keeps the file and
+   seals these rows.
+
+The update:
+
+1. Update the followers first, one at a time.
+2. After each one, read `row_faults` and `damaged_wal_files` in its
+   `GET /status`. A follower with missing rows gets them from its leader; a
+   leader of v0.7.5 can give them. Wait until `namespaces_missing_rows` and
+   `damaged_wal_files` are `0`. If a number stays above `0`, use the guide.
+   Write down `namespaces_displaced_rows` of each follower. It does not go
+   down by itself.
+3. Update the leader last. It tries to hand the lead to a follower before it
+   stops, so do step 2 for each follower first. In a group with more than one
+   follower, first make a follower with `0` in `namespaces_missing_rows` and
+   `namespaces_displaced_rows` the leader with a switchover, if there is one.
+   A rolling update does not wait for these numbers: update the followers by
+   hand first, or hold the rollout before the leader.
+4. Read `role`, `row_faults` and `damaged_wal_files` in `GET /status` of each
+   member again.
+5. If the leader has missing or displaced rows and a follower has `0` for
+   both, make that follower the leader with a switchover, immediately. A
+   member with missing rows then repairs itself when it follows. A member with
+   displaced rows does not: keep it a follower.
+
+The order for two members, when one of them has displaced rows
+(`namespaces_displaced_rows` above `0`, and an error with `displaced_in` in
+its log):
+
+- **The follower has them.** Update the follower first, then the leader. The
+  stop of the leader gives the lead to the follower, and a read there can
+  answer other rows. When the other member runs again, has the same number of
+  rows, and has `0` in step 4, give the lead back to it (step 5). Do not
+  leave the group between these steps.
+- **The leader has them.** The order is the same. v0.7.5 does not report this
+  fault, so you see it in step 4. The stop of the leader gave the lead to the
+  right member already. Leave it there.
+- **Both have them.** The log lines name the namespaces. See "Displaced rows"
+  in [the guide](docs/guides/missing-rows.md) before you choose the leader.
+
+Rollback:
+
+- A member can go back to v0.7.5 after a planned stop. Before that, this
+  release must have started on it one time, and you must have read
+  `row_faults` and `damaged_wal_files`. Both `namespaces_missing_rows` and
+  `damaged_wal_files` must be `0`: v0.7.5 does not refuse new rows for a
+  namespace with a damaged file, and its start can remove a WAL file with rows
+  that no block has.
+- v0.7.5 has no `row_faults`, and the faults in the list above come back.
 
 ## v0.7.5 (2026-12-20)
 
