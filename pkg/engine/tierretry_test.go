@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -688,11 +689,14 @@ func (s *stepTier) Delete(ctx context.Context, path string) error {
 }
 
 // The retry holds the namespace lock for one entry's check and delete, not
-// across many: a writer of the (absent) name waits for a tier delete or
-// two (Go's mutex lets the unlocker barge once before it hands off), and
-// once it has recreated the name the remaining entries are dropped with
+// across many: a writer of the (absent) name gets in between two of them,
+// and once it has recreated the name the remaining entries are dropped with
 // nothing deleted. The check and the delete of each entry
 // stay under one hold, so no recreate can fall between them.
+//
+// Go's mutex hands off to a waiter only after the waiter woke up one time and
+// lost. How many entries pass until then depends on the machine, so there are
+// many, and the test asks only that the writer did not wait for all of them.
 func TestARetryHoldsTheLockForOneEntryOnly(t *testing.T) {
 	dir := t.TempDir()
 	e := retryEngine(t, dir)
@@ -701,8 +705,8 @@ func TestARetryHoldsTheLockForOneEntryOnly(t *testing.T) {
 	e.s3 = flaky
 	ctx := context.Background()
 	var paths []string
-	for i, id := range []string{"b1", "b2", "b3", "b4"} {
-		paths = append(paths, s3Block(t, e, flaky.memTier, "ns", id, int64(5*i)))
+	for i := range 64 {
+		paths = append(paths, s3Block(t, e, flaky.memTier, "ns", fmt.Sprintf("b%d", i), int64(5*i)))
 	}
 
 	flaky.failWith(errS3Down)
@@ -722,9 +726,9 @@ func TestARetryHoldsTheLockForOneEntryOnly(t *testing.T) {
 		appended <- err
 	}()
 
-	time.Sleep(20 * time.Millisecond) // the writer is queued on the lock
 	steps := 0
 	for done := false; !done; {
+		time.Sleep(time.Millisecond) // let the writer run: it must stand in line, or wake
 		step.step <- struct{}{}
 		steps++
 		select {
@@ -738,8 +742,8 @@ func TestARetryHoldsTheLockForOneEntryOnly(t *testing.T) {
 		}
 	}
 
-	if steps > 2 {
-		t.Fatalf("the writer waited for %d tier deletes, want at most 2", steps)
+	if steps == len(paths) {
+		t.Fatalf("the writer waited for all %d tier deletes: the retry holds the lock across them", steps)
 	}
 
 	if left := <-passDone; left != 0 {

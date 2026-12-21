@@ -30,6 +30,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,6 +113,15 @@ func (e *Engine) TruncateToFork(
 		tag = fmt.Sprintf("t%d", time.Now().UnixNano())
 	}
 
+	// Rows behind a WAL file that could not be read cannot stay without the
+	// ones in it. The caller has the group's rows from the fork on, and the
+	// feed brings the ones before it too, so the cut goes down to that file.
+	// The file goes to the archive with the rest.
+	cut := fork
+	if damaged, ok := e.firstDamagedRow(namespace); ok {
+		cut = min(cut, damaged)
+	}
+
 	watermark, err := e.manifest.GetNamespaceRowCount(ctx, namespace)
 	if err != nil {
 		return nil, err
@@ -140,16 +150,19 @@ func (e *Engine) TruncateToFork(
 		e.dropLiveState(namespace, handle)
 	}
 
-	if fork < watermark {
+	if cut < watermark {
 		report.Mode = "namespace"
 		err = e.archiveWholeNamespace(ctx, namespace, archiveDir, report)
 	} else {
 		report.Mode = "suffix"
-		err = e.archiveSuffix(ctx, namespace, fork, archiveDir, report)
+		err = e.archiveSuffix(ctx, namespace, cut, archiveDir, report)
 	}
 
 	if err != nil {
-		return nil, err
+		// The live state is down and some files may have moved. Stand the
+		// namespace up from what is there, so that the next try starts from
+		// the true head and knows each file that cannot be read.
+		return nil, errors.Join(err, e.recoverNamespace(ctx, namespace))
 	}
 
 	// Descriptor: the quarantine is self-describing.
@@ -164,8 +177,14 @@ func (e *Engine) TruncateToFork(
 	}
 
 	e.invalidateSizes(namespace)
+	if _, marked := e.rowFaults.Load(namespace); marked {
+		if _, err := e.CheckRows(ctx, namespace); err != nil {
+			e.logger.Warn("truncate: check of the block positions failed", "namespace", namespace, "error", err)
+		}
+	}
+
 	e.logger.Warn("forked suffix archived",
-		"namespace", namespace, "mode", report.Mode, "fork", fork, "head", head,
+		"namespace", namespace, "mode", report.Mode, "fork", fork, "cut", cut, "head", head,
 		"rows_archived", report.Rows, "archive", report.Dir)
 	return report, nil
 }
@@ -180,9 +199,23 @@ func (e *Engine) archiveSuffix(ctx context.Context, namespace string, fork int64
 	}
 
 	for _, path := range files {
-		res, err := wal.Replay(path)
+		res, err := e.replayWAL(namespace, path)
+		if row, ok := walFileRow(path); err != nil && ok && row >= fork {
+			// All of it is past the cut, whatever it holds.
+			if err := os.Rename(path, filepath.Join(archiveDir, filepath.Base(path))); err != nil {
+				return err
+			}
+
+			report.Files++
+			continue
+		}
+
 		if err != nil {
 			return fmt.Errorf("truncate: replay %s: %w", path, err)
+		}
+
+		if res == nil {
+			continue // no rows in it, and it is gone
 		}
 
 		start := res.Header.RowStart

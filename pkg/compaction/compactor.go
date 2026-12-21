@@ -135,7 +135,7 @@ type Compactor struct {
 	logger   *slog.Logger
 
 	// mixedColumns counts noteMixedColumns' columns; mixedLogged holds the
-	// keys it has logged.
+	// keys it and logOnce have logged.
 	mixedColumns atomic.Int64
 	mixedLogged  sync.Map
 
@@ -211,6 +211,7 @@ func (c *Compactor) Compact(ctx context.Context, namespace string) error {
 	}
 
 	start := time.Now()
+	c.reportUnmergeable(namespace, blocks)
 	batches := c.planMerge(ctx, blocks)
 
 	c.logger.Debug("compaction planned",
@@ -253,6 +254,12 @@ const maxBlocksPerBatch = 100
 // planMerge groups blocks into batches that can be merged without exceeding
 // MaxRowsPerFile or MaxBytesPerFile (RFC-0022 D-M10). Batches are also capped
 // at maxBlocksPerBatch to limit memory usage.
+//
+// A merged block has one row for each position from its first source's start
+// to its last source's end. So a batch holds only blocks that follow each
+// other with no gap and no overlap, and only blocks that have one row for each
+// of their positions. Anything else would move the rows behind it to other
+// positions, and nothing could find that later.
 func (c *Compactor) planMerge(ctx context.Context, blocks []*types.Block) [][]*types.Block {
 	var batches [][]*types.Block
 	var current []*types.Block
@@ -265,11 +272,16 @@ func (c *Compactor) planMerge(ctx context.Context, blocks []*types.Block) [][]*t
 	}
 
 	for _, block := range blocks {
+		if !rowsPerPosition(block) {
+			continue // the next block does not follow the batch, so the batch ends here too
+		}
+
 		size := c.blockBytes(ctx, block)
+		follows := len(current) == 0 || block.RowStart == current[len(current)-1].RowEnd+1
 
 		exceedsRows := currentRows+block.RowCount > c.config.MaxRowsPerFile
 		exceedsBytes := currentBytes+size > maxBytes
-		if (exceedsRows || exceedsBytes || len(current) >= maxBlocksPerBatch) && len(current) > 0 {
+		if (!follows || exceedsRows || exceedsBytes || len(current) >= maxBlocksPerBatch) && len(current) > 0 {
 			if len(current) > 1 {
 				batches = append(batches, current)
 			}
@@ -434,13 +446,20 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 		return nil
 	}
 
+	first, last := blocks[0].RowStart, blocks[len(blocks)-1].RowEnd
+	if int64(totalRows) != last-first+1 {
+		// The files do not hold what the manifest says of them.
+		_ = targetStorage.Delete(ctx, path)
+		return fmt.Errorf("the blocks of rows %d to %d have %d rows in their files; they stay as they are", first, last, totalRows)
+	}
+
 	newBlock := &types.Block{
 		ID:        blockID,
 		Namespace: namespace,
 		Tier:      targetTier,
 		Path:      path,
-		RowStart:  blocks[0].RowStart,
-		RowEnd:    blocks[len(blocks)-1].RowEnd,
+		RowStart:  first,
+		RowEnd:    last,
 		RowCount:  totalRows,
 		Status:    types.BlockStatusActive,
 		CreatedAt: time.Now().UTC(),
@@ -509,6 +528,39 @@ func (c *Compactor) noteMixedColumns(namespace string, report parquet.Report) {
 				"namespace", namespace, "column", column)
 		}
 	}
+}
+
+// rowsPerPosition says that a block has one row for each of its positions.
+func rowsPerPosition(b *types.Block) bool {
+	return int64(b.RowCount) == b.RowEnd-b.RowStart+1
+}
+
+// reportUnmergeable logs, once for each block and process, what planMerge
+// passes over: a block whose rows do not match its positions, and two blocks
+// with a gap or an overlap between them.
+func (c *Compactor) reportUnmergeable(namespace string, blocks []*types.Block) {
+	next := int64(0)
+	for i, b := range blocks {
+		if !rowsPerPosition(b) {
+			c.logOnce(namespace, "rows", b.ID, "compaction: a block does not have one row for each position; it is not merged",
+				"row_start", b.RowStart, "row_end", b.RowEnd, "row_count", b.RowCount)
+		}
+
+		if i > 0 && b.RowStart != next {
+			c.logOnce(namespace, "gap", b.ID, "compaction: two blocks do not follow each other; they are not merged",
+				"block_starts_at", b.RowStart, "blocks_before_end_at", next)
+		}
+
+		next = max(next, b.RowEnd+1)
+	}
+}
+
+func (c *Compactor) logOnce(namespace, kind, blockID, message string, args ...any) {
+	if _, logged := c.mixedLogged.LoadOrStore(namespace+"\x00"+kind+"\x00"+blockID, true); logged {
+		return
+	}
+
+	c.logger.Error(message, append([]any{"namespace", namespace, "block_id", blockID}, args...)...)
 }
 
 // ForgetNamespace drops the namespace's log-once keys (the engine calls it

@@ -249,6 +249,14 @@ func writeAppendError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 
+	if errors.Is(err, engine.ErrWALDamaged) {
+		// Not transient, and nothing the client can do. The path in the
+		// error is for the operator: the member logs it at its start.
+		writeCapError(w, http.StatusInternalServerError,
+			"the namespace takes no new rows: one of its files on the member is damaged, and an operator must repair it", "wal_damaged")
+		return
+	}
+
 	if errors.Is(err, engine.ErrIndexOpenBusy) {
 		// Transient: every index-store opener slot is taken by other
 		// namespaces' first touches (PERF-4). Refused, never queued — the

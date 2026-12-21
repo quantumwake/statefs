@@ -138,6 +138,13 @@ storage instead — **directly from the sealed blocks**, which are the real
 history. That transfer SHIPPED as P10 (2026-07-27): `BlockBootstrap` fetches the leader's sealed block files over the feed connection and is the DEFAULT; without
 one, the node logs the situation and waits.
 
+It fetches the blocks with rows that the member lacks below the leader's last
+sealed row, wherever they are, not only those above its head. The engine adds
+only positions that no local block has, and removes a WAL file only when blocks
+have each of its rows. A follower also calls `BlockBootstrap.Repair`, one time
+for each leader and term, for namespaces with
+[missing rows](../docs/guides/missing-rows.md).
+
 This port is what will make the full join-from-scratch story work: a brand
 new member joins as a replica, bootstraps from blocks, catches up on the
 feed, and from then on is a normal member — including being promotable to

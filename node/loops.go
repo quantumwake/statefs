@@ -178,6 +178,20 @@ func (n *Node) enactPromotion(ctx context.Context, term int64) {
 	n.role.Store(int32(RolePrimary))
 	n.door.Open()
 	n.log.Info("promotion enacted — leading", "instance", n.cfg.InstanceID, "term", term)
+	n.logLeadsWith(term, n.eng.NamespacesMissingRows(),
+		"this member leads and its blocks do not have every row of some namespaces; another member of the group can have them")
+	n.logLeadsWith(term, n.eng.NamespacesDisplacedRows(),
+		"this member leads and has rows of some namespaces at other positions, so a read can answer other rows; give the lead to a member without this fault (docs/guides/missing-rows.md)")
+}
+
+// logLeadsWith logs an error that names the first namespaces with a fault, and
+// nothing when there is none.
+func (n *Node) logLeadsWith(term int64, names []string, fault string) {
+	if len(names) == 0 {
+		return
+	}
+
+	n.log.Error(fault, "term", term, "count", len(names), "first", names[:min(len(names), 20)])
 }
 
 // enactDemotion fences our own feed at the new term (established streams
@@ -1448,6 +1462,7 @@ func (n *Node) followLoop(ctx context.Context) {
 			n.pendingGate.CompareAndSwap(gate, 0)
 		}
 
+		n.repairMissingRows(ctx, primary)
 		err = n.followOnce(ctx, primary)
 		switch {
 		case errors.Is(err, replication.ErrFenced):
@@ -1482,6 +1497,34 @@ func (n *Node) followLoop(ctx context.Context) {
 			n.sleep(ctx, backoff)
 		}
 	}
+}
+
+// repairMissingRows asks the leader for rows that this member's blocks lack
+// below their end (Engine.CheckRows). The follow loop would never ask: the
+// heads of the two members are equal, or this one is only behind at the end.
+// It asks each leader once in a term, and it never stops the follow loop.
+func (n *Node) repairMissingRows(ctx context.Context, primary cluster.Instance) {
+	boot, ok := n.cfg.Bootstrap.(*BlockBootstrap)
+	names := n.eng.NamespacesMissingRows()
+	if !ok || len(names) == 0 {
+		n.repairedFrom = ""
+		return
+	}
+
+	source := fmt.Sprintf("%s term %d", primary.ID, n.Term())
+	if n.repairedFrom == source {
+		return
+	}
+
+	installed, err := boot.Repair(ctx, primary)
+	if err != nil {
+		n.log.Warn("repair of missing rows failed; will retry", "primary", primary.ID, "error", err)
+		return
+	}
+
+	n.repairedFrom = source
+	n.log.Info("repair of missing rows done", "primary", primary.ID,
+		"namespaces", len(names), "blocks_installed", installed, "namespaces_still_missing_rows", len(n.eng.NamespacesMissingRows()))
 }
 
 // runGate verifies this member's history against the fork point recorded

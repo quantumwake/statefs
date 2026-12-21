@@ -120,6 +120,10 @@ type FeedClient struct {
 	opts   ClientOptions
 	log    *slog.Logger
 
+	// follows writes the line of each follow, and one line for many that come
+	// after a wait for room.
+	follows *followLog
+
 	// sleep waits out a reconnect backoff without outliving ctx. It is a seam
 	// for tests: overriding it lets a test observe the requested backoff
 	// durations (and assert they grow, then reset) without the test itself
@@ -149,11 +153,12 @@ func NewFeedClient(
 	}
 
 	return &FeedClient{
-		rpc:    replicafeedpb.NewReplicaFeedClient(conn),
-		engine: engine,
-		member: member,
-		opts:   opts.withDefaults(),
-		log:    logger,
+		rpc:     replicafeedpb.NewReplicaFeedClient(conn),
+		engine:  engine,
+		member:  member,
+		opts:    opts.withDefaults(),
+		log:     logger,
+		follows: newFollowLog(logger, "feed: following again after a wait for room in the write budget"),
 		sleep: func(ctx context.Context, d time.Duration) {
 			select {
 			case <-ctx.Done():
@@ -178,8 +183,18 @@ func (c *FeedClient) skipped(namespace string) bool {
 // a stream that DID make progress before failing resets to the floor, so a
 // one-off blip on an otherwise-healthy follower reconnects promptly. It
 // also ends clean (nil) once opts.Skip names the namespace (RFC-0029 I-5).
+//
+// When this engine's write budget has no room for a batch, Run ends the
+// session, waits for the room, and follows again from its own head, which is
+// the first row of that batch. The wait holds nothing: not the batch here, and
+// no pull on the leader, which would keep one per namespace in memory for as
+// long as a stream does not read. The leader keeps the WAL files past our
+// mark, and it ships the same rows again.
 func (c *FeedClient) Run(ctx context.Context, namespace string) error {
 	backoff := c.opts.ReconnectBackoff
+	room := c.engine.ApplyRoom()
+	defer room.Release()
+	waited := false // the next session comes from a wait for room
 
 	for {
 		// A namespace guarded since the last attempt is not re-followed: a
@@ -188,10 +203,22 @@ func (c *FeedClient) Run(ctx context.Context, namespace string) error {
 			return nil
 		}
 
-		progressed, err := c.followOnce(ctx, namespace)
+		progressed, err := c.followOnce(ctx, namespace, room, waited)
+		waited = false
 		if progressed {
 			backoff = c.opts.ReconnectBackoff
 		}
+
+		var full *noRoomError
+		if errors.As(err, &full) {
+			err = room.Wait(ctx, full.bytes)
+			if err == nil {
+				waited = true
+				continue
+			}
+		}
+
+		room.Release()
 
 		// Clean exits pass through unchanged. A server-side clean close
 		// (idle eviction) ends this session: the FollowAll supervisor — or
@@ -226,7 +253,20 @@ func (c *FeedClient) Run(ctx context.Context, namespace string) error {
 // the error (or before ctx ended) — Run's progress signal for resetting the
 // reconnect backoff: a stream that ships real rows before failing is not the
 // hot-loop-on-a-stuck-row case that backoff exists to bound.
-func (c *FeedClient) followOnce(ctx context.Context, ns string) (bool, error) {
+//
+// room is the write-budget room this namespace has in hand, from a wait or
+// none. A batch that finds no room ends the session with a noRoomError.
+// waited says that the session goes on after such a wait.
+func (c *FeedClient) followOnce(ctx context.Context, ns string, room *engine.ApplyRoom, waited bool) (bool, error) {
+	// A namespace with a damaged WAL file takes no rows until an operator
+	// repairs it (engine.WALDamage). Ask before the handshake: that could
+	// answer "bootstrap required", which ends the follow of every namespace,
+	// and the bootstrap could not install here either. Run tries again with
+	// its backoff, so the repair needs no restart.
+	if err := c.engine.WALDamage(ns); err != nil {
+		return false, err
+	}
+
 	// Resume position = OUR OWN durable head, never remote state.
 	head, err := c.engine.Head(ctx, ns)
 	if err != nil {
@@ -253,6 +293,9 @@ func (c *FeedClient) followOnce(ctx context.Context, ns string) (bool, error) {
 	// blocked in Send on a stream nobody reads ...
 	subCtx, cancelSub := context.WithCancel(ctx)
 	defer cancelSub()
+	if waited {
+		subCtx = sayWaited(subCtx)
+	}
 
 	sub, err := c.rpc.Subscribe(subCtx, &replicafeedpb.SubscribeRequest{
 		Namespace: ns, Member: c.member, Term: term, From: head,
@@ -320,7 +363,7 @@ func (c *FeedClient) followOnce(ctx context.Context, ns string) (bool, error) {
 		return false, fmt.Errorf("register mark: %w", err)
 	}
 
-	c.log.Info("feed: following", "namespace", ns, "member", c.member, "from", head, "term", term)
+	c.follows.add("feed: following", waited, "namespace", ns, "member", c.member, "from", head, "term", term)
 
 	// The apply loop: receive a batch, apply idempotently, ack the new head.
 	// progressed tracks whether ANY batch was applied this session — Run's
@@ -348,7 +391,13 @@ func (c *FeedClient) followOnce(ctx context.Context, ns string) (bool, error) {
 		// Heartbeat = we are at head; nothing to apply.
 		batch := entry.GetBatch()
 		if batch == nil {
+			room.Release() // caught up
 			continue
+		}
+
+		size := payloadBytes(batch.Records)
+		if !room.Take(size) {
+			return progressed, &noRoomError{bytes: size}
 		}
 
 		// Guarded while this stream was open (RFC-0029 I-5): end it clean
@@ -382,6 +431,11 @@ func (c *FeedClient) followOnce(ctx context.Context, ns string) (bool, error) {
 			return progressed, fmt.Errorf("apply at %d: %w", batch.StartPosition, err)
 		}
 
+		room.Spend(size)
+		if res.RowEnd+1 >= hs.Head {
+			room.Release() // it has the rows that it waited for: let the next one in
+		}
+
 		progressed = true
 
 		// Ack: our durable head moved to RowEnd+1.
@@ -389,6 +443,27 @@ func (c *FeedClient) followOnce(ctx context.Context, ns string) (bool, error) {
 			return progressed, fmt.Errorf("report mark: %w", err)
 		}
 	}
+}
+
+// noRoomError ends a session whose next batch has no room in this engine's
+// write budget. It is not a failure of the stream: Run waits for the room.
+type noRoomError struct {
+	bytes int64 // the size of that batch
+}
+
+func (e *noRoomError) Error() string {
+	return fmt.Sprintf("no room in the write budget for %d bytes", e.bytes)
+}
+
+// payloadBytes is what a batch costs the write budget: its WAL payloads, and
+// they travel in the WAL's own encoding.
+func payloadBytes(records [][]byte) int64 {
+	var n int64
+	for _, payload := range records {
+		n += int64(len(payload))
+	}
+
+	return n
 }
 
 // mapStreamErr classifies a Subscribe.Recv failure into the client's error

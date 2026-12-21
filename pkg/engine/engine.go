@@ -30,6 +30,7 @@ import (
 	"github.com/quantumwake/statefs/pkg/parquet"
 	"github.com/quantumwake/statefs/pkg/tier"
 	"github.com/quantumwake/statefs/pkg/types"
+	"github.com/quantumwake/statefs/pkg/wal"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -112,6 +113,9 @@ type Engine struct {
 	// sealErr, when set (tests only), injects a seal failure to exercise the
 	// sealer's retry / give-up paths.
 	sealErr func() error
+	// wrapWAL, when set (tests only), wraps the file of each WAL segment the
+	// engine opens, so a test can fail a write, a sync or a close.
+	wrapWAL func(wal.File) wal.File
 	// beforeListBlocks, when set (tests only), is invoked in MaterializeLocal after
 	// the tail snapshot + watermark capture and before ListBlocks, so a test can
 	// deterministically commit a seal in that window and assert the watermark
@@ -123,6 +127,11 @@ type Engine struct {
 	// it has exited.
 	walStop chan struct{}
 	walDone chan struct{}
+
+	// reliefStop ends the write-budget relief (budget_relief.go); nil when
+	// it is not running. reliefDone is closed when its goroutine has exited.
+	reliefStop context.CancelFunc
+	reliefDone chan struct{}
 
 	// nsSizes holds the per-namespace running size counters (sizes.go):
 	// seeded once from the manifest, then fed by seals, invalidated by
@@ -150,9 +159,16 @@ type Engine struct {
 	// unbounded behavior, exactly).
 	writeBudget *writeBudget
 
+	// rowFaults holds what CheckRows found wrong, by namespace.
+	rowFaults sync.Map
+
 	// deleteGens holds each namespace's delete generation (deletegen.go,
 	// RFC-0029 C3 step 9). Never wiped by a delete.
 	deleteGens sync.Map
+
+	// damaged holds, for each namespace with a WAL file that recovery could
+	// not read, those files (wal_damage.go). The namespace takes no new rows.
+	damaged sync.Map
 
 	// tierRetry is the durable list of failed tier deletes and its retry
 	// loop (tierretry.go, RFC-0029 C3 step 8); nil when
@@ -164,6 +180,10 @@ type Engine struct {
 	// ("install", "fill", "append-at"), so a test can run DeleteNamespace
 	// in exactly the window the delete generation guards.
 	beforeCommit func(site string)
+
+	// installStep, when set (tests only), runs behind each step of an install
+	// that changes a file or the manifest (coverage.go).
+	installStep func(step string)
 }
 
 // NewEngine creates a new storage engine with local disk storage.
@@ -264,12 +284,17 @@ func newEngineWithDeps(config Config, logger *slog.Logger, m types.Manifest, loc
 			return nil, fmt.Errorf("wal recovery: %w", err)
 		}
 		e.startWALSweeper()
+		e.startBudgetRelief()
 	}
 
 	// PERF-3: every namespace's sealed head in one query, so a cold
 	// namespace's Head is a memory read from the first heartbeat on.
 	if err := e.seedHeads(context.Background()); err != nil {
 		e.logger.Warn("seed namespace heads failed; heads will be read on first touch", "error", err)
+	}
+
+	if err := e.checkAllRows(context.Background()); err != nil {
+		e.logger.Warn("check of the block positions failed; the next start does it again", "error", err)
 	}
 
 	// The index janitor starts only once nothing above can fail: a failed
@@ -386,7 +411,8 @@ func (e *Engine) enter() (func(), error) {
 //  1. GATE: mark closed under the write lock — this waits for every
 //     in-flight public operation to finish and refuses (ErrClosed) all
 //     that follow. Idempotent: a second Close returns nil immediately.
-//  2. Stop the age sweeper (no new rotation-driven seals).
+//  2. Stop the age sweeper and the write-budget relief (no new
+//     rotation-driven seals).
 //  3. Stop the sealer (drains its queue: pending segments seal+retire).
 //  4. Synchronously seal remaining ACTIVE segments — no unsealed tail is
 //     left for the next start's recovery.
@@ -403,6 +429,7 @@ func (e *Engine) Close() error {
 
 	e.closed = true
 	e.closeMu.Unlock()
+	e.writeBudget.close()
 
 	e.stopCompactor()
 	e.stopTierRetry()
@@ -413,6 +440,7 @@ func (e *Engine) Close() error {
 		// the WAL + recovery. Stopping the sealer before sealAllSegments avoids
 		// a double-seal race.
 		e.stopWALSweeper()
+		e.stopBudgetRelief()
 		e.stopSealer()
 		e.sealAllSegments(context.Background())
 		e.stopMetrics()
