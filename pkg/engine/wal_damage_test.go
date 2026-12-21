@@ -515,7 +515,7 @@ func TestRecoveryThatCannotRemoveAFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{path, path + wal.StagingSuffix} {
+	for _, name := range []string{path, path + ".new"} {
 		if err := os.WriteFile(name, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -529,7 +529,7 @@ func TestRecoveryThatCannotRemoveAFile(t *testing.T) {
 	lock(0o555)
 	defer func() { _ = os.Chmod(filepath.Dir(path), 0o755) }()
 	e2, log := openLogged(t, cfg)
-	if _, ok := log.line("WARN", path+wal.StagingSuffix); !ok {
+	if _, ok := log.line("WARN", path+".new"); !ok {
 		t.Error("no warning names the staging file that stays")
 	}
 	if _, err := e2.Append(context.Background(), "ns", makeRecs(0, 1)); !errors.Is(err, ErrWALDamaged) || !strings.Contains(err.Error(), "permission denied") {

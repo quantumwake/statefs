@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 
@@ -61,10 +62,13 @@ type Writer struct {
 	bytes int64 // payload bytes written (record payloads only), for byte-based rotation
 }
 
-// StagingSuffix ends the name a WAL file has while Create writes its header.
-// It is not a WAL file: only recovery looks for one, to remove what a crash
-// left.
-const StagingSuffix = ".new"
+// stagingSuffix ends the name a WAL file has while Create writes its header.
+const stagingSuffix = ".new"
+
+// StagingPattern matches, in a WAL directory, each file that Create has not
+// published. They are not WAL files: only recovery looks for them, to remove
+// what a crash left.
+const StagingPattern = "*.wal*" + stagingSuffix
 
 // Create opens a brand-new WAL file at path and writes its header. It fails if
 // the file already exists, so a stale WAL is never silently appended to.
@@ -77,8 +81,8 @@ const StagingSuffix = ".new"
 // namespace's next segment for ever.
 //
 // The link fails if path exists, so the check and the creation are one step.
-// Two calls for one path must still not run at the same time, because they
-// share the staging name. The engine calls it under the namespace lock.
+// Each call has its own staging file. So when two calls for one path run at
+// the same time, one gets the Writer and the other fails.
 func Create(path, namespace string, rowStart, createdAtUnixNano int64) (*Writer, error) {
 	if _, err := os.Lstat(path); err == nil {
 		return nil, fmt.Errorf("create wal: %w", &os.PathError{Op: "create", Path: path, Err: os.ErrExist})
@@ -90,27 +94,26 @@ func Create(path, namespace string, rowStart, createdAtUnixNano int64) (*Writer,
 		CreatedAtUnixNano: createdAtUnixNano,
 		Namespace:         namespace,
 	}
-	staging := path + StagingSuffix
-	f, err := stage(staging, hdr)
+	f, err := stage(path, hdr)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := publish(staging, path); err != nil {
+	if err := publish(f.Name(), path); err != nil {
 		f.Close()
-		os.Remove(staging)
+		os.Remove(f.Name())
 		return nil, err
 	}
 
 	return &Writer{f: f, bw: bufio.NewWriter(f), path: path, hdr: hdr}, nil
 }
 
-// stage writes a file with only a header under the staging name and makes its
-// bytes durable. A staging file that a crash left goes away first: no reader
-// knows that name. It must not be written over, because it can be a second
-// name of a file that publish linked.
-func stage(staging string, hdr Header) (*os.File, error) {
-	os.Remove(staging)
+// stage writes a file with only a header beside path and makes its bytes
+// durable. The name is new for each call and never one that is there: that
+// file can belong to another call, or be a second name of a file that publish
+// linked before a crash.
+func stage(path string, hdr Header) (*os.File, error) {
+	staging := fmt.Sprintf("%s.%016x%s", path, rand.Uint64(), stagingSuffix)
 	f, err := os.OpenFile(staging, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("create wal %s: %w", staging, err)
@@ -151,13 +154,15 @@ func publish(staging, path string) error {
 // hardLink is os.Link; a test puts a file system with no hard links here.
 var hardLink = os.Link
 
-// link moves staging to path, and fails if path exists. On a file system with
-// no hard links it falls back to a check and a rename, which are two steps.
+// link moves staging to path, and fails if path exists. A file system with no
+// hard links gets a rename, which would replace a file. So an empty file takes
+// the name first, and only the call that made it renames. A crash between the
+// two leaves the empty file, and recovery removes it: it holds no row.
 func link(staging, path string) error {
 	err := hardLink(staging, path)
 	if err == nil {
 		killpoint.At(killpoint.WALLinked)
-		os.Remove(staging) // a leftover is harmless: see stage and recovery
+		os.Remove(staging) // a leftover is harmless: recovery removes it
 		return nil
 	}
 
@@ -165,16 +170,18 @@ func link(staging, path string) error {
 		return err
 	}
 
-	_, err = os.Lstat(path)
-	if err == nil {
-		return os.ErrExist
-	}
-
-	if !errors.Is(err, os.ErrNotExist) {
+	claim, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
 		return err
 	}
 
-	return os.Rename(staging, path)
+	claim.Close()
+	if err := os.Rename(staging, path); err != nil {
+		os.Remove(path)
+		return err
+	}
+
+	return nil
 }
 
 // OpenForAppend reopens an existing WAL file for continued appends after crash
