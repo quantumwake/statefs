@@ -107,7 +107,7 @@ func TestRouteAnswer_TenantWall(t *testing.T) {
 	// namespaces of a tenant it created (D-A3), and nothing else: another
 	// application's tenant gets the same 404 as an unpinned name.
 	app := func(membership string) string {
-		return mint(auth.Claims{"sub": "app", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-cluster", "membership": membership})
+		return mint(auth.Claims{"sub": "app", "identity": "i-app", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-cluster", "membership": membership})
 	}
 	if code, body := get("/api/v1/cluster/route/mine", app("app-m1")); code != http.StatusOK {
 		t.Fatalf("application routing a tenant it created: %d %s, want 200", code, body)
@@ -206,7 +206,7 @@ func TestRouteAnswer_FailsClosed(t *testing.T) {
 	seat := func(membership string, caps ...string) string {
 		return mint(auth.Claims{"sub": membership, "identity": "i-" + membership, "tenant": "acme", "tenant_id": "t-a", "membership": membership, "caps": caps})
 	}
-	app := mint(auth.Claims{"sub": "app", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-cluster", "membership": "app-m1"})
+	app := mint(auth.Claims{"sub": "app", "identity": "i-app", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-cluster", "membership": "app-m1"})
 	boom := errors.New("store down")
 
 	// The baseline: each of these routes when nothing fails.

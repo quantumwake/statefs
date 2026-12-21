@@ -473,6 +473,8 @@ func TestRouteAnswer_ClusterSeats(t *testing.T) {
 		{"manage, a tenant's namespace", auth.Claims{"caps": []string{"manage"}}, "owned", http.StatusOK},
 		{"manage, a stopped session", auth.Claims{"caps": []string{"manage"}, "sponsor_signin": true}, "owned", http.StatusNotFound},
 		{"read and write, no manage", auth.Claims{"caps": []string{"read", "write"}}, "owned", http.StatusNotFound},
+		{"manage with no membership", auth.Claims{"caps": []string{"manage"}, "membership": ""}, "owned", http.StatusNotFound},
+		{"manage with no identity", auth.Claims{"caps": []string{"manage"}, "identity": ""}, "owned", http.StatusNotFound},
 	} {
 		claims := auth.Claims{"sub": "ops", "identity": "i-ops", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-cluster", "membership": "m-ops"}
 		for k, v := range c.claims {

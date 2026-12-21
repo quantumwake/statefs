@@ -732,7 +732,8 @@ func (s *Server) ticketVerifier(ctx context.Context) (*ticket.Verifier, error) {
 //
 //   - A seat routes a namespace of its own tenant when it could mint a read
 //     or a write ticket there (mayMintTicket). A token that names a tenant
-//     and no seat mints no ticket, so it routes nothing.
+//     and no seat mints no ticket, so it routes nothing; _cluster is no
+//     exception.
 //   - A session that the ticket route refuses for its sponsor or its
 //     credential (sessionDenial) routes nothing, a cluster seat's included.
 //   - An application mints no ticket. It routes the namespaces of the
@@ -759,6 +760,12 @@ func (s *Server) tenantMayRoute(r *http.Request, namespace string) bool {
 		return true
 	}
 
+	// Before the operator's branch: a token of _cluster with no seat mints
+	// no ticket either.
+	if !seated {
+		return false
+	}
+
 	if d := s.sessionDenial(r.Context(), id); d != nil {
 		if d.err != nil {
 			s.log.Error("session check failed on route", "namespace", namespace, "error", d.err)
@@ -778,10 +785,6 @@ func (s *Server) tenantMayRoute(r *http.Request, namespace string) bool {
 		}
 
 		return s.applicationMayRoute(r.Context(), id, namespace)
-	}
-
-	if !seated {
-		return false
 	}
 
 	nsTenant, owner, found, err := s.identity.NamespaceOwner(r.Context(), namespace)
