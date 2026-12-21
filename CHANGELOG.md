@@ -50,6 +50,12 @@
   change is additive, no row is changed at boot, and an older directory can
   run beside it. The rule holds when every directory pod runs this release.
 
+### Added
+
+- statefs-directory chart: `strategy`. Empty by default, and the rendered
+  Deployment is unchanged. `Recreate` stops every old directory pod before
+  the first new one starts. `RollingUpdate` names today's behavior.
+
 ### Fixed
 
 - `GET /api/v1/cluster/route/{id}` answers a seat only where that seat
