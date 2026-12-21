@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Compaction merges only blocks that follow each other, and only blocks with
+  one row for each position. Before, it merged over a gap or an overlap, and
+  the rows behind it moved to other positions. It logs each block that it
+  passes over, one time.
+
 ## v0.7.5 (2026-12-20)
 
 ### Added
