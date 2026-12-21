@@ -11,7 +11,7 @@ import { useResource } from '../../lib/cache'
 import { kindOf } from '../../lib/kinds'
 import { personName } from '../../lib/people'
 import { useOpenRows, rowId } from '../../lib/openRows'
-import { trashOf, leftWords, due, mayRestore, refusedWords } from '../../lib/trash'
+import { trashOf, leftWords, due, mayRestore, backWords, refusedWords } from '../../lib/trash'
 import { Page, Empty, ErrorLine, Prop, Tag, KindTag, Hint, fmtDate, muted, nsLabel, short } from '../../ui/bits'
 
 // The most rows that the directory answers.
@@ -60,9 +60,9 @@ export default function Trash({ ctx, onBack }) {
     const name = nsLabel(n)
     setBusy(n.namespace)
     try {
-      await api.restoreNamespace(n.namespace)
+      const out = await api.restoreNamespace(n.namespace)
       ctx.log(`restored ${name}`)
-      setSaid({ text: `${name} is back, with its data and with the access that everyone had.`, id: n.namespace })
+      setSaid({ text: backWords(out, name), id: n.namespace })
     } catch (e) {
       const text = refusedWords(e, name)
       ctx.log(text)

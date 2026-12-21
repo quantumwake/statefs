@@ -549,9 +549,12 @@ export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onR
         )}
       </div>
       <ConvertDialog ns={converting ? ns : null} onClose={() => setConverting(false)} onDone={onRefresh} log={log} />
-      <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Delete namespace"
-        content={deleteWords(ns, trash)}
-        onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); remove() }} />
+      <TerminalDialog isOpen={confirm} onClose={() => setConfirm(false)} title="Delete namespace" width="30rem">
+        <div className="grid gap-3">
+          <p className="m-0 text-[13px] leading-relaxed text-studio-text">{deleteWords(ns, trash)}</p>
+          <DialogActions onCancel={() => setConfirm(false)} onOk={() => { setConfirm(false); remove() }} ok="Delete" />
+        </div>
+      </TerminalDialog>
     </div>
   )
 }

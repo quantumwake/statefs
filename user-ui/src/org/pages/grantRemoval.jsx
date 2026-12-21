@@ -13,6 +13,7 @@
 // team grant on its own namespace). This file reads and words; it grants nothing.
 import { useState, useCallback } from 'react'
 import { TerminalButton, TerminalDialogConfirmation } from '@quantumwake/terminal-ux-components'
+import { holds } from '../../lib/caps'
 import { api, session } from '../../api'
 import { invalidate } from '../../lib/cache'
 import { isDirect } from '../../lib/allowedKinds'
@@ -161,9 +162,7 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {
 // The owner of a namespace, with "own", may remove a team grant on it (rule 8
 // keeps the rest for an administrator). `meta` is the record of the namespace.
 export function ownsNamespace(meta) {
-  const caps = session.claims().caps
-  const ownCap = !Array.isArray(caps) || caps.includes('own') || caps.includes('manage')
-  return ownCap && !!meta?.owner_membership_id && meta.owner_membership_id === session.claims().membership
+  return holds(session.claims(), 'own') && !!meta?.owner_membership_id && meta.owner_membership_id === session.claims().membership
 }
 
 // teamsOf: the teams that a row has: the ones that give it, or the ones that a

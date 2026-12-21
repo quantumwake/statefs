@@ -12,6 +12,7 @@ const row = (id, name, days_left, over = {}) => ({ namespace: id, display_name: 
 const A = row('n-orders', 'orders', 1)
 const B = row('n-trades', 'trades', 12, { deleted_by: null, owner_membership_id: null })
 const GONE = row('n-gone', 'gone', 0)
+const NONE = { error: 'namespace trash not enabled' }
 const TRASH = '/api/v1/cluster/namespaces?deleted=true'
 const RESTORE = '/api/v1/cluster/namespaces/n-orders/restore'
 const LIVE = { namespace: 'n-live', display_name: 'live', owner_membership_id: 'm-alice', scope: {}, pinned_at: '2026-12-01T00:00:00Z' }
@@ -69,7 +70,7 @@ describe('the list', () => {
     await show({ trash: [] })
     expect(await screen.findByText('No deleted namespaces')).toBeTruthy()
     cleanup(); signOut(); clear()
-    await show({ routes: { [TRASH]: { status: 503, body: { error: 'namespace trash not enabled' } } } })
+    await show({ routes: { [TRASH]: { status: 503, body: NONE } } })
     expect(await screen.findByText('Deleted namespaces are not kept')).toBeTruthy()
     cleanup(); signOut(); clear()
     await show({ routes: { [TRASH]: { status: 500, body: { error: 'boom' } } } })
@@ -77,7 +78,21 @@ describe('the list', () => {
   })
 })
 
+describe('the note at the limit of the list', () => {
+  it.each([[1000, true], [999, false]])('%i rows: %s', async (n, noted) => {
+    await show({ trash: Array.from({ length: n }, (_, i) => row(`n-${i}`, `x${i}`, 9, { purge_started: true })) })
+    await screen.findByText('x0')
+    expect(!!screen.queryByText(/^These are the 1,000 that are removed first\. There can be more\.$/)).toBe(noted)
+  }, 30000)
+})
+
 describe('Restore', () => {
+  it('says when the namespace is still cordoned', async () => {
+    await show({ routes: { [RESTORE]: { namespace: 'n-orders', restored: true, cordoned: true } } })
+    fireEvent.click(await button('Restore orders'))
+    expect(await screen.findByText(/nobody can write to it until it is uncordoned/)).toBeTruthy()
+  })
+
   it('gives it back, says so, reads the lists again and moves the focus to the line; Open it opens it', async () => {
     const { c, calls } = await show()
     fireEvent.click(await button('Restore orders'))
@@ -150,7 +165,7 @@ describe('the way there and back', () => {
   })
 
   it('there is no button when the directory keeps none', async () => {
-    const { calls } = await show({ at: '', routes: { [TRASH]: { status: 503, body: {} } } })
+    const { calls } = await show({ at: '', routes: { [TRASH]: { status: 503, body: NONE } } })
     await waitFor(() => expect(calls.some(([, u]) => u === TRASH)).toBe(true))
     await waitFor(() => expect(screen.queryByRole('button', { name: /^Deleted namespaces/ })).toBeNull())
   })
@@ -163,7 +178,7 @@ describe('the Delete window', () => {
     fireEvent.click(await button('Delete'))
     expect(await screen.findByText(/^Delete live\? It can be restored for 30 days/)).toBeTruthy()
     expect(screen.queryByText(/cannot be undone/)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(c.log).toHaveBeenCalledWith(`deleted live; it can be restored until ${new Date(A.purge_after).toLocaleString()}`))
   })
 })
