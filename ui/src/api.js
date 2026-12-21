@@ -152,6 +152,12 @@ export const api = {
   namespaceGrants: (tenant, ns) => get(inTenant('/api/v1/tenant/grants', tenant, '&namespace=' + enc(ns))),
   setAllowedKinds: (ns, { everyone, by_grant }) => send('PUT', '/api/v1/cluster/namespaces/' + enc(ns) + '/allowed-kinds', { everyone, by_grant }),
   removeAllowedKinds: (ns) => send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns) + '/allowed-kinds'),
+  // keptDays: for how many days this tenant's deleted namespaces can be restored.
+  // 0 when the directory removes them at once (503), or when it is too old to
+  // know ?deleted=true: it then answers its ordinary list, with no retention_days.
+  keptDays: (tenant) =>
+    get('/api/v1/cluster/namespaces?deleted=true&tenant=' + enc(tenant))
+      .then((out) => Number(out?.retention_days) || 0, (e) => { if (e.status === 503) return 0; throw e }),
   deleteNamespace: (ns) =>
     send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns)),
   cordonNamespace: (ns, on) =>
