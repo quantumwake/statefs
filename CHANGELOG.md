@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A namespace no longer refuses every append after a member stopped at the
+  wrong moment. A crash while a WAL file was made could leave that file with
+  no header. The file then held the name of the namespace's next segment, and
+  each append and each replica apply failed with `file exists`, also after a
+  restart. Now a WAL file gets its name only when its header is complete and
+  durable. The start of a member removes such files that an older version
+  left. It removes a file only when the file proves to hold no complete row.
+- A damaged WAL file that can hold rows is never removed. The member keeps it
+  and logs an error with its path. Before, a file whose first record failed
+  its check was removed with no message.
+- An append after a `SealTail` or a snapshot whose seal failed is accepted.
+  Before, it failed with `file exists` until the next sweep sealed the rows.
+
 ## v0.7.5 (2026-12-20)
 
 ### Added

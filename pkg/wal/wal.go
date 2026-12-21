@@ -21,7 +21,10 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"path/filepath"
 
+	"github.com/quantumwake/statefs/pkg/internal/durable"
+	"github.com/quantumwake/statefs/pkg/internal/killpoint"
 	"github.com/quantumwake/statefs/pkg/types"
 )
 
@@ -57,38 +60,88 @@ type Writer struct {
 	bytes int64 // payload bytes written (record payloads only), for byte-based rotation
 }
 
+// StagingSuffix ends the name a WAL file has while Create writes its header.
+// It is not a WAL file: only recovery looks for one, to remove what a crash
+// left.
+const StagingSuffix = ".new"
+
 // Create opens a brand-new WAL file at path and writes its header. It fails if
 // the file already exists, so a stale WAL is never silently appended to.
+//
+// The file gets its name only when its header is complete and durable: Create
+// writes the header to a staging file, fsyncs it, renames it to path, and
+// fsyncs the directory. So a crash at any step leaves either no file at path
+// or one that recovery can read. A file made in place could stay behind with
+// no header, and it then held the name of the namespace's next segment for
+// ever.
+//
+// Two calls for one path must not run at the same time. The engine calls it
+// under the namespace lock.
 func Create(path, namespace string, rowStart, createdAtUnixNano int64) (*Writer, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		return nil, fmt.Errorf("create wal %s: %w", path, err)
+	if _, err := os.Lstat(path); err == nil {
+		return nil, fmt.Errorf("create wal: %w", &os.PathError{Op: "create", Path: path, Err: os.ErrExist})
 	}
+
 	hdr := Header{
 		Version:           formatVer,
 		RowStart:          rowStart,
 		CreatedAtUnixNano: createdAtUnixNano,
 		Namespace:         namespace,
 	}
-	bw := bufio.NewWriter(f)
-	if err := writeHeader(bw, hdr); err != nil {
-		f.Close()
-		os.Remove(path)
+	staging := path + StagingSuffix
+	f, err := stage(staging, hdr)
+	if err != nil {
 		return nil, err
 	}
-	if err := bw.Flush(); err != nil {
+
+	if err := publish(staging, path); err != nil {
 		f.Close()
-		os.Remove(path)
-		return nil, fmt.Errorf("flush wal header: %w", err)
+		os.Remove(staging)
+		return nil, err
 	}
-	// fsync the header so the file is recoverable even if the process dies before
-	// the first record's sync.
-	if err := f.Sync(); err != nil {
+
+	return &Writer{f: f, bw: bufio.NewWriter(f), path: path, hdr: hdr}, nil
+}
+
+// stage writes a file with only a header under the staging name and makes its
+// bytes durable. A staging file that a crash left is written over: no reader
+// knows that name.
+func stage(staging string, hdr Header) (*os.File, error) {
+	f, err := os.OpenFile(staging, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("create wal %s: %w", staging, err)
+	}
+
+	killpoint.At(killpoint.WALStaged)
+	err = writeHeader(f, hdr)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
 		f.Close()
-		os.Remove(path)
-		return nil, fmt.Errorf("sync wal header: %w", err)
+		os.Remove(staging)
+		return nil, fmt.Errorf("write wal header %s: %w", staging, err)
 	}
-	return &Writer{f: f, bw: bw, path: path, hdr: hdr}, nil
+
+	killpoint.At(killpoint.WALHeader)
+	return f, nil
+}
+
+// publish gives the staged file its name and makes the name durable. If the
+// name cannot be made durable the file goes away again, because rows in it
+// could vanish with it after they were acknowledged.
+func publish(staging, path string) error {
+	if err := os.Rename(staging, path); err != nil {
+		return fmt.Errorf("create wal %s: %w", path, err)
+	}
+
+	killpoint.At(killpoint.WALPublished)
+	if err := durable.SyncDir(filepath.Dir(path)); err != nil {
+		os.Remove(path)
+		return fmt.Errorf("sync wal directory of %s: %w", path, err)
+	}
+
+	return nil
 }
 
 // OpenForAppend reopens an existing WAL file for continued appends after crash

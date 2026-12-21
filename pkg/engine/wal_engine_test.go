@@ -50,6 +50,13 @@ func crash(e *Engine) {
 	_ = e.manifest.Close()
 }
 
+func mustAppend(t *testing.T, e *Engine, namespace string, records []types.Record) {
+	t.Helper()
+	if _, err := e.Append(context.Background(), namespace, records); err != nil {
+		t.Fatalf("append to %s: %v", namespace, err)
+	}
+}
+
 // makeRecs builds n records carrying their global row index in "i" so reads can
 // assert contiguous, gap-free ordering across the seal boundary.
 func makeRecs(start, n int) []types.Record {

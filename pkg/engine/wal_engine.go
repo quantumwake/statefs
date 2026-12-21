@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/quantumwake/statefs/pkg/internal/durable"
 	"github.com/quantumwake/statefs/pkg/types"
 	"github.com/quantumwake/statefs/pkg/wal"
 )
@@ -30,7 +31,7 @@ func (e *Engine) walFilePath(namespace string, rowStart int64) string {
 // openSegment creates a fresh ACTIVE segment (WAL file + empty memtable) rooted
 // at rowStart. The caller holds the namespace write lock.
 func (e *Engine) openSegment(namespace string, rowStart int64) (*segment, error) {
-	if err := os.MkdirAll(e.walDir(namespace), 0o755); err != nil {
+	if err := durable.MkdirAll(e.walDir(namespace), 0o755); err != nil {
 		return nil, fmt.Errorf("create wal dir: %w", err)
 	}
 	now := time.Now().UTC()
@@ -41,16 +42,16 @@ func (e *Engine) openSegment(namespace string, rowStart int64) (*segment, error)
 	return &segment{w: w, rowStart: rowStart, state: segActive, openedAt: now, lastSync: now}, nil
 }
 
-// ensureActive returns the namespace's ACTIVE segment, opening a fresh one (rooted
-// at the current sealed row count) if none exists. The caller holds the namespace
-// write lock.
+// ensureActive returns the namespace's ACTIVE segment, opening a fresh one
+// (rooted at the head, nextSegmentRow) if none exists. The caller holds the
+// namespace write lock.
 func (e *Engine) ensureActive(ctx context.Context, namespace string, h *nsHandle) (*segment, error) {
 	if v := h.view.Load(); v != nil && v.active != nil {
 		return v.active, nil
 	}
-	rowStart, err := e.manifest.GetNamespaceRowCount(ctx, namespace)
+	rowStart, err := e.nextSegmentRow(ctx, namespace, h)
 	if err != nil {
-		return nil, fmt.Errorf("get row count: %w", err)
+		return nil, err
 	}
 	seg, err := e.openSegment(namespace, rowStart)
 	if err != nil {
@@ -63,6 +64,25 @@ func (e *Engine) ensureActive(ctx context.Context, namespace string, h *nsHandle
 		return &nsView{active: seg}
 	})
 	return seg, nil
+}
+
+// nextSegmentRow is where a namespace with no active segment opens its next
+// one: after its last frozen segment, or at the sealed row count when it has
+// none. A frozen segment with no active one is what a SealTail or a Snapshot
+// leaves when its seal fails. Its rows are not in the sealed count yet, so
+// a segment opened there would start at rows that exist, and its WAL file
+// has the name of the frozen one's.
+func (e *Engine) nextSegmentRow(ctx context.Context, namespace string, h *nsHandle) (int64, error) {
+	if row, ok := h.view.Load().totalRows(); ok {
+		return row, nil
+	}
+
+	row, err := e.manifest.GetNamespaceRowCount(ctx, namespace)
+	if err != nil {
+		return 0, fmt.Errorf("get row count: %w", err)
+	}
+
+	return row, nil
 }
 
 // appendWAL is the WAL-enabled Append path: durably log the rows, add them to the
@@ -387,26 +407,30 @@ func (e *Engine) logicalRowCount(ctx context.Context, namespace string) (int64, 
 // pending segments re-enqueued for sealing (RFC §6.7, multi-WAL).
 func (e *Engine) recoverWAL(ctx context.Context) error {
 	recoveryStart := time.Now()
+	e.removeStagedWALs(filepath.Join(e.config.LocalPath, "*", "wal"))
 	matches, err := filepath.Glob(filepath.Join(e.config.LocalPath, "*", "wal", "*.wal"))
 	if err != nil {
 		return fmt.Errorf("scan wal dirs: %w", err)
 	}
 	// Group surviving (uncommitted) segments by namespace, in row order.
 	byNS := map[string][]*segment{}
-	var stale, empty int
+	var stale, empty, unreadable int
 	sort.Strings(matches) // {rowStart}.wal zero-padded ⇒ lexical = row order
 	for _, path := range matches {
-		res, err := wal.Replay(path)
+		ns := walFileNamespace(path)
+		res, err := e.replayWAL(ns, path)
 		if err != nil {
-			e.logger.Warn("wal recovery: skipping unreadable wal", "path", path, "error", err)
+			e.logger.Error("wal recovery: skipping unreadable wal; it stays on disk, and its namespace can refuse appends until it is moved away",
+				"namespace", ns, "path", path, "error", err)
+			unreadable++
 			continue
 		}
-		ns := res.Header.Namespace
-		if len(res.Records) == 0 {
-			_ = os.Remove(path)
+		if res == nil {
 			empty++
 			continue
 		}
+
+		ns = res.Header.Namespace
 		sealed, err := e.manifest.GetNamespaceRowCount(ctx, ns)
 		if err != nil {
 			e.logger.Warn("wal recovery: row count failed; leaving wal", "namespace", ns, "error", err)
@@ -477,9 +501,9 @@ func (e *Engine) recoverWAL(ctx context.Context) error {
 		e.metrics.RecoveredRows.Add(int64(recoveredRows))
 		e.metrics.RecoveryNanos.Store(int64(time.Since(recoveryStart)))
 	}
-	if resumed+stale+empty > 0 {
+	if resumed+stale+empty+unreadable > 0 {
 		e.logger.Info("wal recovery complete",
-			"namespaces_resumed", resumed, "pending_requeued", requeued, "stale_deleted", stale, "empty_deleted", empty,
+			"namespaces_resumed", resumed, "pending_requeued", requeued, "stale_deleted", stale, "empty_deleted", empty, "unreadable_kept", unreadable,
 			"recovered_rows", recoveredRows, "elapsed_ms", time.Since(recoveryStart).Milliseconds())
 	}
 	return nil
@@ -776,6 +800,7 @@ func (e *Engine) sealNamespaceOnClose(ctx context.Context, ns string) {
 // tear a namespace down and stand it back up. The caller holds the
 // namespace lock and has already closed/removed the old handle.
 func (e *Engine) recoverNamespace(ctx context.Context, namespace string) error {
+	e.removeStagedWALs(e.walDir(namespace))
 	matches, err := filepath.Glob(filepath.Join(e.walDir(namespace), "*.wal"))
 	if err != nil {
 		return fmt.Errorf("scan wal dir: %w", err)
@@ -784,14 +809,14 @@ func (e *Engine) recoverNamespace(ctx context.Context, namespace string) error {
 	sort.Strings(matches)
 	var segs []*segment
 	for _, path := range matches {
-		res, err := wal.Replay(path)
+		res, err := e.replayWAL(namespace, path)
 		if err != nil {
-			e.logger.Warn("namespace recovery: skipping unreadable wal", "path", path, "error", err)
+			e.logger.Error("namespace recovery: skipping unreadable wal; it stays on disk, and the namespace can refuse appends until it is moved away",
+				"namespace", namespace, "path", path, "error", err)
 			continue
 		}
 
-		if len(res.Records) == 0 {
-			_ = os.Remove(path)
+		if res == nil {
 			continue
 		}
 

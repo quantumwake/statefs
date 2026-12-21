@@ -180,9 +180,13 @@ func (e *Engine) archiveSuffix(ctx context.Context, namespace string, fork int64
 	}
 
 	for _, path := range files {
-		res, err := wal.Replay(path)
+		res, err := e.replayWAL(namespace, path)
 		if err != nil {
 			return fmt.Errorf("truncate: replay %s: %w", path, err)
+		}
+
+		if res == nil {
+			continue // no rows in it, and it is gone
 		}
 
 		start := res.Header.RowStart
