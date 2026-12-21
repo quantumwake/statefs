@@ -431,11 +431,20 @@ func (e *Engine) retireHead(namespace string, h *nsHandle, head *segment) {
 	// replication floor already covers is deleted, never retained.
 	rows := head.rows() // stable: the segment is frozen
 	retain := h.retainDecision(head.startRow() + int64(rows) - 1)
+	walPath := head.path()
 	if retain {
-		walPath := head.path()
 		if err := head.closeWAL(); err != nil {
 			e.logger.Warn("wal: close on seal failed", "namespace", namespace, "error", err)
 		}
+	}
+	// A file whose write, sync or close failed is not kept: a follower that
+	// needs its rows gets the block instead (wal_failed.go).
+	if head.failed() {
+		retain = false
+		e.logger.Info("wal: sealed the rows of a failed wal file from memory",
+			"namespace", namespace, "path", walPath, "row_start", head.startRow(), "rows", rows)
+	}
+	if retain {
 		h.appendRetained(&retainedSeg{path: walPath, rowStart: head.startRow(), rowCount: rows})
 	}
 
@@ -450,7 +459,6 @@ func (e *Engine) retireHead(namespace string, h *nsHandle, head *segment) {
 	if retain {
 		return
 	}
-	walPath := head.path()
 	if err := head.closeWAL(); err != nil {
 		e.logger.Warn("wal: close on seal failed", "namespace", namespace, "error", err)
 	}

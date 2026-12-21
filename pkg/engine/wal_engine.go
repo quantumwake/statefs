@@ -38,6 +38,9 @@ func (e *Engine) openSegment(namespace string, rowStart int64) (*segment, error)
 	if err != nil {
 		return nil, fmt.Errorf("create wal: %w", err)
 	}
+	if e.wrapWAL != nil { // test seam
+		w.WrapFile(e.wrapWAL)
+	}
 	return &segment{w: w, rowStart: rowStart, state: segActive, openedAt: now, lastSync: now}, nil
 }
 
@@ -45,6 +48,13 @@ func (e *Engine) openSegment(namespace string, rowStart int64) (*segment, error)
 // at the current sealed row count) if none exists. The caller holds the namespace
 // write lock.
 func (e *Engine) ensureActive(ctx context.Context, namespace string, h *nsHandle) (*segment, error) {
+	// Each append path, client and replica, gets its segment here. So this is
+	// where a namespace with a failed WAL file waits for its seal: no row is
+	// acknowledged above a segment whose file failed (wal_failed.go).
+	if err := e.clearFailedWAL(ctx, namespace, h); err != nil {
+		return nil, err
+	}
+
 	if v := h.view.Load(); v != nil && v.active != nil {
 		return v.active, nil
 	}
@@ -122,16 +132,15 @@ func (e *Engine) appendWALLocked(ctx context.Context, namespace string, h *nsHan
 
 	// 1. Durably append to the WAL (group-commit: one buffered write + one fsync
 	//    for the whole batch).
-	payloadBytes, err := active.appendWAL(records)
+	payloadBytes, syncStart, err := e.logRows(active, records)
 	if err != nil {
-		// These rows never became durable — give back the reservation
-		// above so a run of failed appends cannot leak write budget.
+		// The rows are refused: give back the reservation above, so a run
+		// of failed appends cannot leak write budget, and take no more rows
+		// into this file, because the refused ones can be in it.
 		active.releaseWriteBudget(size)
 		e.writeBudget.release(size)
-		return nil, fmt.Errorf("wal append: %w", err)
-	}
-	syncStart := time.Now()
-	if err := e.walSync(active); err != nil {
+		e.reportFailedWAL(namespace, active, err)
+		e.setFailedAside(ctx, namespace, h, active)
 		return nil, err
 	}
 	if e.metrics != nil {
@@ -173,6 +182,18 @@ func (e *Engine) appendWALLocked(ctx context.Context, namespace string, h *nsHan
 		"namespace", namespace, "rows", len(records),
 		"row_range", fmt.Sprintf("[%d, %d]", rowStart, rowEnd))
 	return res, nil
+}
+
+// logRows writes a batch to the segment's WAL and applies the sync policy. It
+// answers the payload bytes and when the sync began.
+func (e *Engine) logRows(active *segment, records []types.Record) (int64, time.Time, error) {
+	payloadBytes, err := active.appendWAL(records)
+	if err != nil {
+		return 0, time.Time{}, fmt.Errorf("wal append: %w", err)
+	}
+
+	syncStart := time.Now()
+	return payloadBytes, syncStart, e.walSync(active)
 }
 
 // walEncodedSize is the exact WAL payload byte size records will produce when
@@ -223,7 +244,7 @@ func (e *Engine) enforceFloor(namespace string, h *nsHandle) {
 	// Evict newest-first so the FIFO head (sealed next) stays resident longest.
 	for i := len(v.pending) - 1; i >= 0 && overFloor(); i-- {
 		sg := v.pending[i]
-		if sg.isEvicted() {
+		if sg.isEvicted() || sg.failed() { // a failed file is no place for rows
 			continue
 		}
 		r, err := wal.OpenReader(sg.path(), e.config.WALIndexStride)
@@ -417,11 +438,7 @@ func (e *Engine) recoverWAL(ctx context.Context) error {
 			stale++
 			continue
 		}
-		w, _, err := wal.OpenForAppend(path, res.ValidBytes)
-		if err != nil {
-			e.logger.Warn("wal recovery: reopen failed; leaving wal", "namespace", ns, "error", err)
-			continue
-		}
+		w, openErr := reopenWAL(path, res)
 		now := time.Now().UTC()
 		unsealed := res.ValidBytes - wal.HeaderSize(ns)
 		seg := &segment{
@@ -445,6 +462,7 @@ func (e *Engine) recoverWAL(ctx context.Context) error {
 			writeBudgetBytes: unsealed,
 		}
 		e.writeBudget.admit(unsealed)
+		e.markReopened(ns, seg, openErr)
 		byNS[ns] = append(byNS[ns], seg)
 		e.logger.Info("wal recovery: replayed segment",
 			"namespace", ns, "rows", len(res.Records), "row_start", res.Header.RowStart, "torn_tail", res.Truncated)
@@ -453,6 +471,7 @@ func (e *Engine) recoverWAL(ctx context.Context) error {
 	var resumed, requeued, recoveredRows int
 	for ns, segs := range byNS {
 		sort.Slice(segs, func(i, j int) bool { return segs[i].startRow() < segs[j].startRow() })
+		e.clipRefusedRows(ns, segs)
 		h, _ := e.nsHandleFor(ns, true)
 		// Highest rowStart resumes as ACTIVE; earlier ones are frozen pending segments.
 		active := segs[len(segs)-1]
@@ -552,6 +571,12 @@ func (e *Engine) sweepAgedSegments(ctx context.Context) {
 		h := v.(*nsHandle)
 		view := h.view.Load()
 		if active := view.activeOrNil(); active != nil {
+			// A failed file does not wait for its age or its size: its rows
+			// need a durable copy now, also when no append comes to ask.
+			if active.failed() {
+				aged = append(aged, k.(string))
+				return true
+			}
 			if active.age() >= e.config.SegmentMaxAge && (active.rows() >= e.minSealRows() || active.bytes() >= minSealBytes) {
 				aged = append(aged, k.(string))
 				return true
@@ -587,6 +612,10 @@ func (e *Engine) rotateActive(ctx context.Context, namespace string) {
 	defer lock.Unlock()
 	h, ok := e.nsHandleFor(namespace, false)
 	if !ok {
+		return
+	}
+	if err := e.clearFailedWAL(ctx, namespace, h); err != nil {
+		e.logger.Warn("wal: the rows of a failed wal file are not sealed yet; the next sweep tries again", "namespace", namespace, "error", err)
 		return
 	}
 	v := h.view.Load()
@@ -633,6 +662,12 @@ func (e *Engine) forceRotateLocked(ctx context.Context, namespace string) error 
 		return nil
 	}
 
+	// First the segments with a failed WAL, so that what is left below is an
+	// active whose file holds its own rows and nothing else.
+	if err := e.clearFailedWAL(ctx, namespace, h); err != nil {
+		return fmt.Errorf("force rotate: %w", err)
+	}
+
 	// Freeze the active segment into pending, then seal the whole tail INLINE in
 	// FIFO order — no async handoff, no waiting on the sealer (so a permanently
 	// failing seal returns an error instead of hanging Snapshot).
@@ -651,11 +686,9 @@ func (e *Engine) forceRotateLocked(ctx context.Context, namespace string) error 
 		h.view.Store(&nsView{pending: np, active: nil})
 	} else if v.active != nil {
 		// empty active: drop it so a fresh one opens on the next append.
-		// Rows-0 normally means bytes-0, but not always: appendWALLocked
-		// reserves and writes the WAL BEFORE active.append puts the rows in
-		// the memtable, so a failed walSync in between leaves an active with
-		// no rows and a live reservation (RFC-0022 D-M8). Release it here or
-		// dropping the segment orphans it.
+		// It holds no reservation: a refused append gives its own back.
+		// This is for a reservation that some other path leaves, because
+		// dropping the segment would orphan it (RFC-0022 D-M8).
 		e.dropSegmentsBudget(v.active)
 		h.view.Store(&nsView{pending: v.pending, active: nil})
 		dropped = v.active
@@ -666,8 +699,7 @@ func (e *Engine) forceRotateLocked(ctx context.Context, namespace string) error 
 	// The next append opens a fresh active at the same row (the sealed row
 	// count), and wal.Create refuses an existing file, so that append would
 	// fail with "file exists". A rotation leaves exactly such an empty active
-	// behind. Its file holds no acknowledged row (rows 0; any bytes there are
-	// from an append whose sync failed and was refused), so remove it.
+	// behind. Its file holds no row, so remove it.
 	if dropped != nil {
 		walPath := dropped.path()
 		if err := dropped.closeWAL(); err != nil {
@@ -740,6 +772,9 @@ func (e *Engine) sealNamespaceOnClose(ctx context.Context, ns string) {
 	}
 	lock.Lock()
 	defer lock.Unlock()
+	if err := e.clearFailedWAL(ctx, ns, h); err != nil {
+		e.logger.Error("wal: the rows of a failed wal file are not sealed on close; rows of a refused append can come back at the next start", "namespace", ns, "error", err)
+	}
 	// Freeze the active segment into pending so sealHead drains the entire tail.
 	h.viewMu.Lock()
 	if v := h.view.Load(); v != nil && v.active != nil {
@@ -805,17 +840,13 @@ func (e *Engine) recoverNamespace(ctx context.Context, namespace string) error {
 			continue
 		}
 
-		w, _, err := wal.OpenForAppend(path, res.ValidBytes)
-		if err != nil {
-			return fmt.Errorf("reopen %s: %w", path, err)
-		}
-
+		w, openErr := reopenWAL(path, res)
 		now := time.Now().UTC()
 		// RFC-0022 D-M8: charge the replayed tail to the write budget —
 		// see recoverWAL's twin of this for why.
 		unsealed := res.ValidBytes - wal.HeaderSize(namespace)
 		e.writeBudget.admit(unsealed)
-		segs = append(segs, &segment{
+		seg := &segment{
 			w:                w,
 			rowStart:         res.Header.RowStart,
 			state:            segActive,
@@ -825,7 +856,9 @@ func (e *Engine) recoverNamespace(ctx context.Context, namespace string) error {
 			writeBudgetBytes: unsealed,
 			openedAt:         now,
 			lastSync:         now,
-		})
+		}
+		e.markReopened(namespace, seg, openErr)
+		segs = append(segs, seg)
 	}
 
 	if len(segs) == 0 {
@@ -833,6 +866,7 @@ func (e *Engine) recoverNamespace(ctx context.Context, namespace string) error {
 	}
 
 	sort.Slice(segs, func(i, j int) bool { return segs[i].startRow() < segs[j].startRow() })
+	e.clipRefusedRows(namespace, segs)
 	h, _ := e.nsHandleFor(namespace, true)
 	active := segs[len(segs)-1]
 	pending := segs[:len(segs)-1]
@@ -862,6 +896,10 @@ func (e *Engine) recoverNamespace(ctx context.Context, namespace string) error {
 // segment's fsync is cheap (its bytes are already flushed) and a retired one
 // is skipped inside sync (its rows are a committed block).
 //
+// An error does not take rows back: the append before it was accepted, its
+// rows are readable and will be sealed from memory (wal_failed.go). A caller
+// that sends them again appends them a second time.
+//
 // It takes no namespace lock: each segment's walMu serializes this fsync
 // against the appender's buffered write and the sealer's close, which is
 // what makes it safe to call while appends continue.
@@ -878,6 +916,7 @@ func (e *Engine) SyncNamespace(ctx context.Context, namespace string) error {
 	defer done()
 	for _, sg := range e.loadView(namespace).allSegments() {
 		if err := sg.sync(); err != nil {
+			e.reportFailedWAL(namespace, sg, err)
 			return fmt.Errorf("sync namespace %q segment at row %d: %w", namespace, sg.startRow(), err)
 		}
 	}

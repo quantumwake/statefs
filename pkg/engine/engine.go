@@ -30,6 +30,7 @@ import (
 	"github.com/quantumwake/statefs/pkg/parquet"
 	"github.com/quantumwake/statefs/pkg/tier"
 	"github.com/quantumwake/statefs/pkg/types"
+	"github.com/quantumwake/statefs/pkg/wal"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -112,6 +113,9 @@ type Engine struct {
 	// sealErr, when set (tests only), injects a seal failure to exercise the
 	// sealer's retry / give-up paths.
 	sealErr func() error
+	// wrapWAL, when set (tests only), wraps the file of each WAL segment the
+	// engine opens, so a test can fail a write, a sync or a close.
+	wrapWAL func(wal.File) wal.File
 	// beforeListBlocks, when set (tests only), is invoked in MaterializeLocal after
 	// the tail snapshot + watermark capture and before ListBlocks, so a test can
 	// deterministically commit a seal in that window and assert the watermark
