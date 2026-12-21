@@ -95,7 +95,7 @@ export function NewNamespaceDialog({ open, onClose, onDone, members, log }) {
   }
 
   const limit = async (a, namespace) => {
-    try { await a.setAllowedKinds(namespace, rules) } catch (e) { endIfMoved(e); return setMade({ namespace, error: Kinds.limitErrorWords(e, place) }) }
+    try { await a.setAllowedKinds(namespace, rules) } catch (e) { return setMade({ namespace, error: Kinds.limitErrorWords(e, place) }) }
     await finish(a, namespace)
   }
 

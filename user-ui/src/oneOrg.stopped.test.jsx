@@ -29,3 +29,27 @@ it('says what stopped, and which steps are done', async () => {
   expect(screen.getByText('An action stopped')).toBeTruthy()
   expect(screen.getByRole('listitem').textContent).toBe('“talk” was created')
 })
+
+it('a last step that gets its 401 after the switch is a stop too, when the action hides the error', async () => {
+  global.fetch = vi.fn(async (url, init = {}) => {
+    if (String(url) === '/auth/token') {
+      const { tenant } = JSON.parse(init.body)
+      return { ok: true, status: 200, json: async () => ({ token: 't-' + tenant, tenant, memberships: ['acme', 'lab'], claims: { sub: 'alice', tenant } }) }
+    }
+    await api.switchTenant('lab')
+    return { ok: false, status: 401, json: async () => ({ error: 'token expired' }) }
+  })
+  await api.login('alice', 'x', 'acme')
+  const err = await inOneOrg('Sharing talk', async (a) => { try { await a.addGrant('bob', 'n1', 'read') } catch { /* it goes on */ } }).catch((e) => e)
+  expect(err.code).toBe('org_changed')
+  expect(err.message).toBe('Sharing talk stopped, because you left acme. Nothing was changed.')
+  expect(session.tenant()).toBe('lab')
+})
+
+it('an error of the action itself, and its answer, pass through', async () => {
+  global.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ token: 't', tenant: 'acme', claims: { sub: 'alice', tenant: 'acme' } }) }))
+  await api.login('alice', 'x', 'acme')
+  const own = new Error('refused')
+  await expect(inOneOrg('x', async () => { throw own })).rejects.toBe(own)
+  await expect(inOneOrg('x', async () => 7)).resolves.toBe(7)
+})
