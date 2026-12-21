@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- statefs-directory chart: `strategy`. Empty by default, and the rendered
+  Deployment is unchanged. `Recreate` stops every old directory pod before
+  the first new one starts. `RollingUpdate` names today's behavior.
+
 ## v0.7.5 (2026-12-20)
 
 ### Added
