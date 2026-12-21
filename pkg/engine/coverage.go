@@ -312,8 +312,9 @@ func (e *Engine) sealUnderBlocks(ctx context.Context, namespace string) {
 	first := e.loadView(namespace).watermark()
 	sealed, err := e.manifest.GetNamespaceRowCount(ctx, namespace)
 	if err == nil && sealed <= first {
-		if sealed < first {
-			_, err = e.CheckRows(ctx, namespace) // rows are lost between the blocks and the tail
+		tail := e.tailRanges(namespace)
+		if len(uncovered(tail, sealed, tail[len(tail)-1].End)) > 0 { // in front of the tail, or between two WAL files
+			_, err = e.CheckRows(ctx, namespace)
 			e.logCheck(namespace, err)
 		}
 		return
