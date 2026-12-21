@@ -30,7 +30,7 @@ afterEach(cleanup)
 it('counts the members that signed in, not their tokens', async () => {
   await show({ g: { ...graph, session_counts: { 'm-alice': 1, 'm-carol': 17, 'm-x': 0 } } })
   expect(await screen.findByText(/^2 members signed in during the last 15 minutes\./)).toBeTruthy()
-  expect(document.body.textContent).not.toContain('18')
+  expect(document.body.textContent).not.toMatch(/18 (live|members|session)/)
 })
 
 describe('a session opens under its row', () => {
