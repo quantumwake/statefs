@@ -101,7 +101,7 @@ export default function Members({ ctx }) {
     const n = counts[m.username]
     if (!n) return ''
     const a = admins[m.username] || 0
-    return `sponsors ${plural(n, 'seat', 'seats')}${a ? ` (${plural(a, 'administrator', 'administrators')} listed on ${a === 1 ? 'its' : 'their'} own)` : ''}`
+    return `sponsors ${plural(n, 'member', 'members')}${a ? ` (${plural(a, 'administrator', 'administrators')} listed on ${a === 1 ? 'its' : 'their'} own)` : ''}`
   }
 
   const rowOf = (m, depth) => {
@@ -126,7 +126,7 @@ export default function Members({ ctx }) {
     const who = personName(m)
     return (
       <ListGroup key={keyOf(m)} row={rowOf(m, node.depth)} count={node.children.length} open={groups.has(m.username)} onToggle={() => toggleGroup(m.username)}
-        noun="sponsored" toggleLabel={`${plural(node.children.length, 'seat', 'seats')} sponsored by ${who}`} label={`Sponsored by ${who}`}>
+        noun="sponsored" toggleLabel={`${plural(node.children.length, 'member', 'members')} sponsored by ${who}`} label={`Sponsored by ${who}`}>
         {node.children.map(draw)}
       </ListGroup>
     )

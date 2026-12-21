@@ -121,7 +121,7 @@ describe('the graph centred on a team', () => {
   it('has the team in the middle, its seats before it and its namespaces after it, with the access on the edges', () => {
     const g = teamGraph(REVIEWERS, { seatKind: (u) => (u === 'coder' ? 'agent' : 'person'), nsName: (id) => id.replace('n-', ''), nsKind: () => 'conversation' })
     expect(g.nodes.map((n) => n.id)).toEqual(['t:reviewers', 's:carol', 's:coder', 'n:n-orders', 'n:n-trades'])
-    expect(g.nodes[0].data).toMatchObject({ root: true, label: 'team reviewers', sub: '2 seats · 2 namespaces' })
+    expect(g.nodes[0].data).toMatchObject({ root: true, label: 'team reviewers', sub: '2 members · 2 namespaces' })
     expect(g.nodes.find((n) => n.id === 's:coder').data.kind).toBe('agent')
     const edge = (id) => g.edges.find((e) => e.id === id)
     expect(edge('s:carol>t:reviewers')).toMatchObject({ source: 's:carol', target: 't:reviewers' })

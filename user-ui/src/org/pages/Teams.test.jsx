@@ -65,7 +65,7 @@ describe('the Teams page', () => {
     await login('alice')
     const ctx = page()
     const row = screen.getByText('reviewers').closest('li') || screen.getByText('reviewers').closest('div')
-    expect(await screen.findByText('2 seats: Carol Diaz, coder · 1 namespace: orders')).toBeTruthy()
+    expect(await screen.findByText('2 members: Carol Diaz, coder · 1 namespace: orders')).toBeTruthy()
     expect(row.parentElement.textContent).toContain('write ×1')
     fireEvent.click(screen.getByRole('button', { name: 'New team' }))
     expect(ctx.openDialog).toHaveBeenCalledWith('team', { team: '' })
@@ -238,7 +238,7 @@ describe('the window that sets a team grant', () => {
     open({ team: 'writers' }, WRITERS)
     expect(await screen.findByText(/Choose the namespace/)).toBeTruthy()
     fireEvent.click(await screen.findByRole('button', { name: /^orders/ }))
-    expect(await screen.findByText('What can the seats in writers do?')).toBeTruthy()
+    expect(await screen.findByText('What can the members of writers do?')).toBeTruthy()
   })
 })
 
@@ -255,7 +255,7 @@ describe('the details of a team', () => {
     const f = await view(REVIEWERS)
     fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
     expect(f.onDialog).toHaveBeenLastCalledWith('team', { team: 'reviewers' })
-    fireEvent.click(screen.getByRole('button', { name: 'Add seats' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add members' }))
     expect(f.onDialog).toHaveBeenLastCalledWith('teamSeat', { team: 'reviewers' })
     fireEvent.click(screen.getByRole('button', { name: 'Give access' }))
     expect(f.onDialog).toHaveBeenLastCalledWith('teamGrant', { team: 'reviewers' })
@@ -362,7 +362,7 @@ describe('a team opens under its row', () => {
     fireEvent.click(row('reviewers'))
     expect(row('reviewers').getAttribute('aria-expanded')).toBe('true')
     expect(await screen.findByRole('button', { name: 'Show in graph' })).toBeTruthy()
-    expect(screen.getByText(/^2 seats · 1 namespace · made /)).toBeTruthy()
+    expect(screen.getByText(/^2 members · 1 namespace · made /)).toBeTruthy()
     fireEvent.click(row('reviewers'))
     expect(row('reviewers').getAttribute('aria-expanded')).toBe('false')
     expect(screen.queryByRole('button', { name: 'Show in graph' })).toBeNull()
@@ -394,7 +394,7 @@ describe('a team opens under its row', () => {
   it('the actions work from an open row', async () => {
     const ctx = await page()
     fireEvent.click(row('reviewers'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Add seats' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add members' }))
     expect(ctx.openDialog).toHaveBeenLastCalledWith('teamSeat', { team: 'reviewers' })
     fireEvent.click(screen.getByRole('button', { name: 'Give access' }))
     expect(ctx.openDialog).toHaveBeenLastCalledWith('teamGrant', { team: 'reviewers' })
@@ -434,7 +434,7 @@ describe('the open team: its facts, seats and namespaces as rows', () => {
 
   it('has one line of facts, the name of the team only in its row, and a link to the graph', async () => {
     const f = await view()
-    expect(screen.getByText(/^2 seats · 1 namespace · made /)).toBeTruthy()
+    expect(screen.getByText(/^2 members · 1 namespace · made /)).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'reviewers' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Show namespaces' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Show in graph' }))
@@ -466,16 +466,29 @@ describe('the open team: its facts, seats and namespaces as rows', () => {
   })
 })
 
+it('a seat that ended is in the list of its team, and no number counts it', async () => {
+  await login('alice')
+  const people = PEOPLE.map((p) => (p.username === 'coder' ? { ...p, retired_at: '2026-12-01T00:00:00Z' } : p))
+  render(wrap(<TeamDetails team={REVIEWERS} people={people} onSelect={vi.fn()} onClear={vi.fn()} onDialog={vi.fn()} log={log} />))
+  expect(screen.getByText('coder').closest('button').textContent).toContain('the seat ended')
+  expect(screen.getByText(/^1 member · 1 namespace/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Delete the team' }))
+  expect(await screen.findByText(/^Delete reviewers\? Its member stays in the organization\./)).toBeTruthy()
+  cleanup()
+  render(wrap(<Teams ctx={{ teams: [REVIEWERS], people, select: vi.fn(), openDialog: vi.fn() }} />))
+  expect(await screen.findByText('1 member: Carol Diaz · 1 namespace: orders')).toBeTruthy()
+})
+
 describe('what the directory may leave out, and what a refusal leaves alone', () => {
   it('a team with no seats or grants fields is read as empty, not as a crash', async () => {
     await login('alice')
     const f = { onSelect: vi.fn(), onClear: vi.fn(), onDialog: vi.fn() }
     render(wrap(<TeamDetails team={{ name: 'bare' }} people={PEOPLE} log={log} {...f} />))
-    expect(screen.getByText('No seats yet')).toBeTruthy()
-    expect(screen.getByText('No grants yet')).toBeTruthy()
+    expect(screen.getByText('No members yet')).toBeTruthy()
+    expect(screen.getByText('No access yet')).toBeTruthy()
     cleanup()
     render(wrap(<Teams ctx={{ teams: [{ name: 'bare' }], select: vi.fn(), openDialog: vi.fn() }} />))
-    expect(screen.getByText('No seats · No namespaces')).toBeTruthy()
+    expect(screen.getByText('No members · No namespaces')).toBeTruthy()
     expect(screen.getByText('No grants')).toBeTruthy()
   })
 
@@ -587,7 +600,7 @@ describe('stop sharing a namespace with the team, in the window "Change access"'
     await login('alice')
     const many = { ...REVIEWERS, seats: ['carol'], grants: Array.from({ length: 30 }, (_, i) => ({ namespace: `n-${i}`, access: 'read', kinds: i === 7 ? ['post.decision'] : [] })) }
     render(wrap(<TeamDetails team={many} people={PEOPLE} log={log} onSelect={vi.fn()} onDialog={vi.fn()} />))
-    expect(screen.queryByRole('textbox', { name: 'Search: Seats' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Search: Members' })).toBeNull()
     fireEvent.change(screen.getByRole('textbox', { name: 'Search: Namespaces' }), { target: { value: 'n-7' } })
     expect(screen.getAllByRole('button', { name: /^Change access/ })).toHaveLength(1)
     expect(screen.getByText('Read · 1 more type of posts')).toBeTruthy()

@@ -27,6 +27,7 @@ import {
 import { api, session, sessionRound } from '../api'
 import { useResource, invalidate, patch } from '../lib/cache'
 import { OpenNonce } from '../lib/openRows'
+import { RECORDS } from './inspect/inspect'
 import { WithProperties } from './Properties'
 import { navigate, orgPath } from '../lib/router'
 import { visibleSections, sectionOf, describe, upcoming } from './sections'
@@ -153,7 +154,9 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // nsTick re-reads the namespace list after any change (a create, a
   // conversion, a delete): the list is server-paged, not cached.
   const [nsTick, setNsTick] = useState(0)
-  const refresh = useCallback(() => { invalidate(''); setNsTick((t) => t + 1) }, [])
+  // `records: false`: a change of access does not change the record of any
+  // namespace, so a page with 250 of them does not read them all again.
+  const refresh = useCallback((what) => { invalidate('', what?.records === false ? RECORDS : ''); setNsTick((t) => t + 1) }, [])
 
   // The organization's people: every member sees the member list (a non-admin gets names, emails, kinds and roles,
   // never others' keys or sessions). An admin's graph already carries
@@ -335,7 +338,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
       <SeatMemberDialog open={dialog?.kind === 'seat'} onClose={close} onDone={refresh} log={log} />
       <InviteDialog open={dialog?.kind === 'invite'} onClose={close} onDone={() => invalidate('person-invitations')} log={log} />
       <NewNamespaceDialog open={dialog?.kind === 'namespace'} onClose={close} members={people} onDone={(id) => { refresh(); setGrantsTick((t) => t + 1); select({ type: 'namespace', id }) }} log={log} />
-      <GrantDialog target={dialog?.kind === 'grant' ? dialog : null} members={people} onClose={close} onDone={() => { refresh(); setGrantsTick((t) => t + 1) }} log={log} />
+      <GrantDialog target={dialog?.kind === 'grant' ? dialog : null} members={people} onClose={close} onDone={(what) => { refresh(what); setGrantsTick((t) => t + 1) }} log={log} />
       <TeamDialog target={dialog?.kind === 'team' ? dialog : null} onClose={close} onDone={(name) => teamSaved(dialog.team, name)} log={log} />
       <TeamSeatDialog target={dialog?.kind === 'teamSeat' ? dialog : null} team={(teams || []).find((t) => t.name === dialog?.team)} people={people} onClose={close} onDone={() => setGrantsTick((t) => t + 1)} log={log} />
       <TeamGrantDialog target={dialog?.kind === 'teamGrant' ? dialog : null} team={(teams || []).find((t) => t.name === dialog?.team)} onClose={close} onDone={() => setGrantsTick((t) => t + 1)} log={log} />

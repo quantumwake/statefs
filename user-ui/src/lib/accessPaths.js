@@ -127,7 +127,7 @@ export function seatGraph(username, items = [], more = false) {
 // namespaceGraph: view C.
 export function namespaceGraph(namespace, items = [], label = '', more = false) {
   const target = `n:${namespace}`
-  const nodes = [{ id: target, type: 'namespace', position: at, ...NODE.namespace, data: { label: label || namespace, root: true, sub: `${count(items.length, 'seat', more)} reach it` } }]
+  const nodes = [{ id: target, type: 'namespace', position: at, ...NODE.namespace, data: { label: label || namespace, root: true, sub: `${count(items.length, 'member', more)} can open it` } }]
   const edges = []
   const routes = new Set()
   for (const it of items) {
@@ -155,7 +155,7 @@ export function teamGraph(team, { seatKind = () => '', nsName = (id) => id, nsKi
   const seats = team?.seats || []
   const grants = team?.grants || []
   const root = `t:${team?.name}`
-  const nodes = [{ id: root, type: 'route', position: at, ...NODE.route, data: { route: 'team', label: `team ${team?.name}`, root: true, sub: `${count(seats.length, 'seat')} · ${count(grants.length, 'namespace')}` } }]
+  const nodes = [{ id: root, type: 'route', position: at, ...NODE.route, data: { route: 'team', label: `team ${team?.name}`, root: true, sub: `${count(seats.length, 'member')} · ${count(grants.length, 'namespace')}` } }]
   const edges = []
   for (const u of seats) {
     nodes.push({ id: `s:${u}`, type: 'seat', position: at, ...NODE.seat, data: { label: u, kind: seatKind(u), sub: '' } })

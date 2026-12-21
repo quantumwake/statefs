@@ -112,7 +112,7 @@ describe('view A: one seat', () => {
     expect(seatGraph('fay', []).nodes).toEqual([expect.objectContaining({ id: 's:fay', data: expect.objectContaining({ sub: '0 namespaces' }) })])
     expect(seatGraph('x', [ana[1]]).nodes[0].data.sub).toBe('1 namespace')
     expect(seatGraph('x', [ana[1]], true).nodes[0].data.sub).toBe('1+ namespaces')
-    expect(namespaceGraph('orders', [], '', true).nodes[0].data.sub).toBe('0+ seats reach it')
+    expect(namespaceGraph('orders', [], '', true).nodes[0].data.sub).toBe('0+ members can open it')
   })
 })
 
@@ -140,7 +140,7 @@ describe('view C: one namespace', () => {
 
   it('titles the namespace and counts the seats', () => {
     const root = namespaceGraph('orders', orders, 'Orders').nodes[0]
-    expect(root.data).toMatchObject({ label: 'Orders', root: true, sub: '5 seats reach it' })
+    expect(root.data).toMatchObject({ label: 'Orders', root: true, sub: '5 members can open it' })
   })
 })
 

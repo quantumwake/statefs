@@ -4,7 +4,7 @@ import { SideMenu } from '@quantumwake/terminal-ux-components'
 import { upcoming, sectionOf, visibleSections, describe as describeSection } from './sections'
 
 it('the side menu counts the members that signed in, not their tokens', () => {
-  expect(describeSection('sessions', { members: [], session_counts: { a: 17, b: 1, c: 0 } })).toBe('2 signed in now')
+  expect(describeSection('sessions', { members: [], session_counts: { a: 17, b: 1, c: 0 } })).toBe('2 in the last 15 minutes')
 })
 
 describe('upcoming: the "Clusters" entry', () => {

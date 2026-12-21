@@ -83,11 +83,11 @@ export function ErrorLine({ error }) {
   return <div className="text-[13px] text-studio-danger" role="alert">{errText(error)}</div>
 }
 
-export function DialogActions({ onCancel, onOk, ok, disabled }) {
+export function DialogActions({ onCancel, onOk, ok, disabled, danger = false }) {
   return (
     <div className="flex justify-end gap-2 pt-2">
       <TerminalButton size="small" variant="ghost" onClick={onCancel}>Cancel</TerminalButton>
-      <TerminalButton size="small" disabled={disabled} onClick={onOk}>{ok}</TerminalButton>
+      <TerminalButton size="small" variant={danger ? 'danger' : 'primary'} disabled={disabled} onClick={onOk}>{ok}</TerminalButton>
     </div>
   )
 }

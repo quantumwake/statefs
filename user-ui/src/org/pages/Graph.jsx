@@ -2,6 +2,7 @@
 // organization → members → credentials → sessions, and ownership and
 // grants into namespaces. Click selects (the inspector opens), `+` seats
 // or adds a credential, dragging a member onto the namespaces grants.
+import { liveTeam } from '../../lib/seated'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { TerminalButton } from '@quantumwake/terminal-ux-components'
 import IdentityGraph from '../../graph/IdentityGraph'
@@ -28,7 +29,8 @@ export function TeamGraph({ team, people, select, onAll }) {
   const pickLayoutChoice = (l) => { setLayout(l); savePrefs(prefsKey, { layout: l }) }
   const pickTraceMode = (t) => { setTrace(t); savePrefs(prefsKey, { trace: t }) }
   const metas = useNamespaceMetas((team?.grants || []).map((g) => g.namespace))
-  const graph = useMemo(() => teamGraph(team, {
+  // A seat that ended opens nothing, so it is not in this picture.
+  const graph = useMemo(() => teamGraph(liveTeam(team, people), {
     seatKind: (u) => people.find((m) => m.username === u)?.kind || '',
     nsName: (id) => metas[id]?.display_name || id,
     nsKind: (id) => (metas[id] ? kindOf(metas[id].scope) : ''),
@@ -42,7 +44,7 @@ export function TeamGraph({ team, people, select, onAll }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex flex-none flex-wrap items-center justify-between gap-2 bg-studio-card px-6 py-3">
-        <span className={muted}>Centred on the team <b className="font-semibold text-studio-text">{team.name}</b>: its seats, and the namespaces that it has access to.</span>
+        <span className={muted}>Centred on the team <b className="font-semibold text-studio-text">{team.name}</b>: its members, and the namespaces that it has access to.</span>
         <TerminalButton size="small" variant="secondary" onClick={onAll}>Show the whole graph</TerminalButton>
       </div>
       <div className="flex flex-none flex-wrap items-center gap-2 border-y border-studio-line bg-studio-header px-3 py-2">

@@ -2,7 +2,7 @@
 // what a removal changes. It offers read, and read and write, it says why the
 // rest is missing, and it sends no read of the access.
 import { it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { render, screen, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
 import { AccessWords, ChangeAccess } from './changeAccess'
@@ -55,4 +55,15 @@ it('an owner whom a team locks out: the reason, and no button', () => {
   const { container } = draw({ manage: false, owner: true })
   expect(changeButton(container)).toBeNull()
   expect(screen.getByText(NO_READ)).toBeTruthy()
+})
+
+it('types of posts that a save can take away are never silent, and a save that keeps them says nothing', async () => {
+  const win = await openChange(draw({ x: { ...teamRow, kinds: ['post.decision'] } }).container)
+  expect(win.queryByText(/can lose types of posts/)).toBeNull()
+  fireEvent.click(win.getByRole('radio', { name: 'Read and write' }))
+  expect(win.getByText('carol can lose types of posts.')).toBeTruthy()
+  cleanup()
+  const own = await openChange(draw({ x: { ...teamRow, access: 'read', source: 'direct', teams: [] } }).container)
+  fireEvent.click(own.getByRole('radio', { name: 'Read and write' }))
+  expect(own.queryByText(/can lose types of posts/)).toBeNull()
 })

@@ -14,6 +14,7 @@ import { nameFor, personName } from '../../lib/people'
 import { rulesOf } from '../../lib/allowedKinds'
 import { teamHeadline } from '../../lib/teamGrants'
 import { focusRow } from '../../lib/openRows'
+import { liveTeam } from '../../lib/seated'
 import { LongList } from '../../ui/LongList'
 import { teamsChanged } from '../dialogs/TeamDialogs'
 import { GrantKinds } from './allowedKinds'
@@ -35,6 +36,7 @@ export function TeamDetails({ team, people, onSelect, onClear = () => {}, onDial
   const [confirm, setConfirm] = useState(null) // { kind: 'team' | 'seat', username }
   const manage = session.canSetKinds()
   const seats = team.seats || []
+  const live = liveTeam(team, people).seats.length // a seat that ended is in the list, and no number counts it
   const grants = team.grants || []
   const metas = useNamespaceMetas(grants.map((g) => g.namespace))
   const nameOf = (u) => nameFor(people, u)
@@ -46,8 +48,8 @@ export function TeamDetails({ team, people, onSelect, onClear = () => {}, onDial
   }
   const labelOf = (ns) => nsLabel(metas[ns] || { namespace: ns })
   const words = {
-    team: ['Delete the team', `Delete ${team.name}? Its ${seats.length} seat${seats.length === 1 ? '' : 's'} stay in the organization. Its grants end. A seat keeps any grant of its own. Tokens already issued keep their access until they expire (15 minutes at most).`],
-    seat: [`Take ${confirm?.username ? nameOf(confirm.username) : ''} out of the team ${team.name}`, `Take ${confirm?.username ? nameOf(confirm.username) : ''} out of the team ${team.name}? The seat loses what this team gives it, unless another team or its own grant gives the same.`],
+    team: ['Delete the team', `Delete ${team.name}? Its ${live === 1 ? 'member stays' : `${live} members stay`} in the organization. The access that it gives ends. A member keeps any grant of its own. Tokens already issued keep their access until they expire (15 minutes at most).`],
+    seat: [`Take ${confirm?.username ? nameOf(confirm.username) : ''} out of the team ${team.name}`, `Take ${confirm?.username ? nameOf(confirm.username) : ''} out of the team ${team.name}? This member loses what the team gives, unless another team or a grant of its own gives the same.`],
   }
   const [title, content] = words[confirm?.kind || 'team']
   const run = () => ({
@@ -59,7 +61,7 @@ export function TeamDetails({ team, people, onSelect, onClear = () => {}, onDial
     const name = m ? personName(m) : u
     return (
       <ListRow key={u} dense leading={<PersonBadge glyph={initialsOf(name)} size={28} />} title={name}
-        subtitle={[KIND_WORD[m?.kind], m && name !== u && u].filter(Boolean).join(' · ')}
+        subtitle={[KIND_WORD[m?.kind], m && name !== u && u, m?.retired_at && 'the seat ended'].filter(Boolean).join(' · ')}
         onClick={() => open(u)}
         trailing={manage && u !== session.username() && <TerminalButton size="small" variant="ghost" aria-label={`Take ${name} out of the team ${team.name}`} onClick={() => setConfirm({ kind: 'seat', username: u })}>Take out…</TerminalButton>} />
     )
@@ -80,19 +82,19 @@ export function TeamDetails({ team, people, onSelect, onClear = () => {}, onDial
   )
   return (
     <div className="flex flex-col gap-4">
-      <p className="m-0 text-[13px] text-studio-muted max-sm:hidden">{teamHeadline(team, fmtDay(team.created_at))}</p>
+      <p className="m-0 text-[13px] text-studio-muted max-sm:hidden">{teamHeadline(liveTeam(team, people), fmtDay(team.created_at))}</p>
       {manage && (
         <div className="flex flex-wrap gap-2">
           <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={() => onDialog('teamGrant', { team: team.name })}>Give access</TerminalButton>
-          <TerminalButton size="small" variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => onDialog('teamSeat', { team: team.name })}>Add seats</TerminalButton>
+          <TerminalButton size="small" variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => onDialog('teamSeat', { team: team.name })}>Add members</TerminalButton>
           <TerminalButton size="small" variant="ghost" onClick={() => onDialog('team', { team: team.name })}>Rename</TerminalButton>
         </div>
       )}
-      <Section title="Seats" count={seats.length}>
-        {seats.length === 0 ? <Empty plain title="No seats yet">Add the seats that share this team's grants.</Empty> : <LongList rows={seats} textOf={(u) => `${nameOf(u)} ${u}`} label="Seats" wrap={(rows) => <ListRows label="Seats" gap={6}>{rows}</ListRows>}>{seatRow}</LongList>}
+      <Section title="Members" count={live}>
+        {seats.length === 0 ? <Empty plain title="No members yet">Add the members that share the access of this team.</Empty> : <LongList rows={seats} textOf={(u) => `${nameOf(u)} ${u}`} label="Members" wrap={(rows) => <ListRows label="Members" gap={6}>{rows}</ListRows>}>{seatRow}</LongList>}
       </Section>
-      <Section title="Namespaces" count={grants.length} actions={<span className="text-[13px]"><Link title="The seats, the team and its namespaces as a graph" onClick={() => onShowGraph(team.name)}>Show in graph</Link></span>}>
-        {grants.length === 0 ? <Empty plain title="No grants yet">Give this team read or write on a namespace.</Empty> : <LongList rows={grants} textOf={(g) => `${labelOf(g.namespace)} ${g.namespace}`} label="Namespaces" wrap={(rows) => <ListRows label="Namespaces" gap={6}>{rows}</ListRows>}>{grantRow}</LongList>}
+      <Section title="Namespaces" count={grants.length} actions={<span className="text-[13px]"><Link title="The members, the team and its namespaces as a graph" onClick={() => onShowGraph(team.name)}>Show in graph</Link></span>}>
+        {grants.length === 0 ? <Empty plain title="No access yet">Give this team access to a namespace.</Empty> : <LongList rows={grants} textOf={(g) => `${labelOf(g.namespace)} ${g.namespace}`} label="Namespaces" wrap={(rows) => <ListRows label="Namespaces" gap={6}>{rows}</ListRows>}>{grantRow}</LongList>}
       </Section>
       {manage && <div className="flex justify-end border-t border-studio-rule pt-3"><TerminalButton size="small" variant="danger-quiet" onClick={() => setConfirm({ kind: 'team' })}>Delete the team</TerminalButton></div>}
       <TerminalDialogConfirmation isOpen={!!confirm} onClose={() => setConfirm(null)} title={title} content={content} acceptLabel={confirm?.kind === 'seat' ? 'Take out of the team' : 'Delete the team'} acceptVariant="danger" onCancel={() => setConfirm(null)} onAccept={run} />

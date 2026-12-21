@@ -38,7 +38,7 @@ function saveWords(busy, renaming) {
 }
 function addWords(busy, count) {
   if (busy) return 'Adding…'
-  return count > 1 ? `Add ${count} seats` : 'Add'
+  return count > 1 ? `Add ${count} members` : 'Add'
 }
 
 // TeamDialog: `target.team` is the team to rename, or '' for a new one.
@@ -69,7 +69,7 @@ export function TeamDialog({ target, onClose, onDone, log }) {
   return (
     <TerminalDialog isOpen onClose={onClose} title={renaming ? 'Rename the team' : 'New team'} width="30rem">
       <div className="grid gap-3">
-        <p className={`m-0 ${muted}`}>{renaming ? 'The seats and the grants of the team stay as they are.' : 'A team is a set of seats. Give the team access to a namespace once, and every seat in it has that access.'}</p>
+        <p className={`m-0 ${muted}`}>{renaming ? 'The members of the team and its access stay as they are.' : 'A team is a set of members. Give the team access to a namespace once, and every member of it has that access.'}</p>
         <Field title="Name"><TerminalInput autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} placeholder="reviewers" /></Field>
         <RefusalNotice error={err} />
         <Buttons>
@@ -91,7 +91,7 @@ export function TeamSeatDialog({ target, team, people, onClose, onDone, log }) {
   if (!target || !team) return null
   const free = (people || []).filter((m) => !m.retired_at && m.username !== session.username() && !(team.seats || []).includes(m.username))
   // A switch of the organization in between stops the rest (lib/oneOrg.js).
-  const save = () => inOneOrg(`Adding seats to ${team.name}`, saveEach, { nameOf: (u) => nameFor(people, u) }).catch(stopTold)
+  const save = () => inOneOrg(`Adding members to ${team.name}`, saveEach, { nameOf: (u) => nameFor(people, u) }).catch(stopTold)
   const saveEach = async (a) => {
     setErr(null); setBusy(true)
     const failed = []
@@ -106,7 +106,7 @@ export function TeamSeatDialog({ target, team, people, onClose, onDone, log }) {
     setErr(new Error(`Not added: ${failed.map(([u, e]) => `${nameFor(people, u)}: ${errText(e)}`).join('; ')}`))
   }
   return (
-    <TerminalDialog isOpen onClose={onClose} title={`Add seats to ${team.name}`} width="44rem">
+    <TerminalDialog isOpen onClose={onClose} title={`Add members to ${team.name}`} width="44rem">
       <div className="grid gap-3">
         <div className="flex h-[min(24rem,calc(100dvh-14rem))] flex-col">
           <PeopleStep members={free} value={who} now={() => ''} needs={() => true} onChange={(next) => { setErr(null); setWho(next) }} />
@@ -181,7 +181,7 @@ export function TeamGrantDialog({ target, team, onClose, onDone, log }) {
     return (
       <TerminalDialog isOpen onClose={onClose} title={title} width="50rem">
         <div className="flex flex-col gap-3">
-          <p className={`m-0 ${muted}`}>Choose the namespace. Every seat in {team.name} gets the access that you choose next.</p>
+          <p className={`m-0 ${muted}`}>Choose the namespace. Every member of {team.name} gets the access that you choose next.</p>
           <div className="h-[min(30rem,calc(100dvh-16rem))]">
             <NamespaceStep value="" owner="" members={[]} chosen={[]} onPick={(n) => setPick({ namespace: n.namespace, display_name: n.display_name })} />
           </div>
@@ -193,7 +193,7 @@ export function TeamGrantDialog({ target, team, onClose, onDone, log }) {
   if (stopping) {
     return (
       <TerminalDialogConfirmation isOpen onClose={() => setStopping(false)} title={`${stopName} ${team.name}`} acceptLabel="Stop sharing" acceptVariant="danger" onAccept={stop}
-        content={`Stop sharing ${nsLabel(pick)} with the team ${team.name}? Its seats lose it, unless another team or their own grant gives it. Tokens already issued keep their access until they expire (15 minutes at most).`} />
+        content={`Stop sharing ${nsLabel(pick)} with the team ${team.name}? Its members lose it, unless another team or a grant of their own gives it. Tokens already issued keep their access until they expire (15 minutes at most).`} />
     )
   }
   return (
@@ -204,13 +204,13 @@ export function TeamGrantDialog({ target, team, onClose, onDone, log }) {
           {!target.namespace && <> · <button type="button" className="text-studio-link" onClick={() => setPick(null)}>Choose another</button></>}
         </p>
         <fieldset disabled={busy} className="m-0 grid min-w-0 gap-4 border-0 p-0">
-          <h3 className="m-0 text-sm font-semibold text-studio-text">What can the seats in {team.name} do?</h3>
+          <h3 className="m-0 text-sm font-semibold text-studio-text">What can the members of {team.name} do?</h3>
           <AccessChoice value={ready ? form.access : ''} onChange={(v) => setForm((f) => ({ ...f, access: v }))} />
           {ready && manage && writes && <MoreTypes rules={rules} kinds={form.kinds} stored={stored} place={place} onChange={(v) => setForm((f) => ({ ...f, kinds: v }))} />}
           {ready && !manage && writes && rules?.by_grant.length > 0 && <p className={`m-0 ${muted}`}>Only an administrator can allow more types of posts.</p>}
-          {ready && <p className={`m-0 ${muted}`}>A seat that has its own grant here keeps that grant. The team grant does not apply to it.</p>}
+          {ready && <p className={`m-0 ${muted}`}>A member with a grant of its own here keeps that grant. What the team gives does not count for that member.</p>}
         </fieldset>
-        {ready && <Result pinned>{Kinds.accountResult({ who: `Each seat in ${team.name}`, access: form.access, rules, kinds: form.kinds, place })}</Result>}
+        {ready && <Result pinned>{Kinds.accountResult({ who: `Each member of ${team.name}`, access: form.access, rules, kinds: form.kinds, place })}</Result>}
         <RefusalNotice error={err || (tooMany && new Error(tooMany))} />
         <Buttons>
           <TerminalButton size="small" variant="ghost" onClick={onClose}>Cancel</TerminalButton>

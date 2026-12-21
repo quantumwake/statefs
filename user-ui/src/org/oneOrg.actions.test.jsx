@@ -212,7 +212,7 @@ describe('access for several accounts, and seats for a team', () => {
     for (const n of [/^Bob Stone/, /^Carol Diaz/]) fireEvent.click(screen.getByRole('checkbox', { name: n }))
     moveAt = 'PUT /api/v1/tenant/teams/writers/members/bob'
     click(/^Add/)
-    await stopped('Adding seats to writers', ['Bob Stone was added to team writers'])
+    await stopped('Adding members to writers', ['Bob Stone was added to team writers'])
     expect(changes()).toHaveLength(1)
     expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/failed/))
   })

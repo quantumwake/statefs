@@ -244,7 +244,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     for (const [i, u] of who.entries()) {
       if (gone()) {
         log(`The window was closed. Not saved for ${who.slice(i).map(nameOf).join(', ')}`)
-        return onDone()
+        return onDone({ records: false })
       }
       setBusy(who.length > 1 ? `Saving ${i + 1} of ${who.length}…` : 'Saving…')
       try {
@@ -255,9 +255,9 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
         failed.push([u, String(e.message || e)]); log(`sharing with ${nameOf(u)} failed: ${e.message || e}`)
       }
     }
-    if (gone()) return onDone()
+    if (gone()) return onDone({ records: false })
     setBusy('')
-    if (failed.length < who.length) onDone()
+    if (failed.length < who.length) onDone({ records: false })
     if (!failed.length) return onClose()
     const saved = who.length - failed.length
     const left = failed.map(([u]) => u)
@@ -285,7 +285,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const stepBar = (order) => (
     <Steps order={order} step={step} onStep={(s) => { setErr(''); setLimits(false); setStep(s) }} items={[
       { id: 'namespace', name: 'Namespace', value: pick ? nsLabel(pick) : '', off: !!busy },
-      { id: 'people', name: 'Seat', value: who.map(nameOf).join(', '), off: !!busy },
+      { id: 'people', name: 'Member', value: who.map(nameOf).join(', '), off: !!busy },
       { id: 'access', name: 'Access', value: (ready && pick && who.length && LEVEL[access]) || '', off: !pick || !who.length },
     ]} />
   )

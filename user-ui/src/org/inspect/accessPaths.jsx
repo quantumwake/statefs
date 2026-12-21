@@ -252,5 +252,5 @@ export function NamespaceAccess({ ns, onSelectMember }) {
   const none = useNoneRows(`access:none:ns:${ns.namespace}`, () => api.grants(ns.namespace), (g) => items.some((it) => it.username === g.username), (g) => g.username,
     { more: !!access.next, readOwn: ownRow })
   return <AccessSection title="Who has access" access={{ ...access, items }} name="username" graph={graph} none={none}
-    onOpen={(it) => it.username && onSelectMember?.(it.username)} emptyText="No seat reaches it." />
+    onOpen={(it) => it.username && onSelectMember?.(it.username)} emptyText="No member has access to it." />
 }

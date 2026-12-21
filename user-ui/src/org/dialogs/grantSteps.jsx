@@ -36,7 +36,7 @@ function useSettled(value, ms = 200) {
 export function Steps({ items, step, onStep, order = true }) {
   return (
     <div className="grid flex-none gap-2">
-      {order && <p className="m-0 text-xs text-studio-faint">Namespace, then the seat, then the access.</p>}
+      {order && <p className="m-0 text-xs text-studio-faint">Namespace, then the member, then the access.</p>}
       <ol aria-label="Steps" className="m-0 flex list-none flex-col gap-1 p-0 sm:flex-row sm:items-stretch">
         {items.map((s, i) => {
           const on = s.id === step
@@ -193,7 +193,7 @@ function PersonChoice({ m, note, now, on, onSet }) {
 export const ACCESS = [['read', 'Read', 'Open it, search it and query it.'], ['write', 'Read and write', 'Also add to it: posts, rows, files.']]
 // NONE: a direct grant that takes the seat out of its teams' access. The
 // window offers it only when it means something (GrantDialog.jsx, offersNone).
-const NONE = ['none', 'No access (overrides team grants)', "Takes this seat out of what its teams give here. Revoke the grant to give the teams' access back."]
+const NONE = ['none', 'No access (overrides team grants)', "Takes this member out of what the teams give here. Revoke the grant to give the teams' access back."]
 
 // AccessChoice: the library has no radio button, so this is the browser's
 // own, in the colour of the theme (as kinds/RulesEditor.jsx).

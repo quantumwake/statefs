@@ -105,7 +105,7 @@ describe('the actions of an open seat', () => {
     const two = [{ ...MEMBERS[1], email: 'kim@home.example' }, { ...MEMBERS[1], id: 'm-k2', identity_id: 'i-k2', username: 'carol2', email: 'kim@work.example' }]
     const people = [MEMBERS[0], ...two, { ...MEMBERS[2], sponsor: 'carol' }]
     await show('alice', { g: { ...graph, members: people }, gi: { ...graph, members: people, people }, people })
-    expect(screen.getByText('kim@home.example · sponsors 1 seat')).toBeTruthy()
+    expect(screen.getByText('kim@home.example · sponsors 1 member')).toBeTruthy()
     expect(screen.getByText('kim@work.example')).toBeTruthy()
     expect(document.body.textContent).not.toMatch(/\d+ (session|credential)/)
   })
@@ -159,10 +159,10 @@ describe('sponsored seats sit under their sponsor', () => {
   it('lists coder under alice, behind a count button that never opens alice', async () => {
     await show()
     expect(screen.queryByRole('button', { name: /^coder/ })).toBeNull()
-    const toggle = screen.getByRole('button', { name: '1 seat sponsored by Alice Moreau' })
+    const toggle = screen.getByRole('button', { name: '1 member sponsored by Alice Moreau' })
     expect(toggle.textContent).toBe('1 sponsored')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.getByText(/sponsors 1 seat/)).toBeTruthy()
+    expect(screen.getByText(/sponsors 1 member/)).toBeTruthy()
 
     fireEvent.click(toggle)
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
@@ -191,7 +191,7 @@ describe('the filters live in the address, and the line counts what they show', 
     expect(screen.getByRole('status').textContent).toBe('3 of 4 members')
     expect(screen.queryByRole('button', { name: /sponsored by/ })).toBeNull()
     // a sponsor still shows what it sponsors
-    expect(screen.getByText(/sponsors 1 seat/)).toBeTruthy()
+    expect(screen.getByText(/sponsors 1 member/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     expect(window.location.search).toBe('')
   })
@@ -250,13 +250,13 @@ describe('the review of #73 (B2, B3, B7, B8)', () => {
       await waitFor(() => expect(seen).toContain('member-m-coder'))
     })
     expect(seen).toContain('member-m-coder')
-    expect(screen.getByRole('button', { name: '1 seat sponsored by Alice Moreau' }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('button', { name: '1 member sponsored by Alice Moreau' }).getAttribute('aria-expanded')).toBe('true')
   })
 
   it('B3: a refresh of the list does not open again a group that the person closed', async () => {
     await login('alice', { routes })
     const r = render(wrap(<Members ctx={ctx({ routeId: 'coder' })} />))
-    const toggle = () => screen.getByRole('button', { name: '1 seat sponsored by Alice Moreau' })
+    const toggle = () => screen.getByRole('button', { name: '1 member sponsored by Alice Moreau' })
     expect(toggle().getAttribute('aria-expanded')).toBe('true')
     fireEvent.click(toggle())
     expect(toggle().getAttribute('aria-expanded')).toBe('false')
@@ -286,7 +286,7 @@ describe('the review of #73 (B2, B3, B7, B8)', () => {
 })
 
 describe('the re-check of #73 (N-B1, the scroll latch, B7, the counts)', () => {
-  const toggle = () => screen.getByRole('button', { name: '1 seat sponsored by Alice Moreau' })
+  const toggle = () => screen.getByRole('button', { name: '1 member sponsored by Alice Moreau' })
   const page = (c, n = 0) => wrap(<OpenNonce.Provider value={n}><Members ctx={c} /></OpenNonce.Provider>)
 
   it('N-B1: a link opens its groups again after the person went elsewhere and came back', async () => {
@@ -336,7 +336,7 @@ describe('the re-check of #73 (N-B1, the scroll latch, B7, the counts)', () => {
     await show('alice', { people: [...MEMBERS, admin, OTHER], g: { ...graph, members: [...MEMBERS, admin] } })
     expect(row('ops-bot').textContent).toContain('Admin')
     expect(row('ops-bot').textContent).toContain('Agent')
-    expect(row('Alice Moreau').textContent).toContain('sponsors 2 seats (1 administrator listed on its own)')
+    expect(row('Alice Moreau').textContent).toContain('sponsors 2 members (1 administrator listed on its own)')
     expect(toggle().textContent).toBe('1 sponsored')
   })
 })
@@ -348,7 +348,7 @@ describe('the count of administrators a member sponsors', () => {
       seat('constructor', 'person'), seat('c-bot', 'agent', { sponsor: 'constructor' }),
       seat('ops-bot', 'agent', { sponsor: 'alice', is_admin: true })] // an administrator elsewhere: the map is not empty
     await show('alice', { people, g: { ...graph, members: people } })
-    expect(row('constructor').textContent).toContain('sponsors 1 seat')
+    expect(row('constructor').textContent).toContain('sponsors 1 member')
     expect(row('constructor').textContent).not.toContain('listed on')
     expect(row('Alice Moreau').textContent).toContain('(1 administrator listed on its own)')
   })

@@ -93,7 +93,7 @@ function MemberNode({ data }) {
   const who = personParts(data)
   const Icon = MEMBER_ICON[data.kind] || User
   const parts = [`${data.creds} credential${data.creds === 1 ? '' : 's'}`]
-  if (data.live) parts.push(`${data.live} live`)
+  if (data.live) parts.push('recent sign-in')
   if (data.owns) parts.push(`owns ${data.owns}`)
   if (data.granted) parts.push(`granted ${data.granted}`)
   const title = [who.name, who.email, who.username, data.kind, data.teams.length ? `teams: ${data.teams.join(', ')}` : ''].filter(Boolean).join(' · ')
@@ -161,7 +161,7 @@ function OrgNode({ data }) {
 // useCompoundView); folded it is a chip with its numbers.
 function FrameNode({ data, width, height }) {
   const tint = data.tints.team
-  const words = `${data.seats} seat${data.seats === 1 ? '' : 's'} · ${data.grants} team grant${data.grants === 1 ? '' : 's'}`
+  const words = `${data.seats} member${data.seats === 1 ? '' : 's'} · ${data.grants} namespace${data.grants === 1 ? '' : 's'}`
   const header = (
     <div className="pointer-events-auto flex cursor-grab flex-col gap-1 px-3 pt-2 font-sans" style={{ height: data.collapsed ? undefined : FRAME_HEADER - 6 }}>
       <div className="flex items-center gap-2">
@@ -207,7 +207,7 @@ function SeatButton({ id, onPin, onFind }) {
     if (!onFind()) return
     fitView({ nodes: [memberId(id)], maxZoom: 1, padding: 0.3, duration: 300 })
   }
-  return <TerminalButton size="small" variant="ghost" onClick={find}>Find my seat</TerminalButton>
+  return <TerminalButton size="small" variant="ghost" onClick={find}>Find me</TerminalButton>
 }
 
 // Legend: what the colours mean.
@@ -216,8 +216,8 @@ function Legend({ look }) {
   const dot = (color, label) => <StatusDot color={color} label={label} size={7} labelTone="text" />
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-studio-line bg-studio-header px-3 py-2 text-xs text-studio-faint">
-      <span className="font-semibold uppercase tracking-[0.06em] text-studio-quiet">Seats</span>
-      {dot(t.person, 'Person')}{dot(t.service, 'Service')}{dot(t.agent, 'Agent')}{dot(t.credential, 'Credential')}{dot(t.sessions, 'Live sessions')}
+      <span className="font-semibold uppercase tracking-[0.06em] text-studio-quiet">Members</span>
+      {dot(t.person, 'Person')}{dot(t.service, 'Service')}{dot(t.agent, 'Agent')}{dot(t.credential, 'Credential')}{dot(t.sessions, 'Sign-ins, last 15 minutes')}
       <span className="font-semibold uppercase tracking-[0.06em] text-studio-quiet">Trace</span>
       {dot(look.trace.upstream, 'Depends on')}{dot(look.trace.downstream, 'Depended on by')}
     </div>
@@ -237,7 +237,7 @@ function menuFor(target, defaults, ctx) {
       { label: 'Fold every team', onSelect: () => compound.collapseAll() },
       { label: 'Unfold every team', onSelect: () => compound.expandAll() },
       { type: 'separator' },
-      ...(selfId ? [{ label: 'Find my seat', onSelect: () => onPin({ type: 'member', id: selfId }) }] : []),
+      ...(selfId ? [{ label: 'Find me', onSelect: () => onPin({ type: 'member', id: selfId }) }] : []),
       ...(viewer.is_admin ? [{ label: 'Seat a member…', icon: '+', onSelect: handlers.onSeat }] : []),
       { label: 'Browse namespaces', onSelect: () => handlers.onSelect({ type: 'namespaces' }) },
       { type: 'separator' },
@@ -247,7 +247,7 @@ function menuFor(target, defaults, ctx) {
   if (target.kind === 'edge') {
     const m = target.edge.data?.member
     return tidy([
-      ...(m ? [{ label: 'Show what this seat holds', onSelect: () => handlers.onSelect({ type: 'member', id: m }) }, { type: 'separator' }] : []),
+      ...(m ? [{ label: 'Show what this member has', onSelect: () => handlers.onSelect({ type: 'member', id: m }) }, { type: 'separator' }] : []),
       ...viewOnly(defaults),
     ])
   }
@@ -281,7 +281,7 @@ function menuFor(target, defaults, ctx) {
         ...(d.creds > 0 ? [{ label: d.open ? 'Hide credentials' : 'Show credentials', onSelect: () => handlers.onToggle(d.id) }] : []),
         trace,
         { type: 'separator' },
-        { label: 'Grant a namespace…', onSelect: () => onGrant(d.id) },
+        { label: 'Give access…', onSelect: () => onGrant(d.id) },
         ...(d.canAct ? [{ label: 'Add a sign-in key…', icon: '+', onSelect: () => handlers.onCredential(d.id) }] : []),
         { type: 'separator' },
         { label: 'Copy identity id', onSelect: () => copyText(d.identity_id, 'identity id', say) },

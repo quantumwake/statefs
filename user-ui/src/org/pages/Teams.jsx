@@ -10,6 +10,7 @@ import { Plus, Users } from 'lucide-react'
 import { session } from '../../api'
 import { Page, Empty, Hint, Tag, nsLabel } from '../../ui/bits'
 import { nameFor } from '../../lib/people'
+import { liveTeam } from '../../lib/seated'
 import { accessCounts, teamLine } from '../../lib/teamGrants'
 import { useNamespaceMetas } from '../inspect/inspect'
 import { TeamDetails } from '../inspect/team'
@@ -36,7 +37,7 @@ function Content({ teams, error, manage, make, people, open, toggle, details }) 
   if (teams && teams.length === 0) {
     return (
       <Empty title={manage ? 'No teams yet' : 'You are in no team'} action={manage && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={make}>New team</TerminalButton>}>
-        {manage ? 'Make a team, add seats to it, then give it access to a namespace.' : 'An administrator adds you to a team.'}
+        {manage ? 'Make a team, add members to it, then give it access to a namespace.' : 'An administrator adds you to a team.'}
       </Empty>
     )
   }
@@ -46,7 +47,7 @@ function Content({ teams, error, manage, make, people, open, toggle, details }) 
     <ListRows label="Teams">
       {teams.map((t) => (
         <ListRow key={t.name} id={rowId('team', t.name)} leading={<Users className="h-4 w-4" />} title={t.name}
-          subtitle={teamLine(t, (u) => nameFor(people, u), nsName)}
+          subtitle={teamLine(liveTeam(t, people), (u) => nameFor(people, u), nsName)}
           meta={<AccessTags team={t} />}
           expanded={open.has(t.name)} details={details(t)}
           onClick={() => toggle(t.name)} />
@@ -85,7 +86,7 @@ export default function Teams({ ctx }) {
   return (
     <Page title="Teams"
       description={manage
-        ? 'A team is a set of seats that share grants. Give a team access to a namespace once; each seat in it has that access.'
+        ? 'A team is a set of members that share access. Give a team access to a namespace once; each member of it has that access.'
         : 'The teams that you are in. Each gives you the access that it has to a namespace.'}
       actions={manage && <TerminalButton icon={<Plus className="h-4 w-4" />} onClick={make}>New team</TerminalButton>}>
       <Content teams={teams} error={teamsError} manage={manage} make={make} people={people} open={open} toggle={toggle} details={details} />

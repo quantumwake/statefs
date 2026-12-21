@@ -13,7 +13,7 @@ export const SECTIONS = [
   { id: 'credentials', label: 'Credentials', icon: KeyRound, blurb: 'API keys, public keys and passwords' },
   { id: 'enrollment', label: 'Enrollment', icon: Fingerprint, admin: true, blurb: 'enrollment URLs and agent invitations (PKI)' },
   { id: 'grants', label: 'Grants', icon: Share2, blurb: 'who may read or write which namespace' },
-  { id: 'teams', label: 'Teams', icon: UsersRound, needs: 'teams', blurb: 'sets of seats that share grants' },
+  { id: 'teams', label: 'Teams', icon: UsersRound, needs: 'teams', blurb: 'sets of members that share access' },
   { id: 'namespaces', label: 'Namespaces', icon: Database, blurb: 'where the data lives' },
   { id: 'query', label: 'Query', icon: TerminalSquare, blurb: 'SQL over a namespace' },
   { id: 'sessions', label: 'Sessions', icon: Radio, blurb: 'recent sign-ins' },
@@ -41,7 +41,7 @@ export function describe(id, g) {
     case 'teams': return plural(g.teams?.length, 'team', 'teams')
     case 'namespaces': return plural(g.namespace_count, 'namespace', 'namespaces')
     case 'query': return 'SQL over a namespace'
-    case 'sessions': return `${active.toLocaleString()} signed in now`
+    case 'sessions': return `${active.toLocaleString()} in the last 15 minutes`
     case 'plugins': return 'Connect other tools'
     case 'graph': return 'Everything on one canvas'
     case 'organization': return 'Name, joining, leaving'

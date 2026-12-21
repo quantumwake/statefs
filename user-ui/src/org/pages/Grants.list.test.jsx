@@ -286,7 +286,7 @@ describe('an action never moves a row', () => {
     expect(order()).toEqual(before)
     expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy()
     const details = open('ana on orders')
-    expect(details.querySelector('[data-result]').textContent).toContain('ana now has a direct no-access grant here.')
+    expect(details.querySelector('[data-result]').textContent).toContain('Saved only for ana.')
     // the address does not change
     expect(search()).toBe('?sort=access')
   })
@@ -299,7 +299,7 @@ describe('an action never moves a row', () => {
     expect(within(rowEl('ana on orders')).getByText('Read')).toBeTruthy()
     expect(order()).toEqual(before)
     expect(global.fetch.mock.calls.filter(([, i]) => i?.method === 'POST' && i.body?.includes('orders')).map(([, i]) => JSON.parse(i.body))).toEqual([{ username: 'ana', namespace: 'n-orders', access: 'read' }])
-    await waitFor(() => expect(open('ana on orders').querySelector('[data-result]')?.textContent).toContain('ana now has a grant of its own here.'), { timeout: 4000 })
+    await waitFor(() => expect(open('ana on orders').querySelector('[data-result]')?.textContent).toContain('Saved only for ana.'), { timeout: 4000 })
     expect(ctx.log).toHaveBeenCalledWith('ana can read orders')
   })
 
@@ -533,7 +533,7 @@ describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
     await noAccess(open('cy on orders'))
     expect(line('cy on orders')).toBe('')
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy now has a direct no-access grant here.'), SLOW)
+    await waitFor(() => expect(line('cy on orders')).toContain('Saved only for cy.'), SLOW)
   })
 
   it('gen: a line of an earlier hold does not come back in a new hold', async () => {
@@ -558,7 +558,7 @@ describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
     global.fetch = vi.fn(async (url, init = {}) => (init.method === 'POST' && String(url).includes('/api/v1/tenant/grants') ? { ok: false, status: 500, json: async () => ({ error: 'boom' }) } : was(url, init)))
     await noAccess(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(notice()).toContain('failed'), SLOW)
+    await waitFor(() => expect(notice()).toContain('Not changed: '), SLOW)
   })
 
   it('N4: a new grant that the filters hide is named in a note', async () => {

@@ -62,12 +62,12 @@ describe('a namespace opens under its row', () => {
 })
 
 describe('the actions of an open namespace', () => {
-  it('Query, Share with a member and the deeper parts', async () => {
+  it('Query, Give access and the deeper parts', async () => {
     const { c } = await show()
     fireEvent.click(await head('orders'))
     fireEvent.click(await screen.findByRole('button', { name: 'Query' }))
     expect(c.queryNamespace).toHaveBeenCalledWith('n-orders')
-    fireEvent.click(screen.getByRole('button', { name: 'Share with a member' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Give access' }))
     expect(c.share).toHaveBeenCalledWith(expect.objectContaining({ namespace: 'n-orders' }))
     // the long parts are one click deeper
     expect(screen.queryByText(/^Allowed kinds ·/)).toBeNull()
@@ -79,8 +79,10 @@ describe('the actions of an open namespace', () => {
   it('Delete asks, then deletes the namespace and reads the list again', async () => {
     const { c, calls } = await show()
     fireEvent.click(await head('orders'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete the namespace' }))
+    expect(screen.getByRole('button', { name: 'Delete the namespace' }).dataset.variant).toBe('danger')
+    expect(calls.filter(([m]) => m === 'DELETE')).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the namespace' }))
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/cluster/namespaces/n-orders', undefined]))
     await waitFor(() => expect(c.refresh).toHaveBeenCalled())
   })
@@ -88,8 +90,8 @@ describe('the actions of an open namespace', () => {
   it('Delete of a namespace that a link named leaves the link, and focus goes to New namespace', async () => {
     window.history.replaceState(null, '', '/o/acme/namespaces/n-far')
     const { calls } = await show({ routeId: 'n-far' })
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete the namespace' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the namespace' }))
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/cluster/namespaces/n-far', undefined]))
     await waitFor(() => expect(window.location.pathname).toBe('/o/acme/namespaces'))
     await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole('button', { name: 'New namespace' })[0]))
@@ -99,8 +101,8 @@ describe('the actions of an open namespace', () => {
     window.history.replaceState(null, '', '/o/acme/namespaces')
     await show()
     fireEvent.click(await head('orders'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete the namespace' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the namespace' }))
     await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole('button', { name: 'New namespace' })[0]))
     expect(window.location.pathname).toBe('/o/acme/namespaces')
   })
@@ -109,8 +111,8 @@ describe('the actions of an open namespace', () => {
     await show({}, 'carol') // the namespaces belong to m-alice
     fireEvent.click(await head('orders'))
     expect(await screen.findByRole('button', { name: 'Query' })).toBeTruthy() // the row is open
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Share with a member' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete the namespace' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Give access' })).toBeNull()
   })
 
   it('Make it a channel opens its window for a namespace that is not one', async () => {

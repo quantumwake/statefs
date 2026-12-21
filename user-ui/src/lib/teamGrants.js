@@ -120,36 +120,93 @@ export function accessCounts(team) {
 // names: the first three of a list, then "+n".
 const names = (list) => (list.length > 3 ? `${list.slice(0, 3).join(', ')} +${list.length - 3}` : list.join(', '))
 
-// teamLine: the line under a team in the list: its seats and its
+// teamLine: the line under a team in the list: its members and its
 // namespaces, by name. `seatName` and `nsName` give the words of one.
 export function teamLine(team, seatName, nsName) {
   const seats = team?.seats || []
   const grants = team?.grants || []
   const part = (count, one, many, list) => (count ? `${plural(count, one, many)}: ${names(list)}` : `No ${many}`)
-  return [part(seats.length, 'seat', 'seats', seats.map(seatName)), part(grants.length, 'namespace', 'namespaces', grants.map((g) => nsName(g.namespace)))].join(' · ')
+  return [part(seats.length, 'member', 'members', seats.map(seatName)), part(grants.length, 'namespace', 'namespaces', grants.map((g) => nsName(g.namespace)))].join(' · ')
 }
 
 // teamHeadline: the line under the name in the team's header.
 export function teamHeadline(team, made) {
   const seats = (team?.seats || []).length
   const grants = (team?.grants || []).length
-  return [plural(seats, 'seat', 'seats'), plural(grants, 'namespace', 'namespaces'), made && `made ${made}`].filter(Boolean).join(' · ')
+  return [plural(seats, 'member', 'members'), plural(grants, 'namespace', 'namespaces'), made && `made ${made}`].filter(Boolean).join(' · ')
 }
 
 // ── what a removal leaves ───────────────────────────────────────────────
 
+// routesAfter: the routes of a seat once `change` is made (see afterChange).
+function routesAfter(item, change) {
+  const routes = (item?.routes || []).filter((r) => !(change.type === 'team' && r.type === 'team' && r.team === change.team) && !(['revoke', 'none', 'set'].includes(change.type) && r.type === 'direct'))
+  if (change.type === 'none') return [...routes, { type: 'direct', access: 'none' }]
+  if (change.type === 'set') return [...routes, { type: 'direct', access: change.access, kinds: change.kinds }]
+  return routes
+}
+
+// kindsOf: the more types of posts that routes give: those of the direct grant
+// when there is one, whole; else those of every team that gives write.
+function kindsOf(routes) {
+  const direct = routes.find((r) => r.type === 'direct')
+  const from = direct ? [direct] : routes.filter((r) => r.type === 'team')
+  return [...new Set(from.filter((r) => r.access === 'write').flatMap((r) => r.kinds || []))]
+}
+
+// kindsChange: { lost, gained }: the more types of posts that `change` takes from
+// a seat and gives to it. `rules` are the limits of the namespace: null = no
+// limits, so types do not matter. undefined = the limits are not known: then the
+// list that the directory gave for now decides, and it can name one type too many
+// (a type that everyone can post), so the words must say "can lose".
+export function kindsChange(item, change, rules) {
+  if (rules === null) return { lost: [], gained: [] }
+  const now = item?.effective?.access === 'write' && Array.isArray(item.effective.kinds) ? item.effective.kinds : []
+  const active = (list) => (rules ? Kinds.activeKinds(rules, list) : list.filter((k) => now.includes(k)))
+  const before = active(rules ? (now.length ? now : kindsOf(item?.routes || [])) : kindsOf(item?.routes || []))
+  const after = active(kindsOf(routesAfter(item, change)))
+  return { lost: before.filter((k) => !after.includes(k)), gained: after.filter((k) => !before.includes(k)) }
+}
+
+// kindsWords: the same as sentences: "carol can no longer approve requests."
+export function kindsWords(who, { lost, gained }) {
+  return [
+    lost.length > 0 && `${who} can no longer ${Kinds.join(Kinds.phrases(lost))}.`,
+    gained.length > 0 && `${who} can then ${Kinds.join(Kinds.phrases(gained))}.`,
+  ].filter(Boolean).join(' ')
+}
+
+// rowNow: a row of the list of grants, as the access view says it at this
+// moment: another person can change it after the page was read. null = no grant
+// is left, direct or from a team. An older directory gives no routes: the row
+// is then all that is known.
+export function rowNow(x, item) {
+  if (!item) return null
+  if (!item.routes) return x
+  const direct = item.routes.find((r) => r.type === 'direct')
+  const from = item.routes.filter((r) => r.type === 'team')
+  const teams = [...new Set(from.map((r) => r.team))].sort()
+  if (direct) return { ...x, source: Kinds.DIRECT, access: direct.access, kinds: direct.kinds || [], teams: [], replaces: teams, replaces_team: teams.length > 0 }
+  if (!teams.length) return null
+  return { ...x, source: teams.join(', '), access: highest(from.map((r) => r.access)) || 'none', kinds: kindsOf(from), teams, replaces: [], replaces_team: false }
+}
+
+// sameGrant: the two rows say the same grant.
+export const sameGrant = (a, b) => a.access === b.access && Kinds.isDirect(a) === Kinds.isDirect(b) && teamNames(a) === teamNames(b)
+const teamNames = (x) => [...((Kinds.isDirect(x) ? x.replaces : x.teams) || [])].sort().join('\n')
+
 // afterChange: what a seat has once `change` is made, from its row of the
 // access view (the item of GET /api/v1/tenant/access/namespace, or of the
 // seat view). change is { type: 'team', team } (the team grant goes),
-// { type: 'revoke' } (the direct grant goes) or { type: 'none' } (a direct
-// none takes its place). The rules are the directory's (RFC-0039 §6.3):
+// { type: 'revoke' } (the direct grant goes), { type: 'none' } (a direct
+// none takes its place) or { type: 'set', access, kinds } (a direct grant of
+// that access). The rules are the directory's (RFC-0039 §6.3):
 // a direct grant replaces every team grant, owner, administrator, sponsor and
 // the open-to-the-organization routes stay. This only recomputes what the
 // directory already listed, for the words of a confirmation. The directory
 // still decides the real change.
 export function afterChange(item, change) {
-  let routes = (item?.routes || []).filter((r) => !(change.type === 'team' && r.type === 'team' && r.team === change.team) && !((change.type === 'revoke' || change.type === 'none') && r.type === 'direct'))
-  if (change.type === 'none') routes = [...routes, { type: 'direct', access: 'none' }]
+  const routes = routesAfter(item, change)
   const direct = routes.some((r) => r.type === 'direct')
   const counted = routes.filter((r) => (!direct || r.type !== 'team') && levelOf(r.access))
   const access = highest(counted.map((r) => r.access))
@@ -163,7 +220,7 @@ function routeWord(r) {
   return words[r.type] || r.type
 }
 
-// KINDS_NOTE: these words compare the level of access only. A write can
+// KINDS_NOTE: with no limits given, these words compare the level of access only. A write can
 // carry more types of posts (kinds), and a team write can carry others than a
 // direct write does; the words do not compare them.
 const KINDS_NOTE = 'kinds of posts not compared'
@@ -171,25 +228,28 @@ const KINDS_NOTE = 'kinds of posts not compared'
 // resultWords: the sentence that says what `change` does to one seat. `item`
 // is null when there is no row for the seat: then the sentence is empty, and
 // the confirmation says only what the action itself does. When the seat has a
-// write route with kinds, the sentence says that kinds are not compared.
-export function resultWords(who, item, change) {
-  const words = resultSentence(who, item, change)
+// write route with kinds, the sentence says that kinds are not compared, unless
+// the caller gives the limits of the namespace (`rules`): then it names them.
+export function resultWords(who, item, change, rules) {
+  const words = resultSentence(who, item, change, rules)
   const sponsor = (item?.routes || []).some((r) => r.atLeast)
   return sponsor && words ? `${words} A sponsor may have more access than the console can see.` : words
 }
 
-function resultSentence(who, item, change) {
+function resultSentence(who, item, change, rules) {
   if (!item) return ''
   const before = levelOf(item.effective?.access)
   const { access, via } = afterChange(item, change)
   if (!access) return before ? `${who} loses access.` : `${who} has no access, and still has none.`
   const through = `through ${Kinds.join(via)}`
-  const note = (item.routes || []).some((r) => r.access === 'write' && r.kinds?.length > 0)
+  const known = rules !== undefined
+  const kinds = known ? kindsWords(who, kindsChange(item, change, rules)).replace(/^(?=.)/, ' ') : ''
+  const note = !known && (item.routes || []).some((r) => r.access === 'write' && r.kinds?.length > 0)
   const tag = (words) => (note ? `${words.slice(0, -1)}, ${KINDS_NOTE})` : words)
-  if (!before) return `${who} gets ${access} access ${through} ${tag('(more than now)')}.`
-  if (RANK[access] > RANK[before]) return `${who} then has ${access} access ${through} ${tag('(more than now)')}.`
-  if (access === before) return `${who} keeps ${access} access ${through}${note ? ` (${KINDS_NOTE})` : ''}.`
-  return `${who} keeps only ${access} access ${through}, not ${before}${note ? ` (${KINDS_NOTE})` : ''}.`
+  if (!before) return `${who} gets ${access} access ${through} ${tag('(more than now)')}.${kinds}`
+  if (RANK[access] > RANK[before]) return `${who} then has ${access} access ${through} ${tag('(more than now)')}.${kinds}`
+  if (access === before) return `${who} keeps ${access} access ${through}${note ? ` (${KINDS_NOTE})` : ''}.${kinds}`
+  return `${who} keeps only ${access} access ${through}, not ${before}${note ? ` (${KINDS_NOTE})` : ''}.${kinds}`
 }
 
 // noneItem: the access-view row of a seat with a direct none, built from the
@@ -210,6 +270,10 @@ export function noneItem(rows, kept = []) {
   return { effective: { access: highest(kept.map((r) => r.access)) || 'none' }, routes }
 }
 
+// recordRead: the record of the namespace is known. One that failed to load is
+// only { namespace }: it says nothing about the owner or the limits.
+export const recordRead = (meta) => !!(meta?.pinned_at || meta?.owner_membership_id || meta?.created_by_membership_id || meta?.display_name || meta?.allowed_kinds)
+
 // keptRoutes: the routes that a direct none never replaces, as far as the
 // members and the record of the namespace show them: the administrator, the
 // owner, a namespace open to all, the sponsor of the owner. A sponsor reads
@@ -219,8 +283,7 @@ export function noneItem(rows, kept = []) {
 // no record.
 export function keptRoutes(member, meta, members) {
   if (!member) return null
-  // A record that failed to load is only { namespace }: it says nothing about the owner.
-  if (!(meta?.pinned_at || meta?.owner_membership_id || meta?.created_by_membership_id || meta?.display_name)) {
+  if (!recordRead(meta)) {
     return member.is_admin ? [{ type: 'admin', access: 'write', replaced: false }] : null
   }
   const routes = []

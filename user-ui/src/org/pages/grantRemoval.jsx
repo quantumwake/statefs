@@ -5,6 +5,7 @@
 //
 //   none        a direct none for this seat and namespace only
 //   revoke      the direct grant goes; the seat falls back to what is left
+//   ended       the same, for a seat that ended: it takes no access away
 //   team-grant  the grant of a team on a namespace goes, for every seat in it
 //   seat        a seat leaves a team, for every namespace that the team grants
 //
@@ -23,17 +24,18 @@ import { resultWords, afterChange, stateWords, noneItem, keptRoutes } from '../.
 import { errText } from '../../ui/bits'
 
 // readView: every row of the access view of a namespace (all pages), or the
-// one row of one seat. A seat with no row gets null.
+// one row of one seat. A seat with no row gets null. A list that does not end is
+// an error: the words must not count a part of it as all of it.
 export async function readView(namespace, username = '') {
   const items = []
   let cursor = ''
   for (let page = 0; page < 50; page++) {
     const out = await api.namespaceAccess(namespace, cursor, username)
     items.push(...(out.items || []))
-    if (!out.next) break
+    if (!out.next) return username ? items.find((it) => it.username === username) || null : items
     cursor = out.next
   }
-  return username ? items.find((it) => it.username === username) || null : items
+  throw new Error('the list of members is too long to read')
 }
 
 // changed: read again what a removal changes: the grants, the access views,
@@ -59,10 +61,10 @@ export const keptFor = (members, metaOf) => (username, namespace) => keptRoutes(
 // words come from the grants list: the team rows of the seat. `kept` gives the
 // routes that a none never replaces (administrator, owner, open namespace,
 // sponsor) when the screen knows them (keptFor). What it cannot know, it says.
-async function noneRevokeWords(name, namespace, username, kept) {
+async function noneRevokeWords(name, namespace, username, kept, rules) {
   const rows = ((await api.grants(namespace, username)).grants || []).filter((g) => g.username === username && g.namespace === namespace)
   const known = kept?.(username, namespace)
-  const words = resultWords(name, noneItem(rows, known || []), { type: 'revoke' })
+  const words = resultWords(name, noneItem(rows, known || []), { type: 'revoke' }, rules)
   // The teams that give access again once the none is gone (a team row that says none gives nothing).
   const teams = [...new Set(rows.filter((g) => !isDirect(g) && ['read', 'write'].includes(g.access)).map((g) => g.source))].sort()
   return { words: known ? words : `${words} Ownership, administrator rights and sponsorship are not counted here: this list does not show them.`, teams, kept: known || [] }
@@ -98,18 +100,27 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {
   const build = useCallback(async (a) => {
     const name = a.username ? who(a.username) : ''
     if (a.kind === 'none') {
-      const result = resultWords(name, await readView(a.namespace, a.username), { type: 'none' })
+      const result = resultWords(name, await readView(a.namespace, a.username), { type: 'none' }, a.rules)
       return {
         title: `No access for ${name} here`, ok: 'Save “No access”', look: 'danger',
-        content: <Body lead={`Give ${name} no access to ${nsName(a.namespace)}? This is a direct grant of none, for this seat and this namespace only. Other seats keep what they have.`} tail={result} />,
+        content: <Body lead={`Give ${name} no access to ${nsName(a.namespace)}? This is set for this member and this namespace only. Other members keep what they have.`} tail={result} />,
         run: () => api.addGrant(a.username, a.namespace, 'none'),
         done: `${name} has no access to ${nsName(a.namespace)}`,
-        after: async () => `${name} now has a direct no-access grant here. ${stateWords(name, await readView(a.namespace, a.username))}`,
+        after: async () => `Saved only for ${name}. ${stateWords(name, await readView(a.namespace, a.username))}`,
+      }
+    }
+    if (a.kind === 'ended') {
+      return {
+        title: `Remove what is set for ${name} here`, ok: 'Remove', look: 'danger',
+        content: <Body lead={`Remove what is set for ${name} in ${nsName(a.namespace)}? Its seat ended, so it has no access now, and this takes no access away.`} />,
+        run: () => api.revokeGrant(a.username, a.namespace),
+        done: `what was set for ${name} in ${nsName(a.namespace)} is removed`,
+        after: async () => `Nothing is set for ${name} here now.`,
       }
     }
     if (a.kind === 'revoke') {
-      const gone = a.access === 'none' ? await noneRevokeWords(name, a.namespace, a.username, kept) : null
-      const result = gone ? gone.words : resultWords(name, await readView(a.namespace, a.username), { type: 'revoke' })
+      const gone = a.access === 'none' ? await noneRevokeWords(name, a.namespace, a.username, kept, a.rules) : null
+      const result = gone ? gone.words : resultWords(name, await readView(a.namespace, a.username), { type: 'revoke' }, a.rules)
       // `back`: the person chose "Same as the team" in the window, so the words say that.
       const lead = a.back
         ? `Remove the access that is set for ${name}, so that what the team gives counts again? Tokens already issued keep the old access until they expire (15 minutes at most).`
@@ -123,24 +134,24 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {
     if (a.kind === 'team-grant') {
       const members = (await readView(a.namespace)).filter((it) => (it.routes || []).some((r) => r.type === 'team' && r.team === a.team))
       const change = { type: 'team', team: a.team }
-      const rows = members.map((it) => resultWords(who(it.username), it, change))
+      const rows = members.map((it) => resultWords(who(it.username), it, change, a.rules))
       const loses = members.filter((it) => ['read', 'write'].includes(it.effective?.access) && !afterChange(it, change).access).length
       const lead = members.length
-        ? `Stop sharing ${nsName(a.namespace)} with the team ${a.team}? It ends for ${plural(members.length, 'seat', 'seats')} in the team.`
-        : `Stop sharing ${nsName(a.namespace)} with the team ${a.team}? No seat reaches the namespace through this team now.`
+        ? `Stop sharing ${nsName(a.namespace)} with the team ${a.team}? It ends for ${plural(members.length, 'member', 'members')} of the team.`
+        : `Stop sharing ${nsName(a.namespace)} with the team ${a.team}? No member has access through this team now.`
       return {
         title: `Stop sharing ${nsName(a.namespace)} with the team ${a.team}`, ok: 'Stop sharing', look: 'danger',
-        content: <Body lead={lead} rows={rows} tail={members.length ? `${plural(loses, 'seat', 'seats')} lose${loses === 1 ? 's' : ''} access.` : ''} />,
+        content: <Body lead={lead} rows={rows} tail={members.length ? `${plural(loses, 'member', 'members')} lose${loses === 1 ? 's' : ''} access.` : ''} />,
         run: () => api.removeTeamGrant(a.team, a.namespace),
         done: `team ${a.team} lost its access to ${nsName(a.namespace)}`,
-        after: async () => `Team ${a.team} no longer gives access on ${nsName(a.namespace)}.${members.length ? ` ${plural(loses, 'seat', 'seats')} lost access.` : ''}`,
+        after: async () => `Team ${a.team} no longer gives access on ${nsName(a.namespace)}.${members.length ? ` ${plural(loses, 'member', 'members')} lost access.` : ''}`,
       }
     }
     const grants = (teams || []).find((t) => t.name === a.team)?.grants || []
     const rows = await Promise.all(grants.map(async (g) => `${nsName(g.namespace)}: ${resultWords(name, await readView(g.namespace, a.username), { type: 'team', team: a.team }) || `${name} has no access there now.`}`))
     return {
       title: `Take ${name} out of the team ${a.team}`, ok: 'Take out of the team', look: 'danger',
-      content: <Body lead={`Take ${name} out of the team ${a.team}? This changes every namespace that the team grants.`} rows={rows} tail={rows.length ? '' : `Team ${a.team} grants no namespace, so nothing else changes.`} />,
+      content: <Body lead={`Take ${name} out of the team ${a.team}? This changes every namespace that the team has access to.`} rows={rows} tail={rows.length ? '' : `The team has access to no namespace, so nothing else changes.`} />,
       run: () => api.removeTeamSeat(a.team, a.username),
       done: `${name} left team ${a.team}`,
       after: async () => `${name} left team ${a.team}.`,
@@ -149,7 +160,10 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {
 
   const ask = useCallback(async (a) => {
     setNotice('')
-    try { setConfirm({ ...(await build(a)), rowKey: a.rowKey }) } catch (e) { log(`could not read the access first, so nothing changed: ${errText(e)}`) }
+    try { setConfirm({ ...(await build(a)), rowKey: a.rowKey }) } catch (e) {
+      const line = `Nothing changed. The console could not read the access first: ${errText(e)}`
+      log(line); setNotice(line)
+    }
   }, [build, log])
 
   const accept = async () => {
@@ -162,7 +176,13 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {
       try { line = await c.after() } catch { line = `${c.done}.` }
       setNotice(line)
       onDone(c.rowKey, line)
-    } catch (e) { log(`${c.done} failed: ${errText(e)}`); setNotice(`${c.done} failed: ${errText(e)}`) }
+    } catch (e) {
+      // Not found: another person took it away first, so the page is old.
+      const gone = e.status === 404
+      if (gone) changed()
+      const reason = gone ? 'this is not there any more. Another person changed it after the page was read. The page is read again.' : errText(e)
+      log(`${c.title}: not changed: ${gone ? errText(e) : reason}`); setNotice(`Not changed: ${reason}`)
+    }
   }
 
   // save: read or write for this member only, from the window "Change access",
@@ -176,7 +196,7 @@ export function useGrantRemoval({ who, nsName, teams, kept, log, onRun = () => {
     await api.addGrant(username, namespace, access)
     log(done); changed()
     let line
-    try { line = `${name} now has a grant of its own here. ${stateWords(name, await readView(namespace, username))}` } catch { line = `${done}.` }
+    try { line = `Saved only for ${name}. ${stateWords(name, await readView(namespace, username))}` } catch { line = `${done}.` }
     setNotice(line)
     onDone(rowKey, line)
   }, [who, nsName, log, onRun, onDone])

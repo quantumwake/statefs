@@ -9,6 +9,7 @@ import { api, signOut } from '../../api'
 import { changeButton, choices, chosen, close, noAccess, openChange, revoke, saveButton, stopSharing, takeOut } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import Grants from './Grants'
+import { readView } from './grantRemoval'
 import { accept, acceptButton } from '../../test/confirm'
 
 const NS = 'n-orders'
@@ -178,11 +179,11 @@ describe('No access for a seat here', () => {
     show()
     const ana = await rowOf('ana')
     await noAccess(ana)
-    expect(await screen.findByText(/Give ana no access to orders\? This is a direct grant of none, for this seat and this namespace only\./)).toBeTruthy()
+    expect(await screen.findByText(/Give ana no access to orders\? This is set for this member and this namespace only\./)).toBeTruthy()
     expect(screen.getByText('ana loses access.')).toBeTruthy()
     accept('Save “No access”')
     await waitFor(() => expect(calls).toContain(`POST /api/v1/tenant/grants {"username":"ana","namespace":"${NS}","access":"none"}`))
-    expect((await status()).textContent).toContain('ana now has a direct no-access grant here. ana has no access here now.')
+    expect((await status()).textContent).toContain('Saved only for ana. ana has no access here now.')
     const row = await head('ana')
     await waitFor(() => expect(row.getAttribute('aria-expanded')).toBe('true'))
     expect(document.getElementById(row.getAttribute('aria-controls')).textContent).toContain('No access')
@@ -302,14 +303,14 @@ describe("Remove the grant of team T", () => {
     show()
     const ana = await rowOf('ana')
     await stopSharing(ana, 'orders', 'reviewers')
-    expect(await screen.findByText(/Stop sharing orders with the team reviewers\? It ends for 4 seats in the team\./)).toBeTruthy()
+    expect(await screen.findByText(/Stop sharing orders with the team reviewers\? It ends for 4 members of the team\./)).toBeTruthy()
     for (const line of ['ana loses access.', 'dee keeps only read access through team writers, not write.', 'cy keeps read access through the direct grant.', 'alice loses access.']) expect(screen.getByText(line)).toBeTruthy()
     // kay holds a direct none: the real view does not list it, and the team grant changes nothing for it
     expect(screen.queryByText('kay has no access, and still has none.')).toBeNull()
-    expect(screen.getByText('2 seats lose access.')).toBeTruthy()
+    expect(screen.getByText('2 members lose access.')).toBeTruthy()
     accept('Stop sharing')
     await waitFor(() => expect(calls).toContain(`DELETE /api/v1/tenant/teams/reviewers/grants?namespace=${NS}`))
-    expect((await status()).textContent).toContain('Team reviewers no longer gives access on orders. 2 seats lost access.')
+    expect((await status()).textContent).toContain('Team reviewers no longer gives access on orders. 2 members lost access.')
     await stays('ana')
   })
 
@@ -327,7 +328,7 @@ describe('Remove a seat from a team', () => {
   it('lists every namespace the team grants, with the result for each; then the line', async () => {
     show()
     await takeOut(await rowOf('ana'), 'ana', 'reviewers')
-    expect(await screen.findByText('Take ana out of the team reviewers? This changes every namespace that the team grants.')).toBeTruthy()
+    expect(await screen.findByText('Take ana out of the team reviewers? This changes every namespace that the team has access to.')).toBeTruthy()
     expect(screen.getByText('orders: ana loses access.')).toBeTruthy()
     accept('Take out of the team')
     await waitFor(() => expect(calls).toContain('DELETE /api/v1/tenant/teams/reviewers/members/ana'))
@@ -352,5 +353,63 @@ describe('an access view that cannot be read', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(acceptButton()).toBeNull()
     expect(calls).toEqual([])
+  })
+})
+
+describe('when a read or a change fails, the page says it', () => {
+  const answer = (test, reply) => { const real = global.fetch; global.fetch = vi.fn(async (url, init) => (test(new URL(url, 'http://x'), init) ? reply(new URL(url, 'http://x')) : real(url, init))) }
+
+  it('the access could not be read before the question: a notice stays, and nothing is sent', async () => {
+    show()
+    const win = await openChange(await rowOf('ana'))
+    fireEvent.click(win.getByRole('radio', { name: 'No access' }))
+    await waitFor(() => expect(saveButton(win).disabled).toBe(false))
+    dir.viewFails = true
+    fireEvent.click(saveButton(win))
+    expect((await status()).textContent).toContain('Nothing changed. The console could not read the access first: down')
+    expect(calls).toEqual([])
+  })
+
+  it('refused: the notice gives only the reason, and the request went one time', async () => {
+    show()
+    await noAccess(await rowOf('ana'))
+    await screen.findByText(/^Give ana no access to orders\?/)
+    let sent = 0
+    answer((u, init) => init?.method === 'POST', () => { sent++; return { ok: false, status: 403, json: async () => ({ error: 'only an administrator with manage can change this grant' }) } })
+    accept('Save “No access”')
+    const words = (await status()).textContent
+    expect(words).toContain('Not changed: only an administrator with manage can change this grant')
+    expect(words).not.toContain('has no access')
+    expect(sent).toBe(1)
+  })
+
+  it('gone already: the notice says that another person changed it, and the grants are read again', async () => {
+    dir.direct = { cy: 'read' }; dir.teams = []
+    show()
+    await revoke(await rowOf('cy'))
+    await screen.findByText('cy loses access.')
+    let reads = 0
+    answer((u, init) => u.pathname === '/api/v1/tenant/grants' && (init?.method === 'DELETE' || ++reads > 1e9), () => ({ ok: false, status: 404, json: async () => ({ error: 'unknown grant' }) }))
+    reads = 0
+    accept('Save “No access”')
+    expect((await status()).textContent).toContain('Not changed: this is not there any more. Another person changed it after the page was read.')
+    await waitFor(() => expect(reads).toBeGreaterThan(0))
+  })
+
+  it('a list in pages: the question counts the members of every page', async () => {
+    const all = ['ana', 'dee', 'kay'].map((u) => ({ username: u, routes: [{ type: 'team', team: 'reviewers', access: 'write' }], effective: { access: 'write' } }))
+    show()
+    const win = await openChange(await rowOf('ana'))
+    answer((u) => u.pathname.endsWith('/access/namespace') && !u.searchParams.get('username'), (u) => {
+      const at = Number(u.searchParams.get('cursor') || 0)
+      return { ok: true, status: 200, json: async () => ({ items: [all[at]], next: at < 2 ? String(at + 1) : '' }) }
+    })
+    fireEvent.click(win.getByRole('button', { name: 'Stop sharing orders with the team reviewers' }))
+    expect(await screen.findByText('3 members lose access.')).toBeTruthy()
+  })
+
+  it('a list that does not end is an error, not a short list', async () => {
+    answer((u) => u.pathname.endsWith('/access/namespace'), () => ({ ok: true, status: 200, json: async () => ({ items: [], next: 'more' }) }))
+    await expect(readView('n-orders')).rejects.toThrow('too long')
   })
 })

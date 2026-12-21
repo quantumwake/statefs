@@ -189,7 +189,7 @@ describe('the guide on the screen', () => {
 it('names the buttons and the types as the screens do', () => {
   const read = (f) => readFileSync(new URL(f, import.meta.url), 'utf8')
   const inspector = read('./inspect/inspect.jsx') + read('./inspect/allowedKinds.jsx')
-  for (const w of ['Allowed kinds', 'Set limits', 'Shared with', 'Share with a member', 'change']) expect(inspector).toContain(w)
+  for (const w of ['Allowed kinds', 'Set limits', 'Shared with', 'Give access', 'change']) expect(inspector).toContain(w)
   const words = JSON.stringify(guideFor(admin))
   expect(words).toContain(`“${labelOf('post.instruct')}”`)
   expect(words).toContain(`“${labelOf('post.decision')}”`)

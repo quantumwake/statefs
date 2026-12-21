@@ -101,11 +101,11 @@ describe('Shared with, in an open namespace', () => {
   it('removing the team grant lists the seats and ends with the line', async () => {
     show()
     await stopSharing((await screen.findAllByText('ana'))[0].closest('[id^="shared-"]'), 'orders', 'reviewers')
-    expect(await screen.findByText(/It ends for 2 seats in the team\./)).toBeTruthy()
+    expect(await screen.findByText(/It ends for 2 members of the team\./)).toBeTruthy()
     expect(screen.getByText('ana loses access.')).toBeTruthy()
     expect(screen.getByText('cy keeps read access through the direct grant.')).toBeTruthy()
     accept()
-    expect((await screen.findByRole('status')).textContent).toContain('Team reviewers no longer gives access on orders. 1 seat lost access.')
+    expect((await screen.findByRole('status')).textContent).toContain('Team reviewers no longer gives access on orders. 1 member lost access.')
   })
 
   it('an owner without manage: the locked words and the team-grant removal only', async () => {

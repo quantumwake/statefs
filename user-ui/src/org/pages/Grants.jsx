@@ -35,6 +35,7 @@ import { useNamespaceMetas } from '../inspect/inspect'
 import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf, effectiveGrants } from '../../lib/allowedKinds'
 import { sourceParts, keptWords } from '../../lib/teamGrants'
+import { ended } from '../../lib/seated'
 import { filtersFrom, anyFilter, matches, sortFrom, sortRows, holdOrder, heldRows, hasLastUsed, agoWords, NO_FILTERS, teamsNamed, sameRow } from '../../lib/grantList'
 import { useGrantRemoval, RemovalNotice, ownsNamespace, keptFor } from './grantRemoval'
 import { AccessWords, ChangeAccess } from './changeAccess'
@@ -61,7 +62,8 @@ const ACCESS_WORD = { write: 'Write', read: 'Read' }
 // AccessTag: a direct none is "No access", in the danger tone: it takes the
 // seat out of what its teams give. A seat that keeps access by another route
 // (`kept`, keptWords) reads "None granted", with what it still has.
-const AccessTag = ({ x, kept = '' }) => {
+const AccessTag = ({ x, kept = '', ended: over = false }) => {
+  if (over) return <Tag tone="dim">The seat ended</Tag>
   if (x.access === 'none' && kept) return <span className="inline-flex flex-wrap items-center gap-x-2"><Tag tone="dim">None granted</Tag><span className="text-studio-muted">{kept}</span></span>
   return <Tag tone={x.access === 'write' ? 'warn' : x.access === 'none' ? 'bad' : 'dim'}>{ACCESS_WORD[x.access] || 'No access'}</Tag>
 }
@@ -187,7 +189,7 @@ export default function Grants({ ctx }) {
     { key: 'member', label: 'Member', sortable: true, render: (r) => who(r.x.username) },
     { key: 'namespace', label: 'Namespace', sortable: true, render: (r) => label(r.x).namespace },
     { key: 'access', label: 'Access', sortable: true, render: (r) => (
-      <span className="flex flex-wrap items-center gap-x-3">{r.mark === 'removed' ? MARK.removed : <AccessTag x={r.x} kept={keptOf(r.x)} />}{(r.mark === 'changed' || r.mark === 'new') && MARK[r.mark]}</span>
+      <span className="flex flex-wrap items-center gap-x-3">{r.mark === 'removed' ? MARK.removed : <AccessTag x={r.x} kept={keptOf(r.x)} ended={ended(people || g.members, r.x.username)} />}{(r.mark === 'changed' || r.mark === 'new') && MARK[r.mark]}</span>
     ) },
     { key: 'source', label: 'Source', sortable: true, render: (r) => <Source x={r.x} onTeam={openTeam} /> },
     ...(used ? [{ key: 'used', label: 'Last used', sortable: true, render: (r) => <span title={r.x.last_used_at ? new Date(r.x.last_used_at).toLocaleString() : 'No use on record'}>{agoWords(r.x.last_used_at)}</span> }] : []),
@@ -211,7 +213,7 @@ export default function Grants({ ctx }) {
         <div className="bg-studio-card">
           <Prop k="Member" v={<Link onClick={() => select({ type: 'member', id: x.membership_id })}>{who(x.username)}</Link>} />
           <Prop k="Namespace" v={<Link onClick={() => select({ type: 'namespace', id: x.namespace })}>{nsLabel(meta)}</Link>} />
-          <Prop k="Access" v={gone ? MARK.removed : <AccessTag x={x} kept={keptOf(x)} />} />
+          <Prop k="Access" v={gone ? MARK.removed : <AccessTag x={x} kept={keptOf(x)} ended={!!pair.member?.retired_at} />} />
           <Prop k="From" v={<AccessWords only {...pair} />} />
           {used && <Prop k="Last used" v={x.last_used_at ? `${agoWords(x.last_used_at)} (${new Date(x.last_used_at).toLocaleString()})` : 'never'} />}
           <Prop k="Owner" v={owner ? personName(owner) : '\u2014'} />
@@ -236,12 +238,12 @@ export default function Grants({ ctx }) {
   return (
     <Page title="Grants"
       description="A namespace belongs to whoever created it; admins need no grant. Everyone else reads or writes it through a grant."
-      actions={<TerminalButton icon={<Share2 className="h-4 w-4" />} onClick={() => { removal.dismiss(); grant('', '', '') }}>Grant access</TerminalButton>}>
+      actions={<TerminalButton icon={<Share2 className="h-4 w-4" />} onClick={() => { removal.dismiss(); grant('', '', '') }}>Give access</TerminalButton>}>
       {/* Not sticky: the row keeps its place and shows the same result line, so a
           notice that stuck to the top only covered the filters as the page scrolled. */}
       {noticeShows && <RemovalNotice removal={removal} />}
       {res.error ? <Empty title="Grants could not be read">{errText(res.error)}</Empty> : !res.loading && all.length === 0 ? (
-        <Empty title="Nothing shared yet" action={<TerminalButton size="small" icon={<Share2 className="h-4 w-4" />} onClick={() => { removal.dismiss(); grant('', '', '') }}>Grant access</TerminalButton>}>
+        <Empty title="Nothing shared yet" action={<TerminalButton size="small" icon={<Share2 className="h-4 w-4" />} onClick={() => { removal.dismiss(); grant('', '', '') }}>Give access</TerminalButton>}>
           Give a member read or write access to a namespace they do not own.
         </Empty>
       ) : (

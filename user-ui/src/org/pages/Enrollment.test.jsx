@@ -30,9 +30,9 @@ describe('an agent invitation opens under its row', () => {
     expect(b.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(b)
     expect(b.getAttribute('aria-expanded')).toBe('true')
-    expect(await screen.findByText('4 (2 live)')).toBeTruthy()
+    expect(await screen.findByText('4 (2 active)')).toBeTruthy()
     fireEvent.click(b)
-    expect(screen.queryByText('4 (2 live)')).toBeNull()
+    expect(screen.queryByText('4 (2 active)')).toBeNull()
   })
 
   it('a link opens one; several are open', async () => {
@@ -40,13 +40,13 @@ describe('an agent invitation opens under its row', () => {
     const old = await screen.findByRole('button', { name: /^old/ })
     await waitFor(() => expect(old.getAttribute('aria-expanded')).toBe('true'))
     fireEvent.click(screen.getByRole('button', { name: /^scout/ }))
-    expect(screen.getAllByText('Seats made')).toHaveLength(2)
+    expect(screen.getAllByText('Members made')).toHaveLength(2)
   })
 
   it('Revoke is on a usable one only, asks first, then revokes', async () => {
     const { calls } = await show()
     fireEvent.click(await screen.findByRole('button', { name: /^old/ }))
-    await screen.findByText('Seats made')
+    await screen.findByText('Members made')
     expect(screen.getAllByRole('button', { name: 'Revoke' })).toHaveLength(1) // the form above, not an invitation
     fireEvent.click(screen.getByRole('button', { name: /^scout/ }))
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Revoke' })).toHaveLength(2))

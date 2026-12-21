@@ -20,6 +20,10 @@ describe('rowWords', () => {
     expect(text({ source: 'direct', access: 'write' }, { kind: 'person' }, kept)).toBe('can write · set for this person')
     expect(text({ source: 'direct', access: 'none' }, agent, null)).toBe('no access · set for this agent') // not known
   })
+
+  it('a seat that ended has no access, whatever is still set', () => {
+    expect(text({ source: 'a', teams: ['a'], access: 'write' }, { ...agent, retired_at: '2026-12-01' }, [{ type: 'admin', access: 'write' }])).toBe('no access · the seat ended')
+  })
 })
 
 it('afterSentence says when a sponsor may have more than the console sees', () => {
@@ -42,8 +46,22 @@ it('leaveWords and stopWords count a loss of write apart, and only through this 
     { username: 'w', display_name: 'four', routes: [t('a', 'read')], effective: { access: 'none' } }, // it had no access: it loses none
     { username: 'z', namespace: 'n-3', routes: [t('a', 'read')], effective: { access: 'read' } },
   ]
-  expect(leaveWords({ who: 'Carol', member: { kind: 'person' }, team: 'a', items })).toBe('Changes only Carol. They lose 1 namespace: n-3. They lose the right to write in 1 namespace.')
-  expect(stopWords({ team: 'a', items, nameOf: (u) => u })).toBe('Changes everyone in the team. 1 member loses it: z.')
+  expect(leaveWords({ who: 'Carol', member: { kind: 'person' }, team: 'a', items })).toBe('Changes only Carol. They lose 1 namespace: n-3. They lose the right to write in 1 namespace: one.')
+  expect(stopWords({ team: 'a', items, nameOf: (u) => u })).toBe('Changes everyone in the team. 1 member loses it: z. 1 member can then only read: x.')
+})
+
+it('stopWords and leaveWords say a loss of types of posts, and never that nothing is lost', () => {
+  const t = (team, kinds) => ({ type: 'team', team, access: 'write', kinds })
+  const it1 = { username: 'x', display_name: 'one', routes: [t('a', ['post.decision']), t('b')], effective: { access: 'write', kinds: ['post.comment', 'post.decision'] } }
+  const stop = (rules, items = [it1]) => stopWords({ team: 'a', items, nameOf: (u) => u, rules })
+  expect(stop({ everyone: ['post.comment'], by_grant: ['post.decision'] })).toBe('Changes everyone in the team. 1 member loses types of posts: x.')
+  expect(stop(undefined)).toBe('Changes everyone in the team. 1 member can lose types of posts: x.') // the limits are not known
+  expect(stop({ everyone: ['post.decision'], by_grant: [] })).toBe('Changes everyone in the team. No member loses access.') // everyone can post it
+  expect(stop(null)).toBe('Changes everyone in the team. No member loses access.') // no limits
+  expect(stop(null, [])).toBe('Changes everyone in the team. No member has access through this team now.') // only a seat that ended is in it
+  expect(leaveWords({ who: 'x', member: { kind: 'agent' }, team: 'a', items: [it1] })).toBe('Changes only x. It can lose types of posts in 1 namespace: one.')
+  const same = { ...it1, routes: [t('a', ['post.decision']), t('b', ['post.decision'])] }
+  expect(leaveWords({ who: 'x', member: { kind: 'agent' }, team: 'a', items: [same] })).toBe('Changes only x. No access is lost.')
 })
 
 it('signed in: members, not tokens', () => {

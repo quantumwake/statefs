@@ -146,7 +146,7 @@ describe('the choice No access (a direct none over the team grants)', () => {
   it('is offered to an administrator for a seat that a team gives access to, with its help line', async () => {
     await open('alice', 'ana')
     expect(noneOffered()).toBeTruthy()
-    expect(notice()).toContain("Takes this seat out of what its teams give here. Revoke the grant to give the teams' access back.")
+    expect(notice()).toContain("Takes this member out of what the teams give here. Revoke the grant to give the teams' access back.")
     expect(screen.getByRole('radio', { name: 'No access (overrides team grants)' })).toBeTruthy()
   })
 

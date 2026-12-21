@@ -15,11 +15,13 @@ const NS = { namespace: 'n-orders', display_name: 'orders', owner_membership_id:
 const PEOPLE = ['ana', 'cy', 'eve'].map((u) => ({ id: 'm-' + u, username: u, kind: 'person' }))
 const row = (username, source, access, kinds = [], more = {}) => ({ membership_id: 'm-' + username, username, namespace: 'n-orders', source, access, kinds, ...more })
 const ROWS = [row('ana', 'reviewers', 'write', ['post.decision']), row('cy', 'direct', 'read', [], { replaces_team: true }), row('cy', 'reviewers', 'write'), row('eve', 'direct', 'write'), row('nia', 'direct', 'none')]
+const TWO = row('ana', 'direct', 'none', [], { namespace: 'n-two' })
 const wrap = (el) => <ThemeProvider theme={defaultTheme}>{el}</ThemeProvider>
 const login = async (manage) => {
   global.fetch = vi.fn(async (url) => {
     const ok = (out) => ({ ok: true, status: 200, json: async () => out })
     if (String(url).includes('/auth/token')) return ok({ token: 't', tenant: 'acme', claims: { sub: 'me', tenant: 'acme', membership: 'm-me', is_admin: manage, caps: ['read', 'write', 'own', 'manage'] } })
+    if (String(url).includes('namespace=n-two')) return ok({ grants: [TWO] })
     if (String(url).includes('/tenant/grants')) return ok({ grants: ROWS })
     return ok(NS)
   })
@@ -73,7 +75,7 @@ describe('the namespace inspector: Shared with', () => {
 describe('the seat inspector: Granted', () => {
   it('one row for each namespace, its reason, and the lock for an owner on a team row', async () => {
     await login(false)
-    const graph = { members: PEOPLE, grants: [row('ana', 'reviewers', 'write'), row('ana', 'direct', 'read', [], { namespace: 'n-two' })] }
+    const graph = { members: PEOPLE, grants: [row('ana', 'reviewers', 'write'), TWO] }
     render(wrap(<GrantedList member={PEOPLE[0]} graph={graph} onSelect={vi.fn()} onRefresh={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} />))
     expect(await screen.findAllByText(/can write · through the team “reviewers”/)).toHaveLength(1)
     const [team, own] = screen.getAllByRole('button', { name: /^Change access/ }).map((b) => b.closest('[id^="granted-"]'))
@@ -81,7 +83,7 @@ describe('the seat inspector: Granted', () => {
     expect(win.getByText(/An administrator changes this/)).toBeTruthy()
     expect(choices(win)).toEqual([])
     close(win)
-    expect(choices(await openChange(own))).toEqual(['Read', 'Read and write', 'No access']) // the direct row on n-two, no team
+    expect(choices(await openChange(own))).toEqual(['Read', 'Read and write', 'No access', 'Nothing set']) // the direct row on n-two, no team
   })
 })
 
@@ -90,5 +92,12 @@ describe('the count of "shared with"', () => {
     await login(true)
     const { result } = renderHook(() => useSharedCounts(true, 0))
     await waitFor(() => expect(result.current).toEqual({ 'n-orders': 3 }))
+  })
+
+  it('does not count a seat that ended', async () => {
+    await login(true)
+    const people = PEOPLE.map((p) => (p.username === 'eve' ? { ...p, retired_at: '2026-12-01T00:00:00Z' } : p))
+    const { result } = renderHook(() => useSharedCounts(true, 0, people))
+    await waitFor(() => expect(result.current).toEqual({ 'n-orders': 2 }))
   })
 })

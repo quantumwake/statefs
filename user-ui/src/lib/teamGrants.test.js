@@ -149,19 +149,19 @@ describe('what a team shows', () => {
   })
 
   it('says the seats and the namespaces by name, three at most, then a count', () => {
-    expect(teamLine(team, (u) => u, nsName)).toBe('2 seats: carol, coder · 3 namespaces: release-notes, bob-talk, trades')
+    expect(teamLine(team, (u) => u, nsName)).toBe('2 members: carol, coder · 3 namespaces: release-notes, bob-talk, trades')
     const big = { seats: ['a', 'b', 'c', 'd', 'e'], grants: [{ namespace: 'n1' }] }
-    expect(teamLine(big, (u) => u, nsName)).toBe('5 seats: a, b, c +2 · 1 namespace: release-notes')
+    expect(teamLine(big, (u) => u, nsName)).toBe('5 members: a, b, c +2 · 1 namespace: release-notes')
   })
 
   it('says so for a team with no seat or no grant, and for a team the directory sent bare', () => {
-    expect(teamLine({ seats: [], grants: [] }, (u) => u, nsName)).toBe('No seats · No namespaces')
-    expect(teamLine({}, (u) => u, nsName)).toBe('No seats · No namespaces')
+    expect(teamLine({ seats: [], grants: [] }, (u) => u, nsName)).toBe('No members · No namespaces')
+    expect(teamLine({}, (u) => u, nsName)).toBe('No members · No namespaces')
   })
 
   it('has a headline with the day when there is one', () => {
-    expect(teamHeadline(team, '12/17/2026')).toBe('2 seats · 3 namespaces · made 12/17/2026')
-    expect(teamHeadline({ seats: ['a'], grants: [] }, '')).toBe('1 seat · 0 namespaces')
+    expect(teamHeadline(team, '12/17/2026')).toBe('2 members · 3 namespaces · made 12/17/2026')
+    expect(teamHeadline({ seats: ['a'], grants: [] }, '')).toBe('1 member · 0 namespaces')
   })
 })
 

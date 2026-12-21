@@ -67,7 +67,7 @@ function AgentInvitations({ log, routeId }) {
   const live = (i) => !i.revoked_at && new Date(i.expires_at) > new Date() && i.uses_left !== 0
   return (
     <ContentPanel span={12} padding={0} title={`Agent invitations · ${list.length}`}
-      subtitle="Policy-bound enrollment: each redemption creates a service or agent seat under the policy (kind, capability ceiling, name prefix). Minted with the SDK or CLI; listed and revoked here.">
+      subtitle="Policy-bound enrollment: each redemption creates a service or agent member under the policy (kind, capability ceiling, name prefix). Minted with the SDK or CLI; listed and revoked here.">
       {res.error ? <Empty title="Agent invitations could not be read">{errText(res.error)}</Empty> : (
         <div className="px-3 pb-3">
           {list.length === 0 ? <Empty plain title={res.loading ? 'Loading…' : 'No agent invitations'} /> : (
@@ -85,7 +85,7 @@ function AgentInvitations({ log, routeId }) {
                           <Prop k="Kind" v={i.kind} />
                           <Prop k="Ceiling" v={(i.caps || []).join(' · ') || '—'} />
                           <Prop k="Uses left" v={i.uses_left < 0 ? 'unlimited' : `${i.uses_left} of ${i.uses_total}`} />
-                          <Prop k="Seats made" v={`${i.created_identities || 0} (${i.live_identities || 0} live)`} />
+                          <Prop k="Members made" v={`${i.created_identities || 0} (${i.live_identities || 0} active)`} />
                           <Prop k="Expires" v={fmtDay(i.expires_at)} />
                         </div>
                         {live(i) && <div><TerminalButton size="small" variant="ghost" onClick={() => setRevoke(i)}>Revoke</TerminalButton></div>}
@@ -98,7 +98,7 @@ function AgentInvitations({ log, routeId }) {
         </div>
       )}
       <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke agent invitation" acceptLabel="Revoke" acceptVariant="danger"
-        content="Revoke this agent invitation? It can no longer be redeemed; seats it already made stay." onCancel={() => setRevoke(null)} onAccept={() => doRevoke(revoke)} />
+        content="Revoke this agent invitation? It can no longer be redeemed; members it already made stay." onCancel={() => setRevoke(null)} onAccept={() => doRevoke(revoke)} />
     </ContentPanel>
   )
 }
