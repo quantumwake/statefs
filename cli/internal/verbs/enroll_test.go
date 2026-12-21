@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -223,6 +224,8 @@ func TestRecordDirectoryWhenTheMachineNamesTheKey(t *testing.T) {
 	for name, c := range map[string]struct {
 		context, env string
 		elsewhere    bool // the context uses another key file
+		link         bool // the context names the key file through a link
+		relative     bool // --identity is a relative path
 		want         string
 	}{
 		"a new key":                         {want: link},
@@ -232,6 +235,8 @@ func TestRecordDirectoryWhenTheMachineNamesTheKey(t *testing.T) {
 		"STATEFS_DIRECTORY of the same one": {env: link, want: link},
 		"STATEFS_DIRECTORY of another one":  {env: other},
 		"a context with no directory":       {context: "", want: link},
+		"a context through a link":          {context: other, link: true},
+		"a relative --identity":             {context: other, relative: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
@@ -256,13 +261,26 @@ func TestRecordDirectoryWhenTheMachineNamesTheKey(t *testing.T) {
 					used = filepath.Join(home, "another.key")
 				}
 
+				if c.link {
+					used = filepath.Join(home, "via-link")
+					if err := os.Symlink(path, used); err != nil {
+						t.Fatal(err)
+					}
+				}
+
 				cfg.Set("person", contexts.Context{Kind: contexts.KindTenant, Directory: c.context, Identity: used})
 				if err := cfg.Save(); err != nil {
 					t.Fatal(err)
 				}
 			}
 
-			note, err := recordDirectory(path, f, link)
+			given := path
+			if c.relative {
+				t.Chdir(home)
+				given = "identity"
+			}
+
+			note, err := recordDirectory(given, f, link)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -272,10 +290,50 @@ func TestRecordDirectoryWhenTheMachineNamesTheKey(t *testing.T) {
 				t.Errorf("recorded %q, want %q (%s)", got.Directory, c.want, note)
 			}
 
+			if c.want == "" && c.env == "" && !strings.Contains(note, "the context person uses this key with "+other) {
+				t.Errorf("the note does not name the context: %q", note)
+			}
+
 			if c.want == "" && !strings.Contains(note, other) {
 				t.Errorf("the note does not name the other directory: %q", note)
 			}
 		})
 	}
 
+}
+
+// When the contexts cannot be read, the machine cannot tell which directory
+// uses the key, and nothing is recorded.
+func TestRecordNothingWhenTheContextsCannotBeRead(t *testing.T) {
+	saved := DefaultDomain
+	t.Cleanup(func() { DefaultDomain = saved })
+	DefaultDomain = ""
+	home := t.TempDir()
+	t.Setenv(contexts.EnvHome, home)
+	t.Setenv("DIRECTORY_URL", "")
+	t.Setenv("STATEFS_DOMAIN", "")
+	t.Setenv("STATEFS_DIRECTORY", "")
+	if err := os.WriteFile(contexts.Path(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(home, "identity")
+	f, err := identityfile.Generate("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := identityfile.Write(path, f); err != nil {
+		t.Fatal(err)
+	}
+
+	note, err := recordDirectory(path, f, "https://directory.own.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, _ := identityfile.Read(path)
+	if got.Directory != "" || !strings.Contains(note, "the contexts cannot be read") {
+		t.Errorf("recorded %q: %q", got.Directory, note)
+	}
 }

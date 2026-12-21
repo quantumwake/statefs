@@ -106,10 +106,11 @@ func NewEnrollCmd() *cobra.Command {
 //
 // Nothing is recorded when this machine names another directory for the
 // key: the default, a context that uses the key file, or STATEFS_DIRECTORY
-// of the client libraries. A key with no recorded directory stays with it.
+// of the client libraries, or when it cannot tell. A key with no recorded
+// directory stays with it.
 func recordDirectory(path string, f identityfile.File, directory string) (string, error) {
-	if d, by := otherDirectory(path, directory); d != "" {
-		return fmt.Sprintf("not recorded: %s names the directory %s for this key; if no other directory uses this key, set DIRECTORY_URL=%s to use it", by, client.Printable(d), directory), nil
+	if why := otherDirectory(path, directory); why != "" {
+		return fmt.Sprintf("not recorded: %s; if no other directory uses this key, set DIRECTORY_URL=%s to use it", why, directory), nil
 	}
 
 	f.Directory = directory
@@ -120,43 +121,55 @@ func recordDirectory(path string, f identityfile.File, directory string) (string
 	return "recorded in " + path, nil
 }
 
-// otherDirectory answers a directory, other than directory, that this
-// machine names for the key file at path, and what names it; "" when there
-// is none.
-func otherDirectory(path, directory string) (string, string) {
+// otherDirectory answers why this machine may use the key file at path with
+// a directory other than directory, or "".
+func otherDirectory(path, directory string) string {
 	other := func(d string) bool { return d != "" && !sameAddress(d, directory) }
 	if d := DefaultDirectory(); other(d) {
-		return d, "the default of this machine"
+		return "the default directory of this machine is " + client.Printable(d)
 	}
 
 	if d := os.Getenv("STATEFS_DIRECTORY"); other(d) {
-		return d, "STATEFS_DIRECTORY"
+		return "STATEFS_DIRECTORY is " + client.Printable(d)
 	}
 
 	cfg, err := contexts.Load()
 	if err != nil {
-		return "", ""
+		return fmt.Sprintf("the contexts cannot be read (%v), so another directory may use this key", err)
 	}
 
 	for _, name := range cfg.Names() {
 		x := cfg.Contexts[name]
 		if samePath(x.IdentityFile(), path) && other(x.Directory) {
-			return x.Directory, "the context " + client.Printable(name)
+			return fmt.Sprintf("the context %s uses this key with %s", client.Printable(name), client.Printable(x.Directory))
 		}
 	}
 
-	return "", ""
+	return ""
 }
 
-// samePath reports whether two paths name one file.
+// samePath reports whether two paths name one file, also through a link.
 func samePath(a, b string) bool {
-	if a == "" || b == "" {
-		return false
+	x, y := realPath(a), realPath(b)
+	return x != "" && x == y
+}
+
+// realPath is a path with no link and no relative part, "" for none.
+func realPath(p string) string {
+	if p == "" {
+		return ""
 	}
 
-	x, errA := filepath.Abs(a)
-	y, errB := filepath.Abs(b)
-	return errA == nil && errB == nil && x == y
+	abs, err := filepath.Abs(p) // first: a link may be in the folders above p
+	if err != nil {
+		return ""
+	}
+
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		return r
+	}
+
+	return abs
 }
 
 // shown is a value of a directory's answer, safe for a terminal.
