@@ -85,7 +85,7 @@ describe('the values', () => {
   })
 
   it('a directory that keeps nothing', async () => {
-    await show({ routeId: 'deleted', routes: { '/api/v1/cluster/namespaces?deleted=true': { status: 503, body: {} } } })
+    await show({ routeId: 'deleted', routes: { '/api/v1/cluster/namespaces?deleted=true': { status: 503, body: { error: 'namespace trash not enabled' } } } })
     expect(await screen.findByText('Not kept')).toBeTruthy()
     expect(screen.getByText(/removes a namespace at once/)).toBeTruthy()
   })

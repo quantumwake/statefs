@@ -153,11 +153,16 @@ export const api = {
   setAllowedKinds: (ns, { everyone, by_grant }) => send('PUT', '/api/v1/cluster/namespaces/' + enc(ns) + '/allowed-kinds', { everyone, by_grant }),
   removeAllowedKinds: (ns) => send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns) + '/allowed-kinds'),
   // keptDays: for how many days this tenant's deleted namespaces can be restored.
-  // 0 when the directory removes them at once (503), or when it is too old to
-  // know ?deleted=true: it then answers its ordinary list, with no retention_days.
-  keptDays: (tenant) =>
-    get('/api/v1/cluster/namespaces?deleted=true&tenant=' + enc(tenant))
-      .then((out) => Number(out?.retention_days) || 0, (e) => { if (e.status === 503) return 0; throw e }),
+  // 0 when the directory removes them at once (its 503 says so; a proxy's 503 in a
+  // restart does not), or when it is too old to know ?deleted=true: it then
+  // answers its ordinary list, with no retention_days.
+  keptDays: async (tenant) => {
+    const path = '/api/v1/cluster/namespaces?deleted=true&tenant=' + enc(tenant)
+    const { status, data, transportError } = await sendExpect('GET', path)
+    if (status === 200 && data) return Number(data.retention_days) || 0
+    if (status === 503 && data?.error === 'namespace trash not enabled') return 0
+    throw failed(transportError || data?.error || `${path} -> ${status}`, status)
+  },
   deleteNamespace: (ns) =>
     send('DELETE', '/api/v1/cluster/namespaces/' + enc(ns)),
   cordonNamespace: (ns, on) =>

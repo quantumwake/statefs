@@ -81,7 +81,7 @@ describe('from a team to its namespaces', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Show namespaces' }))
     fireEvent.click((await screen.findAllByText('trades'))[0])
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
-    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => i?.method === 'DELETE' && String(u).endsWith('/n-trades'))).toBe(true))
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show all namespaces' })))
   })
