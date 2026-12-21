@@ -42,8 +42,8 @@ const ENDED = new Set() // listeners told when the session ends on its own
 // ASKED counts what the person asked for: a sign-in, a switch, a leave, a
 // sign-out. Only the answer to the last of them moves the session, in whatever
 // order the answers come.
-// SIGN_OUTS counts the sign-outs alone: an account answer still on its way
-// belongs to the person who signed out.
+// SIGN_OUTS counts the sign-outs alone: an account answer still on its way,
+// and the report of a stopped action, belong to the person who signed out.
 let ROUND = 0
 let ASKED = 0
 let SIGN_OUTS = 0
@@ -482,10 +482,6 @@ export const api = {
 // joinLink builds the invitation link the person sends: the token rides
 // in the FRAGMENT, so it never reaches a server's access log.
 export const joinLink = (token, origin = window.location.origin) => `${origin}/join#${token}`
-
-// movedAway: the call was refused here because the session moved. A server
-// that answers the same code has an HTTP status.
-export const movedAway = (e) => e instanceof ApiError && e.code === 'org_changed' && e.status === 0
 
 // boundApi: the same client, held to the organization of this moment, for an
 // action of many steps (lib/oneOrg.js). After any move of the session it

@@ -239,6 +239,19 @@ describe('a plugin', () => {
     expect(changes()).toHaveLength(1)
   })
 
+  it('a link: the plugin refuses it after the switch: the grant is not undone in the new organization', async () => {
+    await open(CHAT_URL, CHAT, { ...linked([]), [`POST ${CHAT_URL}/v1/chat/links`]: [500, { error: 'boom' }] })
+    await screen.findByRole('option', { name: 'support' })
+    await screen.findByRole('option', { name: '#support' })
+    const [channel, room] = screen.getAllByRole('combobox')
+    fireEvent.change(channel, { target: { value: 'ns-1' } })
+    fireEvent.change(room, { target: { value: 'C1' } })
+    moveAt = `POST ${CHAT_URL}/v1/chat/links`
+    click('Show a channel')
+    await stopped('Adding a link to Chat gateway', [`${MEMBER} got write access to support`])
+    expect(changes()).toHaveLength(2) // the grant, and the link that the plugin refused
+  })
+
   it('a link: a switch while the member is read: nothing changes', async () => {
     await open(CHAT_URL, CHAT, linked([]))
     await screen.findByRole('option', { name: 'support' })
