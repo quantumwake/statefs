@@ -24,7 +24,11 @@
   rows. A move, a snapshot, and an append with a full backlog seal on the
   request of a client. When its request ended during the commit of the
   block, the seal counted as failed although the block was there, and the
-  next try inserted them again.
+  next try inserted them again. Reads by position stayed right, but a query
+  counted these rows two times. A compaction that merged the two blocks made
+  one block with more rows than positions, and the rows behind the second
+  copy then answered at later positions. This fix does not repair such
+  blocks of an older version.
 - The start of a member keeps the rows of a WAL file that it can read and
   cannot open for writes. Before, it passed over the file, and the rows were
   not readable until the next start.

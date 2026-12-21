@@ -384,6 +384,47 @@ func TestFailedWALBlocksAppendsUntilItsRowsAreSealed(t *testing.T) {
 	}
 }
 
+// TestFailedWALBehindAGoodSegment: the failed file is the second unsealed one.
+// The seal of the first is not enough: the next append waits for both.
+func TestFailedWALBehindAGoodSegment(t *testing.T) {
+	cfg := faultConfig(t.TempDir(), "always")
+	cfg.MaxRowsPerFile = 5
+	e := openEngine(t, cfg)
+	defer crash(e)
+	disk, seals := newFaultDisk(), holdSeals(e)
+	disk.attach(e)
+	seals.Store(true)
+	ackMarked(t, e, 0, 5) // a full segment, which waits for its seal
+	ackMarked(t, e, 5, 3)
+	disk.fail("sync", 0)
+	refuseMarked(t, e, 8, 2)
+	e.stopSealer() // from here on, only the appends seal
+	if v := e.loadView("ns"); len(v.pending) != 2 || v.pending[0].failed() || !v.pending[1].failed() {
+		t.Fatalf("%d pending segments, want a good one and a failed one", len(v.pending))
+	}
+
+	allowed := 1
+	e.sealErr = func() error {
+		if allowed--; allowed >= 0 {
+			return nil
+		}
+		return errInjected
+	}
+	if _, err := e.Append(context.Background(), "ns", marked(8, 2, "REFUSED")); !errors.Is(err, errInjected) {
+		t.Fatalf("append behind a failed file: %v, want the reason of its seal", err)
+	}
+	if v := e.loadView("ns"); len(v.pending) != 1 || !v.failed() {
+		t.Fatalf("%d pending segments, want the failed one", len(v.pending))
+	}
+
+	allowed = 1
+	ackMarked(t, e, 8, 4)
+	if e.loadView("ns").failed() {
+		t.Fatal("an append was accepted behind a failed file")
+	}
+	checkMarked(t, "after both seals", readAll(t, e, "ns", 50), 0, 12)
+}
+
 // TestFailedWALSealsWithNoMoreAppends: the rows acknowledged since the last
 // good sync have no proven copy on the disk. They get one when the file
 // fails, also when no client comes back.
