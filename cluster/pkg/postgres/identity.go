@@ -638,17 +638,81 @@ func (s *Store) memberships(ctx context.Context, q string, arg any) ([]Membershi
 }
 
 // SetMembershipAdmin flips a seat's admin flag (tenant-bounded).
+// Demoting returns ErrLastAdmin when the tenant had an administrator who
+// can sign in and the demotion leaves none. A seat that is not a live
+// administrator can still be set false. A promotion adds an administrator
+// and takes no tenant lock.
 func (s *Store) SetMembershipAdmin(ctx context.Context, tenantID, username string, isAdmin bool) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE statefs_membership m SET is_admin = $3 FROM statefs_identity i
-		  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2`,
-		tenantID, username, isAdmin)
+	if isAdmin {
+		res, err := s.db.ExecContext(ctx,
+			`UPDATE statefs_membership m SET is_admin = true FROM statefs_identity i
+			  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2`,
+			tenantID, username)
+		if err != nil {
+			return false, fmt.Errorf("set admin: %w", err)
+		}
+
+		n, _ := res.RowsAffected()
+		return n > 0, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("set admin: %w", err)
 	}
 
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	defer func() { _ = tx.Rollback() }()
+
+	// Same first lock as LeaveAccountTenant, so a leave and a demotion
+	// cannot both pass the count. FOR NO KEY UPDATE does not block an
+	// insert of a seat.
+	var locked string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR NO KEY UPDATE`, tenantID).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("set admin: tenant: %w", err)
+	}
+
+	var membershipID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT m.id FROM statefs_membership m
+		  JOIN statefs_identity i ON i.id = m.identity_id
+		  WHERE m.tenant_id = $1 AND i.username = $2
+		  FOR NO KEY UPDATE OF m`,
+		tenantID, username).Scan(&membershipID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	before, err := workingAdmins(ctx, tx, tenantID)
+	if err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE statefs_membership SET is_admin = false WHERE id = $1`, membershipID); err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	if err := keepAWorkingAdmin(ctx, tx, tenantID, before, false); err != nil {
+		if errors.Is(err, ErrLastAdmin) {
+			return false, ErrLastAdmin
+		}
+
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	return true, nil
 }
 
 // SetMembershipActAs flips a seat's act_as grant (RFC-0019 amendment §17,
@@ -688,7 +752,12 @@ func (s *Store) SetMembershipActAs(ctx context.Context, tenantID, username strin
 //
 // RFC-0031 phase 2: what the seat sponsors
 // goes with it, in the same transaction (retireSponsoredBy).
-func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string) (bool, error) {
+//
+// allowEmpty, when true, is the application that created the tenant.
+// That caller may leave no administrator who can sign in. It can seat
+// another one afterwards. Every other caller omits it.
+func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string, allowEmpty ...bool) (bool, error) {
+	permit := len(allowEmpty) > 0 && allowEmpty[0]
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("remove membership: %w", err)
@@ -696,17 +765,38 @@ func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string)
 
 	defer func() { _ = tx.Rollback() }()
 
-	// The seat is read (and locked) first: what it sponsors has to be
-	// retired while sponsor_id still names it, because deleting the row
-	// sets every sponsor_id that points at it to NULL.
-	var membershipID, identityID string
-	err = tx.QueryRowContext(ctx,
-		`SELECT m.id, m.identity_id FROM statefs_membership m JOIN statefs_identity i ON i.id = m.identity_id
-		  WHERE m.tenant_id = $1 AND i.username = $2 FOR UPDATE OF m`, tenantID, username).Scan(&membershipID, &identityID)
+	// Same first lock as leave and demotion, so a removal cannot pass
+	// the count while one of those is between its count and its commit.
+	// FOR NO KEY UPDATE does not block an insert of a seat. The seat row
+	// itself stays FOR UPDATE: this transaction deletes it.
+	var locked string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR NO KEY UPDATE`, tenantID).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 
+	if err != nil {
+		return false, fmt.Errorf("remove membership: tenant: %w", err)
+	}
+
+	// The seat is read (and locked) next: what it sponsors has to be
+	// retired while sponsor_id still names it, because deleting the row
+	// sets every sponsor_id that points at it to NULL.
+	var membershipID, identityID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT m.id, m.identity_id
+		   FROM statefs_membership m JOIN statefs_identity i ON i.id = m.identity_id
+		  WHERE m.tenant_id = $1 AND i.username = $2 FOR UPDATE OF m`,
+		tenantID, username).Scan(&membershipID, &identityID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("remove membership: %w", err)
+	}
+
+	before, err := workingAdmins(ctx, tx, tenantID)
 	if err != nil {
 		return false, fmt.Errorf("remove membership: %w", err)
 	}
@@ -733,6 +823,14 @@ func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string)
 		`DELETE FROM statefs_enrollment_token WHERE identity_id = $1 AND minted_in_tenant_id = $2 AND used_at IS NULL`,
 		identityID, tenantID); err != nil {
 		return false, fmt.Errorf("remove membership: delete enrollment tokens: %w", err)
+	}
+
+	if err := keepAWorkingAdmin(ctx, tx, tenantID, before, permit); err != nil {
+		if errors.Is(err, ErrLastAdmin) {
+			return false, ErrLastAdmin
+		}
+
+		return false, fmt.Errorf("remove membership: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {

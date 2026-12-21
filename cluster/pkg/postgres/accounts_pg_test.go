@@ -475,3 +475,312 @@ func TestPersonInvitationCreatesAccountOnlyWhenItRedeems(t *testing.T) {
 		}
 	}
 }
+
+// TestTheLastAdministratorStays: the last live administrator cannot
+// give up that role. An administrator agent the leaver sponsors does
+// not count as one who remains, because the leave retires that agent.
+// A sponsored person with no sponsor_signin does count: the leave does
+// not retire them, and the gate still lets them sign in.
+func TestTheLastAdministratorStays(t *testing.T) {
+	s := pgStore(t)
+	ctx := context.Background()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	owner := mustAccount(t, s, run, "owner")
+	acme, err := s.CreateAccountTenant(ctx, owner.ID, "acme-"+run, "Acme", 3)
+	if err != nil {
+		t.Fatalf("acme: %v", err)
+	}
+
+	if _, err := s.SetMembershipAdmin(ctx, acme.ID, owner.Username, false); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("sole admin demoted: %v, want ErrLastAdmin", err)
+	}
+
+	ownerSeat, ok, err := s.MembershipOf(ctx, owner.ID, acme.ID)
+	if err != nil || !ok || !ownerSeat.IsAdmin || ownerSeat.RetiredAt != nil {
+		t.Fatalf("owner after a refused demotion: %+v %v %v", ownerSeat, ok, err)
+	}
+
+	agent, err := s.CreateIdentity(ctx, "agent-"+run, "agent", &owner.ID)
+	if err != nil {
+		t.Fatalf("agent: %v", err)
+	}
+
+	agentSeat, err := s.AddMembership(ctx, agent.ID, acme.ID, true, &owner.ID)
+	if err != nil {
+		t.Fatalf("agent seat: %v", err)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `UPDATE statefs_membership SET sponsor_id = $1 WHERE id = $2`, ownerSeat.ID, agentSeat.ID); err != nil {
+		t.Fatalf("sponsor the agent: %v", err)
+	}
+
+	if err := s.LeaveAccountTenant(ctx, owner.ID, acme.Slug); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("leave with only a sponsored administrator agent: %v, want ErrLastAdmin", err)
+	}
+
+	ownerSeat, ok, err = s.MembershipOf(ctx, owner.ID, acme.ID)
+	if err != nil || !ok || !ownerSeat.IsAdmin || ownerSeat.RetiredAt != nil {
+		t.Fatalf("owner after a refused leave: %+v %v %v", ownerSeat, ok, err)
+	}
+
+	agentSeat, ok, err = s.MembershipOf(ctx, agent.ID, acme.ID)
+	if err != nil || !ok || !agentSeat.IsAdmin || agentSeat.RetiredAt != nil {
+		t.Fatalf("agent after a refused leave: %+v %v %v", agentSeat, ok, err)
+	}
+
+	person, err := s.CreateIdentity(ctx, "person-"+run, "person", &owner.ID)
+	if err != nil {
+		t.Fatalf("person: %v", err)
+	}
+
+	personSeat, err := s.AddMembership(ctx, person.ID, acme.ID, true, &owner.ID)
+	if err != nil {
+		t.Fatalf("person seat: %v", err)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `UPDATE statefs_membership SET sponsor_id = $1 WHERE id = $2`, ownerSeat.ID, personSeat.ID); err != nil {
+		t.Fatalf("sponsor the person: %v", err)
+	}
+
+	if err := s.LeaveAccountTenant(ctx, owner.ID, acme.Slug); err != nil {
+		t.Fatalf("leave when a sponsored person is an administrator: %v", err)
+	}
+
+	ownerSeat, ok, err = s.MembershipOf(ctx, owner.ID, acme.ID)
+	if err != nil || !ok || ownerSeat.RetiredAt == nil {
+		t.Fatalf("owner after leaving: %+v %v %v", ownerSeat, ok, err)
+	}
+
+	agentSeat, ok, err = s.MembershipOf(ctx, agent.ID, acme.ID)
+	if err != nil || !ok || agentSeat.RetiredAt == nil {
+		t.Fatalf("sponsored agent after the leave: %+v %v %v", agentSeat, ok, err)
+	}
+
+	personSeat, ok, err = s.MembershipOf(ctx, person.ID, acme.ID)
+	if err != nil || !ok || !personSeat.IsAdmin || personSeat.RetiredAt != nil {
+		t.Fatalf("sponsored person after the leave: %+v %v %v", personSeat, ok, err)
+	}
+
+	if _, err := s.SetMembershipAdmin(ctx, acme.ID, person.Username, false); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("last remaining admin demoted: %v, want ErrLastAdmin", err)
+	}
+}
+
+// TestASponsorSignInPersonDoesNotCount: a person can hold sponsor_signin.
+// The doors that set it refuse a person, and the column does not. The
+// gate refuses any such seat once its sponsor is gone, and the leave
+// does not retire a person, so that person is not an administrator who
+// remains. The same person with the flag clear does count.
+func TestASponsorSignInPersonDoesNotCount(t *testing.T) {
+	s := pgStore(t)
+	ctx := context.Background()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	owner := mustAccount(t, s, run, "owner")
+	acme, err := s.CreateAccountTenant(ctx, owner.ID, "sign-"+run, "Sign", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ownerSeat, ok, err := s.MembershipOf(ctx, owner.ID, acme.ID)
+	if err != nil || !ok {
+		t.Fatalf("owner seat: %+v %v %v", ownerSeat, ok, err)
+	}
+
+	person, err := s.CreateIdentity(ctx, "pat-"+run, "person", &owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	personSeat, err := s.AddMembership(ctx, person.ID, acme.ID, true, &owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE statefs_membership SET sponsor_id = $1, sponsor_signin = true WHERE id = $2`,
+		ownerSeat.ID, personSeat.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.LeaveAccountTenant(ctx, owner.ID, acme.Slug); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("leave when the other administrator cannot sign in: %v, want ErrLastAdmin", err)
+	}
+
+	ownerSeat, ok, err = s.MembershipOf(ctx, owner.ID, acme.ID)
+	if err != nil || !ok || !ownerSeat.IsAdmin || ownerSeat.RetiredAt != nil {
+		t.Fatalf("owner after the refused leave: %+v %v %v", ownerSeat, ok, err)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `UPDATE statefs_membership SET sponsor_signin = false WHERE id = $1`, personSeat.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.LeaveAccountTenant(ctx, owner.ID, acme.Slug); err != nil {
+		t.Fatalf("leave when that person can sign in: %v", err)
+	}
+}
+
+// TestRemovalOfTheLastAdministrator: removal and disable use the same
+// count as leave. A demotion does not retire sponsored agents, so an
+// administrator agent still counts there.
+func TestRemovalOfTheLastAdministrator(t *testing.T) {
+	s := pgStore(t)
+	ctx := context.Background()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	owner, err := s.CreateIdentity(ctx, "owner-"+run, "person", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	acme, err := s.CreateTenant(ctx, "rm-"+run, "Rm", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ownerSeat, err := s.AddMembership(ctx, owner.ID, acme.ID, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.RemoveMembership(ctx, acme.ID, owner.Username); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("remove the only administrator: %v, want ErrLastAdmin", err)
+	}
+
+	if _, err := s.DisableJWTMembership(ctx, acme.ID, owner.Username); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("disable the only administrator: %v, want ErrLastAdmin", err)
+	}
+
+	agent, err := s.CreateIdentity(ctx, "agent-"+run, "agent", &owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	agentSeat, err := s.AddMembership(ctx, agent.ID, acme.ID, true, &owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `UPDATE statefs_membership SET sponsor_id = $1 WHERE id = $2`, ownerSeat.ID, agentSeat.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.RemoveMembership(ctx, acme.ID, owner.Username); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("remove an administrator whose sponsored agent would be retired: %v, want ErrLastAdmin", err)
+	}
+
+	if _, err := s.SetMembershipAdmin(ctx, acme.ID, owner.Username, false); err != nil {
+		t.Fatalf("demotion while that agent remains able to sign in: %v", err)
+	}
+
+	agentSeat, ok, err := s.MembershipOf(ctx, agent.ID, acme.ID)
+	if err != nil || !ok || !agentSeat.IsAdmin || agentSeat.RetiredAt != nil {
+		t.Fatalf("agent after the demotion: %+v %v %v", agentSeat, ok, err)
+	}
+
+	if _, err := s.SetMembershipAdmin(ctx, acme.ID, owner.Username, true); err != nil {
+		t.Fatal(err)
+	}
+
+	person, err := s.CreateIdentity(ctx, "person-"+run, "person", &owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.AddMembership(ctx, person.ID, acme.ID, true, &owner.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if removed, err := s.RemoveMembership(ctx, acme.ID, owner.Username); err != nil || !removed {
+		t.Fatalf("remove an administrator while another remains: %v %v", removed, err)
+	}
+
+	agentSeat, ok, err = s.MembershipOf(ctx, agent.ID, acme.ID)
+	if err != nil || !ok || agentSeat.RetiredAt == nil {
+		t.Fatalf("sponsored agent after the removal: %+v %v %v", agentSeat, ok, err)
+	}
+
+	if _, err := s.RemoveMembership(ctx, acme.ID, person.Username); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("remove the last remaining administrator: %v, want ErrLastAdmin", err)
+	}
+
+	other, err := s.CreateIdentity(ctx, "other-"+run, "person", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.AddMembership(ctx, other.ID, acme.ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if disabled, err := s.DisableJWTMembership(ctx, acme.ID, person.Username); err != nil || !disabled {
+		t.Fatalf("disable an administrator while another remains: %v %v", disabled, err)
+	}
+
+	personSeat, ok, err := s.MembershipOf(ctx, person.ID, acme.ID)
+	if err != nil || !ok || personSeat.RetiredAt == nil {
+		t.Fatalf("disabled administrator: %+v %v %v", personSeat, ok, err)
+	}
+}
+
+// TestLeaveAndDemotionAtOnce: a leave and a demotion of the only two
+// administrators cannot both pass. The tenant lock makes one of them
+// see the other as already gone.
+func TestLeaveAndDemotionAtOnce(t *testing.T) {
+	s := pgStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	a := mustAccount(t, s, run, "a")
+	b := mustAccount(t, s, run, "b")
+	acme, err := s.CreateAccountTenant(ctx, a.ID, "race-"+run, "Race", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.AddMembership(ctx, b.ID, acme.ID, true, &a.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var leaveErr, demoteErr error
+	go func() {
+		defer wg.Done()
+		<-start
+		leaveErr = s.LeaveAccountTenant(ctx, a.ID, acme.Slug)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, demoteErr = s.SetMembershipAdmin(ctx, acme.ID, b.Username, false)
+	}()
+	close(start)
+	wg.Wait()
+
+	refused := 0
+	for _, err := range []error{leaveErr, demoteErr} {
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrLastAdmin):
+			refused++
+		default:
+			t.Fatalf("leave %v, demotion %v", leaveErr, demoteErr)
+		}
+	}
+
+	if refused != 1 {
+		t.Fatalf("leave %v, demotion %v; want exactly one ErrLastAdmin", leaveErr, demoteErr)
+	}
+
+	var live int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM statefs_membership WHERE tenant_id = $1 AND is_admin AND retired_at IS NULL`,
+		acme.ID).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+
+	if live != 1 {
+		t.Fatalf("%d live administrators remain, want 1", live)
+	}
+}

@@ -63,7 +63,11 @@ type IdentityStore interface {
 	// §17, D-A12) — mirrors SetMembershipAdmin's shape; ok=false when
 	// there is no such seat.
 	SetMembershipActAs(ctx context.Context, tenantID, username string, allowed bool) (bool, error)
-	RemoveMembership(ctx context.Context, tenantID, username string) (bool, error)
+	// RemoveMembership unseats one member. allowEmpty, when the first value
+	// is true, lets the removal leave no administrator who can sign in.
+	// The application that created the tenant passes true. Every other
+	// caller omits it. DisableJWTMembership takes the same exception.
+	RemoveMembership(ctx context.Context, tenantID, username string, allowEmpty ...bool) (bool, error)
 	// RetireMembership ends one seat without removing it (RFC-0019 §6.3,
 	// Q6): authenticators are deleted, retired_at is stamped, and the
 	// tenants it created keep their link. Used to revoke an application.
@@ -94,7 +98,7 @@ type IdentityStore interface {
 	JWTBindingsByMaterial(ctx context.Context, materials []string) ([]postgres.JWTBinding, error)
 	CreateJWTSeat(ctx context.Context, tenantID string, usernames []string, material, label string, caps []string) error
 	ActivateJWTSeat(ctx context.Context, authenticatorID, identityID, tenantID string) (bool, error)
-	DisableJWTMembership(ctx context.Context, tenantID, username string) (bool, error)
+	DisableJWTMembership(ctx context.Context, tenantID, username string, allowEmpty ...bool) (bool, error)
 	PublicKeysOf(ctx context.Context, username string) (postgres.Identity, []postgres.PublicKey, error)
 	TouchAuthenticator(ctx context.Context, id string)
 	// RememberAssertionNonce is the replay guard every signed-assertion
@@ -1670,8 +1674,13 @@ func (s *Server) removeOrdinaryMember(w http.ResponseWriter, r *http.Request, a 
 		return
 	}
 
-	removed, err := s.identity.RemoveMembership(r.Context(), a.tenant.ID, m.Username)
+	removed, err := s.identity.RemoveMembership(r.Context(), a.tenant.ID, m.Username, a.confinedApplication())
 	if err != nil {
+		if errors.Is(err, postgres.ErrLastAdmin) {
+			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot be removed or demoted")
+			return
+		}
+
 		s.writeInternal(w, r, err)
 		return
 	}
@@ -1695,8 +1704,13 @@ func (s *Server) removeOrdinaryMember(w http.ResponseWriter, r *http.Request, a 
 // rule (an issuer's scopes pattern, e.g. statefs:{tenant}:{seat}:active)
 // is how a seat stays off: the provider stops issuing it.
 func (s *Server) disableIdentityProviderMember(w http.ResponseWriter, r *http.Request, a actor, m postgres.Membership) {
-	disabled, err := s.identity.DisableJWTMembership(r.Context(), a.tenant.ID, m.Username)
+	disabled, err := s.identity.DisableJWTMembership(r.Context(), a.tenant.ID, m.Username, a.confinedApplication())
 	if err != nil {
+		if errors.Is(err, postgres.ErrLastAdmin) {
+			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot be removed or demoted")
+			return
+		}
+
 		s.writeInternal(w, r, err)
 		return
 	}
@@ -1834,6 +1848,11 @@ func (s *Server) setMemberAdmin(w http.ResponseWriter, r *http.Request, a actor,
 	}
 
 	if _, err := s.identity.SetMembershipAdmin(r.Context(), a.tenant.ID, m.Username, isAdmin); err != nil {
+		if errors.Is(err, postgres.ErrLastAdmin) {
+			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot be removed or demoted")
+			return
+		}
+
 		s.writeInternal(w, r, err)
 		return
 	}
