@@ -22,8 +22,9 @@ import (
 // The operator's DELETE, the operator's PATCH, and the operator's DELETE
 // of an identity-provider seat each get 409 last_admin, including in a
 // tenant an application created. The application that created the tenant
-// does not: its DELETE of the last administrator is 200, and it can then
-// seat another administrator. A tenant administrator's DELETE gets 200
+// does not: its DELETE of the last administrator is 200, including an
+// identity-provider seat, and it can then seat another administrator.
+// A tenant administrator's DELETE gets 200
 // when that administrator remains, and 409 last_admin when the seat that
 // would remain has sponsor_signin and could not sign in.
 func TestLastAdministratorRoute(t *testing.T) {
@@ -82,6 +83,53 @@ func TestLastAdministratorRoute(t *testing.T) {
 		if resp.StatusCode != http.StatusOK || !seated.Member.IsAdmin {
 			t.Fatalf("the application seats another administrator: %d %+v, want 200 and an administrator", resp.StatusCode, seated)
 		}
+	})
+
+	t.Run("application disable", func(t *testing.T) {
+		tn, admin, tok := r.applicationTenant("appidp")
+		if _, err := r.store.AddAuthenticator(context.Background(), admin.identityID, auth.KindJWTClaims, "",
+			"idp-"+admin.username, "", "idp", nil, &tn.ID, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		resp := call(t, r.ts, http.MethodDelete, r.memberPath(tn, admin), tok, "")
+		var gone map[string]any
+		decode(t, resp, &gone)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || gone["disabled"] != true {
+			t.Fatalf("an application's disable of the last administrator: %d %v, want 200 disabled", resp.StatusCode, gone)
+		}
+
+		m, ok, err := r.store.MembershipOf(context.Background(), admin.identityID, tn.ID)
+		if err != nil || !ok || m.RetiredAt == nil {
+			t.Fatalf("the disabled administrator: %+v ok %v err %v, want retired", m, ok, err)
+		}
+
+		next := "reseat-idp-" + r.run
+		resp = call(t, r.ts, http.MethodPost, "/api/v1/tenant/members?tenant="+tn.Slug, tok,
+			fmt.Sprintf(`{"username":%q,"is_admin":true}`, next))
+		var seated struct {
+			Member struct {
+				IsAdmin bool `json:"is_admin"`
+			} `json:"member"`
+		}
+		decode(t, resp, &seated)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !seated.Member.IsAdmin {
+			t.Fatalf("the application seats another administrator: %d %+v, want 200 and an administrator", resp.StatusCode, seated)
+		}
+	})
+
+	t.Run("operator disable in a tenant an application created", func(t *testing.T) {
+		tn, admin, _ := r.applicationTenant("opappidp")
+		if _, err := r.store.AddAuthenticator(context.Background(), admin.identityID, auth.KindJWTClaims, "",
+			"idp-"+admin.username, "", "idp", nil, &tn.ID, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		resp := opCall(t, r.ts, http.MethodDelete, r.memberPath(tn, admin), "")
+		r.wantLastAdmin(resp, "the operator's disable in a tenant an application created")
+		r.stillAdmin(tn, admin)
 	})
 
 	t.Run("operator delete in a tenant an application created", func(t *testing.T) {

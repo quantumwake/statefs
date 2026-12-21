@@ -320,6 +320,68 @@ func TestTheCreatingApplicationMayRemoveTheLastAdministrator(t *testing.T) {
 	}
 }
 
+// TestTheCreatingApplicationMayDisableTheLastAdministrator is the same
+// exception on a disable. A caller that does not pass the flag gets
+// ErrLastAdmin. The creating application passes it, the seat is retired,
+// and a new administrator can be seated.
+func TestTheCreatingApplicationMayDisableTheLastAdministrator(t *testing.T) {
+	s := pgStore(t)
+	ctx := context.Background()
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	cluster, ok, err := s.TenantBySlug(ctx, ClusterTenantSlug)
+	if err != nil || !ok {
+		t.Fatalf("cluster tenant: %v %v", ok, err)
+	}
+
+	app, err := s.CreateIdentity(ctx, "disapp-"+run, "application", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	appSeat, err := s.AddMembership(ctx, app.ID, cluster.ID, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tn, err := s.CreateTenant(ctx, "dismade-"+run, "Made", &appSeat.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	person, err := s.CreateIdentity(ctx, "disonly-"+run, "person", &app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.AddMembership(ctx, person.ID, tn.ID, true, &app.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.DisableJWTMembership(ctx, tn.ID, person.Username); !errors.Is(err, ErrLastAdmin) {
+		t.Fatalf("a disable that is not the application's: %v, want ErrLastAdmin", err)
+	}
+
+	disabled, err := s.DisableJWTMembership(ctx, tn.ID, person.Username, true)
+	if err != nil || !disabled {
+		t.Fatalf("the creating application's disable: %v %v", disabled, err)
+	}
+
+	m, ok, err := s.MembershipOf(ctx, person.ID, tn.ID)
+	if err != nil || !ok || m.RetiredAt == nil {
+		t.Fatalf("the disabled seat: %+v ok %v err %v, want retired", m, ok, err)
+	}
+
+	next, err := s.CreateIdentity(ctx, "disnext-"+run, "person", &app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seat, err := s.AddMembership(ctx, next.ID, tn.ID, true, &app.ID)
+	if err != nil || !seat.IsAdmin {
+		t.Fatalf("seating the next administrator: %+v %v", seat, err)
+	}
+}
+
 // TestASeatedAdministratorFromAnotherTenantStillCounts: the count is of
 // seats. Seating a person who is already an administrator of another
 // tenant does not rewrite their password, and the administrator who can
