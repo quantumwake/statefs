@@ -38,8 +38,8 @@ it has them only in its WAL. A WAL file goes into a block when it is full, and
 at a planned stop of the leader. Restart the follower after that: it asks again.
 Do not make this follower the leader before `namespaces_missing_rows` is 0.
 
-**The leader has missing rows.** A promoted member with this fault logs an
-error. Look at `row_faults` of the other members. If one of them has no fault,
+**The leader has missing rows.** A member that gets the lead with this fault
+logs an error. Look at `row_faults` of the other members. If one of them has no fault,
 make it the leader with a switchover. The member with the gap then is a
 follower and repairs itself.
 
@@ -48,6 +48,37 @@ file. Look for the rows in the WAL directory of the namespace on each member
 (`blocks/<namespace>/wal/`): the name of a file is its first row. Look in your
 backups too.
 
-**Displaced rows.** Make a member without the fault the leader, so that readers
-get the right rows. There is no command yet that repairs the other member. Keep
-its block files, and keep the member that has the right rows.
+**Displaced rows.** A read of this member can answer other rows. You see the
+fault in three places:
+
+- `namespaces_displaced_rows` in `GET /status` is above 0. `role` in the same
+  answer says if this member is the leader.
+- The error at the start names the namespace and the rows (`displaced_in`).
+- A member that gets the lead with this fault logs one more error, `this member
+  leads and has rows of some namespaces at other positions`, with the names of
+  the first namespaces.
+
+Do this:
+
+1. Read `row_faults` of each member. Find a follower with 0 missing and 0
+   displaced rows.
+2. If the leader has the fault, make that follower the leader with a switchover:
+   `POST /admin/switchover` on the leader, with the cluster token and
+   `{"candidate": "<instance id>"}`. If the leader has no fault, leave the lead
+   there.
+3. Keep the member with the fault a follower. A stop of the leader can give it
+   the lead. Do step 1 again after each restart of a member and after each
+   update.
+4. Change the leader before another member copies blocks: before a new member
+   joins, and before a follower gets a new copy or a repair of missing rows. A
+   follower that copies blocks from a leader with a displaced block gets that
+   block. It then answers the same other rows, also at positions where its own
+   rows were right.
+
+If each member has the fault, compare the namespaces in the log lines. The lead
+is for all namespaces of the group, so no leader is right for all of them. Keep
+the files of each member: one member can have the right rows of a namespace that
+another member has wrong.
+
+There is no command yet that repairs a member with displaced rows. Keep its
+block files, and keep the member that has the right rows.

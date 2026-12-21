@@ -68,7 +68,9 @@ func TestGroupModel(t *testing.T) {
 				m.step()
 			}
 			m.bootstrap(1 << 30)
-			m.follow()
+			for !m.followed() { // one follow can end early
+				m.follow()
+			}
 			m.check(m.leader, m.head)
 			m.check(m.follower, m.head)
 		})
@@ -189,6 +191,16 @@ func (m *groupModel) kill(g *groupMember) {
 	g.stopCompactor()
 	g.stopSealer()
 	crash(g.Engine)
+}
+
+// followed says if the follower is at the leader's head.
+func (m *groupModel) followed() bool {
+	head, err := m.follower.Head(context.Background(), "ns")
+	if err != nil {
+		m.t.Fatal(err)
+	}
+
+	return head >= m.head
 }
 
 // follow reads the leader's log from the follower's head until it is at the

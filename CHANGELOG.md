@@ -16,8 +16,10 @@ This release is for the members: how they keep, seal and copy rows. Read
   have at another position. It does this for each namespace when it starts,
   and for one namespace after a bootstrap or a cut. It logs the
   namespace and the rows one time. `GET /status` answers `row_faults`: how many
-  namespaces have each fault. The other namespaces go on. See
-  [the guide for missing rows](docs/guides/missing-rows.md).
+  namespaces have each fault. A member that gets the lead with missing rows,
+  or with rows at another position, logs one error for each of the two
+  faults, with the names of the first namespaces. The other namespaces go on.
+  See [the guide for missing rows](docs/guides/missing-rows.md).
 - A follower that lacks rows below its head asks its leader for the blocks
   with these rows. It asks one time for each leader and term, and again when
   the request fails.
@@ -119,6 +121,11 @@ Files after a stop or a power loss:
 - A member does not repair blocks of an older version that have rows two
   times or at another position. It reports them in `row_faults`. For the
   first, a read by position is right and a query counts the rows two times.
+  For the second, a read can answer other rows.
+- A follower that copies blocks from a leader with rows at another position
+  gets that block too. It then answers the same other rows, also at positions
+  where its own rows were right. Give the lead to a member without this fault
+  before another member copies blocks.
 - A follower gets missing rows only from blocks of its leader. If the leader
   has them only in its WAL, the gap stays until the leader seals them and the
   follower asks again.
@@ -144,7 +151,11 @@ Before you update a member from v0.7.5:
 3. Look for `below the leader's retained WAL — bootstrapping from blocks`. A
    member with this line copied blocks from its leader, and v0.7.5 does not
    check them. Do not make this member the leader before its update and the
-   check of `row_faults`.
+   check of `row_faults`. Do not start this member again with v0.7.5: update
+   it directly. A start of v0.7.5 removes a WAL file when the first row of the
+   file is in front of the end of the blocks, and the file can have rows that
+   no block of the member has. The start of this release keeps the file and
+   seals these rows.
 
 The update:
 
@@ -153,20 +164,44 @@ The update:
    `GET /status`. A follower with missing rows gets them from its leader; a
    leader of v0.7.5 can give them. Wait until `namespaces_missing_rows` and
    `damaged_wal_files` are `0`. If a number stays above `0`, use the guide.
+   Write down `namespaces_displaced_rows` of each follower. It does not go
+   down by itself.
 3. Update the leader last. It tries to hand the lead to a follower before it
-   stops, so do step 2 for each follower first.
+   stops, so do step 2 for each follower first. In a group with more than one
+   follower, first make a follower with `0` in `namespaces_missing_rows` and
+   `namespaces_displaced_rows` the leader with a switchover, if there is one.
    A rolling update does not wait for these numbers: update the followers by
    hand first, or hold the rollout before the leader.
-4. Read the two values on each member again.
+4. Read `role`, `row_faults` and `damaged_wal_files` in `GET /status` of each
+   member again.
+5. If the leader has missing or displaced rows and a follower has `0` for
+   both, make that follower the leader with a switchover, immediately. A
+   member with missing rows then repairs itself when it follows. A member with
+   displaced rows does not: keep it a follower.
 
-If the leader has missing rows after the update and a follower has none, make
-that follower the leader with a switchover. The other member then repairs
-itself.
+The order for two members, when one of them has displaced rows
+(`namespaces_displaced_rows` above `0`, and an error with `displaced_in` in
+its log):
+
+- **The follower has them.** Update the follower first, then the leader. The
+  stop of the leader gives the lead to the follower, and a read there can
+  answer other rows. When the other member runs again, has the same number of
+  rows, and has `0` in step 4, give the lead back to it (step 5). Do not
+  leave the group between these steps.
+- **The leader has them.** The order is the same. v0.7.5 does not report this
+  fault, so you see it in step 4. The stop of the leader gave the lead to the
+  right member already. Leave it there.
+- **Both have them.** The log lines name the namespaces. See "Displaced rows"
+  in [the guide](docs/guides/missing-rows.md) before you choose the leader.
 
 Rollback:
 
-- A member can go back to v0.7.5. First check that `damaged_wal_files` is `0`
-  on it: v0.7.5 does not refuse new rows for such a namespace.
+- A member can go back to v0.7.5 after a planned stop. Before that, this
+  release must have started on it one time, and you must have read
+  `row_faults` and `damaged_wal_files`. Both `namespaces_missing_rows` and
+  `damaged_wal_files` must be `0`: v0.7.5 does not refuse new rows for a
+  namespace with a damaged file, and its start can remove a WAL file with rows
+  that no block has.
 - v0.7.5 has no `row_faults`, and the faults in the list above come back.
 
 ## v0.7.5 (2026-12-20)

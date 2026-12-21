@@ -178,10 +178,20 @@ func (n *Node) enactPromotion(ctx context.Context, term int64) {
 	n.role.Store(int32(RolePrimary))
 	n.door.Open()
 	n.log.Info("promotion enacted — leading", "instance", n.cfg.InstanceID, "term", term)
-	if names := n.eng.NamespacesMissingRows(); len(names) > 0 {
-		n.log.Error("this member leads and its blocks do not have every row of some namespaces; another member of the group can have them",
-			"term", term, "count", len(names), "first", names[:min(len(names), 20)])
+	n.logLeadsWith(term, n.eng.NamespacesMissingRows(),
+		"this member leads and its blocks do not have every row of some namespaces; another member of the group can have them")
+	n.logLeadsWith(term, n.eng.NamespacesDisplacedRows(),
+		"this member leads and has rows of some namespaces at other positions, so a read can answer other rows; give the lead to a member without this fault (docs/guides/missing-rows.md)")
+}
+
+// logLeadsWith logs an error that names the first namespaces with a fault, and
+// nothing when there is none.
+func (n *Node) logLeadsWith(term int64, names []string, fault string) {
+	if len(names) == 0 {
+		return
 	}
+
+	n.log.Error(fault, "term", term, "count", len(names), "first", names[:min(len(names), 20)])
 }
 
 // enactDemotion fences our own feed at the new term (established streams

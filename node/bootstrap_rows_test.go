@@ -299,25 +299,73 @@ func TestFollowLoopRepairsOnce(t *testing.T) {
 	}
 }
 
-// TestAPromotedMemberNamesItsMissingRows: a member that leads with a gap says
-// so, and a whole member does not.
-func TestAPromotedMemberNamesItsMissingRows(t *testing.T) {
-	for _, tc := range []struct {
-		gaps  []string
-		lines int
-	}{{nil, 0}, {[]string{"b"}, 1}} {
-		var out bytes.Buffer
-		log := slog.New(slog.NewTextHandler(&out, nil))
-		eng := openWithGap(t, []string{"a", "b"}, tc.gaps)
-		n := &Node{eng: eng, log: log, door: door.New(), feed: replication.NewFeedServer(eng, replication.ServerOptions{}, log)}
-		n.enactPromotion(context.Background(), 3)
-		if got := strings.Count(out.String(), "do not have every row"); got != tc.lines {
-			t.Fatalf("gaps %v: %d lines, want %d: %s", tc.gaps, got, tc.lines, out.String())
-		}
-		if tc.lines == 1 && !strings.Contains(out.String(), "count=1 first=[b]") {
-			t.Fatal(out.String())
+// TestAPromotedMemberNamesItsFaults: a member that leads with missing or with
+// displaced rows says so, one line for each fault, and a whole member says
+// nothing.
+func TestAPromotedMemberNamesItsFaults(t *testing.T) {
+	const missing, displaced = "do not have every row", "at other positions"
+	for name, tc := range map[string]struct {
+		gaps, displaced []string
+		want            map[string]string
+	}{
+		"whole":     {},
+		"missing":   {gaps: []string{"b"}, want: map[string]string{missing: "count=1 first=[b]"}},
+		"displaced": {displaced: []string{"a", "b"}, want: map[string]string{displaced: `count=2 first="[a b]"`}},
+		"both": {gaps: []string{"a"}, displaced: []string{"b"},
+			want: map[string]string{missing: "count=1 first=[a]", displaced: "count=1 first=[b]"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng := openWithGap(t, []string{"a", "b"}, tc.gaps)
+			if len(tc.displaced) > 0 {
+				eng = withDisplacedRows(t, eng, tc.displaced)
+			}
+			var out bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&out, nil))
+			n := &Node{eng: eng, log: log, door: door.New(), feed: replication.NewFeedServer(eng, replication.ServerOptions{}, log)}
+			n.enactPromotion(context.Background(), 3)
+			if got := strings.Count(out.String(), "level=ERROR"); got != len(tc.want) {
+				t.Fatalf("%d errors, want %d: %s", got, len(tc.want), out.String())
+			}
+			for _, line := range strings.Split(out.String(), "\n") {
+				for fault, names := range tc.want {
+					if strings.Contains(line, fault) != strings.Contains(line, names) {
+						t.Errorf("want %q beside %q: %s", names, fault, line)
+					}
+				}
+			}
+			for fault := range tc.want {
+				if !strings.Contains(out.String(), fault) {
+					t.Errorf("no line says %q: %s", fault, out.String())
+				}
+			}
+		})
+	}
+}
+
+// withDisplacedRows opens the member again with one more block in each name
+// that has more rows than positions, as an older version could leave it.
+func withDisplacedRows(t *testing.T, e *engine.Engine, names []string) *engine.Engine {
+	t.Helper()
+	cfg := e.Config()
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, err := manifest.NewSQLiteManifest(cfg.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if err := m.InsertBlock(context.Background(), &types.Block{
+			ID: "displaced-" + name, Namespace: name, Path: name + "/blocks/displaced", RowStart: 60, RowEnd: 79, RowCount: 25,
+			Status: types.BlockStatusActive, Tier: types.TierLocal,
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return openMember(t, cfg)
 }
 
 // TestAFollowerWithAGapRepairsItself drives the real follow loop. The heads of

@@ -175,9 +175,19 @@ func (e *Engine) checkAllRows(ctx context.Context) error {
 // NamespacesMissingRows names the namespaces with rows that this member lacks
 // below their head, in name order.
 func (e *Engine) NamespacesMissingRows() []string {
+	return e.namespacesWith(func(f RowFaults) []RowRange { return f.Missing })
+}
+
+// NamespacesDisplacedRows names the namespaces with a block that has not one
+// row for each position, in name order. A read there can answer other rows.
+func (e *Engine) NamespacesDisplacedRows() []string {
+	return e.namespacesWith(func(f RowFaults) []RowRange { return f.Displaced })
+}
+
+func (e *Engine) namespacesWith(fault func(RowFaults) []RowRange) []string {
 	var names []string
 	e.rowFaults.Range(func(name, faults any) bool {
-		if len(faults.(RowFaults).Missing) > 0 {
+		if len(fault(faults.(RowFaults))) > 0 {
 			names = append(names, name.(string))
 		}
 		return true
