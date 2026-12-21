@@ -42,8 +42,8 @@ const ENDED = new Set() // listeners told when the session ends on its own
 // ASKED counts what the person asked for: a sign-in, a switch, a leave, a
 // sign-out. Only the answer to the last of them moves the session, in whatever
 // order the answers come.
-// SIGN_OUTS counts the sign-outs alone: an account answer still on its way
-// belongs to the person who signed out.
+// SIGN_OUTS counts the sign-outs alone: an account answer still on its way,
+// and the report of a stopped action, belong to the person who signed out.
 let ROUND = 0
 let ASKED = 0
 let SIGN_OUTS = 0
@@ -482,3 +482,41 @@ export const api = {
 // joinLink builds the invitation link the person sends: the token rides
 // in the FRAGMENT, so it never reaches a server's access log.
 export const joinLink = (token, origin = window.location.origin) => `${origin}/join#${token}`
+
+// sessionRound: the round of the session now. A screen that keeps it can tell
+// later if the person moved since, before the screen itself goes.
+export const sessionRound = () => ROUND
+
+// noAnswer: the request left and the server's own answer did not come (the
+// connection, or a proxy that gave up), so what it asked for can be done.
+const noAnswer = (e) => !(e instanceof ApiError) || [0, 502, 504].includes(e.status)
+
+// boundApi: the same client, held to the organization of this moment, for an
+// action of many steps (lib/oneOrg.js). After any move of the session it
+// refuses every call. The check and the read of the token are one
+// synchronous run, so no switch can end between them.
+//   onDone(method, args, answer)  after each call that succeeded
+//   onLost(method, args)          after each call whose result is not known
+// Answers { api, stay, stopped, samePerson }: stay() refuses like a call, for
+// a step that is no call; stopped() is true once something was refused for a
+// move; samePerson() is false after a sign-out.
+export function boundApi({ onDone = () => {}, onLost = () => {} } = {}) {
+  const round = ROUND
+  const signOuts = SIGN_OUTS
+  let refusedOne = false
+  const stay = () => { if (round !== ROUND) { refusedOne = true; throw orgChanged() } }
+  const hold = (method, fn) => async (...args) => {
+    try {
+      stay()
+      const out = await fn(...args)
+      onDone(method, args, out)
+      return out
+    } catch (e) {
+      if (movedAway(e)) refusedOne = true
+      else if (noAnswer(e)) onLost(method, args)
+      throw e
+    }
+  }
+  const holdAll = (calls, prefix = '') => Object.fromEntries(Object.entries(calls).map(([k, v]) => [k, typeof v === 'function' ? hold(prefix + k, v) : holdAll(v, prefix + k + '.')]))
+  return { api: holdAll(api), stay, stopped: () => refusedOne, samePerson: () => signOuts === SIGN_OUTS }
+}

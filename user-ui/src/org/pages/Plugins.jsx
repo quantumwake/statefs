@@ -22,6 +22,7 @@ import { api, session } from '../../api'
 import { useResource, peek } from '../../lib/cache'
 import { pluginEntries } from '../../lib/config'
 import * as P from '../../lib/plugins'
+import { inOneOrg } from '../../lib/oneOrg'
 import { Page, Field, Tag, Empty, ErrorLine, Section, muted } from '../../ui/bits'
 import { LinkPermissions, PeoplePanel } from './PluginPeople'
 import * as People from '../../lib/pluginPeople'
@@ -242,11 +243,12 @@ function Access({ d, url, which, onDone, log, intro }) {
     setErr('')
     setBusy(STEP_WORDS.member)
     try {
-      await P.runAction(d, which, url, values, {
-        api, tenant: session.tenant(), confirmReuse,
+      const tenant = session.tenant()
+      await inOneOrg(`Connecting ${d.title}`, (a) => P.runAction(d, which, url, values, {
+        api: a, tenant, confirmReuse,
         onStep: (s) => setBusy(stepWords(s)),
         onSent: () => setValues({}), // the secrets are used: gone from the screen
-      })
+      }), { plugin: `${d.title} took the new connection` })
       log(`${d.title}: ${act.label.toLowerCase() || which} done`)
       onDone()
     } catch (e) {
@@ -280,7 +282,8 @@ function Install({ d, entry, log }) {
     setErr('')
     setBusy(STEP_WORDS.member)
     try {
-      await P.runInstall(d, entry.url, { api, tenant: session.tenant(), confirmReuse, redirectOrigins: entry.redirectOrigins, onStep: (s) => setBusy(stepWords(s)), navigate: (u) => P.nav.to(u) })
+      const tenant = session.tenant()
+      await inOneOrg(`Installing ${d.title}`, (a, stay) => P.runInstall(d, entry.url, { api: a, stay, tenant, confirmReuse, redirectOrigins: entry.redirectOrigins, onStep: (s) => setBusy(stepWords(s)), navigate: (u) => P.nav.to(u) }), { plugin: `${d.title} started the install` })
       log(`${d.title}: install started`)
     } catch (e) { setErr(P.errorWords(d, e)); setBusy('') }
   }
@@ -321,7 +324,11 @@ function Settle({ d, url, ret, readState, onDone }) {
   const [out, setOut] = useState(null)
   useEffect(() => {
     const k = `${url}|${ret.finish || ''}|${ret.result || ''}|${ret.code || ''}`
-    if (!settling.has(k)) settling.set(k, P.settleReturn(d, url, ret, { api, tenant: session.tenant(), readState }))
+    if (!settling.has(k)) {
+      const tenant = session.tenant()
+      settling.set(k, inOneOrg(`Finishing the install of ${d.title}`, (a) => P.settleReturn(d, url, ret, { api: a, tenant, readState }), { plugin: `${d.title} finished the install` })
+        .catch((e) => ({ tone: 'bad', connected: false, text: P.errorWords(d, e) })))
+    }
     let live = true
     settling.get(k).then((o) => { if (live) { setOut(o); onDone(o) } })
     return () => { live = false }
@@ -382,10 +389,18 @@ const choiceList = (a) => (Array.isArray(a) ? a : Object.values(a || {}).find(Ar
 
 // pluginDeps: what the steps of lib/plugins.js need. Only an administrator with
 // "manage" sees every grant; another credential sees the ones it may share.
-const pluginDeps = () => ({ api, tenant: session.tenant(), seesAllGrants: session.canSetKinds() })
+// `a` is the client of the whole action (lib/oneOrg.js).
+const pluginDeps = (a, tenant) => ({ api: a, tenant, seesAllGrants: session.canSetKinds() })
 
 // The plugin's member, found by the rules of lib/plugins.js (never another).
-const memberName = async (d) => (d.member ? P.memberOf(d, (await api.members())?.members, session.tenant())?.username || '' : '')
+const memberName = async (d, a, tenant) => (d.member ? P.memberOf(d, (await a.members())?.members, tenant)?.username || '' : '')
+
+// withPlugin runs an action on the plugin's links in one organization: `run`
+// gets the plugin's member and the deps.
+const withPlugin = (d, title, plugin, readLinks, run, nameOf) => {
+  const tenant = session.tenant()
+  return inOneOrg(title, async (a) => { const deps = { ...pluginDeps(a, tenant), readLinks }; return run(await memberName(d, a, tenant), deps) }, { plugin, nameOf })
+}
 
 // Links: what the plugin shows, with Remove, and the "show one" form.
 function Links({ d, url, answer, reload, readLinks, log }) {
@@ -403,7 +418,6 @@ function Links({ d, url, answer, reload, readLinks, log }) {
   // A link opens under its row: its types of posts and its permissions (version 3).
   const rows = useOpenRows()
   const items = Array.isArray(answer?.links) ? answer.links : []
-  const deps = () => ({ ...pluginDeps(), readLinks })
   const convOf = (it) => (typeof it?.conversation === 'string' ? it.conversation : '')
 
   const loadLists = useCallback(async () => {
@@ -429,7 +443,8 @@ function Links({ d, url, answer, reload, readLinks, log }) {
     const channel = conv ? picker.byId(picked[conv]) : null
     setBusy(true)
     try {
-      const out = await P.addLink(d, url, picked, channel, await memberName(d), deps())
+      const out = await withPlugin(d, `Adding a link to ${d.title}`, `${d.title} added the link`, readLinks,
+        (m, deps) => P.addLink(d, url, picked, channel, m, deps), (x) => (x === channel?.namespace ? channel.display_name : x))
       const nameOf = (f) => (f.name === conv ? channel.display_name || channel.namespace : String((lists[f.source] || []).find((x) => String(x.id ?? x.name) === picked[f.name])?.name ?? picked[f.name]))
       const item = Object.fromEntries(pickers.map((f) => [f.name + '_name', nameOf(f)]))
       if (out?.state === 'refused') setNote(P.reasonText(d, out.reason, { ...picked, ...item }))
@@ -442,7 +457,7 @@ function Links({ d, url, answer, reload, readLinks, log }) {
   const remove = async (item) => {
     setRemoving(null); setErr('')
     try {
-      await P.removeLink(d, url, item, await memberName(d), items, deps())
+      await withPlugin(d, `Removing a link of ${d.title}`, `${d.title} removed the link`, readLinks, (m, deps) => P.removeLink(d, url, item, m, items, deps))
       log(`${d.title}: link removed`)
       reload()
     } catch (e) {
@@ -554,8 +569,7 @@ export function PluginScreen({ entry, onBack, log, ret }) {
   const doDisconnect = async () => {
     setConfirm(false); setErr('')
     try {
-      const m = d.member ? P.memberOf(d, (await api.members())?.members, session.tenant())?.username || '' : ''
-      await P.disconnect(d, url, items, m, { ...pluginDeps(), readLinks })
+      await withPlugin(d, `Disconnecting ${d.title}`, `${d.title} was disconnected`, readLinks, (m, deps) => P.disconnect(d, url, items, m, deps))
       log(`${d.title}: disconnected`); reload()
     } catch (e) {
       setErr(P.errorWords(d, e))

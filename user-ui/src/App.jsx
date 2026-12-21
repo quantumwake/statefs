@@ -34,6 +34,7 @@ import SignIn, { Card } from './auth/SignIn'
 import Account from './account/Account'
 import OrgShell from './org/OrgShell'
 import PluginConnect from './account/PluginConnect'
+import Stopped from './ui/Stopped'
 import { errText, muted } from './ui/bits'
 
 // useActivity: the console's event log for this browser session — the header
@@ -188,6 +189,7 @@ export default function App() {
     <ThemeProvider theme={defaultTheme} choice={{ storageKey: 'statefs.console.theme', allowSystem: true }}>
       <TerminalContainer className="h-screen overflow-auto bg-studio-ground text-studio-text">
         {screen}
+        <Stopped />
       </TerminalContainer>
     </ThemeProvider>
   )
