@@ -726,14 +726,25 @@ func (s *Server) ticketVerifier(ctx context.Context) (*ticket.Verifier, error) {
 	return s.ticketVerify, s.ticketVerifyErr
 }
 
-// tenantMayRoute is the route answer's tenant wall: the pin's tenant
-// decides, read from the identity store the way handleNamespaceMeta reads
-// it (one source of truth for who may reach a namespace). It passes when
-// there is no identity surface, when the caller is not a tenant bearer
-// (the read token, the service token and the cluster credential are the
-// operator's), when the bearer carries no tenant_id (a pre-RFC-0011-v2
-// token), or when the pin has no tenant on record. A failed lookup refuses,
-// never opens.
+// tenantMayRoute is the wall of the route answer: it admits only a caller
+// that could mint a ticket for this namespace (handleTicket), and the
+// caller's refusal is the 404 of an unpinned name.
+//
+//   - A seat routes a namespace of its own tenant when it could mint a read
+//     or a write ticket there (mayMintTicket). A token that names a tenant
+//     and no seat mints no ticket, so it routes nothing; _cluster is no
+//     exception.
+//   - A session that the ticket route refuses for its sponsor or its
+//     credential (sessionDenial) routes nothing, a cluster seat's included.
+//   - An application mints no ticket. It routes the namespaces of the
+//     tenants it created (applicationMayRoute).
+//   - A pin with no tenant on record routes for no seat and no application.
+//   - The operator routes every namespace: a caller with no bearer that
+//     authorizeRead admitted (the read, service or cluster token), a cluster
+//     seat with manage, and a bearer with no tenant_id (a token from before
+//     RFC-0011 v2). So does everyone when there is no identity surface.
+//
+// A lookup that fails refuses, never opens.
 func (s *Server) tenantMayRoute(r *http.Request, namespace string) bool {
 	if s.identity == nil {
 		return true
@@ -744,33 +755,115 @@ func (s *Server) tenantMayRoute(r *http.Request, namespace string) bool {
 		return true
 	}
 
-	id, _ := auth.IdentityFromClaims(claims)
+	id, seated := auth.IdentityFromClaims(claims)
 	if id.TenantID == "" {
 		return true
 	}
 
-	// An application is a cluster seat (RFC-0019: it holds no tenant seat;
-	// its tenant is the reserved operator tenant, never routable itself),
-	// so its tenant can never equal a customer namespace's. Walling it off
-	// treated a platform caller as another customer tenant (SR-32b, found
-	// by the kind gate): the application's own append and scan
-	// never reached the member whose 403/401 is the real bound. It routes
-	// like a tenant-less token; the member's ticket check still stands.
+	// Before the operator's branch: a token of _cluster with no seat mints
+	// no ticket either.
+	if !seated {
+		return false
+	}
+
+	if d := s.sessionDenial(r.Context(), id); d != nil {
+		if d.err != nil {
+			s.log.Error("session check failed on route", "namespace", namespace, "error", d.err)
+		}
+
+		return false
+	}
+
+	// A cluster seat (RFC-0019: its tenant is the reserved _cluster, never
+	// a customer's) is not walled by its own tenant. The operator's seat,
+	// which holds manage, routes every namespace. An application routes
+	// only the namespaces of the tenants it created (D-A3), the same
+	// confinement as its tenant routes (confinedTenantSlug).
 	if id.TenantSlug == auth.ClusterTenantSlug {
+		if !confinedApplicationIdentity(id) {
+			return true
+		}
+
+		return s.applicationMayRoute(r.Context(), id, namespace)
+	}
+
+	nsTenant, owner, found, err := s.identity.NamespaceOwner(r.Context(), namespace)
+	if err != nil {
+		s.log.Error("ownership lookup failed on route", "namespace", namespace, "error", err)
+		return false
+	}
+
+	if !found || nsTenant != id.TenantID {
+		return false
+	}
+
+	return s.mayMintTicket(r, id, namespace, owner)
+}
+
+// mayMintTicket answers whether a seat could mint at least one ticket for a
+// namespace of its own tenant, with this key: a read ticket (cap read, and
+// read or write access) or a write ticket (cap write, and write access).
+// The parts are handleTicket's own (seatAccess, cluster.AccessCovers), and
+// TestRouteAgreesWithTheTicket holds the two routes together. A namespace
+// in the trash gives read tickets only, so a key without read routes none.
+// Who sees the trash at all is trashHides' question, which handleRoute asks
+// next.
+//
+// A running move to another group does not count: write tickets stop for a
+// short time (423), but the caller keeps its access and needs the route to
+// find the new group. An error refuses.
+func (s *Server) mayMintTicket(r *http.Request, id auth.Identity, namespace string, owner *string) bool {
+	access, err := s.seatAccess(r, id, namespace, owner)
+	if err != nil {
+		s.log.Error("access lookup failed on route", "namespace", namespace, "error", err)
+		return false
+	}
+
+	if id.Can(auth.CapRead) && cluster.AccessCovers(access, ticket.VerbRead) {
 		return true
 	}
 
-	nsTenant, _, found, err := s.identity.NamespaceOwner(r.Context(), namespace)
+	if !id.Can(auth.CapWrite) || !cluster.AccessCovers(access, ticket.VerbWrite) {
+		return false
+	}
+
+	trashed, err := s.namespaceTrashed(r.Context(), namespace)
+	if err != nil {
+		s.log.Error("trash lookup failed on route", "namespace", namespace, "error", err)
+		return false
+	}
+
+	return !trashed
+}
+
+// applicationMayRoute answers whether an application may route a namespace:
+// only when the namespace belongs to a tenant that this application created
+// (D-A3). Every other namespace, an ownerless one included, gets the same
+// answer as a namespace that does not exist. An error refuses.
+func (s *Server) applicationMayRoute(ctx context.Context, id auth.Identity, namespace string) bool {
+	nsTenant, _, found, err := s.identity.NamespaceOwner(ctx, namespace)
 	if err != nil {
 		s.log.Error("ownership lookup failed on route", "namespace", namespace, "error", err)
 		return false
 	}
 
 	if !found || nsTenant == "" {
-		return true
+		return false
 	}
 
-	return nsTenant == id.TenantID
+	tenants, err := s.identity.TenantsCreatedBy(ctx, id.MembershipID)
+	if err != nil {
+		s.log.Error("tenants of application lookup failed on route", "namespace", namespace, "error", err)
+		return false
+	}
+
+	for _, t := range tenants {
+		if t.ID == nsTenant {
+			return true
+		}
+	}
+
+	return false
 }
 
 // RouteMember is the public view of a route answer's primary: only what a

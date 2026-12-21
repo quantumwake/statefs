@@ -454,7 +454,7 @@ func NewTenantsCmd() *cobra.Command {
 			var pass string
 			if admin != "" {
 				var err error
-				if pass, err = promptSecret("password for " + admin + ": "); err != nil {
+				if pass, err = promptSecret("password for " + admin + " (empty if the username exists already): "); err != nil {
 					return err
 				}
 			}

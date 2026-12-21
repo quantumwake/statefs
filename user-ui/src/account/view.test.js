@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { accountView, role, leavable, quotaLeft } from './view'
+import { accountView, role, leavable, quotaLeft, hasLeft, leaveError } from './view'
 import { quotaWords } from './Account'
 
 const account = (tenants = [], extra = {}) => ({ tenants, mapped_tenants: [], can_create: true, quota: { used: 0, limit: 3 }, signup: 'open', ...extra })
@@ -54,6 +54,15 @@ describe('the organization cards', () => {
     expect(role({ slug: 'b' })).toBe('member')
     expect(role({ slug: 'c', mapped: true, is_admin: true })).toBe('mapped')
   })
+  it('leaveError: refused, not known, and hasLeft', () => {
+    expect(leaveError({ status: 409, code: 'last_admin' }, 'acme')).toMatch(/^You are the last administrator of acme\./)
+    for (const e of [new TypeError('Failed to fetch'), { status: 502, message: 'HTTP 502' }]) expect(leaveError(e, 'acme')).toMatch(/does not know if you left/)
+    expect(leaveError({ status: 0, code: 'org_changed', message: 'you moved' }, 'acme')).toBe('you moved')
+    expect(leaveError({ status: 401, message: 'expired' }, 'acme')).toBe('expired')
+    expect(hasLeft({ code: 'not_a_member' })).toBe(true)
+    expect(hasLeft({ code: 'last_admin' })).toBe(false)
+  })
+
   it('offers to leave seats only, never a mapped tenant', () => {
     expect(leavable([{ slug: 'a' }, { slug: 'm', mapped: true }]).map((t) => t.slug)).toEqual(['a'])
     expect(leavable(undefined)).toEqual([])

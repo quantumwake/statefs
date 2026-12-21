@@ -24,7 +24,7 @@ import {
   AppShell, useAppShell, TopMenu, SideMenu, ThemeSwitch, CommandSearch, StatusDot,
   TerminalErrorBoundary, studio,
 } from '@quantumwake/terminal-ux-components'
-import { api, session } from '../api'
+import { api, session, sessionRound } from '../api'
 import { useResource, invalidate, patch } from '../lib/cache'
 import { OpenNonce } from '../lib/openRows'
 import { WithProperties } from './Properties'
@@ -49,6 +49,7 @@ import Grants from './pages/Grants'
 import Teams from './pages/Teams'
 import Namespaces from './pages/Namespaces'
 import Sessions from './pages/Sessions'
+import Organization from './pages/Organization'
 
 // The heavy pages load on first visit: the overview's charts, the query
 // workspace and the identity graph's canvas.
@@ -117,8 +118,13 @@ function Connection({ state, version }) {
   )
 }
 
-export default function OrgShell({ config: runtime, route, activity, onSwitch, onAccount, onSignOut }) {
-  const { log } = activity
+export default function OrgShell({ config: runtime, route, activity, onSwitch, onAccount, onSignOut, onLeft }) {
+  // The activity belongs to one organization. An action that ends after the
+  // person left it has nothing to say in the next one's log. The round tells,
+  // not the mount: the session moves before this shell goes.
+  const [round] = useState(sessionRound)
+  const write = activity.log
+  const log = useCallback((m) => { if (round === sessionRound()) write(m) }, [write, round])
   const tenant = session.tenant()
   const isAdmin = session.isAdmin()
   // The teams of the seat, or of all seats for an administrator. A directory
@@ -251,6 +257,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
     query: () => <Query ns={ns} nsMeta={nsMeta} onSelect={setQueryNs} log={log} />,
     sessions: () => <Sessions ctx={ctx} />,
     plugins: () => <Plugins ctx={ctx} config={config} />,
+    organization: () => <Organization ctx={ctx} onLeft={onLeft} />,
     graph: () => <Graph ctx={ctx} sel={sel} open={open} setOpen={setOpen} />,
   }
 

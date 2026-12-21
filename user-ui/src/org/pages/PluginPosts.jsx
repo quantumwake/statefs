@@ -2,8 +2,9 @@
 // for the direction from statefs to the plugin only (lib/pluginPosts.js).
 import { useState } from 'react'
 import { TerminalButton, TerminalCheckbox, Notice } from '@quantumwake/terminal-ux-components'
-import { api, session } from '../../api'
+import { session } from '../../api'
 import * as P from '../../lib/plugins'
+import { inOneOrg } from '../../lib/oneOrg'
 import * as Posts from '../../lib/pluginPosts'
 import { ErrorLine, muted } from '../../ui/bits'
 
@@ -21,7 +22,8 @@ export function LinkPosts({ d, url, item, label, log, onSaved }) {
   const save = async () => {
     setBusy(true); setErr(''); setNote('')
     try {
-      const out = await Posts.save(d, url, from, picked, { api, tenant: session.tenant() })
+      const tenant = session.tenant()
+      const out = await inOneOrg(`Saving the types of posts of ${label}`, (a) => Posts.save(d, url, from, picked, { api: a, tenant }), { plugin: `${d.title} saved the types of posts` })
       const next = { ...from, kinds: out.kinds, sent: out.sent }
       setFrom(next)
       if (out.state === 'refused') {

@@ -8,8 +8,8 @@
 // key's row is gone (DeleteAuthenticator), an expired key fails
 // PublicKeysOf's expires_at test, a retired seat is refused before either
 // of those ever runs (memberOf's liveSeatOnly), and a key minted in
-// another tenant family never counts here because it would never be
-// exchanged here (credentialEntersSeat, D-A7). An application that
+// another tenant never counts here because it would never be
+// exchanged here (credentialActsIn, credentialhome.go). An application that
 // verified signatures itself would have to copy all four rules and would
 // lag behind whichever one changed last — this route exists so it never
 // has to, and so its answer and /auth/token's can never disagree.
@@ -76,7 +76,7 @@ func decodeBase64Either(text string) ([]byte, error) {
 // unchanged.
 //
 // The answer never distinguishes a wrong signature, an expired key, a
-// revoked key, a key bound to another tenant family, or an identity with
+// revoked key, a key minted in another tenant, or an identity with
 // no public keys at all: every one of them is the same 200 and the same
 // {"valid": false} bytes. 404 is reserved for "no live seat named that in
 // this tenant" — memberOf's own refusal.
@@ -176,11 +176,11 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 // accept it HERE. Every other liveness rule already agrees between the
 // two doors — a revoked key's row is gone for both, an expired key fails
 // k.Expired for both, and a retired seat is refused by memberOf before
-// either runs — and credentialEntersSeat is the last one, D-A7's mint
-// binding (F2 + R2): a key minted in another tenant family never
-// exchanges into this seat, so it must not verify as a live key of this
+// either runs — and credentialActsIn is the last one: a key minted in
+// another tenant never exchanges into this seat, so it must not verify as
+// a live key of this
 // seat either. Without it an application whose tenant merely SHARES an
-// identity with another family could hear "yes, signed by a live key"
+// identity with another tenant could hear "yes, signed by a live key"
 // about a key statefs itself would refuse at the exchange — two doors
 // disagreeing about what "live" means, which is exactly the drift this
 // route exists to spare its callers.
@@ -195,9 +195,7 @@ func (s *Server) verifyLiveSignature(ctx context.Context, seat postgres.Membersh
 			continue
 		}
 
-		seatFamily := tenantFamily(seat.TenantCreatedByMembershipID, seat.TenantSelfService, seat.TenantID)
-		keyFamily := mintFamily(k.MintedInTenantCreatedByMembershipID, k.MintedInTenantSelfService, k.MintedInTenantID)
-		if !credentialEntersSeat(KindPublicKey, seat.TenantSlug, seatFamily, k.MintedInTenantSlug, keyFamily) {
+		if !credentialActsIn(k.HomeTenantID, seat.TenantID) {
 			continue
 		}
 

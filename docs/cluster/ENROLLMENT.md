@@ -57,10 +57,12 @@ sequenceDiagram
 | Register | same request | — | `AddAuthenticator(identity, public_key, alg, material, label, caps)` | an `AUTHENTICATOR` row of kind `public_key`; the console lists it, the graph draws it |
 | Use | `POST /auth/token` | the host, by signed assertion | `PublicKeysOf(username)` — every unexpired public-key authenticator on the identity is tried | an acting token whose `caps` are the enrolled key's (narrowing only). Every call must carry a FRESHLY signed assertion (a fresh `iat` and `nonce`) — a re-sent one, including one re-sent after the exchange answers "choose a tenant" (§1), is a replay of the same (sub, nonce) pair and is refused (401), never silently accepted a second time (RFC-0019 review F9). |
 
-What the token does **not** carry: it is bound to an identity, not to a
-tenant, host, or IP. The identity's memberships decide which tenants the
-enrolled key can later act in (the exchange demands a tenant choice when
-there are several). Anyone holding an unused token inside its 15-minute
+The token is bound to an identity and to the tenant where it was minted.
+The enrolled key signs in to that tenant and to no other, also when the
+identity has seats in several
+([PERMISSIONS.md §1b](PERMISSIONS.md#1b-a-credential-acts-in-the-tenant-where-it-was-made)).
+What the token does **not** carry: it is not bound to a host or an IP.
+Anyone holding an unused token inside its 15-minute
 window can register *a* public key on that identity — so the token is
 handed over once, out of band, exactly like a one-time invite.
 

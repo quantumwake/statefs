@@ -8,6 +8,8 @@ import { api, session } from '../../api'
 import { Field, DialogActions, CapsPicker, muted, fmtDay } from '../../ui/bits'
 import { RefusalNotice } from './RefusalNotice'
 import * as Kinds from '../../lib/allowedKinds'
+import { nameFor } from '../../lib/people'
+import { endIfMoved, inOneOrg } from '../../lib/oneOrg'
 import { groupParams } from '../../lib/groups'
 import { Buttons, DialogBody, Facts, Problem, Result, RulesEditor, draftResult } from '../../kinds/RulesEditor'
 import { expiryWords, providerSession } from '../../lib/credentials'
@@ -84,32 +86,34 @@ export function NewNamespaceDialog({ open, onClose, onDone, members, log }) {
   }
   const pickPurpose = (p) => { setPurpose(p); setDraft(p ? Kinds.draftOf(null, p === KIND_CHANNEL) : null); setErr('') }
 
-  const finish = async (namespace) => {
+  // Each step takes the client of the whole action (`a`, lib/oneOrg.js): a
+  // switch of the organization in between stops the rest.
+  const finish = async (a, namespace) => {
     log(`created ${KIND_LABELS[purpose].toLowerCase()} ${name}${rules ? ' with limits' : ''}`)
-    await grantEveryone(namespace, members, form.everyone, log)
+    await grantEveryone(a, namespace, members, form.everyone, log)
     reset(); onClose(); onDone(namespace)
   }
 
-  const limit = async (namespace) => {
-    try { await api.setAllowedKinds(namespace, rules) } catch (e) { return setMade({ namespace, error: Kinds.limitErrorWords(e, place) }) }
-    await finish(namespace)
+  const limit = async (a, namespace) => {
+    try { await a.setAllowedKinds(namespace, rules) } catch (e) { return setMade({ namespace, error: Kinds.limitErrorWords(e, place) }) }
+    await finish(a, namespace)
   }
 
   const run = async (step) => {
     setErr(''); setBusy(true)
-    try { await step() } catch (e) { setErr(String(e.message || e)) } finally { setBusy(false) }
+    try { await inOneOrg(`Creating ${name}`, step, { nameOf: (x) => (x === made?.namespace ? name : nameFor(members, x)) }) } catch (e) { setErr(String(e.message || e)) } finally { setBusy(false) }
   }
 
-  const create = () => run(async () => {
-    const out = await api.createNamespace(name, scopeFor(purpose, form))
-    await (rules ? limit(out.namespace) : finish(out.namespace))
+  const create = () => run(async (a) => {
+    const out = await a.createNamespace(name, scopeFor(purpose, form))
+    await (rules ? limit(a, out.namespace) : finish(a, out.namespace))
   })
 
   const chosen = PURPOSES.find((p) => p.id === purpose)
   if (made) {
     return (
       <TerminalDialog isOpen={open} onClose={close} title={`The ${place} has no limits yet`} width="34rem">
-        <Unlimited name={name} place={place} error={made.error} shared={form.everyone !== 'none'} busy={busy} onClose={close} onRetry={() => run(() => limit(made.namespace))} />
+        <Unlimited name={name} place={place} error={made.error} shared={form.everyone !== 'none'} busy={busy} onClose={close} onRetry={() => run((a) => limit(a, made.namespace))} />
       </TerminalDialog>
     )
   }
@@ -202,12 +206,12 @@ function PurposePicker({ onPick }) {
 
 // grantEveryone grants every current member (but the caller, who owns it)
 // the chosen access, one grant each; a refusal is logged and the rest go on.
-async function grantEveryone(namespace, members, choice, log) {
+async function grantEveryone(a, namespace, members, choice, log) {
   const grants = everyoneGrants(members, session.username(), choice)
   if (grants.length === 0) return
   let failed = 0
   for (const g of grants) {
-    try { await api.addGrant(g.username, namespace, g.access) } catch { failed += 1 }
+    try { await a.addGrant(g.username, namespace, g.access) } catch (e) { endIfMoved(e); failed += 1 }
   }
   log(`shared with ${grants.length - failed} of ${grants.length} members (${grants[0].access})`)
 }
@@ -304,7 +308,7 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
       <div className="grid gap-3">
         <p className={muted}>{restricted
           ? <>A new identity is made for this organization only, named <code>{session.tenant()}.&lt;name&gt;</code>. An account that exists elsewhere is never pulled in — invite a person who already has one.</>
-          : <>An existing account joins this organization (its password is untouched); a new one is created. In an organization made from an account, the name becomes <code>&lt;organization&gt;.&lt;name&gt;</code> and is always new.</>}</p>
+          : <>A new account is created. For one that exists, leave the password empty: a password or a key from another organization does not sign in here. In an organization made from an account, the name becomes <code>&lt;organization&gt;.&lt;name&gt;</code> and is always new.</>}</p>
         <Field title={restricted ? 'Name' : 'Username'}><TerminalInput placeholder="bob" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></Field>
         {restricted && name && <p className={muted}>seated as <code className="text-studio-text">{shown}</code></p>}
         <Field title="Kind"><TerminalSelect value={form.kind} options={[{ value: 'person', label: 'person — signs in' }, { value: 'service', label: 'service — keys only' }, { value: 'agent', label: 'agent — keys only, acts for someone' }]} onChange={(v) => setForm({ ...form, kind: v })} /></Field>

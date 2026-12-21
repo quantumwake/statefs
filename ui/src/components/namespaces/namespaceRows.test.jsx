@@ -29,6 +29,7 @@ const row = (ns) => document.getElementById(`namespace-${ns}`)
 beforeEach(() => {
   vi.spyOn(api, 'namespaceIndexes').mockResolvedValue({ indexes: [] })
   vi.spyOn(api, 'namespaceMeta').mockResolvedValue(ROWS[0])
+  vi.spyOn(api, 'keptDays').mockResolvedValue(30)
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
@@ -96,6 +97,38 @@ describe('namespaces open in place', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete everywhere…' }))
     expect(await screen.findByText(/Type the namespace id to confirm/)).toBeTruthy()
     expect(del).not.toHaveBeenCalled()
+  })
+
+  const openDelete = () => { view({ linked: 'ns-aaa-111' }); fireEvent.click(screen.getByRole('button', { name: 'Delete everywhere…' })) }
+
+  it('delete says for how long the namespace can be restored, by whom, and then until when', async () => {
+    const onToast = vi.fn()
+    vi.spyOn(api, 'deleteNamespace').mockResolvedValue({ purge_after: '2027-01-19T10:00:00Z' })
+    view({ linked: 'ns-aaa-111', onToast })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete everywhere…' }))
+    expect(await screen.findByText(/an administrator of acme can restore it for 30 days/)).toBeTruthy()
+    expect(api.keptDays).toHaveBeenCalledWith('acme')
+    expect(screen.queryByText(/cannot be undone/)).toBeNull()
+    fireEvent.change(screen.getByPlaceholderText('ns-aaa-111'), { target: { value: 'ns-aaa-111' } })
+    fireEvent.click(screen.getByRole('button', { name: 'delete' }))
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith(`orders deleted; it can be restored until ${new Date('2027-01-19T10:00:00Z').toLocaleString()}`))
+  })
+
+  it('delete says "cannot be undone" only when the directory keeps nothing', async () => {
+    api.keptDays.mockResolvedValue(0)
+    openDelete()
+    expect(await screen.findByText(/This cannot be undone/)).toBeTruthy()
+  })
+
+  it('delete promises nothing when the days cannot be read, or when the namespace has no tenant', async () => {
+    api.keptDays.mockRejectedValue(new Error('boom'))
+    openDelete()
+    expect(await screen.findByText(/do not count on it/)).toBeTruthy()
+    cleanup(); api.keptDays.mockClear()
+    view({ linked: 'ns-aaa-111', rows: [{ ...ROWS[0], tenant_slug: '' }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete everywhere…' }))
+    expect(await screen.findByText(/do not count on it/)).toBeTruthy()
+    expect(api.keptDays).not.toHaveBeenCalled()
   })
 
   it('indexes open their dialog, one click deeper', async () => {

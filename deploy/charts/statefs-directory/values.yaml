@@ -39,6 +39,12 @@ secrets:
 # API; one (advisory-lock elected) runs the background sweeps.
 replicas: 2
 
+# How a new image replaces the running directory pods. Empty leaves the
+# field off the Deployment, which is what this chart renders today:
+# Kubernetes then rolls the pods. Recreate stops every old pod before
+# the first new one starts. RollingUpdate names today's behavior.
+strategy: ""
+
 image:
   repository: statefs-directory
   tag: dev

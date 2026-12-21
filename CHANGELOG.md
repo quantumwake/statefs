@@ -1,5 +1,93 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **A password, an API key or a public key signs in only to the tenant
+  where it was made.** The kind of the tenant and the maker of the
+  credential do not matter. An identity provider sign-in opens each tenant
+  where the account has a seat, and `act_as` does not change. The rule is
+  in `docs/cluster/PERMISSIONS.md` §1b.
+
+  **Before you upgrade,** follow `docs/cluster/UPGRADE-CREDENTIAL-HOME.md`.
+  Its check, `docs/cluster/credential-home-check.sql`, reads only. It
+  counts, and can name, each person or agent whose sign-in stops, each
+  tenant whose last administrator needs a new way in, and the operator's
+  staff with a seat in a tenant. These sign-ins stop:
+
+  - a password in each tenant but the one where it was set. A password from
+    before this release does not record its tenant. It continues when the
+    identity has one seat, and signs in nowhere when there is a second
+    seat, live or retired;
+  - a key in each tenant but the one where it was minted, also between two
+    tenants that the operator made, or that one application made;
+  - a key from before its tenant was recorded, when the data does not say
+    where it was made. It signs in nowhere.
+
+  **What to do:** a person with seats in two tenants needs a credential
+  from each. The operator makes one with `?tenant=<slug>`, or the person
+  signs in through an identity provider. An application makes a key in each
+  of its tenants, or uses `act_as`.
+
+  Answers that change on `POST /auth/token`: a tenant that the credential
+  does not sign in to gets `400 choose a tenant`, the same answer as a
+  tenant with no seat (before: `401`). A credential that signs in nowhere
+  gets `403` with the code `no_tenant`. `memberships` lists only the
+  tenants that the credential signs in to, and a password or a key no longer
+  needs `tenant`. `POST /api/v1/tenant/members/{name}/password` also answers
+  `tenant`, where the new password signs in.
+
+- **A password for an identity that exists is refused.**
+  `POST /api/v1/tenant/members`, and `POST /api/v1/cluster/tenants` for its
+  first administrator, never changed the password of an identity that
+  exists, and they ignored the one in the request. Now they answer `409`
+  with the code `existing_identity_password` and change nothing. Send the
+  request with no password. Then the person signs in through an identity
+  provider, or the operator gives them a credential for that tenant.
+
+  The schema gets one column, `statefs_authenticator.password_stamp`. The
+  change is additive, no row is changed at boot, and an older directory can
+  run beside it. The rule holds when every directory pod runs this release.
+
+### Added
+
+- statefs-directory chart: `strategy`. Empty by default, and the rendered
+  Deployment is unchanged. `Recreate` stops every old directory pod before
+  the first new one starts. `RollingUpdate` names today's behavior.
+
+### Fixed
+
+- `GET /api/v1/cluster/route/{id}` answers a seat only where that seat
+  could mint a ticket with the same key, for read or for write:
+  - A key with `read` needs access: owner, administrator, sponsor, a
+    direct or team grant, or an operator-created pin.
+  - A key with `write` and no `read` needs write access: owner,
+    administrator, sponsor with `own`, a write grant, or an
+    operator-created pin. In the trash it gets no route.
+  - A session that the ticket route refuses for its sponsor or its
+    credential gets no route.
+  - A pin with no tenant routes for no seat.
+
+  An application routes only the namespaces of the tenants it created.
+  Every other caller gets the same 404 as for a name that does not exist.
+  The answers of `GET /auth/ticket` do not change.
+
+- A leave, a demotion, a removal, or the disable of an identity-provider
+  seat no longer takes the last administrator who can sign in from a
+  tenant. Each counts those administrators after the tenant lock and again
+  before the commit. The expiry of an agent's seat is not counted. The answer is 409 `last_admin` when the first count
+  was not zero and the second is zero. An agent or a service counts when
+  it can still sign in after the change, including one with no sponsor.
+  A seat with `sponsor_signin` whose sponsor is gone does not count. The
+  count is of seats, not of credentials: a seat still counts when that
+  person's password was made for another tenant. A demotion does not
+  retire the seats that person sponsors. A tenant that already has no
+  such administrator can still be cleaned up. The application that
+  created the tenant does not get this 409: it cannot delete the tenant,
+  and it can seat another administrator. The operator does get it, and
+  can seat another administrator first or delete the tenant.
+
 ## v0.7.5 (2026-12-20)
 
 ### Added

@@ -15,6 +15,7 @@ import { TerminalButton, TerminalDialog, TerminalInput } from '@quantumwake/term
 import { api, session } from '../../api'
 import { invalidate, useResource } from '../../lib/cache'
 import * as Kinds from '../../lib/allowedKinds'
+import { endIfMoved, inOneOrg, stopTold } from '../../lib/oneOrg'
 import { Field, muted, nsLabel, errText } from '../../ui/bits'
 import { nameFor } from '../../lib/people'
 import { Buttons, Result } from '../../kinds/RulesEditor'
@@ -86,11 +87,13 @@ export function TeamSeatDialog({ target, team, people, onClose, onDone, log }) {
   useEffect(() => { setWho([]); setErr(null); setBusy(false) }, [target])
   if (!target || !team) return null
   const free = (people || []).filter((m) => !m.retired_at && m.username !== session.username() && !(team.seats || []).includes(m.username))
-  const save = async () => {
+  // A switch of the organization in between stops the rest (lib/oneOrg.js).
+  const save = () => inOneOrg(`Adding seats to ${team.name}`, saveEach, { nameOf: (u) => nameFor(people, u) }).catch(stopTold)
+  const saveEach = async (a) => {
     setErr(null); setBusy(true)
     const failed = []
     for (const u of who) {
-      try { await api.addTeamSeat(team.name, u); log(`${nameFor(people, u)} is in team ${team.name}`) } catch (e) { failed.push([u, e]); log(`adding ${nameFor(people, u)} to ${team.name} failed: ${errText(e)}`) }
+      try { await a.addTeamSeat(team.name, u); log(`${nameFor(people, u)} is in team ${team.name}`) } catch (e) { endIfMoved(e); failed.push([u, e]); log(`adding ${nameFor(people, u)} to ${team.name} failed: ${errText(e)}`) }
     }
     teamsChanged()
     onDone()

@@ -8,8 +8,10 @@ import {
   TerminalSecretReveal, TerminalDialog, TerminalPagedList, usePagedList, FilterChips,
 } from '@quantumwake/terminal-ux-components'
 import { Plus, Play, Copy, MessagesSquare } from 'lucide-react'
+import { seated } from '../../lib/seated'
 import { api, session } from '../../api'
 import { useResource } from '../../lib/cache'
+import { deleteWords } from '../../lib/trash'
 import { ownershipWords } from '../../graph/ownership'
 import { Prop, Actions, Empty, Section, Hint, DialogActions, CapsPicker, NamespaceRow, Person, KindTag, CodeLine, Link, shellWord, muted, short, nsLabel, fmtDate, fmtDay } from '../../ui/bits'
 import { kindOf, canConvert, KIND_CHANNEL, KIND_LOG, KIND_DATA } from '../../lib/kinds'
@@ -45,7 +47,7 @@ export function TenantProperties({ graph, onSeat, onNewNamespace, onSelect }) {
     <>
       <TerminalTabViewSection look="studio" title={t.display_name || t.slug || 'organization'} items={{
         name: { content: <Prop k="Name" v={t.display_name || '—'} /> },
-        members: { content: <Prop k="Members" v={graph.members.length} /> },
+        members: { content: <Prop k="Members" v={seated(graph.members).length} /> },
         ns: { content: <Prop k="Namespaces" v={<button className="text-studio-link" onClick={() => onSelect({ type: 'namespaces' })}>{(graph.namespace_count || 0).toLocaleString()}</button>} /> },
         live: { content: <Prop k="Live sessions" v={live} /> },
         created: { content: <Prop k="Created" v={fmtDate(t.created_at)} /> },
@@ -489,6 +491,7 @@ function Deeper({ label, title, children }) {
 // access paths are long: each is one click deeper, in a window.
 export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onRefresh, onDeleted = () => {}, onShare, onChangeGrant, log }) {
   const [confirm, setConfirm] = useState(false)
+  const trash = useResource(confirm ? 'trash' : null, api.trashedNamespaces)
   const [converting, setConverting] = useState(false)
   const [tick, setTick] = useState(0)
   const owner = graph.members.find((m) => m.id === ns.owner_membership_id)
@@ -498,7 +501,7 @@ export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onR
   const scope = ns.scope || {}
   const grants = useNamespaceGrants(ns.namespace, `${tick}:${grantsTick}:${graph.grants.length}`)
   const remove = async () => {
-    try { await api.deleteNamespace(ns.namespace); log(`deleted ${nsLabel(ns)}`); onRefresh(); onDeleted(ns.namespace) } catch (e) { log('delete failed: ' + (e.message || e)) }
+    try { const out = await api.deleteNamespace(ns.namespace); log(`deleted ${nsLabel(ns)}${out?.purge_after ? `; it can be restored until ${fmtDate(out.purge_after)}` : ''}`); onRefresh(); onDeleted(ns.namespace) } catch (e) { log('delete failed: ' + (e.message || e)) }
   }
   const teamList = useResource('teams', api.teams).data?.teams
   const [focus, setFocus] = useState(null)
@@ -547,9 +550,12 @@ export function NamespaceDetails({ ns, graph, grantsTick, onQuery, onSelect, onR
         )}
       </div>
       <ConvertDialog ns={converting ? ns : null} onClose={() => setConverting(false)} onDone={onRefresh} log={log} />
-      <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title="Delete namespace"
-        content={`Delete ${ns.display_name || ns.namespace}? Every member's copy of its data is removed. This cannot be undone.`}
-        onCancel={() => setConfirm(false)} onAccept={() => { setConfirm(false); remove() }} />
+      <TerminalDialog isOpen={confirm} onClose={() => setConfirm(false)} title="Delete namespace" width="30rem">
+        <div className="grid gap-3">
+          <p className="m-0 text-[13px] leading-relaxed text-studio-text">{deleteWords(ns, trash)}</p>
+          <DialogActions onCancel={() => setConfirm(false)} onOk={() => { setConfirm(false); remove() }} ok="Delete" />
+        </div>
+      </TerminalDialog>
     </div>
   )
 }

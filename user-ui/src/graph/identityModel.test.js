@@ -33,6 +33,12 @@ describe('buildIdentity', () => {
   const node = (id) => graph.nodes.find((n) => n.id === id)
   const edge = (id) => graph.edges.find((e) => e.id === id)
 
+  it('does not count a retired seat at the root', () => {
+    const left = member('9', 'old', { retired_at: '2026-12-01T00:00:00Z' })
+    const root = buildIdentity({ g: { ...g, members: [...g.members, left] } }).nodes.find((n) => n.id === ORG_ID)
+    expect(root.data.members).toBe(5)
+  })
+
   it('puts the organization at the root, joined to its teams and to the seats in no team', () => {
     expect(node(ORG_ID)).toMatchObject({ type: 'org', data: { label: 'acme', members: 5, namespaces: 7, admin: true } })
     expect(node('m:1').parentId).toBeUndefined()

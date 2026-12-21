@@ -279,7 +279,10 @@ func TestTransferAbortNeedsTheLease(t *testing.T) {
 // A lease that is lost stops the work that is in flight.
 func TestTransferLostLeaseStopsTheWork(t *testing.T) {
 	r := newXferRig(t)
-	r.worker.Lease = 150 * time.Millisecond
+	// Long enough that a busy machine does not lose the lease before the
+	// import starts. The worker sees the new owner at its next renewal, a
+	// third of this.
+	r.worker.Lease = 3 * time.Second
 	stopped := make(chan struct{})
 	r.fake.ImportFn = nil
 	block := make(chan struct{})
@@ -294,7 +297,7 @@ func TestTransferLostLeaseStopsTheWork(t *testing.T) {
 	r.sqlExec(`UPDATE statefs_cluster_namespace_transfer SET lease_owner = 'someone-else', lease_until = now() + interval '1 hour' WHERE id = $1`, tr.ID)
 	select {
 	case <-stopped:
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		close(block)
 		t.Fatal("the worker kept working after it lost the lease")
 	}

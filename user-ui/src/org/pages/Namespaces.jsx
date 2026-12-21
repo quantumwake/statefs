@@ -9,6 +9,9 @@
 // that the team has grants on: they are few, so the page lists them from
 // the team's own list, with the access, and not from the server's search.
 // "Show all" ends the limit.
+//
+// "Deleted namespaces" (?view=deleted) shows the ones that can still be
+// restored, in place of the list (Trash.jsx).
 import { TerminalButton, ListRows } from '@quantumwake/terminal-ux-components'
 import { Plus } from 'lucide-react'
 import { NamespaceList, NamespaceDetailsOf, useNamespaceMetas } from '../inspect/inspect'
@@ -16,7 +19,11 @@ import { Page, NamespaceRow, Tag, Empty } from '../../ui/bits'
 import { GrantKinds } from '../inspect/allowedKinds'
 import { rulesOf } from '../../lib/allowedKinds'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
-import { session } from '../../api'
+import { api, session } from '../../api'
+import { useResource } from '../../lib/cache'
+import { useSearch, navigate, orgPath } from '../../lib/router'
+import { trashOf, deletedPath, DELETED } from '../../lib/trash'
+import Trash from './Trash'
 import { afterDelete } from './afterDelete'
 
 // NamespaceTree: the details of a namespace, with what the page gives them.
@@ -49,6 +56,20 @@ export function TeamNamespaces({ team, rows, details }) {
 }
 
 export default function Namespaces({ ctx }) {
+  const { view } = useSearch()
+  if (view === DELETED) return <Trash ctx={ctx} onBack={() => navigate(orgPath(session.tenant(), 'namespaces'))} />
+  return <LiveNamespaces ctx={ctx} />
+}
+
+// TrashButton: the way to the deleted namespaces, with their number. It is not
+// there when this directory keeps none.
+function TrashButton() {
+  const { on, rows } = trashOf(useResource('trash', api.trashedNamespaces))
+  if (on === false) return null
+  return <TerminalButton variant="secondary" onClick={() => navigate(deletedPath())}>Deleted namespaces{rows.length ? ` · ${rows.length.toLocaleString()}` : ''}</TerminalButton>
+}
+
+function LiveNamespaces({ ctx }) {
   const { g, openDialog, nsTick, focus, clearFocus, teams, routeId } = ctx
   const rows = useOpenRows(routeId)
   const n = (g.namespace_count || 0).toLocaleString()
@@ -65,7 +86,7 @@ export default function Namespaces({ ctx }) {
   return (
     <Page fill title="Namespaces"
       description={`${session.isAdmin() ? `${n} in this organization` : `${n} you can open: yours and those shared with you`}. A namespace belongs to whoever creates it. Share one from its row; query it on the Query page.`}
-      actions={<TerminalButton icon={<Plus className="h-4 w-4" />} onClick={() => openDialog('namespace')}>New namespace</TerminalButton>}>
+      actions={<><TrashButton /><TerminalButton icon={<Plus className="h-4 w-4" />} onClick={() => openDialog('namespace')}>New namespace</TerminalButton></>}>
       {routeId && (
         <ListRows label="Opened from a link">
           <LinkedRow id={routeId} rows={rows} details={details} />

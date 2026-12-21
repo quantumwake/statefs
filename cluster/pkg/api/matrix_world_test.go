@@ -60,6 +60,12 @@ type mxBackend interface {
 	// failGrantReads makes the grant read fail (true) or work (false).
 	// Only the fake can do this; ok=false means "not on this backend".
 	failGrantReads(on bool) (ok bool)
+	// The two below stage rows that no route of this build writes
+	// (credentialhome_matrix_test.go). markSelfService makes the tenant an
+	// account's own. forgetHome takes the tenant stamp off username's
+	// password and keys, as on a row from before the stamp.
+	markSelfService(t *testing.T, slug string)
+	forgetHome(t *testing.T, username string)
 }
 
 // mxActor is one caller of the matrix.
@@ -639,6 +645,22 @@ type mxFake struct{ ids *fakeIdentity }
 
 func (f mxFake) name() string             { return "fake" }
 func (f mxFake) store() api.IdentityStore { return f.ids }
+
+func (f mxFake) markSelfService(_ *testing.T, slug string) {
+	tn := f.ids.tenants[slug]
+	tn.SelfService = true
+	f.ids.tenants[slug] = tn
+}
+
+func (f mxFake) forgetHome(_ *testing.T, username string) {
+	for id, a := range f.ids.auths {
+		if a.Username == username {
+			a.MintedInTenantID = nil
+			f.ids.auths[id] = a
+		}
+	}
+}
+
 func (f mxFake) addTeam(_ *testing.T, tenantID, name string, seats ...string) string {
 	return f.ids.addTeam(tenantID, name, seats...)
 }
@@ -712,6 +734,25 @@ type mxPG struct {
 
 func (p mxPG) name() string             { return "postgres" }
 func (p mxPG) store() api.IdentityStore { return p.st }
+
+func (p mxPG) exec(t *testing.T, q string, args ...any) {
+	t.Helper()
+	if _, err := p.db.Exec(q, args...); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+}
+
+func (p mxPG) markSelfService(t *testing.T, slug string) {
+	t.Helper()
+	p.exec(t, `UPDATE statefs_tenant SET self_service = true WHERE slug = $1`, slug)
+}
+
+func (p mxPG) forgetHome(t *testing.T, username string) {
+	t.Helper()
+	p.exec(t, `UPDATE statefs_authenticator SET minted_in_tenant_id = NULL, password_stamp = ''
+	            WHERE identity_id = (SELECT id FROM statefs_identity WHERE username = $1)`, username)
+}
+
 func (p mxPG) addTeam(t *testing.T, tenantID, name string, seats ...string) string {
 	t.Helper()
 	var id string
