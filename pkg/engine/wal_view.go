@@ -230,6 +230,11 @@ func (e *Engine) sealHead(ctx context.Context, namespace string, h *nsHandle) (b
 	h.sealMu.Lock()
 	defer h.sealMu.Unlock()
 
+	// A seal can run on the request of a client. When the client leaves during
+	// the commit, SQLite answers an error for a block that is in the manifest,
+	// and the next try would insert the same rows again.
+	ctx = context.WithoutCancel(ctx)
+
 	v := h.view.Load()
 	if v == nil || len(v.pending) == 0 {
 		return false, nil

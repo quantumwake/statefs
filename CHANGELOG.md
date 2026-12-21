@@ -20,6 +20,11 @@
   namespace when that block is committed. Until then appends to the namespace
   answer 500, as the failed one did. The member logs one error for the file,
   with its path. A follower that still needs rows of that file gets the block.
+- A client that leaves during a seal makes no second block with the same
+  rows. A move, a snapshot, and an append with a full backlog seal on the
+  request of a client. When its request ended during the commit of the
+  block, the seal counted as failed although the block was there, and the
+  next try inserted them again.
 - The start of a member keeps the rows of a WAL file that it can read and
   cannot open for writes. Before, it passed over the file, and the rows were
   not readable until the next start.
