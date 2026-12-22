@@ -313,7 +313,7 @@ describe('what one account can do', () => {
     choose('Read and write')
     click('Set limits of this channel')
     await waitFor(() => limitSwitch())
-    expect(screen.queryByText('Namespace, then the seat, then the access.')).toBeNull()
+    expect(screen.queryByText('Namespace, then the member, then the access.')).toBeNull()
     expect(screen.getByRole('region', { name: 'Limits of this channel' }).textContent).not.toMatch(JARGON)
     fireEvent.click(limitSwitch())
     click('Continue'); click('Turn on the limits')

@@ -175,10 +175,10 @@ describe('the Delete window', () => {
   it('says for how long it can be restored, and the log says until when', async () => {
     const { c } = await show({ at: '', routes: { '/api/v1/cluster/namespaces/n-live': ({ init }) => (init.method === 'DELETE' ? { ...LIVE, purge_after: A.purge_after } : LIVE) } })
     fireEvent.click(await button(/^live/))
-    fireEvent.click(await button('Delete'))
+    fireEvent.click(await button('Delete the namespace'))
     expect(await screen.findByText(/^Delete live\? It can be restored for 30 days/)).toBeTruthy()
     expect(screen.queryByText(/cannot be undone/)).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the namespace' }))
     await waitFor(() => expect(c.log).toHaveBeenCalledWith(`deleted live; it can be restored until ${new Date(A.purge_after).toLocaleString()}`))
   })
 })

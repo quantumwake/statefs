@@ -233,6 +233,19 @@ const aOld = seat('acme', 'oldbot')
 aOld.retired_at = ago(5)
 teamList.push({ tenant: 'acme', name: 'legacy', created_at: ago(60), members: [aOld.id] })
 teamGrants.push({ team: 'legacy', namespace: nBobTalk.namespace, access: 'read', kinds: [], created_at: ago(5) })
+// MOCK_LONG=<n>: long lists for one member. coder makes n namespaces, and the team
+// "game studio team" (coder and every seat of MOCK_FLEET) gets n others. One name
+// has the longest length that the directory takes (128). Off by default.
+const LONG = Number(process.env.MOCK_LONG || 0)
+if (LONG) {
+  teamList.push({ tenant: 'acme', name: 'game studio team', created_at: ago(50), members: [aCoder.id, ...memberships.filter((m) => m.tenant === 'acme' && /^(agent|svc)-/.test(m.username)).map((m) => m.id)] })
+  for (let i = 1; i <= LONG; i++) {
+    const nr = String(i).padStart(3, '0')
+    ns('acme', `coder-notes-${nr}`, aCoder, [], 300 + i)
+    const shared = ns('acme', i === 1 ? `games-studio-${'long-name-'.repeat(11)}end`.padEnd(128, 'x').slice(0, 128) : `games-studio-${nr}`, aIngest, [], 600 + i)
+    teamGrants.push({ team: 'game studio team', namespace: shared.namespace, access: 'write', kinds: [], created_at: ago(20) })
+  }
+}
 grants.push({ membership_id: aOld.id, username: 'oldbot', namespace: nBobTalk.namespace, access: 'write', kinds: [], created_at: ago(5) })
 const teamsOf = (T) => teamList.filter((t) => t.tenant === T)
 const teamNamed = (T, name) => teamsOf(T).find((t) => t.name === name)

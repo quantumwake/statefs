@@ -15,6 +15,7 @@ import { NewNamespaceDialog } from './dialogs/dialogs'
 import { GrantDialog } from './dialogs/GrantDialog'
 import { TeamSeatDialog } from './dialogs/TeamDialogs'
 import Plugins from './pages/Plugins'
+import { accept } from '../test/confirm'
 
 const CHAT_URL = 'https://chat-gw.example.com'
 const SLACK_URL = 'https://slack-gw.example.com'
@@ -132,7 +133,7 @@ describe('a new namespace', () => {
     moveAt = CREATE
     click('Create')
     await stopped('Creating talk', ['“talk” was created'])
-    click('Close')
+    fireEvent.click(screen.getByText('Close')) // the word, not the cross of the dialog
     expect(screen.queryByText('An action stopped')).toBeNull()
   })
 
@@ -211,7 +212,7 @@ describe('access for several accounts, and seats for a team', () => {
     for (const n of [/^Bob Stone/, /^Carol Diaz/]) fireEvent.click(screen.getByRole('checkbox', { name: n }))
     moveAt = 'PUT /api/v1/tenant/teams/writers/members/bob'
     click(/^Add/)
-    await stopped('Adding seats to writers', ['Bob Stone was added to team writers'])
+    await stopped('Adding members to writers', ['Bob Stone was added to team writers'])
     expect(changes()).toHaveLength(1)
     expect(log).not.toHaveBeenCalledWith(expect.stringMatching(/failed/))
   })
@@ -321,7 +322,7 @@ describe('a plugin', () => {
     await screen.findByText('support → #support')
     click('Stop showing')
     moveAt = `DELETE ${CHAT_URL}/v1/chat/links/support`
-    click(/^(Accept|OK|Yes|Confirm)/i)
+    accept()
     await stopped('Removing a link of Chat gateway', ['Chat gateway removed the link'])
     expect(log).not.toHaveBeenCalled()
   })
@@ -331,7 +332,7 @@ describe('a plugin', () => {
     await screen.findByText('support → #support')
     click('Disconnect')
     moveAt = `DELETE ${CHAT_URL}/v1/chat`
-    click(/^(Accept|OK|Yes|Confirm)/i)
+    accept()
     await stopped('Disconnecting Chat gateway', ['Chat gateway was disconnected'])
   })
 

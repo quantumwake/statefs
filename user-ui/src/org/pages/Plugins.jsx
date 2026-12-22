@@ -223,7 +223,7 @@ function useConfirmReuse(d) {
   const ask = (name) => new Promise((answer) => setAsking({ name, answer }))
   const done = (yes) => { asking?.answer(yes); setAsking(null) }
   const dialog = (
-    <TerminalDialogConfirmation isOpen={!!asking} onClose={() => done(false)} title="Use an existing member"
+    <TerminalDialogConfirmation isOpen={!!asking} onClose={() => done(false)} title="Use an existing member" acceptLabel="Use this member" acceptVariant="primary"
       content={asking ? `Use the existing member ${asking.name} for ${d.title}?` : ''} onCancel={() => done(false)} onAccept={() => done(true)} />
   )
   return [dialog, ask]
@@ -530,7 +530,7 @@ function Links({ d, url, answer, reload, readLinks, log }) {
         </div>
       )}
       {!add && err && <div className="px-4 pb-3"><ErrorLine error={err} /></div>}
-      <TerminalDialogConfirmation isOpen={!!removing} onClose={() => setRemoving(null)} title={d.links.remove?.label || 'Remove'}
+      <TerminalDialogConfirmation isOpen={!!removing} onClose={() => setRemoving(null)} title={d.links.remove?.label || 'Remove'} acceptLabel={d.links.remove?.label || 'Remove'} acceptVariant="danger"
         content={`Remove the link ${removing ? P.linkLabel(d, removing) : ''}? ${removing && conv && d.links.remove?.revoke && !P.linkedId(d, removing) ? 'The plugin does not say which channel it is on, so the access stays: check it in Grants after.' : 'The access given to the plugin for it is taken back when no other link uses the channel.'}`}
         onCancel={() => setRemoving(null)} onAccept={() => remove(removing)} />
     </ContentPanel>
@@ -620,7 +620,7 @@ export function PluginScreen({ entry, onBack, log, ret }) {
         {up && <Links d={d} url={url} answer={answer} reload={reload} readLinks={readLinks} log={log} />}
         {up && d.people?.list && <PeoplePanel d={d} url={url} log={log} />}
       </PanelGrid>
-      <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title={`${d.disconnect?.label || 'Disconnect'} ${d.title}`}
+      <TerminalDialogConfirmation isOpen={confirm} onClose={() => setConfirm(false)} title={`${d.disconnect?.label || 'Disconnect'} ${d.title}`} acceptLabel={d.disconnect?.label || 'Disconnect'} acceptVariant="danger"
         content={d.disconnect?.confirm || `Disconnect ${d.title}?`} onCancel={() => setConfirm(false)} onAccept={doDisconnect} />
     </Page>
   )

@@ -46,9 +46,9 @@ it('view A: an administrator with a direct none is listed, the none stays a rout
   await api.login('alice', 'x', 'acme')
   show(<SeatAccess member={{ username: 'kay' }} />)
   expect(await screen.findByText('Access · 1')).toBeTruthy()
-  expect(screen.getByText('direct grant: no access (overrides teams)')).toBeTruthy()
+  expect(screen.getByText('set for this member: no access (overrides teams)')).toBeTruthy()
   expect(screen.getByText('team reviewers: write · decision').className).toContain('line-through')
-  expect(screen.getByText('(replaced by the direct grant)')).toBeTruthy()
+  expect(screen.getByText('(replaced by what is set for this member)')).toBeTruthy()
 })
 
 // The real directory lists only the seats that reach the namespace (cluster/pkg/postgres/access.go:147-175),
@@ -120,10 +120,10 @@ it('view A lists what a seat gets and every route, with the replaced one marked'
   show(<SeatAccess member={{ username: 'dee' }} />)
   expect(await screen.findByText('Access · 1')).toBeTruthy()
   expect(screen.getByText('may write: comment')).toBeTruthy()
-  expect(screen.getByText('direct grant: write')).toBeTruthy()
+  expect(screen.getByText('set for this member: write')).toBeTruthy()
   const replaced = screen.getByText('team reviewers: write · decision')
   expect(replaced.className).toContain('line-through')
-  expect(screen.getByText('(replaced by the direct grant)')).toBeTruthy()
+  expect(screen.getByText('(replaced by what is set for this member)')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Show as a graph' })).toBeTruthy()
   expect(global.fetch.mock.calls.some(([u]) => String(u).includes('/api/v1/tenant/access/seat?username=dee'))).toBe(true)
 })
@@ -236,9 +236,9 @@ it.each([['alice', true, true], ['carol', false, true], ['bob', false, false]])(
   pages(who, admin, { '': { items: [], next: '' } })
   await api.login(who, 'x', 'acme')
   show(member(carol))
-  await waitFor(() => expect(screen.getByText(/^Credentials · /)).toBeTruthy())
+  await waitFor(() => expect(screen.getByText(/^Sign-in keys · /)).toBeTruthy())
   // the access paths are long: one click deeper
-  expect(!!screen.queryByRole('button', { name: 'Access paths' })).toBe(shown)
+  expect(!!screen.queryByRole('button', { name: 'See all access' })).toBe(shown)
 })
 
 it.each([['alice', true, 'm-bob', true], ['bob', false, 'm-bob', true], ['carol', false, 'm-bob', false]])('view C for %s (admin %s): shown %s', async (who, admin, owner, shown) => {
@@ -289,7 +289,7 @@ it('R1: the Granted heading counts the rows of the list under it, a none include
   await api.login('alice', 'x', 'acme')
   // the directory's counts hold the read and write grants only: 2 of the 4 rows
   show(<MemberDetails member={kay} graph={{ members: [kay], people: [kay], authenticators: [], grants: [], granted_counts: { 'm-kay': { read: 1, write: 1 } } }} grantsTick={0} onGrant={vi.fn()} onCredential={vi.fn()} onSelect={vi.fn()} onRefresh={vi.fn()} onClear={vi.fn()} onShare={vi.fn()} onChangeGrant={vi.fn()} log={vi.fn()} enrollment={{ url: null }} />)
-  expect(await screen.findByText('Granted · 4')).toBeTruthy()
+  expect(await screen.findByText('Shared with them · 4')).toBeTruthy()
   expect(screen.queryByText(/direct$/)).toBeNull()
 })
 
@@ -318,7 +318,7 @@ describe('R3: a none seat that the loaded pages do not list', () => {
     await api.login('alice', 'x', 'acme')
     show(<NamespaceAccess ns={{ namespace: 'orders', display_name: 'orders' }} />)
     expect(await screen.findByText('administrator: write access')).toBeTruthy()
-    expect(screen.getByText('direct grant: no access (overrides teams)')).toBeTruthy()
+    expect(screen.getByText('set for this member: no access (overrides teams)')).toBeTruthy()
     expect(screen.queryByText('no access')).toBeNull()
     expect(screen.queryByText('not loaded yet')).toBeNull()
     expect(global.fetch.mock.calls.some(([u]) => String(u).includes('access/namespace?namespace=orders&username=adm'))).toBe(true)

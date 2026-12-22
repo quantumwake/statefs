@@ -5,6 +5,7 @@ import Plugins from './Plugins'
 import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
 import { TALK, HOSTED } from '../../test/pluginFixtures'
+import { accept } from '../../test/confirm'
 
 const URL_ = 'https://slack-gw.example.com'
 const PERMS = `${URL_}/v1/slack/links/01ABC/permissions`
@@ -156,7 +157,7 @@ describe('Plugins page: people and permissions (version 3)', () => {
     fireEvent.click(screen.getByRole('button', { name: /U1/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
     expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false)
-    fireEvent.click(await screen.findByRole('button', { name: /^(OK|Accept|Confirm|Yes)$/i }))
+    accept('Remove')
     await vi.waitFor(() => expect(calls.some((c) => c.key === `DELETE ${URL_}/v1/slack/people/U1`)).toBe(true))
   })
 })

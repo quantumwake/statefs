@@ -6,6 +6,7 @@ import { signOut } from '../../api'
 import { clear } from '../../lib/cache'
 import { login, wrap, revealed } from '../../test/directory'
 import Credentials from './Credentials'
+import { accept } from '../../test/confirm'
 
 const MEMBERS = [
   { id: 'm-alice', identity_id: 'i-alice', username: 'alice', kind: 'person', is_admin: true, display_name: 'Alice Moreau' },
@@ -93,7 +94,7 @@ describe('the actions of an open credential', () => {
     expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull()
     fireEvent.click(row('Carol Diaz'))
     fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }))
-    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    accept()
     await waitFor(() => expect(calls.some(([m, p]) => m === 'DELETE' && p.startsWith('/api/v1/tenant/authenticators/a-key'))).toBe(true))
     expect(c.refresh).toHaveBeenCalled()
   })

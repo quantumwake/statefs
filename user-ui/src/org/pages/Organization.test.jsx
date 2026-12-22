@@ -79,10 +79,10 @@ describe('the values', () => {
   it('the identity provider shows only when it seats people here', async () => {
     await show({ routeId: 'joining' })
     await screen.findByText('New accounts')
-    expect(screen.queryByText(/^Your identity provider also seats/)).toBeNull()
+    expect(screen.queryByText(/^Your identity provider also adds/)).toBeNull()
     cleanup(); signOut(); clear()
     await show({ routeId: 'joining', account: { ...ACCOUNT, mapped_tenants: ['acme'] } })
-    expect(await screen.findByText(/^Your identity provider also seats/)).toBeTruthy()
+    expect(await screen.findByText(/^Your identity provider also adds/)).toBeTruthy()
   })
 
   it('an administrator gets the ways to Invitations and Enrollment; a member does not', async () => {

@@ -10,10 +10,11 @@ import { Plus, Users } from 'lucide-react'
 import { session } from '../../api'
 import { Page, Empty, Hint, Tag, nsLabel } from '../../ui/bits'
 import { nameFor } from '../../lib/people'
+import { liveTeam } from '../../lib/seated'
 import { accessCounts, teamLine } from '../../lib/teamGrants'
 import { useNamespaceMetas } from '../inspect/inspect'
 import { TeamDetails } from '../inspect/team'
-import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
+import { focusRow, useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { navigate, orgPath } from '../../lib/router'
 
 // AccessTags: the access that a team gives, as tags in the colours of the
@@ -36,7 +37,7 @@ function Content({ teams, error, manage, make, people, open, toggle, details }) 
   if (teams && teams.length === 0) {
     return (
       <Empty title={manage ? 'No teams yet' : 'You are in no team'} action={manage && <TerminalButton size="small" icon={<Plus className="h-4 w-4" />} onClick={make}>New team</TerminalButton>}>
-        {manage ? 'Make a team, add seats to it, then give it access to a namespace.' : 'An administrator adds you to a team.'}
+        {manage ? 'Make a team, add members to it, then give it access to a namespace.' : 'An administrator adds you to a team.'}
       </Empty>
     )
   }
@@ -46,7 +47,7 @@ function Content({ teams, error, manage, make, people, open, toggle, details }) 
     <ListRows label="Teams">
       {teams.map((t) => (
         <ListRow key={t.name} id={rowId('team', t.name)} leading={<Users className="h-4 w-4" />} title={t.name}
-          subtitle={teamLine(t, (u) => nameFor(people, u), nsName)}
+          subtitle={teamLine(liveTeam(t, people), (u) => nameFor(people, u), nsName)}
           meta={<AccessTags team={t} />}
           expanded={open.has(t.name)} details={details(t)}
           onClick={() => toggle(t.name)} />
@@ -56,7 +57,7 @@ function Content({ teams, error, manage, make, people, open, toggle, details }) 
 }
 
 export default function Teams({ ctx }) {
-  const { teams, teamsError, select, openDialog, people, routeTeam, renamed, showNamespaces, showGraph, log } = ctx
+  const { teams, teamsError, select, openDialog, people, routeTeam, renamed, showGraph, log } = ctx
   const manage = session.canSetKinds()
   const make = () => openDialog('team', { team: '' })
   // The open teams stay open while the page is. A link to one opens it.
@@ -73,10 +74,7 @@ export default function Teams({ ctx }) {
     if (!refocus.current || !(teams || []).some((t) => t.name === refocus.current)) return
     const to = refocus.current
     refocus.current = null
-    const focus = () => {
-      const row = document.getElementById(rowId('team', to))
-      ;(row?.querySelector('button[aria-expanded]') || row)?.focus()
-    }
+    const focus = () => focusRow('team', to)
     focus()
     setTimeout(focus, 0) // the dialog gives focus back as it closes
   }, [teams, renamed])
@@ -84,11 +82,11 @@ export default function Teams({ ctx }) {
   useEffect(() => { if (Array.isArray(teams)) retain(teams.map((t) => t.name)) }, [teams]) // eslint-disable-line react-hooks/exhaustive-deps
   // A team that a link named is gone after Delete: leave its link, so a new team of the same name opens.
   const cleared = (t) => { if (routeTeam === t.name) navigate(orgPath(session.tenant(), 'teams'), { replace: true }) }
-  const details = (t) => <TeamDetails team={t} people={people} onSelect={select} onClear={() => cleared(t)} onDialog={openDialog} onShowNamespaces={showNamespaces} onShowGraph={showGraph} log={log} />
+  const details = (t) => <TeamDetails team={t} people={people} onSelect={select} onClear={() => cleared(t)} onDialog={openDialog} onShowGraph={showGraph} log={log} />
   return (
     <Page title="Teams"
       description={manage
-        ? 'A team is a set of seats that share grants. Give a team access to a namespace once; each seat in it has that access.'
+        ? 'A team is a set of members that share access. Give a team access to a namespace once; each member of it has that access.'
         : 'The teams that you are in. Each gives you the access that it has to a namespace.'}
       actions={manage && <TerminalButton icon={<Plus className="h-4 w-4" />} onClick={make}>New team</TerminalButton>}>
       <Content teams={teams} error={teamsError} manage={manage} make={make} people={people} open={open} toggle={toggle} details={details} />
