@@ -34,8 +34,9 @@ METHOD = re.compile(r"^func\s*\(\s*(?:\w+\s+)?\*?\s*(\w+)\s*(?:\[[^\]]*\])?\s*\)
 # A top-level func (not a method), type, var or const; a var or const may
 # name several (``var A, B = ...``).
 PACKAGE_NAME = re.compile(r"^(?:func|type)\s+([A-Z]\w*)\b|^(?:var|const)\s+(\w+(?:\s*,\s*\w+)*)", re.M)
-# A grouped declaration: ``const (``, ``var (`` or ``type (`` up to its ``)``.
-GROUP = re.compile(r"^(?:const|var|type)\s*\(\s*$(.*?)^\)", re.M | re.S)
+# A grouped declaration: ``const (``, ``var (`` or ``type (`` (a comment may
+# follow the paren) up to its ``)``.
+GROUP = re.compile(r"^(?:const|var|type)\s*\(\s*(?://[^\n]*)?$(.*?)^\)", re.M | re.S)
 # One spec of a group: gofmt indents it by one tab; a deeper line continues
 # a value. A spec may name several (``A, B = 1, 2``).
 GROUP_SPEC = re.compile(r"^\t(\w+(?:\s*,\s*\w+)*)", re.M)
@@ -201,3 +202,10 @@ def test_the_counts_are_true(title):
     statuses = [status for _, status, _ in rows(title).values()]
     want = [len(statuses)] + [statuses.count(s) for s in ("existed", "added", "Go-only")]
     assert [int(n) for n in counts.groups()] == want
+
+
+def test_a_group_with_a_comment_after_its_paren_is_read():
+    src = "package client\n\nconst ( // modes\n\tModeA = 1\n\tModeB = 2\n)\n"
+    groups = [m.group(1) for m in GROUP.finditer(src)]
+    assert len(groups) == 1
+    assert [m.group(1) for m in GROUP_SPEC.finditer(groups[0])] == ["ModeA", "ModeB"]

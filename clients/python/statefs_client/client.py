@@ -103,11 +103,35 @@ _STATUS_ERRORS = {
 _BODY_KEPT = 8 << 10
 
 
+def _body_head(resp: requests.Response) -> str:
+    """At most the first 8 KiB of a refusal's body, read once: a streamed
+    answer is not read past it, so a huge refusal body costs no memory."""
+    kept = getattr(resp, "_statefs_head", None)
+    if kept is not None:
+        return kept
+
+    if not isinstance(resp, requests.Response) or resp._content is not False:
+        # already read, or built in memory: the text is there
+        kept = (getattr(resp, "text", "") or "")[:_BODY_KEPT]
+    else:
+        try:
+            raw = next(resp.iter_content(_BODY_KEPT), b"")
+        except (requests.RequestException, AttributeError):
+            raw = b""
+        kept = raw[:_BODY_KEPT].decode(resp.encoding or "utf-8", "replace")
+
+    try:
+        resp._statefs_head = kept
+    except AttributeError:
+        pass
+    return kept
+
+
 def _too_old(resp: requests.Response) -> Optional[ClientTooOldError]:
     """The ClientTooOldError a 426 ``client_too_old`` refusal means, else
     None (another 426 is a plain error). Only the first 8 KiB are read."""
     try:
-        out = json.loads(resp.text[:_BODY_KEPT])
+        out = json.loads(_body_head(resp))
     except ValueError:
         return None
 
@@ -118,14 +142,15 @@ def _too_old(resp: requests.Response) -> Optional[ClientTooOldError]:
     upgrade = [str(u) for u in upgrade] if isinstance(upgrade, list) else []
     err = ClientTooOldError(str(out.get("client") or ""), str(out.get("version") or ""),
                             str(out.get("min") or ""), str(out.get("message") or ""), upgrade)
-    err.body = resp.text[:_BODY_KEPT]
+    err.body = _body_head(resp)
     return err
 
 
 def _http_error(resp: requests.Response, over_budget: Optional[OverBudgetError] = None) -> StatefsError:
     """The exception for a refusal: the class its status names (a 503
-    budget refusal is ``over_budget``), with ``status`` and ``body`` set."""
-    body = resp.text[:_BODY_KEPT]
+    budget refusal is ``over_budget``), with ``status`` and ``body`` set.
+    Only the first 8 KiB of the body are read."""
+    body = _body_head(resp)
     err = over_budget or _STATUS_ERRORS.get(resp.status_code, StatefsError)(
         f"HTTP {resp.status_code}: {printable(body[:200])}")
     err.status = resp.status_code

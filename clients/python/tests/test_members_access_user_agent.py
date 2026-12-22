@@ -76,6 +76,12 @@ def test_access_seat_walks_every_page(stub):
         assert_control(req)
 
 
+def test_access_seat_names_the_tenant_for_an_operator(stub):
+    stub.on("GET", "/api/v1/tenant/access/seat", {"items": [item("a", "alice")], "next": ""})
+    assert [i["namespace"] for i in stub.client().access_seat(username="alice", tenant="acme")] == ["a"]
+    assert stub.one()["query"] == "username=alice&tenant=acme"
+
+
 def test_access_seat_of_the_acting_seat_sends_no_query(stub):
     stub.on("GET", "/api/v1/tenant/access/seat", {"items": [item("a", "me")], "next": ""})
     assert [i["namespace"] for i in stub.client().access_seat()] == ["a"]

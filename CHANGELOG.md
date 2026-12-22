@@ -42,6 +42,7 @@
   default does not change. A `426 client_too_old` answer raises the new
   `ClientTooOldError`, which carries `min_version` and the `upgrade`
   commands.
+- Python client: a refusal reads at most the 8 KiB of its body that the error keeps, also on a streamed answer.
 - Fix: an in-cluster `append` that gets a 307 waits before it asks the
   directory for the leader again (0.3 s, 0.6 s, ...), as for a 503.
 - Fix: `namespace`, `set_durability`, `cordon`, `restore_namespace`,

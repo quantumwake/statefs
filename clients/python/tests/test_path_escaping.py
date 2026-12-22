@@ -42,6 +42,10 @@ CALLS = {
     "delete_team": (lambda c, n: c.delete_team(n), "DELETE", "/api/v1/tenant/teams/{}"),
     "add_team_member": (lambda c, n: c.add_team_member(n, n), "PUT", "/api/v1/tenant/teams/{0}/members/{0}"),
     "set_team_grant": (lambda c, n: c.set_team_grant(n, "ns", "read"), "PUT", "/api/v1/tenant/teams/{}/grants"),
+    # the operator plane
+    "resolve": (lambda c, n: c.resolve(n), "POST", "/api/v1/cluster/resolve/{}"),
+    "delete_tenant": (lambda c, n: c.delete_tenant(n), "DELETE", "/api/v1/cluster/tenants/{}"),
+    "group_instances": (lambda c, n: c.group_instances(n), "GET", "/api/v1/cluster/groups/{}/instances"),
     # the invitation id
     "revoke_invitation": (lambda c, n: c.revoke_invitation(n), "DELETE", "/api/v1/tenant/invitations/{}"),
 }
