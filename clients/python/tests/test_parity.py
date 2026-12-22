@@ -27,9 +27,18 @@ PACKAGE = HERE.parents[1]  # clients/python
 GO = PACKAGE.parents[1] / "client"
 PARITY = PACKAGE / "PARITY.md"
 
-CLIENT_METHOD = re.compile(r"^func \(c \*Client\) ([A-Z]\w*)\(", re.M)
-PACKAGE_NAME = re.compile(r"^(?:func|type|var|const) ([A-Z]\w*)\b", re.M)
-OTHER_METHOD = re.compile(r"^func \(\w+ \*?([A-Z]\w*)\) ([A-Z]\w*)\(", re.M)
+# A method: any receiver name (or none), a value or a pointer receiver, and
+# type parameters on the receiver type (``(s *Set[T])``).
+METHOD = re.compile(r"^func\s*\(\s*(?:\w+\s+)?\*?\s*(\w+)\s*(?:\[[^\]]*\])?\s*\)\s*([A-Z]\w*)\s*[\[(]", re.M)
+# A top-level func (not a method), type, var or const; a var or const may
+# name several (``var A, B = ...``).
+PACKAGE_NAME = re.compile(r"^(?:func|type)\s+([A-Z]\w*)\b|^(?:var|const)\s+(\w+(?:\s*,\s*\w+)*)", re.M)
+# A grouped declaration: ``const (``, ``var (`` or ``type (`` up to its ``)``.
+GROUP = re.compile(r"^(?:const|var|type)\s*\(\s*$(.*?)^\)", re.M | re.S)
+# One spec of a group: gofmt indents it by one tab; a deeper line continues
+# a value. A spec may name several (``A, B = 1, 2``).
+GROUP_SPEC = re.compile(r"^\t(\w+(?:\s*,\s*\w+)*)", re.M)
+EXPORTED = re.compile(r"^[A-Z]")
 ROW = re.compile(r"^\| `([A-Z][\w.]*)` \| (?:`([\w.]+)`|—) \| (existed|added|Go-only)(: [^|]+)? \|", re.M)
 TEST = re.compile(r"`(test_\w+\.py)(?:::(test_\w+))?(?:\[[^\]]*\])?` \|$", re.M)
 
@@ -66,17 +75,28 @@ def go_sources():
 def go_client_methods():
     found = set()
     for text in go_sources():
-        found.update(CLIENT_METHOD.findall(text))
+        found.update(name for recv, name in METHOD.findall(text) if recv == "Client")
 
     return found
+
+
+def exported_names(listed):
+    """The exported names of ``A, b, C``."""
+    return {n for n in re.split(r"\s*,\s*", listed) if EXPORTED.match(n)}
 
 
 def go_package_names():
     found = set()
     for text in go_sources():
-        found.update(PACKAGE_NAME.findall(text))
-        found.update(f"{recv}.{name}" for recv, name in OTHER_METHOD.findall(text)
-                     if recv != "Client" and name not in ERROR_METHODS)
+        for single, several in PACKAGE_NAME.findall(text):
+            found.update(exported_names(single or several))
+
+        for group in GROUP.findall(text):
+            for spec in GROUP_SPEC.findall(group):
+                found.update(exported_names(spec))
+
+        found.update(f"{recv}.{name}" for recv, name in METHOD.findall(text)
+                     if recv != "Client" and EXPORTED.match(recv) and name not in ERROR_METHODS)
 
     return found - ANSWER_SHAPES - OPTION_SHAPES
 
@@ -129,7 +149,8 @@ def test_every_client_method_row_is_true():
 
 def test_every_go_package_name_has_a_row():
     names = go_package_names()
-    assert {"Printable", "ParseInvitation", "Target.ReadURLFor"} <= names, "the patterns are wrong"
+    assert {"Printable", "ParseInvitation", "Target.ReadURLFor", "ReadAny", "PickAsk"} <= names, \
+        "the patterns are wrong"
     table = rows("Package API")
     assert not names - set(table), "add these to PARITY.md (or to a shape list here, with its reason)"
     assert not set(table) - names, "these rows name no exported Go name"
@@ -156,3 +177,13 @@ def test_every_cited_test_exists():
     for module, name in cited:
         assert (tests / module).exists(), f"{module} does not exist"
         assert not name or f"def {name}(" in (tests / module).read_text(encoding="utf-8"), f"{module}::{name}"
+
+
+@pytest.mark.parametrize("title", ["Client methods", "Package API"])
+def test_the_counts_are_true(title):
+    """The line under each heading counts the rows of its table."""
+    counts = re.search(r"(\d+) Go (?:methods|names): (\d+) existed, (\d+) added, (\d+) Go-only", section(title))
+    assert counts, f"{title}: no count line"
+    statuses = [status for _, status, _ in rows(title).values()]
+    want = [len(statuses)] + [statuses.count(s) for s in ("existed", "added", "Go-only")]
+    assert [int(n) for n in counts.groups()] == want

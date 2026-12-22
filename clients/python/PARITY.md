@@ -89,7 +89,7 @@ the reason). Test names are in [`tests/`](tests).
 
 ## Package API
 
-56 Go names: 11 existed, 26 added, 19 Go-only. Python names are
+62 Go names: 11 existed, 32 added, 19 Go-only. Python names are
 attributes of `statefs_client`.
 
 | Go name | Python | Status | Test |
@@ -104,6 +104,9 @@ attributes of `statefs_client`.
 | `Target` | `Target` | added | `test_go_parity_features.py::test_target_from_the_route_answer` |
 | `Replica` | `Replica` | added | `test_go_parity_features.py::test_target_from_the_route_answer` |
 | `ReadMode` | `ReadMode` | added | `test_go_parity_features.py::test_primary_only_and_unknown_modes_read_the_leader` |
+| `ReadPrimaryOnly` | `ReadMode.PRIMARY_ONLY` | added | `test_go_parity_features.py::test_primary_only_and_unknown_modes_read_the_leader` |
+| `ReadReplicaFirst` | `ReadMode.REPLICA_FIRST` | added | `test_go_parity_features.py::test_replica_first_spreads_over_eligible_replicas` |
+| `ReadAny` | `ReadMode.ANY` | added | `test_go_parity_features.py::test_any_includes_the_leader` |
 | `Target.ReadURL` | `Target.read_url` | added | `test_go_parity_features.py::test_replica_first_falls_back_to_the_leader_then_the_group` |
 | `Target.ReadURLFor` | `Target.read_url_for` | added | `test_go_parity_features.py::test_replica_first_spreads_over_eligible_replicas` |
 | `Target.InClusterReadURL` | `Target.in_cluster_read_url` | added | `test_go_parity_features.py::test_in_cluster_urls_prefer_the_control_url` |
@@ -119,6 +122,9 @@ attributes of `statefs_client`.
 | `DiskCache.Put` | — | Go-only: see "The route and ticket cache" below | — |
 | `DiskCache.Drop` | — | Go-only: see "The route and ticket cache" below | — |
 | `Pick` | `Pick` | added | `test_go_parity_features.py::test_pick_org` |
+| `PickNone` | `Pick.NONE` | added | `test_go_parity_features.py::test_pick_org` |
+| `PickOne` | `Pick.ONE` | added | `test_go_parity_features.py::test_pick_org` |
+| `PickAsk` | `Pick.ASK` | added | `test_go_parity_features.py::test_pick_org` |
 | `PickOrg` | `pick_org` | added | `test_go_parity_features.py::test_pick_org` |
 | `Account.Orgs` | `account_orgs` | added | `test_go_parity_features.py::test_account_orgs` |
 | `Slugs` | — | Go-only: in Python, `[o["slug"] for o in orgs]` | — |
