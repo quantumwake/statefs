@@ -851,9 +851,12 @@ func (a *Appender) Append(ctx context.Context, records []types.Record) (types.Ap
 			}
 
 		default:
-			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+			// The whole body is read, because a kind refusal (RFC-0035)
+			// names the row after its message.
+			msg, text := readRefusalBody(resp.Body)
 			resp.Body.Close()
-			return res, fmt.Errorf("append %s: HTTP %d: %s", a.namespace, resp.StatusCode, strings.TrimSpace(string(msg)))
+			plain := fmt.Errorf("append %s: HTTP %d: %s", a.namespace, resp.StatusCode, text)
+			return res, wrapIfKindNotAllowed(plain, resp.StatusCode, msg)
 		}
 	}
 
@@ -1215,6 +1218,8 @@ type NamespaceMeta struct {
 	DisplayName string         `json:"display_name"` // RFC-0011 v2 human name ("" = unnamed)
 	// RFC-0011 v2 ownership: the owning membership ("" = tenant-wide).
 	OwnerMembershipID string `json:"owner_membership_id,omitempty"`
+	// AllowedKinds is the rules for row kinds (RFC-0035). nil = no rules.
+	AllowedKinds *AllowedKinds `json:"allowed_kinds,omitempty"`
 }
 
 // CreateNamespace mints a namespace: name "" takes a server-side UUID;

@@ -329,8 +329,21 @@ type Team struct {
 // tenant (tenant admin plane: a manage-capable, admin credential). none
 // is a direct grant and it grants no access.
 func (c *Client) GrantNamespace(ctx context.Context, username, namespace, access string) error {
-	return c.doJSON(ctx, http.MethodPost, "/api/v1/tenant/grants",
-		map[string]string{"username": username, "namespace": namespace, "access": access}, nil)
+	return c.GrantNamespaceWith(ctx, username, namespace, access, nil)
+}
+
+// GrantNamespaceWith is GrantNamespace with the row kinds of the grant
+// (POST /api/v1/tenant/grants, RFC-0035). kinds nil omits the field, so a
+// write grant keeps the kinds that it has. A non-nil slice replaces them,
+// and an empty one removes them. Only a tenant admin or the operator may
+// send the field, and kinds need access write.
+func (c *Client) GrantNamespaceWith(ctx context.Context, username, namespace, access string, kinds *[]string) error {
+	body := map[string]any{"username": username, "namespace": namespace, "access": access}
+	if kinds != nil {
+		body["kinds"] = *kinds
+	}
+
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/tenant/grants", body, nil)
 }
 
 // RevokeNamespace removes a member's grant on a namespace.
