@@ -348,7 +348,7 @@ def test_providers_answer_that_is_not_json(stub):
 
 
 def test_the_ticket_names_the_namespace_escaped(stub):
-    stub.on("GET", "/api/v1/cluster/route/a&b", {"base_url": stub.url})
+    stub.on("GET", "/api/v1/cluster/route/a%26b", {"base_url": stub.url})
     stub.on("GET", "/auth/ticket", {"error": "ticket minting not enabled"}, status=404)
     stub.on("GET", "/api/v1/state/a&b", {"total_rows": 0})
     stub.client(cluster_token=None).head("a&b")

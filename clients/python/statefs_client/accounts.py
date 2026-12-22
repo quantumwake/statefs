@@ -8,7 +8,6 @@ token. A directory without accounts raises ``NoAccountsError``."""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
 
 from .errors import (
     DirectoryError,
@@ -18,6 +17,7 @@ from .errors import (
     StatefsError,
     printable,
 )
+from .paths import segment
 
 # What GET /auth/providers may answer, at most.
 PROVIDERS_BODY_CAP = 64 << 10
@@ -161,7 +161,7 @@ class AccountsMixin:
         """End further redemptions
         (``DELETE /api/v1/tenant/invitations/{id}``). Identities already
         created stay."""
-        self._directory("DELETE", f"/api/v1/tenant/invitations/{quote(invitation_id, safe='')}")
+        self._directory("DELETE", f"/api/v1/tenant/invitations/{segment(invitation_id)}")
 
     # ── accounts (people) ──────────────────────────────────────────────
 

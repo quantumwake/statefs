@@ -46,6 +46,7 @@ from .errors import (
     printable,
 )
 from .events import EventsMixin
+from .paths import ns_path, segment
 from .query_stream import QueryStreamMixin
 from .routing import ReadMode, Target
 from .tenancy import TenancyMixin
@@ -539,7 +540,7 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
 
     def namespace(self, ns: str) -> Dict[str, Any]:
         """The identity record: placement, scope, cordon, durability."""
-        return self._directory("GET", f"/api/v1/cluster/namespaces/{ns}")
+        return self._directory("GET", ns_path(ns))
 
     def find(self, scope: Dict[str, Any], limit: int = 100) -> List[Dict[str, Any]]:
         """Namespaces whose scope CONTAINS every given key (supersets
@@ -549,11 +550,11 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         return out.get("namespaces") or []
 
     def set_durability(self, ns: str, mode: str) -> None:
-        self._directory("POST", f"/api/v1/cluster/namespaces/{ns}/durability", json={"mode": mode})
+        self._directory("POST", ns_path(ns) + "/durability", json={"mode": mode})
 
     def cordon(self, ns: str, on: bool = True) -> None:
         verb = "cordon" if on else "uncordon"
-        self._directory("POST", f"/api/v1/cluster/namespaces/{ns}/{verb}")
+        self._directory("POST", f"{ns_path(ns)}/{verb}")
 
     def delete_namespace(self, ns: str) -> Dict[str, str]:
         """Move the namespace to the trash: writes refused on every
@@ -578,14 +579,14 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         may restore is who may delete. Raises ``NotFoundError`` when the
         namespace is not in the trash you may see; the answer's
         ``cordoned`` is the write freeze it had before the delete."""
-        return self._directory("POST", f"/api/v1/cluster/namespaces/{ns}/restore")
+        return self._directory("POST", ns_path(ns) + "/restore")
 
     # ── routing ────────────────────────────────────────────────────────
 
     def route(self, ns: str) -> Dict[str, Any]:
         """Read-only routing: the owning group, its leader and its replicas
         (``GET /api/v1/cluster/route/{ns}``). Never places."""
-        return self._directory("GET", f"/api/v1/cluster/route/{ns}")
+        return self._directory("GET", "/api/v1/cluster/route/" + segment(ns))
 
     def target(self, ns: str) -> Target:
         """``route`` as a ``Target``: pick a member for a read with
@@ -922,7 +923,7 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         dropped, and ``[]`` drops every index. Permission is the namespace
         lifecycle rule durability and cordon use — the owning bearer, not
         merely a writer."""
-        self._directory("PATCH", f"/api/v1/cluster/namespaces/{ns}/indexes", json={"indexes": definitions})
+        self._directory("PATCH", ns_path(ns) + "/indexes", json={"indexes": definitions})
 
     # ── server-side query (RFC-0008) ───────────────────────────────────
 

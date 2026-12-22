@@ -6,11 +6,13 @@ operator's (a cluster token)."""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
+
+from .paths import segment
 
 
 def _team_path(team: str) -> str:
-    return "/api/v1/tenant/teams/" + quote(team, safe="")
+    return "/api/v1/tenant/teams/" + segment(team)
 
 
 class TenancyMixin:
@@ -65,12 +67,12 @@ class TenancyMixin:
     def add_team_member(self, team: str, username: str) -> None:
         """Put a seat on a team
         (``PUT /api/v1/tenant/teams/{name}/members/{username}``)."""
-        self._directory("PUT", f"{_team_path(team)}/members/{quote(username, safe='')}")
+        self._directory("PUT", f"{_team_path(team)}/members/{segment(username)}")
 
     def remove_team_member(self, team: str, username: str) -> None:
         """Take a seat off a team
         (``DELETE /api/v1/tenant/teams/{name}/members/{username}``)."""
-        self._directory("DELETE", f"{_team_path(team)}/members/{quote(username, safe='')}")
+        self._directory("DELETE", f"{_team_path(team)}/members/{segment(username)}")
 
     def set_team_grant(self, team: str, ns: str, access: str, kinds: Optional[List[str]] = None) -> None:
         """Set a team's access on a namespace
@@ -104,4 +106,4 @@ class TenancyMixin:
 
     def delete_tenant(self, slug: str) -> None:
         """Remove a tenant (``DELETE /api/v1/cluster/tenants/{slug}``)."""
-        self._directory("DELETE", "/api/v1/cluster/tenants/" + quote(slug, safe=""))
+        self._directory("DELETE", "/api/v1/cluster/tenants/" + segment(slug))

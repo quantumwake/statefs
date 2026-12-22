@@ -5,11 +5,9 @@ time."""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
-
-def _ns_path(ns: str) -> str:
-    return "/api/v1/cluster/namespaces/" + quote(ns, safe="")
+from .paths import ns_path as _ns_path, segment
 
 
 class ClusterAdminMixin:
@@ -24,7 +22,7 @@ class ClusterAdminMixin:
         it before the first append of a new namespace with a cluster token.
         Raises ``CordonedError`` when writes are frozen. ``route`` never
         places."""
-        return self._json(self._request("POST", self.directory, "/api/v1/cluster/resolve/" + quote(ns, safe="")))
+        return self._json(self._request("POST", self.directory, "/api/v1/cluster/resolve/" + segment(ns)))
 
     def create_namespace_with(
         self,
@@ -81,12 +79,12 @@ class ClusterAdminMixin:
     def group_instances(self, group_id: str) -> Dict[str, Any]:
         """A group's ``term`` and member roster
         (``GET /api/v1/cluster/groups/{id}/instances``)."""
-        return self._directory("GET", f"/api/v1/cluster/groups/{quote(group_id, safe='')}/instances")
+        return self._directory("GET", f"/api/v1/cluster/groups/{segment(group_id)}/instances")
 
     def group_namespaces(self, group_id: str) -> List[Dict[str, Any]]:
         """A group's namespaces with their reported sizes
         (``GET /api/v1/cluster/groups/{id}/namespaces``)."""
-        path = f"/api/v1/cluster/groups/{quote(group_id, safe='')}/namespaces"
+        path = f"/api/v1/cluster/groups/{segment(group_id)}/namespaces"
         return self._directory("GET", path).get("namespaces") or []
 
     # ── index management (one index at a time) ─────────────────────────
@@ -104,12 +102,12 @@ class ClusterAdminMixin:
     def drop_index(self, ns: str, name: str) -> None:
         """Remove one index from the declaration
         (``DELETE /api/v1/cluster/namespaces/{ns}/indexes/{name}``)."""
-        self._directory("DELETE", f"{_ns_path(ns)}/indexes/{quote(name, safe='')}")
+        self._directory("DELETE", f"{_ns_path(ns)}/indexes/{segment(name)}")
 
     def rebuild_index(self, ns: str, name: str) -> None:
         """Every member drops one index and builds it again
         (``POST /api/v1/cluster/namespaces/{ns}/indexes/{name}/rebuild``)."""
-        self._directory("POST", f"{_ns_path(ns)}/indexes/{quote(name, safe='')}/rebuild")
+        self._directory("POST", f"{_ns_path(ns)}/indexes/{segment(name)}/rebuild")
 
     def namespace_columns(self, ns: str) -> Dict[str, Any]:
         """The columns as a live member reads them: ``source`` and
