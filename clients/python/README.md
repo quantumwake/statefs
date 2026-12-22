@@ -175,6 +175,40 @@ res = client.export("sessions", "SELECT * FROM rows WHERE day = '2026-12-01'", "
 print(res["bytes"], res["rows"])
 ```
 
+## Administration, accounts and the live tail
+
+The client offers each method of the Go client. [`PARITY.md`](https://github.com/quantumwake/statefs/blob/main/clients/python/PARITY.md)
+lists them, with the few differences.
+
+| Task | Methods |
+|---|---|
+| Grants | `grant_namespace`, `revoke_namespace`, `list_grants`, `list_grants_where` |
+| Teams | `list_teams`, `create_team`, `rename_team`, `delete_team`, `add_team_member`, `remove_team_member`, `set_team_grant`, `delete_team_grant` |
+| Sign-in and keys | `providers`, `whoami`, `enroll`, `redeem`, `register_public_key` |
+| Invitations (machines) | `mint_invitation`, `invitations`, `revoke_invitation` |
+| Accounts and organizations (people) | `ensure_account`, `read_account`, `create_org`, `redeem_invitation`, `invite_person` |
+| Tenants (operator) | `tenants`, `create_tenant`, `delete_tenant` |
+| Namespaces | `resolve`, `create_namespace_with`, `find_by_owner`, `enrich_scope`, `delete_namespace_result` |
+| Index management | `index_detail`, `add_index`, `drop_index`, `rebuild_index`, `namespace_columns` |
+| Groups (operator) | `groups`, `group_instances`, `group_namespaces` |
+| Live tail | `events` |
+
+`events` follows a namespace and gives each batch of rows as it lands.
+A stream ends by itself after some minutes. Open the next one from
+`stream.position`:
+
+```python
+position = client.head(ns)
+while True:
+    stream = client.events(ns, start=position)
+    for offset, rows in stream:
+        handle(offset, rows)
+
+    position = stream.position
+```
+
+A member without a live tail raises `EventsUnsupportedError`; use `scan`.
+
 ## Request caps
 
 A member refuses rather than queues when a request is over a cap, and

@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Python client
+
+- The Python client offers each method of the Go client: grants, teams,
+  tenants, accounts and organizations, invitations, enrollment, `whoami`,
+  groups, index management, `resolve` and the live tail (`events`).
+  `clients/python/PARITY.md` lists them. A test fails when the Go client
+  gets a method that the table does not have.
+- A directory or query call that gets `401` now exchanges the credential
+  again and retries once, as the Go client does.
+- New exceptions, all of them `StatefsError`: `ConflictError` (HTTP 409),
+  `PassphraseRequiredError` (an `AuthError`), `EventsUnsupportedError` and
+  `NoProvidersRouteError` (both `NotFoundError`), `NoAccountsError` and
+  `DirectoryError`.
+- `delete_namespace` also drops the cached tickets of the namespace.
+
+The package version does not change, and nothing is published.
+
 ## v0.7.7 (2026-12-22)
 
 ### Security
