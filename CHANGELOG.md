@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Allowed kinds in the Go and Python clients
+
+The clients now support the allowed kinds of RFC-0035.
+
+| Task | Go | Python |
+|---|---|---|
+| What this account may write | `WriteKinds` | `write_kinds` |
+| Read the rules of a namespace | `AllowedKinds`, `NamespaceMeta.AllowedKinds` | `allowed_kinds` |
+| Set or remove the rules | `SetAllowedKinds`, `ClearAllowedKinds` | `set_allowed_kinds`, `clear_allowed_kinds` |
+| Give kinds with a direct grant | `GrantNamespaceWith` | `grant_namespace(..., kinds=)` |
+| A refused append | `*KindNotAllowedError`, `IsKindNotAllowed` | `KindNotAllowedError` |
+
+- Both refusal errors give the position of the row and its kind.
+- Python: `set_team_grant` refuses one string as `kinds`, with `TypeError`.
+
 ### Python client
 
 - The Python client offers each method of the Go client: grants, teams,
