@@ -161,7 +161,11 @@ def _kind_refusal(status: int, body: str, message: str) -> Optional[KindNotAllow
     if not isinstance(out, dict) or out.get("code") != "kind_not_allowed":
         return None
 
-    return KindNotAllowedError(message, int(out.get("row") or 0), str(out.get("kind") or ""))
+    # The code decides the class. A row or a kind of another type reads as
+    # 0 or "", as the Go client reads it.
+    row = out.get("row")
+    kind = out.get("kind")
+    return KindNotAllowedError(message, row if type(row) is int else 0, kind if isinstance(kind, str) else "")
 
 
 def _http_error(resp: requests.Response, over_budget: Optional[OverBudgetError] = None) -> StatefsError:
@@ -653,8 +657,13 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         """Replace the rules of ``ns``
         (``PUT /api/v1/cluster/namespaces/{ns}/allowed-kinds``). ``everyone``
         is what each account with write may write; ``by_grant`` needs a
-        grant. Two empty lists refuse all rows. Only a tenant admin or the
-        operator may set rules; the owner of the namespace may not."""
+        grant. Two empty lists refuse all rows. Both lists are required:
+        None raises ``TypeError`` and nothing is sent, as the directory
+        refuses a missing list. Only a tenant admin or the operator may set
+        rules; the owner of the namespace may not."""
+        if everyone is None or by_grant is None:
+            raise TypeError("allowed kinds need both lists (everyone and by_grant); give [] for an empty one")
+
         self._directory("PUT", ns_path(ns) + "/allowed-kinds",
                         json={"everyone": kind_list(everyone), "by_grant": kind_list(by_grant)})
 
@@ -817,7 +826,14 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
                 refresh = True
                 continue
 
-            self._json(resp)  # raises the mapped error (423, 4xx, 5xx)
+            try:
+                self._json(resp)  # raises the mapped error (423, 4xx, 5xx)
+            except KindNotAllowedError:
+                # The ticket's kinds can be older than the rules. Nothing
+                # was stored, and this append is not sent again, but the
+                # next append and write_kinds get a new ticket.
+                self._tickets.drop(f"{ns}|write")
+                raise
 
         raise LeadershipUnsettled(f"{ns}: leadership did not settle after {max_attempts} attempts")
 

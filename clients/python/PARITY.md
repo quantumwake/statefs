@@ -94,7 +94,7 @@ the reason). Test names are in [`tests/`](tests).
 
 ## Package API
 
-64 Go names: 11 existed, 34 added, 19 Go-only. Python names are
+65 Go names: 11 existed, 34 added, 20 Go-only. Python names are
 attributes of `statefs_client`.
 
 | Go name | Python | Status | Test |
@@ -160,6 +160,7 @@ attributes of `statefs_client`.
 | `RetryAfter` | — | Go-only: read `OverBudgetError.retry_after` | — |
 | `KindNotAllowedError` | `KindNotAllowedError` | added | `test_allowed_kinds.py::test_append_raises_the_kind_refusal` |
 | `IsKindNotAllowed` | `KindNotAllowedError` | added | `test_allowed_kinds.py::test_another_refusal_is_not_a_kind_refusal` |
+| `ErrKindListMissing` | — | Go-only: `set_allowed_kinds` raises `TypeError` for a list that is None | `test_allowed_kinds.py::test_set_allowed_kinds_needs_both_lists` |
 | `IsNotServable` | `NotServableError` | added | `test_go_parity_features.py::test_errors_by_status` |
 | `IndexStateReady` | — | Go-only: compare `indexes(ns)[name]["state"]` with `"ready"` | — |
 | `IndexStateBuilding` | — | Go-only: compare `indexes(ns)[name]["state"]` with `"building"` | — |

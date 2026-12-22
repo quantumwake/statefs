@@ -101,3 +101,51 @@ def test_one_string_is_not_a_list_of_kinds(stub, call):  # noqa: F811
         call(stub.client())
 
     assert not stub.seen
+
+
+def test_set_allowed_kinds_needs_both_lists(stub):  # noqa: F811
+    client = stub.client()
+    for everyone, by_grant in ((None, []), (["a"], None)):
+        with pytest.raises(TypeError, match="both lists"):
+            client.set_allowed_kinds("ns", everyone, by_grant)
+
+    assert not stub.seen
+
+
+def test_a_kind_refusal_drops_the_write_ticket(stub):  # noqa: F811
+    client = stub.client()
+    client._tickets.put("ns|read", "r", int(time.time()) + 300)
+    with pytest.raises(KindNotAllowedError):
+        ticket(stub, kinds=["post.comment"])
+        stub.on("POST", "/api/v1/state/ns", {"code": "kind_not_allowed", "error": "no", "kind": "x", "row": 0},
+                status=403, headers={"Content-Type": "application/json"})
+        client._leaders["ns"] = stub.url
+        client.append("ns", [{"kind": "x"}])
+
+    assert len(mints(stub)) == 1, "the append is not sent again"
+    assert client._tickets.get("ns|write") is None
+    assert client._tickets.get("ns|read") == "r", "the read ticket has no kinds and stays"
+    assert client.write_kinds("ns") == ["post.comment"]
+    assert len(mints(stub)) == 2, "write_kinds gets a new ticket"
+
+
+def test_another_refusal_keeps_the_write_ticket(stub):  # noqa: F811
+    client = stub.client()
+    with pytest.raises(AuthError) as refused:
+        ticket(stub, kinds=["post.comment"])
+        stub.on("POST", "/api/v1/state/ns", {"error": "forbidden"}, status=403,
+                headers={"Content-Type": "application/json"})
+        client._leaders["ns"] = stub.url
+        client.append("ns", [{"kind": "post.comment"}])
+
+    assert not isinstance(refused.value, KindNotAllowedError)
+    assert client.write_kinds("ns") == ["post.comment"]
+    assert len(mints(stub)) == 1
+
+
+@pytest.mark.parametrize("row, kind", [("2", 5), (None, None), (1.5, ["x"])])
+def test_a_strange_row_or_kind_still_maps(stub, row, kind):  # noqa: F811
+    with pytest.raises(KindNotAllowedError) as refused:
+        append_to(stub, {"code": "kind_not_allowed", "error": "no", "kind": kind, "row": row})
+
+    assert (refused.value.row, refused.value.kind) == (0, "")

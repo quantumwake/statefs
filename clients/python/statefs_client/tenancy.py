@@ -159,7 +159,9 @@ class TenancyMixin:
     def set_team_grant(self, team: str, ns: str, access: str, kinds: Optional[List[str]] = None) -> None:
         """Set a team's access on a namespace
         (``PUT /api/v1/tenant/teams/{name}/grants``). ``kinds`` None sends
-        no kinds; a list, also an empty one, is sent."""
+        no kinds: a new write grant has none, and a write grant that exists
+        keeps its kinds. A list replaces them and ``[]`` removes them. A
+        read grant has no kinds."""
         body: Dict[str, Any] = {"namespace": ns, "access": access}
         if kinds is not None:
             body["kinds"] = kind_list(kinds)
