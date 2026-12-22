@@ -42,6 +42,19 @@ describe('the login line', () => {
     await waitFor(() => says('acme.helper'))
   })
 
+  it('uses the username of the member, not its display name', async () => {
+    themed(<MemberInspector tenant="acme" member={{ id: 'm1', username: 'acme.helper', display_name: 'Helper Bot', name: 'Helper', kind: 'agent' }} onToast={vi.fn()} onChanged={vi.fn()} onRemove={vi.fn()} />)
+    fireEvent.click((await screen.findAllByRole('button', { name: /enrollment URL/i }))[0])
+    fireEvent.click(await screen.findByRole('button', { name: 'mint enrollment URL' }))
+    await waitFor(() => says('acme.helper'))
+    expect(screen.getByText(/^statefs login /).textContent).not.toMatch(/Helper Bot|--username Helper\b/)
+  })
+
+  it('quotes a link and a name that the shell would read otherwise', () => {
+    themed(<LoginLine url={"https://dir.example/enroll#en_a'b"} name="a b" />)
+    expect(screen.getByText(/^statefs login /).textContent).toBe("statefs login 'https://dir.example/enroll#en_a'\\''b' --username 'a b'")
+  })
+
   it('is not shown for a bare token, because the command needs the URL', () => {
     const { container } = themed(<LoginLine url="en_abc" name="shop" />)
     expect(container.textContent).toBe('')

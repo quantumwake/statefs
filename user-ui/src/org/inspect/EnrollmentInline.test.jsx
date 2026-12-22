@@ -6,7 +6,7 @@ import { EnrollmentInline } from './inspect'
 
 const LINK = 'https://dir.example/enroll?p=1#en_abc'
 const member = { id: 'm1', username: 'acme.helper', kind: 'agent' }
-const show = (enroll) => render(<ThemeProvider theme={defaultTheme}><EnrollmentInline member={member} enrollment={{ dismiss: vi.fn(), enroll: { memberId: 'm1', caps: ['read'], ...enroll } }} /></ThemeProvider>)
+const show = (enroll, who = member) => render(<ThemeProvider theme={defaultTheme}><EnrollmentInline member={who} enrollment={{ dismiss: vi.fn(), enroll: { memberId: 'm1', caps: ['read'], ...enroll } }} /></ThemeProvider>)
 afterEach(cleanup)
 
 it('a link gives the whole line, quoted, with a copy button', () => {
@@ -30,4 +30,10 @@ it('says who that computer becomes, and the way back', () => {
 it('a bare token gives no line, because the command needs the link', () => {
   const { container } = show({ value: 'en_abc' })
   expect(container.textContent).not.toContain('statefs login')
+})
+
+it('uses the username of the member, not its display name', () => {
+  show({ value: LINK }, { ...member, display_name: 'Helper Bot', name: 'Helper' })
+  expect(screen.getByText(`statefs login '${LINK}' --username acme.helper`)).toBeTruthy()
+  expect(document.body.textContent).not.toMatch(/--username (Helper|'Helper)/)
 })

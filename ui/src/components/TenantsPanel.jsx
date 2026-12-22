@@ -8,6 +8,7 @@ import { sponsorOf, parentOf } from '../lib/sponsors'
 import { Building2, User, Cog, Bot, AppWindow, KeyRound, Fingerprint, Lock, Plus, Trash2, Search, SquarePen } from 'lucide-react'
 import { api } from '../api'
 import { useOpenRows, useReveal, rowId } from '../lib/openRows'
+import { shellWord } from '../lib/shellWord'
 
 // TenantsPanel — the OPERATOR console's identity surface (RFC-0011 §6a):
 // provision tenants with their first admin, and reach directly into any
@@ -314,12 +315,13 @@ export function CredentialDialog({
 // that machine and enrolls it, and works with every version of statefs in use
 // (`statefs enroll` before v0.7.7 fails on a new machine). It also changes who
 // the statefs command is there, so it says that, and the way back. A bare token
-// gives no line: the command needs the URL. A name is a slug, so it needs no quotes.
+// gives no line: the command needs the URL. Both words go through shellWord, so
+// a link or a name with a quote or a space still gives one line the shell reads.
 export function LoginLine({ url, name }) {
   if (!url?.includes('://')) return null
   return (
     <div className="grid gap-1.5">
-      <code className="select-all break-all border border-midnight-border px-2.5 py-2 font-mono text-[11px] text-midnight-text-primary">{`statefs login '${url}' --username ${name}`}</code>
+      <code className="select-all break-all border border-midnight-border px-2.5 py-2 font-mono text-[11px] text-midnight-text-primary">{`statefs login ${shellWord(url)} --username ${shellWord(name)}`}</code>
       <p className={muted}>That machine then uses {name} for the <code>statefs</code> command. To go back to another sign-in there: <code>statefs context use</code>.</p>
     </div>
   )

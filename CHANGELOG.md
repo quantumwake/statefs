@@ -24,6 +24,7 @@ Home, access of a member:
   has a search field and a limited height.
 - **Add a sign-in key** is one button, with "Make a key now" and "Make a
   one-time link for another machine".
+
 Home and the operator console, enrollment:
 
 - Where a console shows an enrollment link, it shows one line:

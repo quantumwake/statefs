@@ -37,7 +37,7 @@ function Joining({ account, mapped, isAdmin, go }) {
       {word && <Prop k="New accounts" v={word} />}
       {word && <Prop k="Set by" v="the operator" />}
       {more && <Said>{more} This is for people who sign in where you signed in.</Said>}
-      <Said>A person joins with an invitation link, or an administrator seats them. An organization that an application made takes no invitation links. An administrator seats or enrolls an agent or a service.</Said>
+      <Said>A person joins with an invitation link, or an administrator adds them. An organization that an application made takes no invitation links. An administrator adds an agent or a service, or enrolls one.</Said>
       {mapped && <Said>Your identity provider also adds people here when they sign in. The operator sets that.</Said>}
       {isAdmin && <div className="flex gap-4 px-4 py-2 text-[13px]"><Link onClick={() => go('invitations')}>Invitations</Link><Link onClick={() => go('enrollment')}>Enrollment</Link></div>}
     </Card>
