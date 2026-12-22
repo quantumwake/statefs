@@ -317,6 +317,53 @@ func TestSealDuringDeclarationReachesTheIndex(test *testing.T) {
 	}
 }
 
+// The first touch after an idle close (or a restart) opens the indexes
+// with the same catch-up as a declaration, so it has the same window: a
+// seal that commits after the catch-up read and before the Maintainer is
+// in the registry. That seal still reaches the index.
+func TestSealDuringFirstTouchReachesTheIndex(test *testing.T) {
+	engine := newIndexedEngine(test, test.TempDir())
+	ctx := context.Background()
+	if err := engine.SetIndexes(ctx, "sessions", byEmbedding); err != nil {
+		test.Fatal(err)
+	}
+
+	gate := make(chan struct{})
+	engine.beforeSeal = func() { <-gate }
+	appendRows(test, engine, "sessions",
+		types.Record{"embedding": []any{1.0, 0.0}}, types.Record{"embedding": []any{0.0, 1.0}},
+		types.Record{"embedding": []any{-1.0, 0.0}}, types.Record{"embedding": []any{1.0, 1.0}})
+	engine.closeIndexes("sessions") // what the idle janitor does
+
+	var once sync.Once
+	engine.indexes.afterCatchUp = func(namespace string) {
+		once.Do(func() {
+			close(gate) // the seal of the first three rows goes on now
+			waitForSealed(test, engine, namespace, 3)
+			// Without the fix the seal finishes in this window and its
+			// block is lost. With the fix it waits for the open, so this
+			// wait ends at its bound.
+			for deadline := time.Now().Add(200 * time.Millisecond); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				if view := engine.loadView(namespace); view == nil || len(view.pending) == 0 {
+					return
+				}
+			}
+		})
+	}
+
+	_, release, err := engine.IndexOf(ctx, "sessions", "by_embedding") // a reader's first touch
+	if err != nil {
+		test.Fatal(err)
+	}
+	release()
+
+	waitForRetired(test, engine, "sessions") // the seal, its index call included, is done
+	states, err := engine.IndexStates(ctx, "sessions")
+	if err != nil || states["by_embedding"].BuiltThrough != 2 {
+		test.Fatalf("mark %+v (%v), want 2: the block of three rows sealed during the first touch", states, err)
+	}
+}
+
 // A declaration that cannot be built is refused without leaving a
 // declaration behind, so the namespace stays writable.
 func TestFailedDeclarationLeavesNamespaceWritable(test *testing.T) {
