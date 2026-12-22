@@ -31,7 +31,8 @@ class EventStream:
     delivered again (at least once)."""
 
     def __init__(self, client, ns: str, start: int, batch: int, member_url: Optional[str],
-                 on_end: Optional[Callable[[str, Dict[str, Any]], None]], timeout: float):
+                 on_end: Optional[Callable[[str, Dict[str, Any]], None]], timeout: float,
+                 read_mode: Optional[str] = None, at_least: int = 0):
         self.position = max(0, start)
         self._client = client
         self._ns = ns
@@ -39,6 +40,8 @@ class EventStream:
         self._member_url = member_url
         self._on_end = on_end
         self._timeout = timeout
+        self._read_mode = read_mode
+        self._at_least = at_least
         self._items = self._run()
 
     def __iter__(self) -> Iterator[Tuple[int, List[Dict[str, Any]]]]:
@@ -59,9 +62,10 @@ class EventStream:
 
     def _connect(self) -> requests.Response:
         """Open the stream. A read ticket signs it, as for a paged read.
-        With no ``member_url`` the directory is asked again each time."""
+        With no ``member_url`` the directory is asked again each time, and
+        ``read_mode`` picks the member."""
         c, ns = self._client, self._ns
-        base = self._member_url or c._leader(ns, refresh=True)
+        base = self._member_url or c._read_base(ns, self._read_mode, self._at_least, refresh=True)
         path = f"/api/v1/state/{ns}/events"
         query: Dict[str, int] = {"from": self.position}
         if self._batch > 0:
@@ -209,6 +213,8 @@ class EventsMixin:
         member_url: Optional[str] = None,
         on_end: Optional[Callable[[str, Dict[str, Any]], None]] = None,
         timeout: float = EVENTS_READ_TIMEOUT,
+        read_mode: Optional[str] = None,
+        at_least: int = 0,
     ) -> EventStream:
         """Follow ``ns`` from position ``start``, yielding
         ``(offset, records)`` as rows land
@@ -219,5 +225,9 @@ class EventsMixin:
         ``expired``, ``moved`` or ``error``. Iteration ends cleanly on
         ``expired`` and ``moved``; call ``events`` again from
         ``stream.position`` to go on. ``EventsUnsupportedError`` means the
-        member serves no live tail: use ``scan``."""
-        return EventStream(self, ns, start, batch, member_url, on_end, timeout)
+        member serves no live tail: use ``scan``.
+
+        ``read_mode`` and ``at_least`` let a replica serve the tail, as for
+        ``scan``; ``member_url`` names the member outright (Go's
+        ``memberURL``)."""
+        return EventStream(self, ns, start, batch, member_url, on_end, timeout, read_mode, at_least)

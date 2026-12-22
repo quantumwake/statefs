@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Tuple
 from urllib.parse import urlencode, urlsplit
 
 import requests
@@ -47,6 +47,7 @@ from .errors import (
 )
 from .events import EventsMixin
 from .query_stream import QueryStreamMixin
+from .routing import ReadMode, Target
 from .tenancy import TenancyMixin
 from .tickets import NO_ROUTE, TicketCache, minting_off, sign_headers
 
@@ -139,6 +140,13 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
             ``statefs.localhost``).
         timeout: per-request timeout, seconds.
         session: inject a preconfigured requests.Session (tests).
+        id_token_source: a callable that answers a current identity
+            provider token, asked on every exchange — the in-process form
+            of ``id_token_command`` (no shell). It must never prompt, and
+            an error it raises must not carry the token.
+        in_cluster: for a caller INSIDE the cluster that cannot resolve the
+            external member hosts: routed data calls use each member's
+            in-cluster control URL where the directory names one.
     """
 
     def __init__(
@@ -157,6 +165,8 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         domain: str = "statefs.localhost",
         timeout: float = 30.0,
         session: Optional[requests.Session] = None,
+        id_token_source: Optional[Callable[[], str]] = None,
+        in_cluster: bool = False,
     ):
         self.directory = (directory or os.environ.get("STATEFS_DIRECTORY", "")).rstrip("/")
         # Ladder rung 1: explicit arguments; rungs 2-3 (env, ~/.statefs/identity)
@@ -164,7 +174,8 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         # takes the environment but never the default identity file.
         self.credentials = Credentials(api_key=api_key, username=username, password=password,
                                        key_file=key_file, tenant=tenant,
-                                       id_token=id_token, id_token_command=id_token_command)
+                                       id_token=id_token, id_token_command=id_token_command,
+                                       id_token_source=id_token_source)
         if not self.credentials.configured() and not token:
             self.credentials = Credentials.from_env(default_file=not cluster_token)
 
@@ -175,6 +186,7 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         self.ingress = ingress
         self.domain = domain
         self.timeout = timeout
+        self.in_cluster = in_cluster
         self._s = session or requests.Session()
         self._leaders: Dict[str, str] = {}  # namespace -> leader base URL
         self._query_url: Optional[str] = None  # resolved tenant query service
@@ -386,6 +398,7 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
                 base = self._leader(ns, refresh=True)
                 continue
 
+            resp.served_base = base  # where the next page of a scan goes
             return resp
 
     @staticmethod
@@ -570,19 +583,41 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
     # ── routing ────────────────────────────────────────────────────────
 
     def route(self, ns: str) -> Dict[str, Any]:
-        """Read-only routing: the owning group + current leader."""
+        """Read-only routing: the owning group, its leader and its replicas
+        (``GET /api/v1/cluster/route/{ns}``). Never places."""
         return self._directory("GET", f"/api/v1/cluster/route/{ns}")
 
+    def target(self, ns: str) -> Target:
+        """``route`` as a ``Target``: pick a member for a read with
+        ``target(ns).read_url_for(mode, at_least)``."""
+        return Target.from_route(ns, self.route(ns))
+
     def _leader(self, ns: str, refresh: bool = False) -> str:
+        """The leader's URL (the in-cluster one with ``in_cluster``), asked
+        of the directory once and kept until a call says it moved."""
         if refresh or ns not in self._leaders:
-            r = self.route(ns)
-            primary = (r.get("primary") or {}).get("base_url") or r.get("base_url")
-            if not primary:
+            t = self.target(ns)
+            leader = t.in_cluster_read_url() if self.in_cluster else t.read_url()
+            if not leader:
                 raise LeadershipUnsettled(f"{ns}: no reachable leader")
 
-            self._leaders[ns] = primary
+            self._leaders[ns] = leader
 
         return self._leaders[ns]
+
+    def _read_base(self, ns: str, read_mode: Optional[str], at_least: int, refresh: bool = False) -> str:
+        """The member a read uses. The leader for ``PRIMARY_ONLY`` (and
+        None). For a replica mode, a fresh route: replica positions move
+        every second, so they are never kept."""
+        if read_mode not in (ReadMode.REPLICA_FIRST, ReadMode.ANY):
+            return self._leader(ns, refresh=refresh)
+
+        t = self.target(ns)
+        url = t.in_cluster_read_url_for(read_mode, at_least) if self.in_cluster else t.read_url_for(read_mode, at_least)
+        if not url:
+            raise LeadershipUnsettled(f"{ns}: group {t.node_id} has no reachable member")
+
+        return url
 
     # ── data plane ─────────────────────────────────────────────────────
 
@@ -633,6 +668,13 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
                 except ValueError:
                     leader_url = ""
 
+                # leader_url is the member's EXTERNAL URL; a caller inside
+                # the cluster asks the directory for the in-cluster one.
+                if leader_url and self.in_cluster:
+                    self._leaders.pop(ns, None)
+                    refresh = True
+                    continue
+
                 if leader_url:
                     self._leaders[ns] = leader_url
                     continue
@@ -660,7 +702,7 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
 
         raise LeadershipUnsettled(f"{ns}: leadership did not settle after {max_attempts} attempts")
 
-    def head(self, ns: str) -> int:
+    def head(self, ns: str, read_mode: Optional[str] = None, at_least: int = 0) -> int:
         """The namespace's head: how many rows it holds, which is also the
         position the next append lands at. A cursor that has read up to
         ``head`` has seen everything written so far; polling ``head`` is
@@ -670,11 +712,18 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         load an entire sealed Parquet block into memory to serve the page.
         The engine's contract is readRows' early return on
         ``offset >= totalRows or limit <= 0`` (pkg/engine/read.go), which
-        answers total_rows before any block is listed or read."""
-        member = self._leader(ns)
-        out = self._json(self._data_request(
-            "GET", member, f"/api/v1/state/{ns}?offset=0&limit=0", ns))
-        return int(out.get("total_rows", 0))
+        answers total_rows before any block is listed or read.
+
+        ``read_mode`` and ``at_least`` choose the member, as for ``scan``;
+        a replica's head may be behind the leader's."""
+        return self._head_at(ns, self._read_base(ns, read_mode, at_least))[0]
+
+    def _head_at(self, ns: str, member: str) -> Tuple[int, str]:
+        """The head as ``member`` sees it, and the member that answered (a
+        namespace that moved group is asked for at its new group)."""
+        resp = self._data_request("GET", member, f"/api/v1/state/{ns}?offset=0&limit=0", ns)
+        out = self._json(resp)
+        return int(out.get("total_rows", 0)), getattr(resp, "served_base", member)
 
     def scan(
         self,
@@ -682,15 +731,23 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         start: int = 0,
         end: Optional[int] = None,
         page: int = 4096,
+        read_mode: Optional[str] = None,
+        at_least: int = 0,
     ) -> Generator[Record, None, None]:
         """Stream rows [start, end) IN ORDER, page by page — constant
         memory. ``end=None`` pins to the head at scan start, so the scan
         terminates under live writes. Yields plain dicts; Python ints
-        are exact (no float mangling)."""
+        are exact (no float mangling).
+
+        ``read_mode`` (a ``ReadMode``; None = the leader) lets a replica
+        serve the scan; ``at_least`` excludes a replica that reported less
+        than that position. One member serves the whole scan, its head
+        included."""
         cur = max(0, start)
+        member = self._read_base(ns, read_mode, at_least)
         pinned = end
         if pinned is None:
-            pinned = self.head(ns)
+            pinned, member = self._head_at(ns, member)
 
         if pinned <= cur:
             return  # empty namespace, or a range starting at/past the head
@@ -701,8 +758,9 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
                 return
 
             resp = self._data_request(
-                "GET", self._leader(ns), f"/api/v1/state/{ns}?offset={cur}&limit={limit}", ns)
+                "GET", member, f"/api/v1/state/{ns}?offset={cur}&limit={limit}", ns)
             out = self._json(resp)
+            member = getattr(resp, "served_base", member)  # the next page goes where this one was answered
             records = out.get("records") or []
             if not records:
                 return
@@ -714,11 +772,12 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
             if cur >= pinned:
                 return
 
-    def read_df(self, ns: str, start: int = 0, end: Optional[int] = None):
+    def read_df(self, ns: str, start: int = 0, end: Optional[int] = None,
+                read_mode: Optional[str] = None, at_least: int = 0):
         """The scan as a pandas DataFrame (requires the pandas extra)."""
         import pandas as pd  # deferred: optional dependency
 
-        return pd.DataFrame(list(self.scan(ns, start=start, end=end)))
+        return pd.DataFrame(list(self.scan(ns, start=start, end=end, read_mode=read_mode, at_least=at_least)))
 
     # ── the index read surface (RFC-0018 §2, §5) ───────────────────────
     #

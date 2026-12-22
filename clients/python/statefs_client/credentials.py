@@ -9,11 +9,13 @@ the directory caps the acting token at that token's own expiry, so each
 refresh needs a fresh one. ``id_token_command`` is how a long-running
 client gets one: the command runs on every exchange and prints a current
 token (your SSO tool, a cloud CLI, or ``statefs-localdev-idp -mint`` for
-local development).
+local development). ``id_token_source`` is the same in process: a callable
+that answers a current token, with no shell (Go: ``IDTokenSource``).
 
 Resolution ladder (boto3-style; first hit wins):
 
-1. explicit ``Client(id_token=)`` / ``Client(id_token_command=)`` /
+1. explicit ``Client(id_token=)`` / ``Client(id_token_source=)`` /
+   ``Client(id_token_command=)`` /
    ``Client(api_key=)`` / ``Client(username=, password=)`` /
    ``Client(key_file=)``
 2. environment: ``STATEFS_ID_TOKEN`` | ``STATEFS_ID_TOKEN_COMMAND`` |
@@ -38,7 +40,7 @@ import secrets
 import subprocess
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 ASSERTION_AUDIENCE = "statefs/token"
 DEFAULT_IDENTITY_PATH = os.path.join(os.path.expanduser("~"), ".statefs", "identity")
@@ -151,9 +153,11 @@ class Credentials:
     key_file: Optional[str] = None
     identity: Optional[IdentityFile] = None
     tenant: Optional[str] = None  # acting tenant; required when in several
+    # Last, so a caller that passes the fields above by position is unchanged.
+    id_token_source: Optional[Callable[[], str]] = None  # answers a current token in process; asked on every exchange
 
     def configured(self) -> bool:
-        return bool(self.id_token or self.id_token_command or self.api_key
+        return bool(self.uses_id_token() or self.api_key
                     or (self.username and self.password) or self.key_file or self.identity)
 
     @classmethod
@@ -206,14 +210,25 @@ class Credentials:
 
     def uses_id_token(self) -> bool:
         """Whether an identity provider token is configured."""
-        return bool(self.id_token or self.id_token_command)
+        return bool(self.id_token or self.id_token_source or self.id_token_command)
 
     def fresh_id_token(self) -> str:
-        """The identity provider token: ``id_token`` as given, else one run
-        of ``id_token_command``. Both pass the same checks, and the token
-        never appears in an error."""
+        """The identity provider token: ``id_token`` as given, else
+        ``id_token_source``'s answer, else one run of ``id_token_command``.
+        All pass the same checks, and the token never appears in an error."""
         if self.id_token:
             return _check_id_token(self.id_token, "STATEFS_ID_TOKEN / id_token")
+
+        if self.id_token_source:
+            try:
+                token = self.id_token_source()
+            except Exception as e:
+                raise ValueError(f"id token source failed: {type(e).__name__}: {e}") from e
+
+            if not isinstance(token, str):
+                raise ValueError("the id token source must answer a str")
+
+            return _check_id_token(token, "the id token source's answer")
 
         return _check_id_token(_run_id_token_command(self.id_token_command or ""),
                                "the id token command's output")

@@ -34,13 +34,25 @@ from .errors import (
     printable,
 )
 from .events import EventStream
+from .routing import ReadMode, Replica, Target
+from .signin import Pick, account_orgs, choose_tenants, parse_invitation, pick_org, pick_provider, same_issuer
 
 __all__ = [
     "Client",
     "Credentials",
     "EventStream",
     "IdentityFile",
+    "Pick",
+    "ReadMode",
+    "Replica",
+    "Target",
+    "account_orgs",
+    "choose_tenants",
+    "parse_invitation",
+    "pick_org",
+    "pick_provider",
     "printable",
+    "same_issuer",
     "AuthError",
     "ConflictError",
     "CordonedError",
