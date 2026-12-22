@@ -1,8 +1,10 @@
-// Sessions — the live (unexpired) acting tokens: an admin sees every
-// seat's, a member their own. Paged by the server; a click on a row opens the
+// Sessions — the tokens that did not expire yet: an admin sees every
+// seat's, a member their own. A token lives 15 minutes and each sign-in with a
+// key adds one, so the page counts the members that signed in, not the tokens
+// (lib/accessWords.js, signedInCount). Paged by the server; a click on a row opens the
 // session under it (which credential minted it, when it ends), a second click
 // closes it. A link /o/<org>/sessions/<jti> opens one that the first pages hold;
-// "live sessions" on a member limits the list to that member (focus.sessions).
+// "Signed in …" on a member limits the list to that member (focus.sessions).
 import { useEffect, useMemo, useState } from 'react'
 import { TerminalPagedList, TerminalSelect, ListRow, usePagedList } from '@quantumwake/terminal-ux-components'
 import { Radio } from 'lucide-react'
@@ -11,6 +13,7 @@ import { sessionPage, SessionDetails } from '../inspect/inspect'
 import { useOpenRows, useReveal, rowId } from '../../lib/openRows'
 import { Page, fmtDate, short } from '../../ui/bits'
 import { personName, memberOption } from '../../lib/people'
+import { signedInCount } from '../../lib/accessWords'
 
 export default function Sessions({ ctx }) {
   const { g, gi, select, routeId, focus } = ctx
@@ -22,14 +25,14 @@ export default function Sessions({ ctx }) {
   useReveal('session', routeId, page.rows.some((x) => x.jti === routeId))
   const byId = useMemo(() => Object.fromEntries(g.members.map((m) => [m.id, m])), [g.members])
   const credOf = (x) => g.authenticators.find((a) => a.id === x.authenticator_id)
-  const total = Object.values(g.session_counts || {}).reduce((a, b) => a + b, 0)
+  const active = signedInCount(g.session_counts)
 
   return (
     <Page fill title="Sessions"
-      description={`${total.toLocaleString()} live. Every exchange mints a short-lived token; these have not expired yet. They are stateless and age out on their own.`}
+      description={`${active.toLocaleString()} ${active === 1 ? 'member' : 'members'} signed in during the last 15 minutes. Each row is one sign-in: it gives a token that ends by itself after 15 minutes at most, so one busy agent can have many rows.`}
       toolbar={isAdmin && <span className="w-56"><TerminalSelect size="small" value={member} onChange={setMember} options={[{ value: '', label: 'Every member' }, ...g.members.map((m) => ({ value: m.id, label: memberOption(m).label }))]} /></span>}>
       <div className="-mx-3 -mt-3 flex min-h-[24rem] flex-1 flex-col">
-        <TerminalPagedList look="studio" page={page} rowKey={(x) => x.jti} empty="No live sessions" moreLabel="Show more"
+        <TerminalPagedList look="studio" page={page} rowKey={(x) => x.jti} empty="No sign-in during the last 15 minutes" moreLabel="Show more"
           renderRow={(x) => {
             const c = credOf(x)
             return (

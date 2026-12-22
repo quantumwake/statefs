@@ -206,12 +206,41 @@ body (Go's mux matches `HEAD` on a `GET` pattern).
 The parser's rules, so nobody has to read `ParseMinClientVersions` to
 predict them: whitespace around a pair, name or version is trimmed;
 **names are case-sensitive** and pass through verbatim, as do versions (a
-leading `v` is kept — the client compares, not the directory); only the
+leading `v` is kept — the client compares; the directory compares only
+for parley, below); only the
 first `=` splits a pair, so a version may contain `=`; a repeated name
 means the **last** one wins; a malformed entry is skipped with a `Warn`
 and never fails startup (an advisory floor must not be able to keep the
 directory down); and the value is bounded at 64 client names and 256
 bytes per entry, because this map becomes the body of an open route.
+
+**The parley floor is also refused by the directory.** A parley older
+than its floor does not know to read the floor, so a request whose
+`User-Agent` starts with `parley/<version>`, with `<version>` below
+`min_clients.parley`, answers **426** and does nothing else:
+
+```json
+{"error": "client_too_old", "client": "parley", "version": "0.9.3", "min": "0.10.0",
+ "message": "parley 0.9.3 is older than 0.10.0, … (the same commands as text)",
+ "upgrade": ["parley upgrade", "curl -fsSL …/install.sh | sh", "claude plugin update parley@parley"]}
+```
+
+- The order is the order of semantic versions 2.0.0, and a leading `v` on
+  either side is allowed. A pre-release is below its release
+  (`0.10.0-rc.1` < `0.10.0`). Build metadata (`+…`) must be valid, and has
+  no order. A number with a leading zero is not a version.
+- It stops parley 0.10.0 and later only: an earlier parley sends
+  `parley/<v>` on almost no call (its directory calls go out as
+  `Go-http-client/1.1`), so it sees the floor only as a warning at the
+  start of a session.
+- Never refused: `GET`/`HEAD /api/v1/version`, `/health`, `/readyz` and a
+  CORS preflight; a request with no user agent or another first product; a
+  version that is not a semantic version, such as a development build.
+- A parley floor that is not a semantic version refuses nothing, and is logged once
+  with a `Warn` at startup.
+- The check (`clientFloor`, `cluster/pkg/api/clientfloor.go`) runs after
+  admission control and CORS, before any credential check. The answer has
+  `Cache-Control: no-store`.
 
 ## 8. Configuration
 

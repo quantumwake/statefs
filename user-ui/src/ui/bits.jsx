@@ -83,11 +83,11 @@ export function ErrorLine({ error }) {
   return <div className="text-[13px] text-studio-danger" role="alert">{errText(error)}</div>
 }
 
-export function DialogActions({ onCancel, onOk, ok, disabled }) {
+export function DialogActions({ onCancel, onOk, ok, disabled, danger = false }) {
   return (
     <div className="flex justify-end gap-2 pt-2">
       <TerminalButton size="small" variant="ghost" onClick={onCancel}>Cancel</TerminalButton>
-      <TerminalButton size="small" disabled={disabled} onClick={onOk}>{ok}</TerminalButton>
+      <TerminalButton size="small" variant={danger ? 'danger' : 'primary'} disabled={disabled} onClick={onOk}>{ok}</TerminalButton>
     </div>
   )
 }
@@ -154,16 +154,18 @@ export function ClassTags({ scope }) {
 // something else about the namespace (a team's grant: the access, the kinds)
 // gives `subtitle` and `meta` in place of those, and `trailing` for its
 // buttons; `tone="panel"` is for a row on a card. `expanded` and `details` make
-// it a row that opens in place (the page owns the state).
-export function NamespaceRow({ n, onClick, active = false, subtitle, meta, trailing, tone, expanded, details, id }) {
+// it a row that opens in place (the page owns the state). `phone`: on a phone these
+// words take the second line in place of `meta`, so the name has the width.
+export function NamespaceRow({ n, onClick, active = false, subtitle, meta, phone, trailing, tone, expanded, details, id }) {
   const named = !!n.display_name
   const kind = kindOf(n.scope)
   const Icon = KIND_LOOK[kind].icon
   const own = <span className="flex items-center gap-3"><ClassTags scope={n.scope} /><KindTag kind={kind} /><span className="max-sm:hidden">{fmtDay(n.pinned_at)}</span></span>
+  const second = subtitle ?? ((n.scope?.tags || []).join(' · ') || (named ? <span className="font-mono">{short(n.namespace)}</span> : ''))
   return (
     <ListRow leading={<Icon className="h-4 w-4" />} title={named ? n.display_name : short(n.namespace)} titleMono={!named}
-      subtitle={subtitle ?? ((n.scope?.tags || []).join(' · ') || (named ? <span className="font-mono">{short(n.namespace)}</span> : ''))}
-      meta={meta ?? own} trailing={trailing} tone={tone}
+      subtitle={phone ? <><span className="sm:hidden">{phone}</span><span className="max-sm:hidden">{second}</span></> : second}
+      meta={phone ? <span className="max-sm:hidden">{meta ?? own}</span> : meta ?? own} trailing={trailing} tone={tone}
       onClick={onClick} active={active} tooltip={n.namespace} id={id} expanded={expanded} details={details} />
   )
 }
@@ -207,3 +209,18 @@ export function CodeLine({ label, code, onCopied }) {
 
 // shellWord quotes a word for a POSIX shell when it needs it.
 export const shellWord = (w) => (/^[\w.@:/-]+$/.test(w) ? w : `'${String(w).replace(/'/g, "'\\''")}'`)
+
+// LoginLine: the one command that uses an enrollment link on another machine. It
+// makes the key there and enrolls it, and works with every version of statefs that
+// people have (`statefs enroll` before v0.7.7 fails on a new machine). It also
+// changes who the statefs command is there, so it says that, and the way back.
+// A directory that sends a bare token gives no line: the command needs the link.
+export function LoginLine({ link, name, onCopied }) {
+  if (!link?.includes('://')) return null
+  return (
+    <div>
+      <CodeLine code={`statefs login ${shellWord(link)} --username ${shellWord(name)}`} onCopied={onCopied} />
+      <p className={`m-0 px-4 pb-2 ${muted}`}>That computer then uses {name} for the <code>statefs</code> command. To go back to another sign-in there, run <code>statefs context use</code>.</p>
+    </div>
+  )
+}

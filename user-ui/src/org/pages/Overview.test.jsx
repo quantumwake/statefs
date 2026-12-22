@@ -62,8 +62,8 @@ describe('the overview', () => {
   it('Delete of a newest namespace moves focus to a control that stays, not to the page', async () => {
     await show('alice')
     fireEvent.click(screen.getByText('space-1'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete the namespace' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete the namespace' }))
     await waitFor(() => expect(global.fetch.mock.calls.some(([u, i]) => i?.method === 'DELETE' && String(u).endsWith('/n1'))).toBe(true))
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'New namespace' })))
   })

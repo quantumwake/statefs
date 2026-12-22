@@ -142,10 +142,7 @@ func (e *Engine) DeleteNamespace(ctx context.Context, namespace string) error {
 		}
 	}
 
-	e.closeIndexes(namespace)
-	if err := os.RemoveAll(e.indexDirectory(namespace)); err != nil {
-		e.logger.Warn("delete: remove index dir failed", "namespace", namespace, "error", err)
-	}
+	e.dropIndexesForDelete(namespace)
 
 	// Delete from manifest — returns all blocks so we can clean up storage.
 	blocks, err := e.manifest.DeleteNamespace(ctx, namespace)
@@ -217,6 +214,25 @@ func (e *Engine) DeleteNamespace(ctx context.Context, namespace string) error {
 	)
 
 	return nil
+}
+
+// dropIndexesForDelete closes the namespace's indexes and removes their
+// directory, under the namespace's index open lock. A reader's first touch
+// (IndexOf) takes no namespace lock, so without the open lock its open could
+// run while the directory goes: the open then keeps a store for a namespace
+// that no longer exists, or its store loses files under it. With the lock,
+// an open in progress finishes first, and closeIndexes closes its store.
+// The caller holds the namespace lock and holdSeals' hold; the open lock
+// comes after both, as in every other path.
+func (e *Engine) dropIndexesForDelete(namespace string) {
+	openLock := e.indexes.openLock(namespace)
+	openLock.Lock()
+	defer openLock.Unlock()
+
+	e.closeIndexes(namespace)
+	if err := os.RemoveAll(e.indexDirectory(namespace)); err != nil {
+		e.logger.Warn("delete: remove index dir failed", "namespace", namespace, "error", err)
+	}
 }
 
 // getNamespaceLock returns the namespace's write mutex, creating it on first
