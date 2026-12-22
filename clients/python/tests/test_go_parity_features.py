@@ -11,6 +11,7 @@ import statefs_client
 from statefs_client import (
     AuthError,
     Client,
+    LeadershipUnsettled,
     NoProviderError,
     NotServableError,
     Pick,
@@ -163,6 +164,23 @@ def test_in_cluster_append_asks_the_directory_after_a_307(stub):
     c = stub.client(token=None, cluster_token=None, in_cluster=True)
     assert c.append("ns", [{"a": 1}]) == {"offset": 0, "count": 1}
     assert len([r for r in stub.seen if r["path"] == "/api/v1/cluster/route/ns"]) == 2
+
+
+def test_in_cluster_append_backs_off_before_asking_the_directory_again(stub, monkeypatch):
+    """A directory that still names the old member while every member
+    answers 307: the client waits 0.3 s, 0.6 s, ... before each new route
+    lookup (as for a 503), then gives up after max_attempts."""
+    slept = []
+    monkeypatch.setattr("statefs_client.client.time.sleep", slept.append)
+    stub.on("GET", "/api/v1/cluster/route/ns", {"primary": {"base_url": DEAD, "control_url": stub.url}})
+    stub.on("POST", "/api/v1/state/ns", {"leader_url": DEAD}, status=307)
+    c = stub.client(token=None, cluster_token=None, in_cluster=True)
+    with pytest.raises(LeadershipUnsettled):
+        c.append("ns", [{"a": 1}], max_attempts=4)
+
+    assert slept == pytest.approx([0.3, 0.6, 0.9, 1.2])
+    assert len([r for r in stub.seen if r["path"] == "/api/v1/state/ns"]) == 4
+    assert len([r for r in stub.seen if r["path"] == "/api/v1/cluster/route/ns"]) == 4
 
 
 # ── the in-process id-token source (Go: IDTokenSource) ─────────────────

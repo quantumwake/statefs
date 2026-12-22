@@ -660,25 +660,21 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
                 raise DurabilityNotConfirmed(out.get("error", "durability not confirmed"), out.get("result"))
 
             if resp.status_code == 307:
-                # The member told us who leads; go there directly. A 307
-                # that names nobody (leadership still settling) falls
-                # back to the directory, after the same backoff as a 503.
+                # The member told us who leads; go there directly.
                 try:
                     leader_url = resp.json().get("leader_url") or ""
                 except ValueError:
                     leader_url = ""
 
-                # leader_url is the member's EXTERNAL URL; a caller inside
-                # the cluster asks the directory for the in-cluster one.
-                if leader_url and self.in_cluster:
-                    self._leaders.pop(ns, None)
-                    refresh = True
-                    continue
-
-                if leader_url:
+                if leader_url and not self.in_cluster:
                     self._leaders[ns] = leader_url
                     continue
 
+                # Here the 307 named nobody, or it named the leader's
+                # EXTERNAL URL, which a caller inside the cluster cannot
+                # use: ask the directory, after the same backoff as a 503.
+                # With no backoff, a directory that still names the old
+                # member spends every attempt in a few milliseconds.
                 time.sleep(0.3 * (attempt + 1))
                 self._leaders.pop(ns, None)
                 refresh = True
