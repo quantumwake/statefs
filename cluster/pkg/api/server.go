@@ -376,7 +376,9 @@ func (s *Server) Handler() http.Handler {
 	// Admission control is outermost: a flood is refused before it costs the
 	// directory a query or a token verification. Keyed by the forwarded
 	// client IP; the version and liveness probes are never metered.
-	return admit.Middleware(s.RateLimiter, s.directoryIPKey, s.cors(s.instrument(mux)))
+	// A parley below its floor is refused after admission and CORS, so the
+	// refusal is metered, carries the CORS headers, and is counted.
+	return admit.Middleware(s.RateLimiter, s.directoryIPKey, s.cors(s.instrument(s.clientFloor(mux))))
 }
 
 // originAllowed reports whether origin is permitted by the CORS allowlist.
@@ -478,10 +480,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 // unauthenticated liveness and version probes and the CORS preflight so
 // admission control never trips a health check or a version lookup.
 func (s *Server) directoryIPKey(r *http.Request) string {
-	switch {
-	case r.Method == http.MethodOptions:
-		return ""
-	case r.URL.Path == "/health" || r.URL.Path == "/readyz" || r.URL.Path == "/api/v1/version":
+	if isProbe(r) {
 		return ""
 	}
 

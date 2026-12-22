@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **The directory refuses a parley that is older than its floor.** With
+  `minClientVersions` (`MIN_CLIENT_VERSIONS`) set to `parley=<version>`, a
+  request with `User-Agent: parley/<v>` below it answers `426
+  client_too_old`. The body names the two versions and the commands that
+  upgrade parley, also as plain text in `message`. The version route, the
+  health routes, other clients, and a version that is not `x.y.z` are not
+  refused. With no parley floor, nothing changes. Production sets none.
+
 ### Fixed
 
 Engine, indexes:
