@@ -47,7 +47,7 @@ TEST = re.compile(r"`(test_\w+\.py)(?:::(test_\w+))?(?:\[[^\]]*\])?` \|$", re.M)
 # Go types that hold a directory or member answer. Python answers the same
 # JSON as a dict with the same keys.
 ANSWER_SHAPES = {
-    "Account", "Column", "Columns", "CreatedNamespace", "ExportResult", "Grant", "GroupInfo",
+    "Account", "AllowedKinds", "Column", "Columns", "CreatedNamespace", "ExportResult", "Grant", "GroupInfo",
     "GroupInstancesView", "GroupMember", "IndexDetail", "IndexDetailRow", "IndexMemberState", "IndexState",
     "NamespaceDeletion", "NamespaceInfo", "NamespaceMeta", "NamespaceRestore", "Org", "PersonInvitation",
     "PositionedRecord", "Provider", "QueryAsOf", "QueryResult", "SearchHit", "Team", "TeamGrant", "Tenant",

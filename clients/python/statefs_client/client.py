@@ -36,6 +36,7 @@ from .errors import (
     ConflictError,
     CordonedError,
     DurabilityNotConfirmed,
+    KindNotAllowedError,
     LeadershipUnsettled,
     NotFoundError,
     NotServableError,
@@ -47,7 +48,7 @@ from .errors import (
     printable,
 )
 from .events import EventsMixin
-from .paths import ns_path, segment
+from .paths import kind_list, ns_path, segment
 from .query_stream import QueryStreamMixin
 from .routing import ReadMode, Target
 from .tenancy import TenancyMixin
@@ -146,13 +147,31 @@ def _too_old(resp: requests.Response) -> Optional[ClientTooOldError]:
     return err
 
 
+def _kind_refusal(status: int, body: str, message: str) -> Optional[KindNotAllowedError]:
+    """The KindNotAllowedError a 403 ``kind_not_allowed`` refusal means, else
+    None."""
+    if status != 403:
+        return None
+
+    try:
+        out = json.loads(body)
+    except ValueError:
+        return None
+
+    if not isinstance(out, dict) or out.get("code") != "kind_not_allowed":
+        return None
+
+    return KindNotAllowedError(message, int(out.get("row") or 0), str(out.get("kind") or ""))
+
+
 def _http_error(resp: requests.Response, over_budget: Optional[OverBudgetError] = None) -> StatefsError:
     """The exception for a refusal: the class its status names (a 503
     budget refusal is ``over_budget``), with ``status`` and ``body`` set.
     Only the first 8 KiB of the body are read."""
     body = _body_head(resp)
-    err = over_budget or _STATUS_ERRORS.get(resp.status_code, StatefsError)(
-        f"HTTP {resp.status_code}: {printable(body[:200])}")
+    message = f"HTTP {resp.status_code}: {printable(body[:200])}"
+    err = (over_budget or _kind_refusal(resp.status_code, body, message)
+           or _STATUS_ERRORS.get(resp.status_code, StatefsError)(message))
     err.status = resp.status_code
     err.body = body
     return err
@@ -422,8 +441,23 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
             return None
 
         out = self._json(resp)
-        self._tickets.put(key, out["ticket"], int(out["exp"]))
+        self._tickets.put(key, out["ticket"], int(out["exp"]), out.get("kinds"))
         return out["ticket"]
+
+    def write_kinds(self, ns: str) -> Optional[List[str]]:
+        """The row kinds that this account may write in ``ns`` (RFC-0035),
+        from the answer of its write ticket (``GET /auth/ticket``). None
+        means that there are no rules; ``[]`` means that no row is accepted.
+
+        It uses the cached ticket when there is one, so the answer is as old
+        as that ticket. A client that sends no ticket (no credential, or a
+        directory that mints none) gets None. An account that cannot write
+        gets the directory's refusal. Go: ``WriteKinds``."""
+        if not self._grant_ticket(ns, "write"):
+            return None
+
+        kinds = self._tickets.kinds(f"{ns}|write")
+        return None if kinds is None else list(kinds)
 
     def _data_request(self, method: str, base: str, path: str, ns: str,
                       body: bytes = b"", verb: Optional[str] = None, **kw) -> requests.Response:
@@ -607,6 +641,28 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
     def namespace(self, ns: str) -> Dict[str, Any]:
         """The identity record: placement, scope, cordon, durability."""
         return self._directory("GET", ns_path(ns))
+
+    def allowed_kinds(self, ns: str) -> Optional[Dict[str, List[str]]]:
+        """The rules for row kinds of ``ns``, ``{"everyone": [...],
+        "by_grant": [...]}``, from its identity record
+        (``GET /api/v1/cluster/namespaces/{ns}``). None means that there are
+        no rules. Go: ``AllowedKinds``."""
+        return self.namespace(ns).get("allowed_kinds")
+
+    def set_allowed_kinds(self, ns: str, everyone: List[str], by_grant: List[str]) -> None:
+        """Replace the rules of ``ns``
+        (``PUT /api/v1/cluster/namespaces/{ns}/allowed-kinds``). ``everyone``
+        is what each account with write may write; ``by_grant`` needs a
+        grant. Two empty lists refuse all rows. Only a tenant admin or the
+        operator may set rules; the owner of the namespace may not."""
+        self._directory("PUT", ns_path(ns) + "/allowed-kinds",
+                        json={"everyone": kind_list(everyone), "by_grant": kind_list(by_grant)})
+
+    def clear_allowed_kinds(self, ns: str) -> None:
+        """Remove the rules of ``ns``, so it accepts all rows again
+        (``DELETE /api/v1/cluster/namespaces/{ns}/allowed-kinds``). It is not
+        an error when there are none."""
+        self._directory("DELETE", ns_path(ns) + "/allowed-kinds")
 
     def find(self, scope: Dict[str, Any], limit: int = 100) -> List[Dict[str, Any]]:
         """Namespaces whose scope CONTAINS every given key (supersets

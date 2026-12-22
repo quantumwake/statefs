@@ -15,7 +15,7 @@ the reason). Test names are in [`tests/`](tests).
 
 ## Client methods
 
-67 Go methods: 25 existed, 41 added, 1 Go-only.
+72 Go methods: 25 existed, 46 added, 1 Go-only.
 
 | Go method | Python | Status | Test |
 |---|---|---|---|
@@ -64,6 +64,11 @@ the reason). Test names are in [`tests/`](tests).
 | `Head` | `head` | existed | `test_go_parity_features.py::test_a_replica_behind_at_least_is_not_read` |
 | `ActingToken` | `token` | existed | `test_go_parity_calls.py::test_token_is_the_acting_token` |
 | `GrantNamespace` | `grant_namespace` | added | `test_go_parity_calls.py::test_directory_call[grant_namespace]` |
+| `GrantNamespaceWith` | `grant_namespace` | added | `test_go_parity_calls.py::test_directory_call[grant_namespace_with]` |
+| `WriteKinds` | `write_kinds` | added | `test_allowed_kinds.py::test_write_kinds` |
+| `AllowedKinds` | `allowed_kinds` | added | `test_go_parity_calls.py::test_directory_call[allowed_kinds]` |
+| `SetAllowedKinds` | `set_allowed_kinds` | added | `test_go_parity_calls.py::test_directory_call[set_allowed_kinds]` |
+| `ClearAllowedKinds` | `clear_allowed_kinds` | added | `test_go_parity_calls.py::test_directory_call[clear_allowed_kinds]` |
 | `RevokeNamespace` | `revoke_namespace` | added | `test_go_parity_calls.py::test_directory_call[revoke_namespace]` |
 | `ListGrants` | `list_grants` | added | `test_go_parity_calls.py::test_directory_call[list_grants]` |
 | `ListGrantsWhere` | `list_grants_where` | added | `test_go_parity_calls.py::test_directory_call[list_grants_where]` |
@@ -89,7 +94,7 @@ the reason). Test names are in [`tests/`](tests).
 
 ## Package API
 
-62 Go names: 11 existed, 32 added, 19 Go-only. Python names are
+64 Go names: 11 existed, 34 added, 19 Go-only. Python names are
 attributes of `statefs_client`.
 
 | Go name | Python | Status | Test |
@@ -153,6 +158,8 @@ attributes of `statefs_client`.
 | `IsOverBudget` | `OverBudgetError` | existed | `test_write_budget_and_row_cap.py::test_over_write_budget_maps_like_over_memory_budget` |
 | `OverBudgetError` | `OverBudgetError` | existed | `test_write_budget_and_row_cap.py::test_over_memory_budget_still_maps` |
 | `RetryAfter` | — | Go-only: read `OverBudgetError.retry_after` | — |
+| `KindNotAllowedError` | `KindNotAllowedError` | added | `test_allowed_kinds.py::test_append_raises_the_kind_refusal` |
+| `IsKindNotAllowed` | `KindNotAllowedError` | added | `test_allowed_kinds.py::test_another_refusal_is_not_a_kind_refusal` |
 | `IsNotServable` | `NotServableError` | added | `test_go_parity_features.py::test_errors_by_status` |
 | `IndexStateReady` | — | Go-only: compare `indexes(ns)[name]["state"]` with `"ready"` | — |
 | `IndexStateBuilding` | — | Go-only: compare `indexes(ns)[name]["state"]` with `"building"` | — |

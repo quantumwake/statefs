@@ -156,6 +156,26 @@ DIRECTORY_CALLS = {
                           None, None, {}, None),
     "grant_namespace": (lambda c: c.grant_namespace("bob", "ns", "read"), "POST", "/api/v1/tenant/grants",
                         None, {"username": "bob", "namespace": "ns", "access": "read"}, {}, None),
+    "grant_namespace_with": (
+        lambda c: c.grant_namespace("bob", "ns", "write", kinds=["post.ask_merge"]), "POST",
+        "/api/v1/tenant/grants", None,
+        {"username": "bob", "namespace": "ns", "access": "write", "kinds": ["post.ask_merge"]}, {}, None),
+    "grant_namespace_no_kinds_left": (
+        lambda c: c.grant_namespace("bob", "ns", "write", kinds=[]), "POST", "/api/v1/tenant/grants", None,
+        {"username": "bob", "namespace": "ns", "access": "write", "kinds": []}, {}, None),
+    "allowed_kinds": (
+        lambda c: c.allowed_kinds("a/b"), "GET", "/api/v1/cluster/namespaces/a%2Fb", None, None,
+        {"namespace": "a/b", "allowed_kinds": {"everyone": ["x"], "by_grant": []}},
+        {"everyone": ["x"], "by_grant": []}),
+    "allowed_kinds_none": (
+        lambda c: c.allowed_kinds("ns"), "GET", "/api/v1/cluster/namespaces/ns", None, None,
+        {"namespace": "ns"}, None),
+    "set_allowed_kinds": (
+        lambda c: c.set_allowed_kinds("a/b", ["x"], []), "PUT", "/api/v1/cluster/namespaces/a%2Fb/allowed-kinds",
+        None, {"everyone": ["x"], "by_grant": []}, {"namespace": "a/b", "allowed_kinds": {}}, None),
+    "clear_allowed_kinds": (
+        lambda c: c.clear_allowed_kinds("ns"), "DELETE", "/api/v1/cluster/namespaces/ns/allowed-kinds",
+        None, None, {"namespace": "ns", "allowed_kinds": None}, None),
     "revoke_namespace": (lambda c: c.revoke_namespace("b&b", "ns"), "DELETE", "/api/v1/tenant/grants",
                          {"username": "b&b", "namespace": "ns"}, None, {}, None),
     "list_grants": (lambda c: c.list_grants(), "GET", "/api/v1/tenant/grants", None, None,

@@ -27,6 +27,19 @@ class UnauthenticatedError(AuthError):
     refusal of access and stays a plain ``AuthError``. Go: ``IsUnauthenticated``."""
 
 
+class KindNotAllowedError(AuthError):
+    """HTTP 403, code ``kind_not_allowed``: a row of an append has a kind
+    that the ticket does not allow (RFC-0035). Nothing of the append was
+    stored. ``row`` is the position of the refused row, from 0. ``kind`` is
+    its kind as the member sent it, "" when the row has none. Go:
+    ``KindNotAllowedError``."""
+
+    def __init__(self, message: str, row: int, kind: str):
+        super().__init__(message)
+        self.row = row
+        self.kind = kind
+
+
 class NotFoundError(StatefsError):
     """Namespace not pinned / unknown resource (404)."""
 
