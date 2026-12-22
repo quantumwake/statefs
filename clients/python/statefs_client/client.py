@@ -282,7 +282,7 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
             except ValueError:
                 retry_after = None
 
-        return OverBudgetError(f"HTTP 503: {resp.text[:200]}", retry_after)
+        return OverBudgetError(f"HTTP 503: {printable(resp.text[:200])}", retry_after)
 
     @staticmethod
     def _refuse_redirect(resp: requests.Response) -> None:

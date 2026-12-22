@@ -16,6 +16,7 @@ from .errors import (
     NoProvidersRouteError,
     PassphraseRequiredError,
     StatefsError,
+    printable,
 )
 
 # What GET /auth/providers may answer, at most.
@@ -34,7 +35,7 @@ class AccountsMixin:
         resp = self._request("POST", self.directory, "/auth/enroll", auth="enrollment", json=body)
         self._refuse_redirect(resp)
         if resp.status_code >= 400 and _code(resp) == "passphrase_required":
-            raise PassphraseRequiredError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+            raise PassphraseRequiredError(f"HTTP {resp.status_code}: {printable(resp.text[:200])}")
 
         return self._json(resp)
 
@@ -110,7 +111,7 @@ class AccountsMixin:
             raise NoProvidersRouteError("the directory does not list sign-in providers (an older statefs)")
 
         if resp.status_code != 200:
-            raise StatefsError(f"sign-in providers: HTTP {resp.status_code}: {resp.text[:200]}")
+            raise StatefsError(f"sign-in providers: HTTP {resp.status_code}: {printable(resp.text[:200])}")
 
         if len(resp.content) > PROVIDERS_BODY_CAP:
             raise StatefsError("sign-in providers: the answer is too large")

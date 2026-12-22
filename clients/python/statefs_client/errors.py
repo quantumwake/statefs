@@ -121,8 +121,10 @@ class DirectoryError(StatefsError):
     ``signup`` is the sign-up policy a ``signup_closed`` refusal names."""
 
     def __init__(self, status: int, code: str, message: str, signup: str = ""):
-        label = f"HTTP {status} {code}" if code else f"HTTP {status}"
-        super().__init__(f"directory answered {label}: {message}")
+        # The text shows the server's words through printable; ``code`` and
+        # ``message`` keep them as they came, for a caller to compare.
+        label = f"HTTP {status} {printable(code)}" if code else f"HTTP {status}"
+        super().__init__(f"directory answered {label}: {printable(message)}")
         self.status = status
         self.code = code
         self.message = message

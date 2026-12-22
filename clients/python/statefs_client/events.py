@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 import requests
 import urllib3
 
-from .errors import EventsUnsupportedError, StatefsError
+from .errors import EventsUnsupportedError, StatefsError, printable
 from .tickets import sign_headers
 
 # The longest silence before a read fails. A member sends a heartbeat
@@ -129,7 +129,7 @@ class EventStream:
         if not info.get("code"):
             raise StatefsError("live tail: the member ended the stream")
 
-        raise StatefsError(f"live tail: {info.get('message', '')} ({info['code']})")
+        raise StatefsError(f"live tail: {printable(str(info.get('message', '')))} ({printable(str(info['code']))})")
 
 
 def _rows(data: str) -> Tuple[int, List[Dict[str, Any]]]:
