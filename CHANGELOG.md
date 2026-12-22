@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Changed
+
+Home, access of a member:
+
+- **A row of a member's namespace has one button: Change access.** Before,
+  a row had up to four buttons, and three of them ended the access in
+  different ways (for one member, for a team, or for many namespaces). Now
+  the row says the access and its reason, for example "can write · through
+  the team “reviewers”". The window has two parts: only for this member and
+  only here (same as the team, read, read and write, no access), and the
+  team that gives the access (take the member out of the team, or stop
+  sharing the namespace with the team). Each choice says who it changes, and
+  "After you save" says the result before the save. The rules, the
+  confirmations and the requests to the directory do not change.
+- The administrator sees all choices. The owner of a namespace sees the
+  choices that the owner can make, and the reason for the others. Any other
+  member sees no button.
+- Members, Namespaces, Grants and Teams: one filled button for each open
+  row; the removal is last, in the danger colour. A list of more than 8 rows
+  has a search field and a limited height.
+- **Add a sign-in key** is one button, with "Make a key now" and "Make a
+  one-time link for another machine".
+Home and the operator console, enrollment:
+
+- Where a console shows an enrollment link, it shows one line:
+  `statefs login '<link>' --username <name>`. It works on a machine that has
+  never used `statefs`, with each released `statefs`. Under it, the console
+  says that the computer then uses that member for `statefs`, and that
+  `statefs context use` goes back to another sign-in.
+
+Home, sessions:
+
+- **The count of live sessions counts members.** Before, it counted the
+  tokens of the last 15 minutes, and one person can hold many. Now it counts
+  the members that signed in during the last 15 minutes.
+
 ### Fixed
 
 Engine, indexes:
