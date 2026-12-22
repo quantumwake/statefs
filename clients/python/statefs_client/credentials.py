@@ -39,7 +39,7 @@ import os
 import secrets
 import subprocess
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, Callable, Dict, Optional
 
 ASSERTION_AUDIENCE = "statefs/token"
@@ -52,7 +52,7 @@ class IdentityFile:
 
     username: str
     alg: str
-    private_key: str  # base64 32-byte seed
+    private_key: str = field(repr=False)  # base64 32-byte seed; never in repr
     public_key: str  # base64 32-byte raw public key
     directory: str = ""  # the installation this key enrolled with (statefs enroll <url>)
 
@@ -155,6 +155,20 @@ class Credentials:
     tenant: Optional[str] = None  # acting tenant; required when in several
     # Last, so a caller that passes the fields above by position is unchanged.
     id_token_source: Optional[Callable[[], str]] = None  # answers a current token in process; asked on every exchange
+
+    # Fields that hold a secret, or a command that may hold one. repr shows
+    # only whether each is set, so a log line or a traceback of a
+    # Credentials never prints it.
+    _SECRET_FIELDS = ("id_token", "id_token_command", "api_key", "password", "identity")
+
+    def __repr__(self) -> str:
+        shown = []
+        for f in fields(self):
+            value = getattr(self, f.name)
+            hidden = f.name in self._SECRET_FIELDS and value is not None
+            shown.append(f"{f.name}=<set>" if hidden else f"{f.name}={value!r}")
+
+        return f"Credentials({', '.join(shown)})"
 
     def configured(self) -> bool:
         return bool(self.uses_id_token() or self.api_key
