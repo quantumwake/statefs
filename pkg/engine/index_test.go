@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/quantumwake/statefs/pkg/index"
 	"github.com/quantumwake/statefs/pkg/types"
@@ -249,6 +251,10 @@ func TestVectorIndexThroughTheEngine(test *testing.T) {
 // A vector index declared over existing data is backfilled, and the blocks
 // that sealed before the declaration get their sidecars from catch-up
 // seals, so the mark reaches the sealed rows rather than staying at -1.
+//
+// The seal of the first three rows is asynchronous. The test waits for it
+// in the manifest before the declaration; otherwise the seal can come after
+// SetIndexes and the mark is still -1 when the test reads it.
 func TestVectorIndexDeclaredLaterGetsSidecars(test *testing.T) {
 	engine := newIndexedEngine(test, test.TempDir())
 	ctx := context.Background()
@@ -256,6 +262,7 @@ func TestVectorIndexDeclaredLaterGetsSidecars(test *testing.T) {
 	appendRows(test, engine, "sessions",
 		types.Record{"embedding": []any{1.0, 0.0}}, types.Record{"embedding": []any{0.0, 1.0}},
 		types.Record{"embedding": []any{-1.0, 0.0}}, types.Record{"embedding": []any{1.0, 1.0}})
+	waitForSealed(test, engine, "sessions", 3)
 	if err := engine.SetIndexes(ctx, "sessions", byEmbedding); err != nil {
 		test.Fatal(err)
 	}
@@ -265,6 +272,48 @@ func TestVectorIndexDeclaredLaterGetsSidecars(test *testing.T) {
 	states, err := engine.IndexStates(ctx, "sessions")
 	if err != nil || states["by_embedding"].BuiltThrough != 2 {
 		test.Fatalf("mark %+v (%v), want 2: the first block of three rows sealed before the declaration", states, err)
+	}
+}
+
+// A seal that commits while a declaration opens the indexes, after the
+// catch-up read the sealed rows and before the Maintainer is in the
+// registry, still reaches the index. Before the fix that seal found nothing
+// open: its block got no sidecar, and the mark stayed at -1 while the index
+// reported ready.
+func TestSealDuringDeclarationReachesTheIndex(test *testing.T) {
+	engine := newIndexedEngine(test, test.TempDir())
+	ctx := context.Background()
+
+	gate := make(chan struct{})
+	engine.beforeSeal = func() { <-gate }
+	appendRows(test, engine, "sessions",
+		types.Record{"embedding": []any{1.0, 0.0}}, types.Record{"embedding": []any{0.0, 1.0}},
+		types.Record{"embedding": []any{-1.0, 0.0}}, types.Record{"embedding": []any{1.0, 1.0}})
+
+	var once sync.Once
+	engine.indexes.afterCatchUp = func(namespace string) {
+		once.Do(func() {
+			close(gate) // the seal of the first three rows goes on now
+			waitForSealed(test, engine, namespace, 3)
+			// Without the fix the seal finishes in this window and its
+			// block is lost. With the fix it waits for the open, so this
+			// wait ends at its bound.
+			for deadline := time.Now().Add(200 * time.Millisecond); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+				if view := engine.loadView(namespace); view == nil || len(view.pending) == 0 {
+					return
+				}
+			}
+		})
+	}
+
+	if err := engine.SetIndexes(ctx, "sessions", byEmbedding); err != nil {
+		test.Fatal(err)
+	}
+
+	waitForRetired(test, engine, "sessions") // the seal, its index call included, is done
+	states, err := engine.IndexStates(ctx, "sessions")
+	if err != nil || states["by_embedding"].BuiltThrough != 2 {
+		test.Fatalf("mark %+v (%v), want 2: the block of three rows sealed during the declaration", states, err)
 	}
 }
 
