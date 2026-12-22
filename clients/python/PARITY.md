@@ -157,6 +157,19 @@ attributes of `statefs_client`.
 | `IndexStateReady` | — | Go-only: compare `indexes(ns)[name]["state"]` with `"ready"` | — |
 | `IndexStateBuilding` | — | Go-only: compare `indexes(ns)[name]["state"]` with `"building"` | — |
 
+## Python-only additions
+
+Calls the Go client does not have. The parley Python package uses them.
+[`tests/test_parity.py`](tests/test_parity.py) checks that each name
+exists.
+
+| Python | Route or use | Test |
+|---|---|---|
+| `Client.tenant_members` | `GET /api/v1/tenant/members` | `test_members_access_user_agent.py::test_tenant_members_answers_the_rows` |
+| `Client.access_seat` | `GET /api/v1/tenant/access/seat`, every page | `test_members_access_user_agent.py::test_access_seat_walks_every_page` |
+| `Client.user_agent` | `Client(user_agent=...)`: the `User-Agent` of every call | `test_members_access_user_agent.py::test_the_user_agent_rides_on_every_call` |
+| `ClientTooOldError` | HTTP 426, `client_too_old` | `test_members_access_user_agent.py::test_client_too_old_raises_with_the_upgrade_steps` |
+
 ## Where the two differ
 
 - Python takes keyword arguments and answers the directory's JSON as dicts.
@@ -176,7 +189,8 @@ attributes of `statefs_client`.
 - `Client(in_cluster=True)` (Go: `Client.InCluster`) uses each member's
   in-cluster control URL for every routed data call, appends included. Go
   uses it for the index calls only. A 307 names the leader's external URL,
-  so an in-cluster `append` asks the directory again instead.
+  so an in-cluster `append` asks the directory again instead, after the
+  same backoff as a 503.
 - `Client(id_token_source=...)` (Go: `Credentials.IDTokenSource`) is a
   callable with no arguments that answers a current token.
 - Every error made from an HTTP answer carries `status` and `body`. Its

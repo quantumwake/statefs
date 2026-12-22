@@ -14,6 +14,7 @@ from .client import Client
 from .credentials import Credentials, IdentityFile
 from .errors import (
     AuthError,
+    ClientTooOldError,
     ConflictError,
     CordonedError,
     DirectoryError,
@@ -54,6 +55,7 @@ __all__ = [
     "printable",
     "same_issuer",
     "AuthError",
+    "ClientTooOldError",
     "ConflictError",
     "CordonedError",
     "DirectoryError",

@@ -33,6 +33,26 @@
   and a 423 had the server's words only), and shows those words through
   `printable`.
 - `delete_namespace` also drops the cached tickets of the namespace.
+- `tenant_members()` lists the seats of the acting tenant
+  (`GET /api/v1/tenant/members`). `access_seat()` yields every namespace a
+  seat reaches, with its owner, page after page
+  (`GET /api/v1/tenant/access/seat`), and stops with an error after
+  `max_pages` pages. Neither is in the Go client.
+- `Client(user_agent=...)` sends that `User-Agent` on every call. The
+  default does not change. A `426 client_too_old` answer raises the new
+  `ClientTooOldError`, which carries `min_version` and the `upgrade`
+  commands.
+- Fix: an in-cluster `append` that gets a 307 waits before it asks the
+  directory for the leader again (0.3 s, 0.6 s, ...), as for a 503.
+- Fix: `namespace`, `set_durability`, `cordon`, `restore_namespace`,
+  `route` and `set_indexes` escape the namespace in the path, as the
+  other methods do. A name that is empty, `.` or `..` is refused before
+  any request.
+- Fix: the over-budget and passphrase refusals, a refused providers list,
+  `DirectoryError` and a live-tail error frame show the server's words
+  through `printable`.
+- Fix: `repr(Credentials(...))` shows each secret field only as `<set>`,
+  and `repr(IdentityFile(...))` leaves out the private key.
 - Fix: with urllib3 1.x, a `query_rows` or `export` answer cut short of
   its `Content-Length` was taken as complete. It is now an error under
   urllib3 1.x and 2.x.

@@ -14,6 +14,7 @@ Two tables in PARITY.md, two checks:
 Skipped where the Go sources are absent (the release tests run from a copy
 of ``tests/``)."""
 
+import inspect
 import re
 from pathlib import Path
 
@@ -158,6 +159,19 @@ def test_every_go_package_name_has_a_row():
 
 def test_every_package_row_is_true():
     check_rows(rows("Package API"), python_has)
+
+
+def test_every_python_only_row_is_true():
+    found = re.findall(r"^\| `([\w.]+)` \|", section("Python-only additions"), re.M)
+    assert found, "found no rows: the pattern is wrong"
+    for name in found:
+        owner, _, attr = name.rpartition(".")
+        if owner == "Client":
+            # a method, or an argument of Client(...)
+            assert hasattr(Client, attr) or attr in inspect.signature(Client).parameters, name
+            continue
+
+        assert python_has(name), name
 
 
 def test_the_shape_lists_name_go_types():

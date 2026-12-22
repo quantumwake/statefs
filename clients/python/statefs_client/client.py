@@ -32,6 +32,7 @@ from .cluster_admin import ClusterAdminMixin
 from .credentials import Credentials, IdentityFile
 from .errors import (
     AuthError,
+    ClientTooOldError,
     ConflictError,
     CordonedError,
     DurabilityNotConfirmed,
@@ -102,6 +103,25 @@ _STATUS_ERRORS = {
 _BODY_KEPT = 8 << 10
 
 
+def _too_old(resp: requests.Response) -> Optional[ClientTooOldError]:
+    """The ClientTooOldError a 426 ``client_too_old`` refusal means, else
+    None (another 426 is a plain error). Only the first 8 KiB are read."""
+    try:
+        out = json.loads(resp.text[:_BODY_KEPT])
+    except ValueError:
+        return None
+
+    if not isinstance(out, dict) or out.get("error") != "client_too_old":
+        return None
+
+    upgrade = out.get("upgrade")
+    upgrade = [str(u) for u in upgrade] if isinstance(upgrade, list) else []
+    err = ClientTooOldError(str(out.get("client") or ""), str(out.get("version") or ""),
+                            str(out.get("min") or ""), str(out.get("message") or ""), upgrade)
+    err.body = resp.text[:_BODY_KEPT]
+    return err
+
+
 def _http_error(resp: requests.Response, over_budget: Optional[OverBudgetError] = None) -> StatefsError:
     """The exception for a refusal: the class its status names (a 503
     budget refusal is ``over_budget``), with ``status`` and ``body`` set."""
@@ -148,6 +168,11 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         in_cluster: for a caller INSIDE the cluster that cannot resolve the
             external member hosts: routed data calls use each member's
             in-cluster control URL where the directory names one.
+        user_agent: the ``User-Agent`` sent on every call (directory, token
+            exchange, enrollment, members, query service), such as
+            ``"parley/0.10.0 (python)"``. None keeps the default of
+            ``requests``. A directory that sets a floor for the client this
+            names answers 426, which raises ``ClientTooOldError``.
     """
 
     def __init__(
@@ -168,6 +193,7 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         session: Optional[requests.Session] = None,
         id_token_source: Optional[Callable[[], str]] = None,
         in_cluster: bool = False,
+        user_agent: Optional[str] = None,
     ):
         self.directory = (directory or os.environ.get("STATEFS_DIRECTORY", "")).rstrip("/")
         # Ladder rung 1: explicit arguments; rungs 2-3 (env, ~/.statefs/identity)
@@ -188,6 +214,7 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         self.domain = domain
         self.timeout = timeout
         self.in_cluster = in_cluster
+        self.user_agent = user_agent
         self._s = session or requests.Session()
         self._leaders: Dict[str, str] = {}  # namespace -> leader base URL
         self._query_url: Optional[str] = None  # resolved tenant query service
@@ -197,6 +224,10 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
 
     def _request(self, method: str, base: str, path: str, auth: str = "control", **kw) -> requests.Response:
         """One HTTP call, with ingress Host-header dialing when configured.
+
+        Every call carries ``user_agent`` when one is set, and a 426
+        ``client_too_old`` raises ``ClientTooOldError`` here, whatever the
+        plane.
 
         ``auth`` says which credentials ride along, by the plane the call
         is on (OPS-1 / SR-37 — the client used to
@@ -211,7 +242,8 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
           ticket-signed (``_data_request``); a bearer or a cluster token
           on them is a credential handed to a host that has no use for it.
         * ``"enrollment"`` — ``/auth/enroll`` and the other calls that carry
-          only what the caller names: nothing of this client. The body or
+          only what the caller names: nothing of this client but its
+          ``user_agent``, which is no credential. The body or
           the named header is the proof. ``"none"`` leaves the caller's own
           session alone; this one takes only its connection settings
           (``_connection_only``), and nothing from ``~/.netrc``.
@@ -233,14 +265,23 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
             session = self._connection_only()
             kw["auth"] = lambda request: request  # in place of ~/.netrc
 
+        if self.user_agent:
+            headers.setdefault("User-Agent", self.user_agent)
+
         if self.ingress and parts.hostname and parts.hostname.endswith(self.domain):
             url = f"{parts.scheme}://{self.ingress}{path}"
             headers["Host"] = parts.hostname
 
-        return session.request(
+        resp = session.request(
             method, url, headers=headers, timeout=timeout,
             allow_redirects=False, **kw,
         )
+        too_old = _too_old(resp) if resp.status_code == 426 else None
+        if too_old:
+            resp.close()
+            raise too_old
+
+        return resp
 
     def _connection_only(self) -> requests.Session:
         """A session that connects as the caller's does (adapters, proxies,

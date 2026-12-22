@@ -192,6 +192,7 @@ lists them, with the few differences.
 | Index management | `index_detail`, `add_index`, `drop_index`, `rebuild_index`, `namespace_columns` |
 | Groups (operator) | `groups`, `group_instances`, `group_namespaces` |
 | Live tail | `events` |
+| Members and access (Python only) | `tenant_members`, `access_seat` |
 
 `events` follows a namespace and gives each batch of rows as it lands.
 A stream ends by itself after some minutes. Open the next one from
@@ -243,6 +244,21 @@ make no request:
 
 `Client(id_token_source=fn)` takes a function that answers a current
 identity provider token. The client calls it on every exchange.
+
+### Members, access and the client's name
+
+These are in the Python client only:
+
+- `tenant_members()` lists the seats of the acting tenant: `username`,
+  `kind`, `is_admin`, and `retired_at` on a retired seat. An admin seat
+  with `manage` gets each full row; another seat gets the live seats.
+- `access_seat(username="")` yields every namespace a seat reaches, page
+  after page, with its `owner`, the `effective` access and the `routes`
+  that give it. It stops with an error after `max_pages` pages (100).
+- `Client(user_agent="parley/0.10.0 (python)")` sends that `User-Agent`
+  on every call. When the directory accepts no client of that name below
+  a version, it answers 426 and the call raises `ClientTooOldError`, with
+  `min_version` and `upgrade` (the commands that bring it up to date).
 
 ## Request caps
 

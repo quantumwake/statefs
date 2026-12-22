@@ -5,10 +5,15 @@ operator's (a cluster token)."""
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 from urllib.parse import urlencode
 
+from .errors import StatefsError
 from .paths import segment
+
+# How many pages access_seat reads before it stops with an error. At the
+# directory's largest page (500 items) this is 50,000 namespaces.
+ACCESS_MAX_PAGES = 100
 
 
 def _team_path(team: str) -> str:
@@ -44,6 +49,76 @@ class TenancyMixin:
             path += "?" + urlencode({"namespace": ns, "username": username})
 
         return self._directory("GET", path).get("grants") or []
+
+    # ── members and access views ───────────────────────────────────────
+
+    def tenant_members(self, tenant: str = "") -> List[Dict[str, Any]]:
+        """The seats of the acting tenant (``GET /api/v1/tenant/members``).
+
+        An admin seat with ``manage``, the operator and an application get
+        each seat's full row: ``username``, ``kind``, ``is_admin``,
+        ``retired_at`` (set on a retired seat), ``created_at``, ``sponsor``
+        and the other membership fields. Any other seat with ``read`` gets
+        the member directory: live seats only, each with ``username``,
+        ``kind``, ``is_admin`` and, where set, ``display_name``,
+        ``given_name``, ``family_name``, ``email``, ``provider_username``
+        and ``sponsor``.
+
+        ``tenant`` names the tenant for an operator or application call
+        (``?tenant=``); a seat always reads its own tenant."""
+        path = "/api/v1/tenant/members"
+        if tenant:
+            path += "?" + urlencode({"tenant": tenant})
+
+        return self._directory("GET", path).get("members") or []
+
+    def access_seat(
+        self,
+        username: str = "",
+        limit: int = 0,
+        max_pages: int = ACCESS_MAX_PAGES,
+        tenant: str = "",
+    ) -> Iterator[Dict[str, Any]]:
+        """Every namespace a seat reaches, page after page
+        (``GET /api/v1/tenant/access/seat``). A generator: it asks for the
+        next page only when the one before is used up.
+
+        Each item has ``namespace``, ``display_name``, ``kind``, ``owner``
+        (the owner's username), ``effective`` (``access``, and ``kinds``:
+        None means no limit) and ``routes`` (each way the seat reaches it:
+        ``owner``, ``admin``, ``operator_pin``, ``sponsor``, ``direct``,
+        ``team``; ``replaced`` marks one that does not count).
+
+        ``username`` "" is the acting seat. Another seat needs an admin
+        seat with ``manage``; otherwise the directory answers 404
+        (``NotFoundError``), as for a seat that does not exist. An operator
+        must name ``username`` and ``tenant``. ``limit`` is the page size
+        (0 = the directory's, at most 500).
+
+        Raises ``StatefsError`` when pages remain after ``max_pages``, or
+        when the directory answers the same cursor twice."""
+        if max_pages < 1:
+            raise StatefsError("access_seat: max_pages must be at least 1")
+
+        cursor = ""
+        for _ in range(max_pages):
+            query = {"username": username, "cursor": cursor, "limit": str(limit) if limit > 0 else "",
+                     "tenant": tenant}
+            query = {k: v for k, v in query.items() if v}
+            path = "/api/v1/tenant/access/seat" + ("?" + urlencode(query) if query else "")
+            out = self._directory("GET", path)
+            yield from out.get("items") or []
+
+            nxt = out.get("next") or ""
+            if not nxt:
+                return
+
+            if nxt == cursor:
+                raise StatefsError(f"access_seat: the directory answered the cursor {cursor!r} again")
+
+            cursor = nxt
+
+        raise StatefsError(f"access_seat: more than {max_pages} pages; pass a larger max_pages")
 
     # ── teams ──────────────────────────────────────────────────────────
 

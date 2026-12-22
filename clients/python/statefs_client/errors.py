@@ -115,6 +115,31 @@ class NoAccountsError(StatefsError):
     """This directory does not serve the account routes."""
 
 
+class ClientTooOldError(StatefsError):
+    """HTTP 426, code ``client_too_old``: the directory accepts no client
+    of this name below ``min_version``. The client names itself with
+    ``Client(user_agent="<name>/<version>")``; today the directory sets a
+    floor for ``parley`` only.
+
+    ``client``, ``version`` and ``min_version`` are the directory's words.
+    ``upgrade`` is the list of commands that bring the client up to date,
+    and ``message`` is the directory's text, which names them too. The
+    error's own text shows them through ``printable``."""
+
+    def __init__(self, client: str, version: str, min_version: str, message: str, upgrade: list):
+        text = message or f"{client} {version} is older than {min_version}, the oldest this directory accepts"
+        if upgrade and not message:
+            text += "; upgrade with: " + " or ".join(upgrade)
+
+        super().__init__(f"HTTP 426: {printable(text)}")
+        self.status = 426
+        self.client = client
+        self.version = version
+        self.min_version = min_version
+        self.message = message
+        self.upgrade = list(upgrade)
+
+
 class DirectoryError(StatefsError):
     """A refusal from an account or person-invitation route. ``code`` is
     the directory's machine code (``no_seat``, ``slug_taken``, ...);
