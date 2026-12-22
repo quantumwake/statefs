@@ -306,6 +306,17 @@ func (c *Client) dropTicket(namespace string) {
 	}
 }
 
+// dropTicketVerb forgets one verb's ticket for namespace, in this process
+// and on disk: a member refused a row kind that the ticket did not allow
+// (RFC-0035), and a new ticket carries the kinds as they are now.
+func (c *Client) dropTicketVerb(namespace, verb string) {
+	c.tickets.mu.Lock()
+	delete(c.tickets.byNS, namespace+"|"+verb)
+	c.tickets.mu.Unlock()
+
+	c.cacheDrop(c.ticketKey(namespace, verb))
+}
+
 // ticketVerbs is every verb a ticket is minted for. A revocation drops
 // all of them: the member refused this namespace's authority, and which
 // verb happened to be asked for says nothing about which others were

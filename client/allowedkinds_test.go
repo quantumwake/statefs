@@ -261,3 +261,113 @@ func TestAppendKindRefusal(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// A nil list is refused before the request: the directory would refuse
+// it too, and an omitted list is more likely a mistake than a wish.
+func TestSetAllowedKindsRefusesANilList(t *testing.T) {
+	d := &recordingDirectory{}
+	srv := httptest.NewServer(d)
+	defer srv.Close()
+	c := New(srv.URL, "cluster", nil)
+
+	for _, rules := range []AllowedKinds{{}, {Everyone: []string{"x"}}, {ByGrant: []string{"x"}}} {
+		if err := c.SetAllowedKinds(context.Background(), "ns", rules); !errors.Is(err, ErrKindListMissing) {
+			t.Fatalf("%+v: err = %v", rules, err)
+		}
+	}
+
+	if len(d.seen) != 0 {
+		t.Fatalf("sent %d requests", len(d.seen))
+	}
+}
+
+// A pointer to a nil slice says "set the kinds", so it goes out as [],
+// never as null: the directory reads null as no field, which keeps them.
+func TestAPointerToANilSliceSendsAnEmptyList(t *testing.T) {
+	d := &recordingDirectory{}
+	srv := httptest.NewServer(d)
+	defer srv.Close()
+	c := New(srv.URL, "", nil)
+	c.Bearer = "tok"
+	ctx := context.Background()
+
+	var none []string
+	if err := c.GrantNamespaceWith(ctx, "bob", "ns", "write", &none); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.SetTeamGrant(ctx, "t", "ns", "write", &none); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(d.seen) != 2 {
+		t.Fatalf("sent %d requests, want 2", len(d.seen))
+	}
+
+	for i, got := range d.seen {
+		if kinds, ok := got.Body["kinds"]; !ok || !reflect.DeepEqual(kinds, []any{}) {
+			t.Fatalf("request %d body = %v, want kinds []", i, got.Body)
+		}
+	}
+}
+
+// After a kind refusal the write ticket is gone, from the map and the
+// disk, so the next call carries the rules as they are now. The read
+// ticket has no kinds and stays.
+func TestAKindRefusalDropsTheWriteTicket(t *testing.T) {
+	c, mints := kindsDirectory(t, `,"kinds":["post.comment"]`)
+	c.Cache = NewDiskCache(t.TempDir(), "me")
+	read := cachedTicket{raw: "r", exp: time.Now().Add(time.Hour), kindsKnown: true}
+	c.rememberTicket("ns|read", read)
+
+	member := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":"kind_not_allowed","error":"record 0: no","kind":"post.decision","row":0}`))
+	}))
+	defer member.Close()
+
+	app := &Appender{c: c, namespace: "ns", url: member.URL}
+	if _, err := app.Append(context.Background(), []types.Record{{"kind": "post.decision"}}); !IsKindNotAllowed(err) {
+		t.Fatalf("err = %v", err)
+	}
+
+	if mints.Load() != 1 {
+		t.Fatalf("mints = %d, want 1: the append is not sent again", mints.Load())
+	}
+
+	c.tickets.mu.Lock()
+	_, inMap := c.tickets.byNS["ns|write"]
+	kept := c.tickets.byNS["ns|read"]
+	c.tickets.mu.Unlock()
+	if _, onDisk := c.cachedTicket("ns", "write"); inMap || onDisk {
+		t.Fatalf("write ticket kept: map %v, disk %v", inMap, onDisk)
+	}
+
+	if kept.raw != read.raw {
+		t.Fatal("the read ticket was dropped too")
+	}
+
+	if _, _, err := c.WriteKinds(context.Background(), "ns"); err != nil || mints.Load() != 2 {
+		t.Fatalf("WriteKinds after the refusal: %v, mints %d; want a new ticket", err, mints.Load())
+	}
+}
+
+// Another refusal keeps the ticket: only a kind refusal says that its
+// kinds can be old.
+func TestAnotherForbiddenKeepsTheWriteTicket(t *testing.T) {
+	c, mints := kindsDirectory(t, `,"kinds":["post.comment"]`)
+	member := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"forbidden"}`))
+	}))
+	defer member.Close()
+
+	app := &Appender{c: c, namespace: "ns", url: member.URL}
+	if _, err := app.Append(context.Background(), []types.Record{{"kind": "post.comment"}}); err == nil || IsKindNotAllowed(err) {
+		t.Fatalf("err = %v", err)
+	}
+
+	if _, _, err := c.WriteKinds(context.Background(), "ns"); err != nil || mints.Load() != 1 {
+		t.Fatalf("WriteKinds: %v, mints %d; want the held ticket", err, mints.Load())
+	}
+}

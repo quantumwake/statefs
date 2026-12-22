@@ -334,13 +334,14 @@ func (c *Client) GrantNamespace(ctx context.Context, username, namespace, access
 
 // GrantNamespaceWith is GrantNamespace with the row kinds of the grant
 // (POST /api/v1/tenant/grants, RFC-0035). kinds nil omits the field, so a
-// write grant keeps the kinds that it has. A non-nil slice replaces them,
-// and an empty one removes them. Only a tenant admin or the operator may
-// send the field, and kinds need access write.
+// write grant keeps the kinds that it has. A non-nil pointer replaces them,
+// and an empty list removes them; a pointer to a nil slice is an empty
+// list. Only a tenant admin or the operator may send the field, also an
+// empty one, and kinds need access write.
 func (c *Client) GrantNamespaceWith(ctx context.Context, username, namespace, access string, kinds *[]string) error {
 	body := map[string]any{"username": username, "namespace": namespace, "access": access}
 	if kinds != nil {
-		body["kinds"] = *kinds
+		body["kinds"] = kindsField(*kinds)
 	}
 
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/tenant/grants", body, nil)
@@ -415,12 +416,14 @@ func (c *Client) RemoveTeamMember(ctx context.Context, team, username string) er
 }
 
 // SetTeamGrant sets a team's access on a namespace. kinds nil omits the
-// field, so the directory stores no kinds. A non-nil slice, including
-// an empty one, sends kinds.
+// field: a new write grant has no kinds, and a write grant that exists
+// keeps its kinds. A non-nil pointer replaces them, and an empty list
+// removes them; a pointer to a nil slice is an empty list. A read grant
+// has no kinds.
 func (c *Client) SetTeamGrant(ctx context.Context, team, namespace, access string, kinds *[]string) error {
 	body := map[string]any{"namespace": namespace, "access": access}
 	if kinds != nil {
-		body["kinds"] = *kinds
+		body["kinds"] = kindsField(*kinds)
 	}
 
 	return c.doJSON(ctx, http.MethodPut, "/api/v1/tenant/teams/"+url.PathEscape(team)+"/grants", body, nil)

@@ -55,12 +55,21 @@ func (c *Client) AllowedKinds(ctx context.Context, namespace string) (*AllowedKi
 	return out.AllowedKinds, nil
 }
 
+// ErrKindListMissing is SetAllowedKinds's own refusal of a nil list. The
+// directory refuses a missing list too, because it is more likely a
+// mistake than a wish to refuse rows; give []string{} for an empty list.
+var ErrKindListMissing = errors.New("client: allowed kinds need both lists (everyone and by_grant); give []string{} for an empty one")
+
 // SetAllowedKinds replaces the rules of namespace
 // (PUT /api/v1/cluster/namespaces/{ns}/allowed-kinds). Both lists are
-// required: give []string{} for an empty one. The directory refuses a nil
-// list. Only a tenant admin or the operator may set rules; the owner of
-// the namespace may not.
+// required: give []string{} for an empty one. A nil list is refused here
+// with ErrKindListMissing, and nothing is sent. Only a tenant admin or the
+// operator may set rules; the owner of the namespace may not.
 func (c *Client) SetAllowedKinds(ctx context.Context, namespace string, rules AllowedKinds) error {
+	if rules.Everyone == nil || rules.ByGrant == nil {
+		return ErrKindListMissing
+	}
+
 	return c.doJSON(ctx, http.MethodPut, allowedKindsRecordPath(namespace)+"/allowed-kinds", rules, nil)
 }
 
@@ -69,6 +78,17 @@ func (c *Client) SetAllowedKinds(ctx context.Context, namespace string, rules Al
 // an error when there are none.
 func (c *Client) ClearAllowedKinds(ctx context.Context, namespace string) error {
 	return c.doJSON(ctx, http.MethodDelete, allowedKindsRecordPath(namespace)+"/allowed-kinds", nil, nil)
+}
+
+// kindsField is a list of kinds as a request sends it: never null. The
+// directory reads a null as no field, which keeps the kinds of a grant,
+// and a caller who gives a list means to set them.
+func kindsField(kinds []string) []string {
+	if kinds == nil {
+		return []string{}
+	}
+
+	return kinds
 }
 
 func allowedKindsRecordPath(namespace string) string {

@@ -856,7 +856,15 @@ func (a *Appender) Append(ctx context.Context, records []types.Record) (types.Ap
 			msg, text := readRefusalBody(resp.Body)
 			resp.Body.Close()
 			plain := fmt.Errorf("append %s: HTTP %d: %s", a.namespace, resp.StatusCode, text)
-			return res, wrapIfKindNotAllowed(plain, resp.StatusCode, msg)
+			err := wrapIfKindNotAllowed(plain, resp.StatusCode, msg)
+			if IsKindNotAllowed(err) {
+				// The ticket's kinds can be older than the rules. Nothing
+				// was stored, and this append is not sent again, but the
+				// next append and WriteKinds mint a new ticket.
+				a.c.dropTicketVerb(a.namespace, ticket.VerbWrite)
+			}
+
+			return res, err
 		}
 	}
 
