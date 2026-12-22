@@ -187,6 +187,52 @@ func TestDeleteNamespaceDropsItsIndexes(test *testing.T) {
 	}
 }
 
+// A reader's first touch of the indexes takes no namespace lock, so a
+// delete can run while that open is in progress. The delete waits for the
+// open, then closes its store and removes the directory. Before the fix
+// the delete removed the directory under the open, and the open then kept
+// a store for a namespace that no longer existed.
+func TestDeleteNamespaceWaitsForAFirstTouchOpen(test *testing.T) {
+	engine := newIndexedEngine(test, test.TempDir())
+	ctx := context.Background()
+	if err := engine.SetIndexes(ctx, "people", byName); err != nil {
+		test.Fatal(err)
+	}
+
+	appendRows(test, engine, "people", types.Record{"name": "alice"}, types.Record{"name": "bob"})
+	engine.closeIndexes("people") // what the idle janitor does
+
+	deleted := make(chan error, 1)
+	var once sync.Once
+	engine.indexes.beforeOpen = func(namespace string) {
+		once.Do(func() {
+			go func() { deleted <- engine.DeleteNamespace(ctx, namespace) }()
+			// Without the fix the delete finishes during the open. With
+			// it the delete waits for the open, so this wait ends at its
+			// bound.
+			select {
+			case err := <-deleted:
+				deleted <- err
+			case <-time.After(200 * time.Millisecond):
+			}
+		})
+	}
+
+	_, release, err := engine.IndexOf(ctx, "people", "by_name") // a reader's first touch
+	release()
+	if err := <-deleted; err != nil {
+		test.Fatal(err)
+	}
+
+	if open := engine.IndexStoresOpen(); open != 0 {
+		test.Fatalf("%d index stores open after the delete (the first touch answered %v)", open, err)
+	}
+
+	if _, statErr := os.Stat(engine.indexDirectory("people")); !os.IsNotExist(statErr) {
+		test.Fatalf("index directory survives a delete that ran during an open: %v (the first touch answered %v)", statErr, err)
+	}
+}
+
 var byEmbedding = []index.Definition{{Name: "by_embedding", Type: "vector", Column: "embedding", Dimensions: 2, Metric: index.MetricCosine, Model: "test-model"}}
 
 func nearestIDs(test *testing.T, engine *Engine, namespace string, query []float32, k int) []int64 {
