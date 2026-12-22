@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+Engine, indexes:
+
+- A seal that commits while a namespace's indexes open now reaches them.
+  Before, a seal that committed after the open read the sealed rows, and
+  before the open finished, was lost to the indexes. A vector index then
+  had no sidecar for that block, and its mark stayed behind the sealed
+  rows while it reported `ready`, until the next seal or a restart. Both
+  opens had the gap: a declaration (`SetIndexes`) and the first use after
+  a restart or an idle close.
+
+  **Cost:** such a seal now waits for the open to finish: one index store
+  open, a backfill of at most `IndexSyncBuildRows` rows, and the catch-up
+  (about 0.9 s at a 17,000-row backlog in a test). With the default serial
+  sealer (`SealWorkers` 1), other namespaces seal inline during that time.
+
+- A namespace delete now waits for an index open that a read started on
+  that namespace. Before, the delete could remove the index directory
+  while the open used it. The open could then keep an index store for a
+  namespace that no longer existed, or lose files under it.
+
+- A declaration that drops or replaces indexes now also waits for an
+  index open that a read started. Before, the same overlap as for a
+  delete was possible.
+
 ## v0.7.6 (2026-12-21)
 
 Two things need your attention before you update: where a password or a key signs

@@ -200,22 +200,21 @@ func (e *Engine) SetIndexes(ctx context.Context, namespace string, definitions [
 	lock.Lock()
 	defer lock.Unlock()
 
-	// The open lock, before openMu as in openMaintainerLocked: a seal that
-	// commits during this open waits for the registry store below, so its
-	// block reaches the new Maintainer (acquireForSeal).
+	// A declaration change closes the namespace's store and opens a new one
+	// in its place, or removes the directory for a drop. The namespace write
+	// lock alone does not make that atomic against a READ: a lookup takes no
+	// namespace lock, so its first touch (acquireOpenIndex →
+	// openMaintainerLocked) could open the same directory in the gap, or
+	// while the directory goes. The namespace's open lock keeps that touch
+	// out, because openMaintainerLocked holds it across its whole open. It
+	// also makes a seal that commits during this open wait for the registry
+	// store below, so its block reaches the new Maintainer (acquireForSeal).
 	openLock := e.indexes.openLock(namespace)
 	openLock.Lock()
 	defer openLock.Unlock()
 
-	// A declaration change closes the namespace's store and opens a new one
-	// in its place. The namespace write lock alone does not make that pair
-	// atomic against a READ: a lookup takes no namespace lock, so its first
-	// touch (acquireOpenIndex → openMaintainerLocked) could open the same
-	// directory in the gap between the two and both opens would then fail —
-	// two Pebble opens on one directory answer "lock held by current
-	// process". openMu is the lock openMaintainerLocked already takes to
-	// open, so holding it across the whole close-and-reopen is what makes
-	// this atomic against that touch.
+	// openMu after the open lock, as in openMaintainerLocked. It guards the
+	// registry only; since PERF-4 no open holds it across the open itself.
 	e.indexes.openMu.Lock()
 	defer e.indexes.openMu.Unlock()
 
@@ -487,11 +486,12 @@ func (e *Engine) holdOpenEntry(namespace string) (*openIndex, bool) {
 }
 
 // openMaintainerLocked opens namespace's declared indexes and installs
-// them in the registry, under openMu so two callers racing to touch the
-// same new namespace do not both pay for an Open. Returns having done
-// nothing (not an error) when another goroutine already won that race, or
-// the namespace declares nothing — acquireOpenIndex's loop reads either
-// outcome off the registry on its next pass.
+// them in the registry, under the namespace's open lock (openLock), so two
+// callers racing to touch the same new namespace do not both pay for an
+// Open. openMu guards only its registry looks and the store. Returns
+// having done nothing (not an error) when another goroutine already won
+// that race, or the namespace declares nothing — acquireOpenIndex's loop
+// reads either outcome off the registry on its next pass.
 func (e *Engine) openMaintainerLocked(ctx context.Context, namespace string) error {
 	if e.indexes.known(namespace) {
 		return nil
@@ -837,6 +837,12 @@ func (e *Engine) indexOnSeal(ctx context.Context, namespace string, rowStart, ro
 //
 // The seal lock comes before the open lock here, as in commitInstall, and
 // no open takes a seal lock, so the wait cannot close a cycle.
+//
+// The cost: the seal waits for the whole open, which is one store open, a
+// backfill of at most IndexSyncBuildRows rows and the catch-up (about 0.9 s
+// at a 17,000-row backlog in a test). The default serial sealer has one
+// goroutine for every namespace, so other namespaces seal inline for that
+// time. With SealWorkers above one, the other workers go on sealing.
 func (e *Engine) acquireForSeal(namespace string) (index.Maintainer, func(), bool) {
 	if maintainer, release, found := e.acquireIfOpen(namespace); found {
 		return maintainer, release, true
