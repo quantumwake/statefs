@@ -11,6 +11,7 @@ import (
 	"github.com/quantumwake/statefs/cluster/pkg/api"
 	"github.com/quantumwake/statefs/cluster/pkg/cluster"
 	"github.com/quantumwake/statefs/cluster/pkg/inmem"
+	"github.com/quantumwake/statefs/pkg/admit"
 )
 
 // newFloorDirectory is a directory with the read gate on and the floors
@@ -115,6 +116,9 @@ func TestTheFloorComparesVersions(t *testing.T) {
 		{"parley/0.10.0-rc.1", true},
 		{"parley/0.9.3 (darwin; arm64)", true},
 		{"parley/0.9.3+build.5", true},
+		{"parley/0.9.3+exp.sha.5114f85", true},
+		{"parley/0.9.3-0", true},
+		{"parley/0.10.0-rc.0", true},
 		{"parley/0.10.0", false},
 		{"parley/v0.10.0", false},
 		{"parley/0.10.0+build.5", false},
@@ -169,6 +173,14 @@ func TestAClientThatIsNotAnOldParleyIsNotRefused(t *testing.T) {
 		"parley/0.9.3-",                   // an empty pre-release
 		"parley/0.9.3-rc..1",              // an empty identifier
 		"parley/0.9.3-rc_1",               // a character that is not allowed
+		"parley/0.9.3+",                   // empty build metadata
+		"parley/0.9.3+a..b",               // an empty identifier in build metadata
+		"parley/0.9.3+a_b",                // a character that is not allowed in build metadata
+		"parley/0.9.3+<script>",           // not build metadata
+		"parley/00.9.3",                   // a leading zero
+		"parley/0.09.3",                   // a leading zero
+		"parley/0.9.03",                   // a leading zero
+		"parley/0.9.3-rc.01",              // a leading zero in a numeric pre-release identifier
 		"parley/99999999999999999999.0.0", // too large
 		"parley/0.9.3-" + strings.Repeat("a", 70), // longer than a version may be: not read
 	} {
@@ -185,11 +197,58 @@ func TestNoFloorRefusesNothing(t *testing.T) {
 		"statefs.ai=1.2.0", // a floor for another client
 		"parley=latest",    // a floor that is not a version
 		"parley=0.10",      // a floor that is not x.y.z
+		"parley=0.010.0",   // a floor with a leading zero
+		"parley=0.10.0+",   // a floor with empty build metadata
 	} {
 		ts := newFloorDirectory(t, floors)
 		resp, body := send(t, ts, http.MethodGet, gated, "parley/0.0.1")
 		if resp.StatusCode == http.StatusUpgradeRequired {
 			t.Errorf("floors %q: 426, want no change: %s", floors, body)
 		}
+	}
+}
+
+// TestTheProbesAreNeverMetered: the rate limiter skips the same requests as
+// the floor. A CORS preflight is answered by the CORS layer before the
+// floor, so this is the test of its exemption.
+func TestTheProbesAreNeverMetered(t *testing.T) {
+	dir := inmem.NewDirectory()
+	reg := inmem.NewRegistry()
+	router := cluster.NewRouter(dir, reg, cluster.NewConsistentHash(0), discard())
+	srv := api.New(router, reg, dir, "", discard())
+	srv.RateLimiter = admit.New(admit.Config{Rate: 0.001, Burst: 3})
+	srv.TrustedProxies = mustDirProxies(t)
+	srv.ChosenIDs = api.ChosenIDsAny
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	do := func(method, path string) int {
+		req, _ := http.NewRequest(method, ts.URL+path, nil)
+		req.Header.Set("X-Forwarded-For", "7.7.7.7")
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, r := range []struct{ method, path string }{
+		{http.MethodOptions, gated},
+		{http.MethodGet, "/health"},
+		{http.MethodGet, "/readyz"},
+	} {
+		for i := 0; i < 10; i++ {
+			if got := do(r.method, r.path); got == http.StatusTooManyRequests {
+				t.Fatalf("%s %s was metered: 429 at call %d", r.method, r.path, i+1)
+			}
+		}
+	}
+	// The same caller is metered on another route: the limiter is on.
+	limited := false
+	for i := 0; i < 6 && !limited; i++ {
+		limited = do(http.MethodGet, gated) == http.StatusTooManyRequests
+	}
+	if !limited {
+		t.Fatal("the limiter refused nothing: the test does not test it")
 	}
 }

@@ -64,3 +64,20 @@ func TestUserAgentVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestParseVersion(t *testing.T) {
+	valid := []string{"0.0.0", "1.2.3", "v1.2.3", "10.20.30", "1.0.0-0", "1.0.0-alpha-a.b-c", "1.0.0-x.7.z.92",
+		"1.0.0+20130313144700", "1.0.0-beta+exp.sha.5114f85", "1.0.0+21AF26D3---117B344092BD", "1.0.0+001"}
+	for _, s := range valid {
+		if _, ok := parseVersion(s); !ok {
+			t.Errorf("%q: not a version, want one", s)
+		}
+	}
+	invalid := []string{"", "v", "1", "1.2", "1.2.3.4", "01.2.3", "1.02.3", "1.2.03", "1.2.3-", "1.2.3+",
+		"1.2.3-01", "1.2.3-a..b", "1.2.3+a..b", "1.2.3+a_b", "1.2.3-a_b", "-1.2.3", "+1.2.3", "1.2.3 ", "1._2.3", "vv1.2.3"}
+	for _, s := range invalid {
+		if _, ok := parseVersion(s); ok {
+			t.Errorf("%q: a version, want none", s)
+		}
+	}
+}

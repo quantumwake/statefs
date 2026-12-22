@@ -9,8 +9,13 @@
   request with `User-Agent: parley/<v>` below it answers `426
   client_too_old`. The body names the two versions and the commands that
   upgrade parley, also as plain text in `message`. The version route, the
-  health routes, other clients, and a version that is not `x.y.z` are not
-  refused. With no parley floor, nothing changes. Production sets none.
+  health routes, other clients, and a version that is not a semantic
+  version are not refused. With no parley floor, nothing changes.
+  Production sets none.
+
+  **It stops parley 0.10.0 and later only.** An earlier parley names
+  itself on almost no call, so a floor cannot stop it. It sees the floor
+  only as a warning at the start of a session.
 
 ### Fixed
 

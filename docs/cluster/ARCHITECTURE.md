@@ -225,13 +225,18 @@ than its floor does not know to read the floor, so a request whose
  "upgrade": ["parley upgrade", "curl -fsSL …/install.sh | sh", "claude plugin update parley@parley"]}
 ```
 
-- The order is the order of semantic versions, and a leading `v` on either
-  side is allowed. A pre-release is below its release (`0.10.0-rc.1` <
-  `0.10.0`).
+- The order is the order of semantic versions 2.0.0, and a leading `v` on
+  either side is allowed. A pre-release is below its release
+  (`0.10.0-rc.1` < `0.10.0`). Build metadata (`+…`) must be valid, and has
+  no order. A number with a leading zero is not a version.
+- It stops parley 0.10.0 and later only: an earlier parley sends
+  `parley/<v>` on almost no call (its directory calls go out as
+  `Go-http-client/1.1`), so it sees the floor only as a warning at the
+  start of a session.
 - Never refused: `GET`/`HEAD /api/v1/version`, `/health`, `/readyz` and a
   CORS preflight; a request with no user agent or another first product; a
-  version that is not `x.y.z`, such as a development build.
-- A parley floor that is not `x.y.z` refuses nothing, and is logged once
+  version that is not a semantic version, such as a development build.
+- A parley floor that is not a semantic version refuses nothing, and is logged once
   with a `Warn` at startup.
 - The check (`clientFloor`, `cluster/pkg/api/clientfloor.go`) runs after
   admission control and CORS, before any credential check. The answer has

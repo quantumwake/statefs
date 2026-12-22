@@ -13,13 +13,20 @@ import (
 // it too: a request with "User-Agent: parley/<v>", with <v> below
 // min_clients.parley, gets 426 client_too_old and the commands that upgrade.
 //
+// The rule stops only a parley that names itself on each call: parley 0.10.0
+// and later. An earlier parley sends "parley/<v>" on almost no call (its
+// directory calls go out as "Go-http-client/1.1"), so a floor cannot stop it;
+// it sees the floor only as a warning at the start of a session.
+//
 // What is never refused:
 //   - the version route, the liveness and readiness routes, and a CORS
 //     preflight: a client must always learn its floor;
 //   - a request with no parley user agent: the directory cannot tell its
 //     version, and a refusal would stop every other client;
-//   - a version, or a floor, that does not parse as x.y.z: a development
-//     build or a typo in the floor never locks a client out.
+//   - a version, or a floor, that is not a semantic version (x.y.z, with
+//     no leading zeros, an optional pre-release and an optional build
+//     metadata): a development build or a typo in the floor never locks a
+//     client out.
 //
 // The floor is read once, when Handler is called, from MinClientVersions.
 // A change of the floor is a change of the values and a restart, with no new
@@ -93,13 +100,15 @@ func (s *Server) clientFloor(next http.Handler) http.Handler {
 	})
 }
 
-// tooOldMessage is the refusal in plain text. An older parley prints only
-// this, so it names the commands too.
+// tooOldMessage is the refusal in plain text. It names the commands too, so
+// a client that shows the error text of an answer but does not read
+// "upgrade" still shows them. (parley 0.9.2 shows neither: for
+// /auth/providers it prints only the status line, "426 Upgrade Required".)
 func tooOldMessage(version, floor string) string {
 	return fmt.Sprintf("parley %s is older than %s, the oldest version that this directory accepts. "+
-		"Upgrade parley, then try again: %s (or, from parley 0.10.0, %s). "+
+		"Upgrade parley, then try again: %s (or: %s). "+
 		"In Claude Code, then run: %s.",
-		version, floor, floorUpgrade[1], floorUpgrade[0], floorUpgrade[2])
+		version, floor, floorUpgrade[0], floorUpgrade[1], floorUpgrade[2])
 }
 
 // isProbe reports whether r is a request that no client rule may stop: the
@@ -134,18 +143,25 @@ type version struct {
 	pre  []string
 }
 
-// parseVersion reads "x.y.z", with an optional "v" before it, an optional
-// "-pre.release" and an optional "+build". Anything else answers false.
+// parseVersion reads a semantic version 2.0.0: "x.y.z", with an optional
+// "v" before it, an optional "-pre.release" and an optional "+build". A
+// number has no leading zero. Anything else answers false.
 func parseVersion(text string) (version, bool) {
 	var v version
 	text = strings.TrimPrefix(text, "v")
-	text, _, _ = strings.Cut(text, "+")
+	text, build, hasBuild := strings.Cut(text, "+")
+	if hasBuild && !identifiers(build, false) {
+		return v, false
+	}
 	core, pre, hasPre := strings.Cut(text, "-")
 	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
 		return v, false
 	}
 	for i, p := range parts {
+		if leadingZero(p) {
+			return v, false
+		}
 		// ParseUint in base 10 takes digits only: no sign, no "_".
 		n, err := strconv.ParseUint(p, 10, 64)
 		if err != nil {
@@ -156,14 +172,29 @@ func parseVersion(text string) (version, bool) {
 	if !hasPre {
 		return v, true
 	}
-	ids := strings.Split(pre, ".")
-	for _, id := range ids {
-		if !preIdentifier(id) {
-			return v, false
+	if !identifiers(pre, true) {
+		return v, false
+	}
+	v.pre = strings.Split(pre, ".")
+	return v, true
+}
+
+// identifiers reports whether s is identifiers joined by ".": each one is
+// letters, digits and "-", at least one character. In a pre-release
+// (numeric), an identifier of digits only has no leading zero.
+func identifiers(s string, numeric bool) bool {
+	for _, id := range strings.Split(s, ".") {
+		if !identifier(id) || numeric && allDigits(id) && leadingZero(id) {
+			return false
 		}
 	}
-	v.pre = ids
-	return v, true
+	return true
+}
+
+// leadingZero reports whether the number p starts with a 0 that is not the
+// whole number.
+func leadingZero(p string) bool {
+	return len(p) > 1 && p[0] == '0'
 }
 
 // less reports whether v comes before o in the order of semantic versions:
@@ -205,9 +236,9 @@ func preLess(a, b string) bool {
 	return a < b
 }
 
-// preIdentifier reports whether id is one identifier of a pre-release:
-// letters, digits and "-", at least one.
-func preIdentifier(id string) bool {
+// identifier reports whether id is one identifier of a pre-release or of
+// build metadata: letters, digits and "-", at least one.
+func identifier(id string) bool {
 	if id == "" {
 		return false
 	}
