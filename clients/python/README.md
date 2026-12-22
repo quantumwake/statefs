@@ -175,6 +175,91 @@ res = client.export("sessions", "SELECT * FROM rows WHERE day = '2026-12-01'", "
 print(res["bytes"], res["rows"])
 ```
 
+## Administration, accounts and the live tail
+
+The client offers each method of the Go client. [`PARITY.md`](https://github.com/quantumwake/statefs/blob/main/clients/python/PARITY.md)
+lists them, with the few differences.
+
+| Task | Methods |
+|---|---|
+| Grants | `grant_namespace`, `revoke_namespace`, `list_grants`, `list_grants_where` |
+| Teams | `list_teams`, `create_team`, `rename_team`, `delete_team`, `add_team_member`, `remove_team_member`, `set_team_grant`, `delete_team_grant` |
+| Sign-in and keys | `providers`, `whoami`, `enroll`, `redeem`, `register_public_key` |
+| Invitations (machines) | `mint_invitation`, `invitations`, `revoke_invitation` |
+| Accounts and organizations (people) | `ensure_account`, `read_account`, `create_org`, `redeem_invitation`, `invite_person` |
+| Tenants (operator) | `tenants`, `create_tenant`, `delete_tenant` |
+| Namespaces | `resolve`, `create_namespace_with`, `find_by_owner`, `enrich_scope`, `delete_namespace_result` |
+| Index management | `index_detail`, `add_index`, `drop_index`, `rebuild_index`, `namespace_columns` |
+| Groups (operator) | `groups`, `group_instances`, `group_namespaces` |
+| Live tail | `events` |
+| Members and access (Python only) | `tenant_members`, `access_seat` |
+
+`events` follows a namespace and gives each batch of rows as it lands.
+A stream ends by itself after some minutes. Open the next one from
+`stream.position`:
+
+```python
+position = client.head(ns)
+while True:
+    stream = client.events(ns, start=position)
+    for offset, rows in stream:
+        handle(offset, rows)
+
+    position = stream.position
+```
+
+A member without a live tail raises `EventsUnsupportedError`; use `scan`.
+
+### Replica reads
+
+`head`, `scan`, `read_df` and `events` read the leader. With `read_mode`
+a replica may serve the read. A replica can be behind the leader, so
+`at_least` excludes a replica that reported less than that position:
+
+```python
+from statefs_client import ReadMode
+
+rows = list(client.scan(ns, read_mode=ReadMode.REPLICA_FIRST, at_least=written))
+```
+
+`ReadMode.REPLICA_FIRST` uses a replica, and the leader only when no
+replica qualifies. `ReadMode.ANY` uses any eligible member. To choose the
+member yourself, `client.target(ns).read_url_for(mode, at_least)`.
+
+A program that runs inside the cluster and cannot resolve the external
+member hosts passes `Client(..., in_cluster=True)`.
+
+### Sign-in helpers
+
+The functions the Go CLI uses for a sign-in are in the package. They
+make no request:
+
+| Function | Use |
+|---|---|
+| `pick_provider(client.providers(), issuer="")` | the sign-in provider to use |
+| `account_orgs(account)`, `pick_org(slugs, asked, current)` | the organization to act in |
+| `parse_invitation(text)` | the code in a pasted invitation link |
+| `choose_tenants(err)` | the tenants a "choose a tenant" refusal lists |
+| `printable(text)` | a server's words, safe to show in a terminal |
+
+`Client(id_token_source=fn)` takes a function that answers a current
+identity provider token. The client calls it on every exchange.
+
+### Members, access and the client's name
+
+These are in the Python client only:
+
+- `tenant_members()` lists the seats of the acting tenant: `username`,
+  `kind`, `is_admin`, and `retired_at` on a retired seat. An admin seat
+  with `manage` gets each full row; another seat gets the live seats.
+- `access_seat(username="")` yields every namespace a seat reaches, page
+  after page, with its `owner`, the `effective` access and the `routes`
+  that give it. It stops with an error after `max_pages` pages (100).
+- `Client(user_agent="parley/0.10.0 (python)")` sends that `User-Agent`
+  on every call. When the directory accepts no client of that name below
+  a version, it answers 426 and the call raises `ClientTooOldError`, with
+  `min_version` and `upgrade` (the commands that bring it up to date).
+
 ## Request caps
 
 A member refuses rather than queues when a request is over a cap, and

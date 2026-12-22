@@ -22,13 +22,35 @@ from __future__ import annotations
 import json
 import os
 import time
-from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Tuple
 from urllib.parse import urlencode, urlsplit
 
 import requests
 
+from .accounts import AccountsMixin
+from .cluster_admin import ClusterAdminMixin
 from .credentials import Credentials, IdentityFile
+from .errors import (
+    AuthError,
+    ClientTooOldError,
+    ConflictError,
+    CordonedError,
+    DurabilityNotConfirmed,
+    LeadershipUnsettled,
+    NotFoundError,
+    NotServableError,
+    OverBudgetError,
+    PassphraseRequiredError,
+    StatefsError,
+    TooLargeError,
+    UnauthenticatedError,
+    printable,
+)
+from .events import EventsMixin
+from .paths import ns_path, segment
 from .query_stream import QueryStreamMixin
+from .routing import ReadMode, Target
+from .tenancy import TenancyMixin
 from .tickets import NO_ROUTE, TicketCache, minting_off, sign_headers
 
 Record = Dict[str, Any]
@@ -37,64 +59,6 @@ Record = Dict[str, Any]
 # pages postings at 10,000, and that many positions on a query line is
 # past what servers and proxies accept, so `rows` asks in batches.
 ROWS_PER_REQUEST = 256
-
-
-class StatefsError(Exception):
-    """Base error: unexpected HTTP answers land here with status + body."""
-
-
-class AuthError(StatefsError):
-    """Login refused, or a scoped call without a valid bearer (401/403)."""
-
-
-class NotFoundError(StatefsError):
-    """Namespace not pinned / unknown resource (404)."""
-
-
-class CordonedError(StatefsError):
-    """The namespace's writes are frozen (423)."""
-
-
-class LeadershipUnsettled(StatefsError):
-    """Leadership did not settle within the bounded retries."""
-
-
-class OverBudgetError(StatefsError):
-    """One of the member's two budget refusals is already spent —
-    HTTP 503, code "over_memory_budget" (2026-09-18 incident: the
-    block-load memory budget, already spent by other in-flight reads) or
-    "over_write_budget" (RFC-0022 D-M8: the member-wide unsealed-bytes
-    budget, already spent by other appends). Both are wrapped identically:
-    transient, retry_after names how long the member itself suggested
-    waiting (its own Retry-After header; None if it sent none). This
-    client never retries it automatically — a plain 503 is otherwise
-    "leadership in motion" on append (see Client.append), and
-    re-resolving/retrying a budget refusal would be wasted work that also
-    hides the refusal from the caller, who owns whatever policy comes
-    next."""
-
-    def __init__(self, message: str, retry_after: Optional[float]):
-        super().__init__(message)
-        self.retry_after = retry_after
-
-
-class TooLargeError(StatefsError):
-    """An append was refused as too large — HTTP 413, code
-    "append_too_large" (over APPEND_MAX_BYTES), "append_too_many_rows"
-    (over APPEND_MAX_ROWS), or "row_too_large" (RFC-0022 D-M9: one record
-    over APPEND_MAX_ROW_BYTES — the message names that record's index), or
-    a body an in-front proxy refused before it ever reached a member (no
-    "code" field, but still HTTP 413)."""
-
-
-class DurabilityNotConfirmed(StatefsError):
-    """A sync append is leader-durable and replicating, but the replica
-    quorum did not confirm within the leader's timeout. ``result`` holds
-    the leader-side append result; blind retries would duplicate rows."""
-
-    def __init__(self, message: str, result: Optional[dict]):
-        super().__init__(message)
-        self.result = result
 
 
 def _encode_kind(value: Any) -> Tuple[str, str]:
@@ -122,7 +86,79 @@ def _encode_kind(value: Any) -> Tuple[str, str]:
     raise StatefsError(f"unsupported key type {type(value).__name__}")
 
 
-class Client(QueryStreamMixin):
+# HTTP status → the exception it raises. 413 is append_too_large,
+# append_too_many_rows or row_too_large (RFC-0022 D-M9), or an in-front
+# proxy's own 413 with no "code" field: either way, too large.
+_STATUS_ERRORS = {
+    401: UnauthenticatedError,
+    403: AuthError,
+    404: NotFoundError,
+    409: ConflictError,
+    413: TooLargeError,
+    423: CordonedError,
+    507: NotServableError,
+}
+
+# How much of a refusal body an error keeps (Go: refusalBodyLimit).
+_BODY_KEPT = 8 << 10
+
+
+def _body_head(resp: requests.Response) -> str:
+    """At most the first 8 KiB of a refusal's body, read once: a streamed
+    answer is not read past it, so a huge refusal body costs no memory."""
+    kept = getattr(resp, "_statefs_head", None)
+    if kept is not None:
+        return kept
+
+    if not isinstance(resp, requests.Response) or resp._content is not False:
+        # already read, or built in memory: the text is there
+        kept = (getattr(resp, "text", "") or "")[:_BODY_KEPT]
+    else:
+        try:
+            raw = next(resp.iter_content(_BODY_KEPT), b"")
+        except (requests.RequestException, AttributeError):
+            raw = b""
+        kept = raw[:_BODY_KEPT].decode(resp.encoding or "utf-8", "replace")
+
+    try:
+        resp._statefs_head = kept
+    except AttributeError:
+        pass
+    return kept
+
+
+def _too_old(resp: requests.Response) -> Optional[ClientTooOldError]:
+    """The ClientTooOldError a 426 ``client_too_old`` refusal means, else
+    None (another 426 is a plain error). Only the first 8 KiB are read."""
+    try:
+        out = json.loads(_body_head(resp))
+    except ValueError:
+        return None
+
+    if not isinstance(out, dict) or out.get("error") != "client_too_old":
+        return None
+
+    upgrade = out.get("upgrade")
+    upgrade = [str(u) for u in upgrade] if isinstance(upgrade, list) else []
+    err = ClientTooOldError(str(out.get("client") or ""), str(out.get("version") or ""),
+                            str(out.get("min") or ""), str(out.get("message") or ""), upgrade)
+    err.body = _body_head(resp)
+    return err
+
+
+def _http_error(resp: requests.Response, over_budget: Optional[OverBudgetError] = None) -> StatefsError:
+    """The exception for a refusal: the class its status names (a 503
+    budget refusal is ``over_budget``), with ``status`` and ``body`` set.
+    Only the first 8 KiB of the body are read."""
+    body = _body_head(resp)
+    err = over_budget or _STATUS_ERRORS.get(resp.status_code, StatefsError)(
+        f"HTTP {resp.status_code}: {printable(body[:200])}")
+    err.status = resp.status_code
+    err.body = body
+    return err
+
+
+class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryStreamMixin):
     """One statefs cluster: directory + its groups.
 
     Args:
@@ -150,6 +186,18 @@ class Client(QueryStreamMixin):
             ``statefs.localhost``).
         timeout: per-request timeout, seconds.
         session: inject a preconfigured requests.Session (tests).
+        id_token_source: a callable that answers a current identity
+            provider token, asked on every exchange — the in-process form
+            of ``id_token_command`` (no shell). It must never prompt, and
+            an error it raises must not carry the token.
+        in_cluster: for a caller INSIDE the cluster that cannot resolve the
+            external member hosts: routed data calls use each member's
+            in-cluster control URL where the directory names one.
+        user_agent: the ``User-Agent`` sent on every call (directory, token
+            exchange, enrollment, members, query service), such as
+            ``"parley/0.10.0 (python)"``. None keeps the default of
+            ``requests``. A directory that sets a floor for the client this
+            names answers 426, which raises ``ClientTooOldError``.
     """
 
     def __init__(
@@ -168,6 +216,9 @@ class Client(QueryStreamMixin):
         domain: str = "statefs.localhost",
         timeout: float = 30.0,
         session: Optional[requests.Session] = None,
+        id_token_source: Optional[Callable[[], str]] = None,
+        in_cluster: bool = False,
+        user_agent: Optional[str] = None,
     ):
         self.directory = (directory or os.environ.get("STATEFS_DIRECTORY", "")).rstrip("/")
         # Ladder rung 1: explicit arguments; rungs 2-3 (env, ~/.statefs/identity)
@@ -175,7 +226,8 @@ class Client(QueryStreamMixin):
         # takes the environment but never the default identity file.
         self.credentials = Credentials(api_key=api_key, username=username, password=password,
                                        key_file=key_file, tenant=tenant,
-                                       id_token=id_token, id_token_command=id_token_command)
+                                       id_token=id_token, id_token_command=id_token_command,
+                                       id_token_source=id_token_source)
         if not self.credentials.configured() and not token:
             self.credentials = Credentials.from_env(default_file=not cluster_token)
 
@@ -186,6 +238,8 @@ class Client(QueryStreamMixin):
         self.ingress = ingress
         self.domain = domain
         self.timeout = timeout
+        self.in_cluster = in_cluster
+        self.user_agent = user_agent
         self._s = session or requests.Session()
         self._leaders: Dict[str, str] = {}  # namespace -> leader base URL
         self._query_url: Optional[str] = None  # resolved tenant query service
@@ -195,6 +249,10 @@ class Client(QueryStreamMixin):
 
     def _request(self, method: str, base: str, path: str, auth: str = "control", **kw) -> requests.Response:
         """One HTTP call, with ingress Host-header dialing when configured.
+
+        Every call carries ``user_agent`` when one is set, and a 426
+        ``client_too_old`` raises ``ClientTooOldError`` here, whatever the
+        plane.
 
         ``auth`` says which credentials ride along, by the plane the call
         is on (OPS-1 / SR-37 — the client used to
@@ -208,9 +266,11 @@ class Client(QueryStreamMixin):
         * ``"none"`` — a member's data plane: nothing. Those calls are
           ticket-signed (``_data_request``); a bearer or a cluster token
           on them is a credential handed to a host that has no use for it.
-        * ``"enrollment"`` — ``/auth/enroll``: nothing, whoever calls. Its
-          token is the proof. ``"none"`` leaves the caller's own session
-          alone; this one takes only its connection settings
+        * ``"enrollment"`` — ``/auth/enroll`` and the other calls that carry
+          only what the caller names: nothing of this client but its
+          ``user_agent``, which is no credential. The body or
+          the named header is the proof. ``"none"`` leaves the caller's own
+          session alone; this one takes only its connection settings
           (``_connection_only``), and nothing from ``~/.netrc``.
         """
         parts = urlsplit(base)
@@ -230,14 +290,23 @@ class Client(QueryStreamMixin):
             session = self._connection_only()
             kw["auth"] = lambda request: request  # in place of ~/.netrc
 
+        if self.user_agent:
+            headers.setdefault("User-Agent", self.user_agent)
+
         if self.ingress and parts.hostname and parts.hostname.endswith(self.domain):
             url = f"{parts.scheme}://{self.ingress}{path}"
             headers["Host"] = parts.hostname
 
-        return session.request(
+        resp = session.request(
             method, url, headers=headers, timeout=timeout,
             allow_redirects=False, **kw,
         )
+        too_old = _too_old(resp) if resp.status_code == 426 else None
+        if too_old:
+            resp.close()
+            raise too_old
+
+        return resp
 
     def _connection_only(self) -> requests.Session:
         """A session that connects as the caller's does (adapters, proxies,
@@ -280,7 +349,7 @@ class Client(QueryStreamMixin):
             except ValueError:
                 retry_after = None
 
-        return OverBudgetError(f"HTTP 503: {resp.text[:200]}", retry_after)
+        return OverBudgetError(f"HTTP 503: {printable(resp.text[:200])}", retry_after)
 
     @staticmethod
     def _refuse_redirect(resp: requests.Response) -> None:
@@ -291,30 +360,38 @@ class Client(QueryStreamMixin):
             raise StatefsError(f"HTTP {resp.status_code}: a redirect to {resp.headers.get('Location', '')!r}, "
                                "which this client does not follow")
 
+    def _authed(self, method: str, base: str, path: str, auth: str = "control", **kw) -> requests.Response:
+        """``_request`` for the directory and the query service, with ONE
+        refresh-and-retry on 401. A 401 is refused at authentication, so a
+        retried write is safe. A pre-issued token cannot be refreshed."""
+        resp = self._request(method, base, path, auth=auth, **kw)
+        if resp.status_code != 401 or self._pre_issued or not self.credentials.configured():
+            return resp
+
+        resp.close()
+        self._drop_bearer()
+        return self._request(method, base, path, auth=auth, **kw)
+
+    def _directory(self, method: str, path: str, **kw) -> Any:
+        """One JSON call to the directory on the control plane."""
+        resp = self._authed(method, self.directory, path, **kw)
+        self._refuse_redirect(resp)
+        return self._json(resp)
+
+    def _forget_owner(self, ns: str) -> None:
+        """Forget who serves ``ns``: the leader, and the tickets."""
+        self._leaders.pop(ns, None)
+        self._tickets.drop(f"{ns}|read")
+        self._tickets.drop(f"{ns}|write")
+
     def _json(self, resp: requests.Response) -> Any:
-        over_budget = self._over_budget(resp)
-        if over_budget:
-            raise over_budget
+        """A 2xx answer's JSON, or the error its status means. Every error
+        carries ``status`` and ``body``; its message shows the server's
+        words through ``printable``."""
+        if resp.status_code < 400:
+            return resp.json()
 
-        if resp.status_code in (401, 403):
-            raise AuthError(f"HTTP {resp.status_code}: {resp.text[:200]}")
-
-        if resp.status_code == 404:
-            raise NotFoundError(resp.text[:200])
-
-        if resp.status_code == 423:
-            raise CordonedError(resp.text[:200])
-
-        if resp.status_code == 413:
-            # append_too_large / append_too_many_rows / row_too_large
-            # (RFC-0022 D-M9) — or an in-front proxy's own 413 with no
-            # "code" field. Either way, still too large.
-            raise TooLargeError(f"HTTP 413: {resp.text[:200]}")
-
-        if resp.status_code >= 400:
-            raise StatefsError(f"HTTP {resp.status_code}: {resp.text[:200]}")
-
-        return resp.json()
+        raise _http_error(resp, self._over_budget(resp))
 
     # ── data-plane tickets (RFC-0011) ──────────────────────────────────
 
@@ -332,7 +409,7 @@ class Client(QueryStreamMixin):
         if cached:
             return cached
 
-        resp = self._request("GET", self.directory, f"/auth/ticket?ns={ns}&verbs={verb}")
+        resp = self._request("GET", self.directory, "/auth/ticket?" + urlencode({"ns": ns, "verbs": verb}))
         if resp.status_code == 404 and minting_off(resp.text):
             # This deployment mints no tickets: remember and stop asking. Any
             # other 404 is about this one namespace, and raises below.
@@ -388,6 +465,7 @@ class Client(QueryStreamMixin):
                 base = self._leader(ns, refresh=True)
                 continue
 
+            resp.served_base = base  # where the next page of a scan goes
             return resp
 
     @staticmethod
@@ -501,9 +579,7 @@ class Client(QueryStreamMixin):
         if username:
             body["username"] = username
 
-        resp = self._request("POST", self.directory, "/auth/enroll", auth="enrollment", json=body)
-        self._refuse_redirect(resp)
-        return self._json(resp)
+        return self._post_enrollment(body)
 
     # ── namespace identity ─────────────────────────────────────────────
 
@@ -518,42 +594,33 @@ class Client(QueryStreamMixin):
         ``name`` is None. ``display_name`` is the human, searchable name
         (unique within your tenant); ``scope={"tags": [...]}`` tags it.
         ``durability='sync'`` sets the floor at birth."""
-        out = self._json(self._request(
-            "POST", self.directory, "/api/v1/cluster/namespaces",
-            json={"namespace": name or "", "scope": scope or {},
-                  "durability": durability or "", "display_name": display_name or ""},
-        ))
+        out = self._directory("POST", "/api/v1/cluster/namespaces", json={
+            "namespace": name or "", "scope": scope or {},
+            "durability": durability or "", "display_name": display_name or ""})
         return out["namespace"]
 
     def find_by_name(self, q: str, limit: int = 100) -> List[Dict[str, Any]]:
         """Namespaces in your tenant whose display name contains ``q``."""
-        out = self._json(self._request(
-            "GET", self.directory, f"/api/v1/cluster/namespaces?limit={limit}&q=" + requests.utils.quote(q)))
+        out = self._directory("GET", f"/api/v1/cluster/namespaces?limit={limit}&q=" + requests.utils.quote(q))
         return out.get("namespaces") or []
 
     def namespace(self, ns: str) -> Dict[str, Any]:
         """The identity record: placement, scope, cordon, durability."""
-        return self._json(self._request(
-            "GET", self.directory, f"/api/v1/cluster/namespaces/{ns}"))
+        return self._directory("GET", ns_path(ns))
 
     def find(self, scope: Dict[str, Any], limit: int = 100) -> List[Dict[str, Any]]:
         """Namespaces whose scope CONTAINS every given key (supersets
         match). With auth enabled, your claims intersect automatically."""
-        out = self._json(self._request(
-            "GET", self.directory,
-            f"/api/v1/cluster/namespaces?limit={limit}&scope=" + requests.utils.quote(json.dumps(scope)),
-        ))
+        out = self._directory(
+            "GET", f"/api/v1/cluster/namespaces?limit={limit}&scope=" + requests.utils.quote(json.dumps(scope)))
         return out.get("namespaces") or []
 
     def set_durability(self, ns: str, mode: str) -> None:
-        self._json(self._request(
-            "POST", self.directory, f"/api/v1/cluster/namespaces/{ns}/durability",
-            json={"mode": mode}))
+        self._directory("POST", ns_path(ns) + "/durability", json={"mode": mode})
 
     def cordon(self, ns: str, on: bool = True) -> None:
         verb = "cordon" if on else "uncordon"
-        self._json(self._request(
-            "POST", self.directory, f"/api/v1/cluster/namespaces/{ns}/{verb}"))
+        self._directory("POST", f"{ns_path(ns)}/{verb}")
 
     def delete_namespace(self, ns: str) -> Dict[str, str]:
         """Move the namespace to the trash: writes refused on every
@@ -563,18 +630,14 @@ class Client(QueryStreamMixin):
         The cached leader for ``ns`` is dropped: a stale handle used after
         the delete must fail at the directory ("namespace not pinned"),
         never silently append ORPHAN rows to the old leader."""
-        out = self._json(self._request(
-            "DELETE", self.directory, f"/api/v1/cluster/namespaces/{ns}"))
-        self._leaders.pop(ns, None)
-        return out.get("members") or {}
+        return self.delete_namespace_result(ns).get("members") or {}
 
     def trash(self) -> List[Dict[str, Any]]:
         """The deleted namespaces you may restore, soonest purge first.
         Each has ``namespace``, ``display_name``, ``deleted_at``,
         ``purge_after`` and ``days_left``. A tenant admin sees the
         tenant's whole trash; any other seat sees what it owns."""
-        out = self._json(self._request(
-            "GET", self.directory, "/api/v1/cluster/namespaces?deleted=true"))
+        out = self._directory("GET", "/api/v1/cluster/namespaces?deleted=true")
         return out.get("namespaces") or []
 
     def restore_namespace(self, ns: str) -> Dict[str, Any]:
@@ -582,26 +645,46 @@ class Client(QueryStreamMixin):
         may restore is who may delete. Raises ``NotFoundError`` when the
         namespace is not in the trash you may see; the answer's
         ``cordoned`` is the write freeze it had before the delete."""
-        return self._json(self._request(
-            "POST", self.directory, f"/api/v1/cluster/namespaces/{ns}/restore"))
+        return self._directory("POST", ns_path(ns) + "/restore")
 
     # ── routing ────────────────────────────────────────────────────────
 
     def route(self, ns: str) -> Dict[str, Any]:
-        """Read-only routing: the owning group + current leader."""
-        return self._json(self._request(
-            "GET", self.directory, f"/api/v1/cluster/route/{ns}"))
+        """Read-only routing: the owning group, its leader and its replicas
+        (``GET /api/v1/cluster/route/{ns}``). Never places."""
+        return self._directory("GET", "/api/v1/cluster/route/" + segment(ns))
+
+    def target(self, ns: str) -> Target:
+        """``route`` as a ``Target``: pick a member for a read with
+        ``target(ns).read_url_for(mode, at_least)``."""
+        return Target.from_route(ns, self.route(ns))
 
     def _leader(self, ns: str, refresh: bool = False) -> str:
+        """The leader's URL (the in-cluster one with ``in_cluster``), asked
+        of the directory once and kept until a call says it moved."""
         if refresh or ns not in self._leaders:
-            r = self.route(ns)
-            primary = (r.get("primary") or {}).get("base_url") or r.get("base_url")
-            if not primary:
+            t = self.target(ns)
+            leader = t.in_cluster_read_url() if self.in_cluster else t.read_url()
+            if not leader:
                 raise LeadershipUnsettled(f"{ns}: no reachable leader")
 
-            self._leaders[ns] = primary
+            self._leaders[ns] = leader
 
         return self._leaders[ns]
+
+    def _read_base(self, ns: str, read_mode: Optional[str], at_least: int, refresh: bool = False) -> str:
+        """The member a read uses. The leader for ``PRIMARY_ONLY`` (and
+        None). For a replica mode, a fresh route: replica positions move
+        every second, so they are never kept."""
+        if read_mode not in (ReadMode.REPLICA_FIRST, ReadMode.ANY):
+            return self._leader(ns, refresh=refresh)
+
+        t = self.target(ns)
+        url = t.in_cluster_read_url_for(read_mode, at_least) if self.in_cluster else t.read_url_for(read_mode, at_least)
+        if not url:
+            raise LeadershipUnsettled(f"{ns}: group {t.node_id} has no reachable member")
+
+        return url
 
     # ── data plane ─────────────────────────────────────────────────────
 
@@ -644,18 +727,21 @@ class Client(QueryStreamMixin):
                 raise DurabilityNotConfirmed(out.get("error", "durability not confirmed"), out.get("result"))
 
             if resp.status_code == 307:
-                # The member told us who leads; go there directly. A 307
-                # that names nobody (leadership still settling) falls
-                # back to the directory, after the same backoff as a 503.
+                # The member told us who leads; go there directly.
                 try:
                     leader_url = resp.json().get("leader_url") or ""
                 except ValueError:
                     leader_url = ""
 
-                if leader_url:
+                if leader_url and not self.in_cluster:
                     self._leaders[ns] = leader_url
                     continue
 
+                # Here the 307 named nobody, or it named the leader's
+                # EXTERNAL URL, which a caller inside the cluster cannot
+                # use: ask the directory, after the same backoff as a 503.
+                # With no backoff, a directory that still names the old
+                # member spends every attempt in a few milliseconds.
                 time.sleep(0.3 * (attempt + 1))
                 self._leaders.pop(ns, None)
                 refresh = True
@@ -679,7 +765,7 @@ class Client(QueryStreamMixin):
 
         raise LeadershipUnsettled(f"{ns}: leadership did not settle after {max_attempts} attempts")
 
-    def head(self, ns: str) -> int:
+    def head(self, ns: str, read_mode: Optional[str] = None, at_least: int = 0) -> int:
         """The namespace's head: how many rows it holds, which is also the
         position the next append lands at. A cursor that has read up to
         ``head`` has seen everything written so far; polling ``head`` is
@@ -689,11 +775,18 @@ class Client(QueryStreamMixin):
         load an entire sealed Parquet block into memory to serve the page.
         The engine's contract is readRows' early return on
         ``offset >= totalRows or limit <= 0`` (pkg/engine/read.go), which
-        answers total_rows before any block is listed or read."""
-        member = self._leader(ns)
-        out = self._json(self._data_request(
-            "GET", member, f"/api/v1/state/{ns}?offset=0&limit=0", ns))
-        return int(out.get("total_rows", 0))
+        answers total_rows before any block is listed or read.
+
+        ``read_mode`` and ``at_least`` choose the member, as for ``scan``;
+        a replica's head may be behind the leader's."""
+        return self._head_at(ns, self._read_base(ns, read_mode, at_least))[0]
+
+    def _head_at(self, ns: str, member: str) -> Tuple[int, str]:
+        """The head as ``member`` sees it, and the member that answered (a
+        namespace that moved group is asked for at its new group)."""
+        resp = self._data_request("GET", member, f"/api/v1/state/{ns}?offset=0&limit=0", ns)
+        out = self._json(resp)
+        return int(out.get("total_rows", 0)), getattr(resp, "served_base", member)
 
     def scan(
         self,
@@ -701,15 +794,23 @@ class Client(QueryStreamMixin):
         start: int = 0,
         end: Optional[int] = None,
         page: int = 4096,
+        read_mode: Optional[str] = None,
+        at_least: int = 0,
     ) -> Generator[Record, None, None]:
         """Stream rows [start, end) IN ORDER, page by page — constant
         memory. ``end=None`` pins to the head at scan start, so the scan
         terminates under live writes. Yields plain dicts; Python ints
-        are exact (no float mangling)."""
+        are exact (no float mangling).
+
+        ``read_mode`` (a ``ReadMode``; None = the leader) lets a replica
+        serve the scan; ``at_least`` excludes a replica that reported less
+        than that position. One member serves the whole scan, its head
+        included."""
         cur = max(0, start)
+        member = self._read_base(ns, read_mode, at_least)
         pinned = end
         if pinned is None:
-            pinned = self.head(ns)
+            pinned, member = self._head_at(ns, member)
 
         if pinned <= cur:
             return  # empty namespace, or a range starting at/past the head
@@ -720,8 +821,9 @@ class Client(QueryStreamMixin):
                 return
 
             resp = self._data_request(
-                "GET", self._leader(ns), f"/api/v1/state/{ns}?offset={cur}&limit={limit}", ns)
+                "GET", member, f"/api/v1/state/{ns}?offset={cur}&limit={limit}", ns)
             out = self._json(resp)
+            member = getattr(resp, "served_base", member)  # the next page goes where this one was answered
             records = out.get("records") or []
             if not records:
                 return
@@ -733,11 +835,12 @@ class Client(QueryStreamMixin):
             if cur >= pinned:
                 return
 
-    def read_df(self, ns: str, start: int = 0, end: Optional[int] = None):
+    def read_df(self, ns: str, start: int = 0, end: Optional[int] = None,
+                read_mode: Optional[str] = None, at_least: int = 0):
         """The scan as a pandas DataFrame (requires the pandas extra)."""
         import pandas as pd  # deferred: optional dependency
 
-        return pd.DataFrame(list(self.scan(ns, start=start, end=end)))
+        return pd.DataFrame(list(self.scan(ns, start=start, end=end, read_mode=read_mode, at_least=at_least)))
 
     # ── the index read surface (RFC-0018 §2, §5) ───────────────────────
     #
@@ -886,9 +989,7 @@ class Client(QueryStreamMixin):
         dropped, and ``[]`` drops every index. Permission is the namespace
         lifecycle rule durability and cordon use — the owning bearer, not
         merely a writer."""
-        self._json(self._request(
-            "PATCH", self.directory, f"/api/v1/cluster/namespaces/{ns}/indexes",
-            json={"indexes": definitions}))
+        self._directory("PATCH", ns_path(ns) + "/indexes", json={"indexes": definitions})
 
     # ── server-side query (RFC-0008) ───────────────────────────────────
 
@@ -897,7 +998,7 @@ class Client(QueryStreamMixin):
 
         The directory RESOLVES, never proxies — the SQL goes to the
         returned URL directly. Returns ``{"tenant": ..., "url": ...}``."""
-        return self._json(self._request("GET", self.directory, "/api/v1/query/endpoint"))
+        return self._directory("GET", "/api/v1/query/endpoint")
 
     def query(self, ns: str, sql: str, filter: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Run read-only SQL SERVER-side on your tenant's isolated DuckDB
@@ -919,7 +1020,7 @@ class Client(QueryStreamMixin):
         if filter:
             body["filter"] = filter
 
-        return self._json(self._request("POST", self._query_url, "/api/v1/query", auth="bearer", json=body))
+        return self._json(self._authed("POST", self._query_url, "/api/v1/query", auth="bearer", json=body))
 
     def query_df(self, ns: str, sql: str):
         """A server-side query as a pandas DataFrame."""

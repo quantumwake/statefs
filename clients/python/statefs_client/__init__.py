@@ -10,26 +10,67 @@ Quick start (Colab / Jupyter):
     rows = list(c.scan(ns))
 """
 
-from .client import (
-    Client,
-    StatefsError,
+from .client import Client
+from .credentials import Credentials, IdentityFile
+from .errors import (
     AuthError,
-    NotFoundError,
+    ClientTooOldError,
+    ConflictError,
     CordonedError,
+    DirectoryError,
     DurabilityNotConfirmed,
+    EventsUnsupportedError,
+    ExportCutError,
     LeadershipUnsettled,
+    NoAccountsError,
+    NoProviderError,
+    NoProvidersRouteError,
+    NotFoundError,
+    NotServableError,
     OverBudgetError,
+    PassphraseRequiredError,
+    StatefsError,
     TooLargeError,
+    UnauthenticatedError,
+    printable,
 )
+from .events import EventStream
+from .routing import ReadMode, Replica, Target
+from .signin import Pick, account_orgs, choose_tenants, parse_invitation, pick_org, pick_provider, same_issuer
 
 __all__ = [
     "Client",
-    "StatefsError",
+    "Credentials",
+    "EventStream",
+    "IdentityFile",
+    "Pick",
+    "ReadMode",
+    "Replica",
+    "Target",
+    "account_orgs",
+    "choose_tenants",
+    "parse_invitation",
+    "pick_org",
+    "pick_provider",
+    "printable",
+    "same_issuer",
     "AuthError",
-    "NotFoundError",
+    "ClientTooOldError",
+    "ConflictError",
     "CordonedError",
+    "DirectoryError",
     "DurabilityNotConfirmed",
+    "EventsUnsupportedError",
+    "ExportCutError",
     "LeadershipUnsettled",
+    "NoAccountsError",
+    "NoProviderError",
+    "NoProvidersRouteError",
+    "NotFoundError",
+    "NotServableError",
     "OverBudgetError",
+    "PassphraseRequiredError",
+    "StatefsError",
     "TooLargeError",
+    "UnauthenticatedError",
 ]
