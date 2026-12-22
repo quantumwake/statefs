@@ -93,6 +93,7 @@ helm template group-a deploy/charts/statefs-group -f my-values.yaml --show-only 
 | `httpPort` / `feedPort` | `8080` / `9001` | The member API and the replication feed. |
 | `storage` / `storageClass` | `1Gi` / `""` | Per-member volume. |
 | `podSecurityContext` | `fsGroup: 10001` | Makes a fresh volume writable by the image's user. |
+| `podAnnotations` | `{}` | Annotations of the member pods, for example for the cluster autoscaler. Values are strings. A change restarts the members. |
 | `antiAffinity` | `false` | Members of one group never share a node (on for any real cluster). |
 | `resources` | `{}` | Container resources. |
 | `compaction.interval` / `.maxRowsPerFile` | `5m` / `500000` | Compaction cadence and merged-file cap. |

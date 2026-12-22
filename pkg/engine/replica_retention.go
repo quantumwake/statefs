@@ -135,6 +135,18 @@ func (h *nsHandle) retainedFor(pos int64) *retainedSeg {
 	return nil
 }
 
+// retainedPaths is the files of the retained segments.
+func (h *nsHandle) retainedPaths() []string {
+	h.retainMu.Lock()
+	defer h.retainMu.Unlock()
+	paths := make([]string, len(h.retained))
+	for i, r := range h.retained {
+		paths[i] = r.path
+	}
+
+	return paths
+}
+
 // closeRetained releases every retained segment's reader without touching the
 // files (namespace delete removes the whole wal dir; engine Close leaves files
 // for the next start's recovery to reconcile).

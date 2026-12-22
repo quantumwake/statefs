@@ -37,6 +37,7 @@ type Snapshot struct {
 	RowsAppended  int64
 	Seals         int64
 	SealFailures  int64
+	PressureSeals int64 // small segments sealed early to free the write budget
 	Evictions     int64
 	RecoveredRows int64
 	RecoveryNanos int64
@@ -146,6 +147,7 @@ type State struct {
 	Rows          atomic.Int64
 	Seals         atomic.Int64
 	SealFails     atomic.Int64
+	PressureSeals atomic.Int64
 	Evictions     atomic.Int64
 	RecoveredRows atomic.Int64
 	RecoveryNanos atomic.Int64
@@ -258,6 +260,7 @@ func (m *State) Snapshot() Snapshot {
 	mp.RowsAppended = m.Rows.Load()
 	mp.Seals = m.Seals.Load()
 	mp.SealFailures = m.SealFails.Load()
+	mp.PressureSeals = m.PressureSeals.Load()
 	mp.Evictions = m.Evictions.Load()
 	mp.RecoveredRows = m.RecoveredRows.Load()
 	mp.MixedColumns = m.MixedColumns.Load()
