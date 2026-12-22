@@ -1076,12 +1076,64 @@ func (c *Client) Redeem(ctx context.Context, req Redemption) (map[string]any, er
 		body["caps"] = req.Caps
 	}
 
+	return c.postEnrollment(ctx, body)
+}
+
+// postEnrollment is POST /auth/enroll. The token in the body is the only
+// proof, so an enrollment sends no credential of the caller: not
+// Credentials, not Bearer, not Token. An enrollment URL can come from
+// anyone, and it names the host.
+//
+// It follows no redirect (sendProof).
+func (c *Client) postEnrollment(ctx context.Context, body map[string]any) (map[string]any, error) {
+	const path = "/auth/enroll"
+	if c.Directory == "" {
+		return nil, fmt.Errorf("client: no directory URL configured")
+	}
+
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Directory+path, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.sendProof(req)
+	if err != nil {
+		return nil, err
+	}
+
+	defer resp.Body.Close()
 	var out map[string]any
-	if err := c.doJSON(ctx, http.MethodPost, "/auth/enroll", body, &out); err != nil {
+	if err := readJSON(resp, http.MethodPost, path, &out); err != nil {
 		return nil, err
 	}
 
 	return out, nil
+}
+
+// sendProof sends a request whose body proves who the caller is: an
+// enrollment or a token exchange. It never follows a redirect, also when
+// the caller's http.Client does: the proof is for the directory that this
+// client names. A redirect is an error that says where it points.
+func (c *Client) sendProof(req *http.Request) (*http.Response, error) {
+	hc := *c.HTTP
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return resp, nil
+	}
+
+	resp.Body.Close()
+	return nil, fmt.Errorf("%s %s: HTTP %d: a redirect to %q, which this client does not follow", req.Method, req.URL.Path, resp.StatusCode, resp.Header.Get("Location"))
 }
 
 // doJSON is the shared write-verb helper (POST/PATCH/DELETE + decode).
@@ -1125,9 +1177,15 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) e
 	}
 
 	defer resp.Body.Close()
+	return readJSON(resp, method, path, out)
+}
+
+// readJSON decodes a 200 into out (nil = ignore the body) and turns every
+// other status into an error with the server's words.
+func readJSON(resp *http.Response, method, path string, out any) error {
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		err := fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(msg)))
+		err := fmt.Errorf("%s %s: HTTP %d: %s", method, path, resp.StatusCode, Printable(strings.TrimSpace(string(msg))))
 		// The server tags refusals a caller can act on with a stable code;
 		// `passphrase_required` is the one that means "ask and retry".
 		var body struct {

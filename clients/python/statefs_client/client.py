@@ -208,6 +208,10 @@ class Client(QueryStreamMixin):
         * ``"none"`` — a member's data plane: nothing. Those calls are
           ticket-signed (``_data_request``); a bearer or a cluster token
           on them is a credential handed to a host that has no use for it.
+        * ``"enrollment"`` — ``/auth/enroll``: nothing, whoever calls. Its
+          token is the proof. ``"none"`` leaves the caller's own session
+          alone; this one takes only its connection settings
+          (``_connection_only``), and nothing from ``~/.netrc``.
         """
         parts = urlsplit(base)
         url = base + path
@@ -221,14 +225,28 @@ class Client(QueryStreamMixin):
         if auth == "control" and self.cluster_token:
             headers.setdefault("X-Cluster-Token", self.cluster_token)
 
+        session = self._s
+        if auth == "enrollment":
+            session = self._connection_only()
+            kw["auth"] = lambda request: request  # in place of ~/.netrc
+
         if self.ingress and parts.hostname and parts.hostname.endswith(self.domain):
             url = f"{parts.scheme}://{self.ingress}{path}"
             headers["Host"] = parts.hostname
 
-        return self._s.request(
+        return session.request(
             method, url, headers=headers, timeout=timeout,
             allow_redirects=False, **kw,
         )
+
+    def _connection_only(self) -> requests.Session:
+        """A session that connects as the caller's does (adapters, proxies,
+        TLS) and sends nothing of it: no header, cookie, parameter or auth."""
+        s = requests.Session()
+        for setting in ("adapters", "proxies", "verify", "cert", "trust_env"):
+            setattr(s, setting, getattr(self._s, setting))
+
+        return s
 
     # Codes the member's two budget refusals carry (writeCapError,
     # node/cmd/statefs-member/state_routes.go): the block-load budget
@@ -263,6 +281,15 @@ class Client(QueryStreamMixin):
                 retry_after = None
 
         return OverBudgetError(f"HTTP 503: {resp.text[:200]}", retry_after)
+
+    @staticmethod
+    def _refuse_redirect(resp: requests.Response) -> None:
+        """An enrollment and a token exchange prove who the caller is to the
+        directory that this client names. ``_request`` follows no redirect;
+        this says where it points, in place of an error about JSON."""
+        if 300 <= resp.status_code < 400:
+            raise StatefsError(f"HTTP {resp.status_code}: a redirect to {resp.headers.get('Location', '')!r}, "
+                               "which this client does not follow")
 
     def _json(self, resp: requests.Response) -> Any:
         over_budget = self._over_budget(resp)
@@ -399,6 +426,7 @@ class Client(QueryStreamMixin):
     def _exchange(self) -> Optional[str]:
         """POST /auth/token with the durable credential; cache the result."""
         resp = self._request("POST", self.directory, "/auth/token", json=self.credentials.exchange_body())
+        self._refuse_redirect(resp)
         # Never when an identity provider token is configured: the key would
         # act as its owner instead of the person the token names.
         if (resp.status_code == 404 and resp.text.strip() == NO_ROUTE
@@ -444,8 +472,11 @@ class Client(QueryStreamMixin):
         username: str = "",
     ) -> Dict[str, Any]:
         """Register this machine's key with an enrollment token or an
-        INVITATION (``docs/cluster/ENROLLMENT.md`` §7). Unauthenticated by
-        design — the token is the credential.
+        INVITATION (``docs/cluster/ENROLLMENT.md`` §7). The token is the
+        credential: an enrollment sends no credential of the caller, not
+        this client's and not one from ``~/.netrc``. Of an injected session
+        it uses the connection settings (adapters, proxies, TLS) and sends
+        no header, cookie, parameter or auth. It does not follow a redirect.
 
         ``en_…`` registers the key on the member the admin named, and
         answers ``{authenticator}``. ``in_…`` creates a whole new principal
@@ -470,7 +501,9 @@ class Client(QueryStreamMixin):
         if username:
             body["username"] = username
 
-        return self._json(self._request("POST", self.directory, "/auth/enroll", json=body))
+        resp = self._request("POST", self.directory, "/auth/enroll", auth="enrollment", json=body)
+        self._refuse_redirect(resp)
+        return self._json(resp)
 
     # ── namespace identity ─────────────────────────────────────────────
 

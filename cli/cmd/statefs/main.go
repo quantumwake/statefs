@@ -61,8 +61,9 @@ func main() {
 }
 
 // contextFree are the top-level verbs that run before, or without, a
-// tenant context.
-var contextFree = map[string]bool{"login": true, "keygen": true, "context": true, "local": true, "help": true, "completion": true, "version": true}
+// tenant context. enroll is one: its token is the proof, so it must not
+// sign in, and it finds its directory itself (verbs.enrollDirectory).
+var contextFree = map[string]bool{"login": true, "keygen": true, "enroll": true, "context": true, "local": true, "help": true, "completion": true, "version": true}
 
 // newRoot builds the statefs command tree.
 func newRoot() *cobra.Command {
@@ -85,7 +86,7 @@ func newRoot() *cobra.Command {
 
 			verbs.Apply(name, x)
 			if verbs.Conn.Directory == "" {
-				verbs.Conn.Directory = verbs.DefaultDirectory()
+				verbs.Conn.Directory = verbs.DirectoryFor(x)
 			}
 
 			if err := applyFlagOverrides(cmd); err != nil {

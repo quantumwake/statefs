@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/quantumwake/statefs/pkg/contexts"
 	"github.com/quantumwake/statefs/pkg/identityfile"
 )
 
@@ -28,7 +29,7 @@ func NewKeygenCmd() *cobra.Command {
 			}
 
 			if out == "" {
-				out = identityfile.DefaultPath()
+				out = contexts.LegacyIdentityPath()
 			}
 
 			if _, err := os.Stat(out); err == nil && !force {
@@ -44,14 +45,14 @@ func NewKeygenCmd() *cobra.Command {
 				return err
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "identity file: %s (0600)\nusername:      %s\nalg:           %s\npublic key:    %s\n\nregister the public key on your identity (console → keys), or with a minted token: statefs enroll --enroll-token en_…\n",
+			fmt.Fprintf(cmd.OutOrStdout(), "identity file: %s (0600)\nusername:      %s\nalg:           %s\npublic key:    %s\n\nregister the public key on your identity (console → keys), or with an enrollment URL: statefs enroll '<url>'\n",
 				out, f.Username, f.Alg, f.PublicKey)
 			return nil
 		},
 	}
 
 	cmd.Flags().StringVar(&username, "username", "", "identity the key proves")
-	cmd.Flags().StringVar(&out, "out", "", "identity file path (default ~/.statefs/identity)")
+	cmd.Flags().StringVar(&out, "out", "", "identity file path (default "+contexts.LegacyIdentityPath()+")")
 	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing file")
 	return cmd
 }

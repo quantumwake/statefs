@@ -107,17 +107,42 @@ https://directory.example.com/enroll#en_3kq…      ← <PUBLIC_URL>/enroll#<tok
 
 - The base is the directory's public address (`PUBLIC_URL`, set by the
   chart from the ingress domain; the server falls back to the forwarded
-  host). The CLI takes `scheme://host` from it as `--directory`.
+  host). The CLI takes `scheme://host` from it, so `--directory` is not
+  needed. A `--directory` that names another address is refused before
+  anything is sent.
 - The token rides in the **fragment**: browsers and proxies never send
   fragments, so it cannot land in an access log.
 - `statefs enroll <url>` records the directory in the identity file
-  (`directory` field), so the CLI and SDKs on that host default to the
-  installation they enrolled with.
+  (`directory` field), so the CLI on that host defaults to the
+  installation it enrolled with. `DIRECTORY_URL`, `STATEFS_DOMAIN` and the
+  default of the build come before it. When they name another directory,
+  nothing is recorded, and the command says so.
+- A key file that already names a directory keeps it: `statefs enroll`
+  refuses a URL of another directory. `statefs login <url> --username
+  <name>` makes a separate key for it.
+- The URL must be `https://`. `http://` works for this machine, and with
+  `--allow-http` on a private network that you trust: the token and the
+  passphrase then travel in clear text.
+- `statefs enroll` signs in as nobody: the token is the proof. The context
+  of a person who uses that machine stays as it is.
 
 ## 5. Doing it
 
 On either console: select the service or agent → **enrollment URL**; it
-is minted inline in the inspector and shown once. On the host:
+is minted inline in the inspector and shown once. On the host, one line
+makes the key, enrolls it, and makes the member the current context of
+`statefs` there:
+
+```sh
+statefs login "https://directory.example.com/enroll#en_…" --username etl
+```
+
+It prints where the key file is. `statefs context use` goes back to
+another context.
+
+To keep the current context, and to have the key where the SDKs look for
+it, use two lines (`statefs` v0.7.7 or later; before it, `enroll` failed on
+a new machine):
 
 ```sh
 statefs keygen --username etl                          # writes ~/.statefs/identity (0600)
@@ -126,6 +151,7 @@ export STATEFS_KEY_FILE=~/.statefs/identity            # the SDKs pick it up
 ```
 
 A bare token still works: `statefs enroll --directory <url> --enroll-token en_…`.
+Without `--directory` it goes to the directory of the current context.
 
 Or with the Python client (`pip install "statefs-client[keypair]"`):
 
@@ -398,7 +424,8 @@ mints its enrollment URL (`POST /api/v1/tenant/enroll-tokens?tenant=_cluster`)
 with **scopes** in place of capabilities (`tenant.create`, `tenant.read`,
 `member.create`, `enroll.mint`; empty means all four; the tenant-plane words
 are refused), and hands the URL over once. The application runs
-`statefs keygen` and `statefs enroll <url>` unchanged, then exchanges a
+`statefs login <url> --username <application>` (or `statefs keygen` and
+`statefs enroll <url>`), then exchanges a
 signed assertion with `tenant: "_cluster"` for an **operator token** whose
 capabilities are its scopes. Its keys are ordinary `public_key`
 authenticators ("application keys"), several may be live for a rotation, and
