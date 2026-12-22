@@ -457,11 +457,21 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         as that ticket. A client that sends no ticket (no credential, or a
         directory that mints none) gets None. An account that cannot write
         gets the directory's refusal. Go: ``WriteKinds``."""
-        if not self._grant_ticket(ns, "write"):
-            return None
+        key = f"{ns}|write"
+        for _ in range(3):
+            if not self._grant_ticket(ns, "write"):
+                return None
 
-        kinds = self._tickets.kinds(f"{ns}|write")
-        return None if kinds is None else list(kinds)
+            # One read of the cache entry: the ticket and its kinds belong
+            # together. An entry another thread dropped in between is
+            # fetched again, never read as "no rules".
+            entry = self._tickets.entry(key)
+            if entry is not None:
+                kinds = entry[2]
+                return None if kinds is None else list(kinds)
+
+        raise StatefsError(f"write_kinds: the write ticket of {printable(ns)!r} was dropped while it was read; "
+                           "try again")
 
     def _data_request(self, method: str, base: str, path: str, ns: str,
                       body: bytes = b"", verb: Optional[str] = None, **kw) -> requests.Response:

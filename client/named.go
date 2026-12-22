@@ -336,8 +336,8 @@ func (c *Client) GrantNamespace(ctx context.Context, username, namespace, access
 // (POST /api/v1/tenant/grants, RFC-0035). kinds nil omits the field, so a
 // write grant keeps the kinds that it has. A non-nil pointer replaces them,
 // and an empty list removes them; a pointer to a nil slice is an empty
-// list. Only a tenant admin or the operator may send the field, also an
-// empty one, and kinds need access write.
+// list. Kinds need access write, and only a tenant admin or the operator
+// may set them; with access none, an empty list is the same as no field.
 func (c *Client) GrantNamespaceWith(ctx context.Context, username, namespace, access string, kinds *[]string) error {
 	body := map[string]any{"username": username, "namespace": namespace, "access": access}
 	if kinds != nil {

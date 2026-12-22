@@ -293,6 +293,12 @@ func (c *Client) hasCustomerCredential() bool {
 // does the same until the entry expires, and revocation is never honoured
 // across processes at all.
 func (c *Client) dropTicket(namespace string) {
+	// The disk entry goes first: a reader that finds no ticket in memory
+	// reads the disk, and must not put the dropped ticket back.
+	for _, verb := range ticketVerbs {
+		c.cacheDrop(c.ticketKey(namespace, verb))
+	}
+
 	c.tickets.mu.Lock()
 	for k := range c.tickets.byNS {
 		if strings.HasPrefix(k, namespace+"|") {
@@ -300,21 +306,18 @@ func (c *Client) dropTicket(namespace string) {
 		}
 	}
 	c.tickets.mu.Unlock()
-
-	for _, verb := range ticketVerbs {
-		c.cacheDrop(c.ticketKey(namespace, verb))
-	}
 }
 
 // dropTicketVerb forgets one verb's ticket for namespace, in this process
 // and on disk: a member refused a row kind that the ticket did not allow
 // (RFC-0035), and a new ticket carries the kinds as they are now.
 func (c *Client) dropTicketVerb(namespace, verb string) {
+	// The disk entry goes first, as in dropTicket.
+	c.cacheDrop(c.ticketKey(namespace, verb))
+
 	c.tickets.mu.Lock()
 	delete(c.tickets.byNS, namespace+"|"+verb)
 	c.tickets.mu.Unlock()
-
-	c.cacheDrop(c.ticketKey(namespace, verb))
 }
 
 // ticketVerbs is every verb a ticket is minted for. A revocation drops

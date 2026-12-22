@@ -95,6 +95,11 @@ class TicketCache:
 
         return None
 
+    def entry(self, ns: str) -> Optional[Tuple[str, int, Optional[List[str]]]]:
+        """The whole cached entry (ticket, expiry, kinds) in one read, or
+        None when there is none."""
+        return self._by_ns.get(ns)
+
     def kinds(self, ns: str) -> Optional[List[str]]:
         """The kinds that came with the cached ticket."""
         entry = self._by_ns.get(ns)
