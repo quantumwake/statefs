@@ -38,7 +38,20 @@ func newFaultDisk() *faultDisk { return &faultDisk{files: map[string]*faultFile{
 // attach puts the disk under each WAL file that e opens from now on.
 func (d *faultDisk) attach(e *Engine) { e.wrapWAL = d.wrap }
 
+// wrap puts the disk under one file, one time. attachOpen asks for every
+// open file of a namespace after a truncate, and the age sweep can rotate
+// between the truncate and that call: the fresh active file came through
+// e.wrapWAL, so it is under the disk already. A second wrap would put the
+// disk under itself. The disk only learns the file again, because forget
+// dropped it with the files the truncate archived.
 func (d *faultDisk) wrap(real wal.File) wal.File {
+	if f, wrapped := real.(*faultFile); wrapped {
+		d.mu.Lock()
+		d.files[f.path] = f
+		d.mu.Unlock()
+		return f
+	}
+
 	// A file can get its name by a rename; *os.File keeps the one it opened.
 	// The file still has its staging name: <path>.<number>.new.
 	path, _, _ := strings.Cut(real.(*os.File).Name(), ".wal.")

@@ -344,6 +344,44 @@ func (d *faultDisk) attachOpen(e *Engine, namespace string) {
 	}
 }
 
+// The age sweep runs beside a writer, so it can rotate between the writer's
+// truncate and its attachOpen. The fresh active file came through
+// e.wrapWAL and is under the disk already. attachOpen must not wrap it a
+// second time (that panicked in TestFaultModel), and the disk must know the
+// file again after forget.
+func TestFaultDiskAttachOpenAfterASweepRotate(t *testing.T) {
+	ctx := context.Background()
+	e := openEngine(t, walConfig(t.TempDir()))
+	defer e.Close()
+	disk := newFaultDisk()
+	disk.attach(e)
+	for id := range 6 {
+		if _, err := e.Append(ctx, "ns", []types.Record{{"id": int64(id)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := e.TruncateToFork(ctx, "ns", 4, "t"); err != nil {
+		t.Fatal(err)
+	}
+
+	e.rotateActive(ctx, "ns") // the sweep, between the truncate and attachOpen
+	disk.forget(filepath.Join(e.config.LocalPath, "ns") + "/")
+	disk.attachOpen(e, "ns")
+
+	active := e.loadView("ns").activeOrNil()
+	if active == nil {
+		t.Fatal("no active segment after the rotate")
+	}
+
+	disk.mu.Lock()
+	_, known := disk.files[active.w.Path()]
+	disk.mu.Unlock()
+	if !known {
+		t.Fatalf("the disk does not know the active file %s", active.w.Path())
+	}
+}
+
 // losePower leaves of each WAL file what the disk holds. The remove of a
 // sealed file was never synced, so some of those files are back.
 func (d *faultDisk) losePower(t *testing.T, sealed map[string]int64, rng *rand.Rand) {
