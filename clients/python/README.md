@@ -183,6 +183,7 @@ lists them, with the few differences.
 | Task | Methods |
 |---|---|
 | Grants | `grant_namespace`, `revoke_namespace`, `list_grants`, `list_grants_where` |
+| Allowed kinds | `write_kinds`, `allowed_kinds`, `set_allowed_kinds`, `clear_allowed_kinds` |
 | Teams | `list_teams`, `create_team`, `rename_team`, `delete_team`, `add_team_member`, `remove_team_member`, `set_team_grant`, `delete_team_grant` |
 | Sign-in and keys | `providers`, `whoami`, `enroll`, `redeem`, `register_public_key` |
 | Invitations (machines) | `mint_invitation`, `invitations`, `revoke_invitation` |
@@ -209,6 +210,34 @@ while True:
 ```
 
 A member without a live tail raises `EventsUnsupportedError`; use `scan`.
+
+### Allowed kinds
+
+A namespace can limit which values of a row's `kind` field an account
+writes ([RFC-0035](https://github.com/quantumwake/statefs/blob/main/docs/rfcs/cluster/RFC-0035-allowed-kinds.md)).
+The member refuses the full append and stores nothing:
+
+```python
+from statefs_client import KindNotAllowedError
+
+client.set_allowed_kinds(ns, everyone=["post.comment"], by_grant=["post.decision"])
+client.grant_namespace("bob", ns, "write", kinds=["post.decision"])
+
+client.write_kinds(ns)  # what this account may write; None = no rules
+
+try:
+    client.append(ns, [{"kind": "post.ask_merge"}])
+except KindNotAllowedError as err:
+    print(err.row, err.kind)  # 0 post.ask_merge
+```
+
+`allowed_kinds(ns)` reads the rules and `clear_allowed_kinds(ns)` removes
+them. Only a tenant admin or the operator sets rules and grant kinds.
+`write_kinds` answers from the cached ticket, so a change of the rules can
+take as long as the life of a ticket (5 minutes by default). A
+`KindNotAllowedError` drops the write ticket: the append is not sent again,
+but the next `append` or `write_kinds` gets a new ticket with the rules as
+they are now.
 
 ### Replica reads
 

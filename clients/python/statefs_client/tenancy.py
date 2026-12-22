@@ -9,7 +9,7 @@ from typing import Any, Dict, Iterator, List, Optional
 from urllib.parse import urlencode
 
 from .errors import StatefsError
-from .paths import segment
+from .paths import kind_list, segment
 
 # How many pages access_seat reads before it stops with an error. At the
 # directory's largest page (500 items) this is 50,000 namespaces.
@@ -25,12 +25,19 @@ class TenancyMixin:
 
     # ── grants ─────────────────────────────────────────────────────────
 
-    def grant_namespace(self, username: str, ns: str, access: str) -> None:
+    def grant_namespace(self, username: str, ns: str, access: str, kinds: Optional[List[str]] = None) -> None:
         """Give a member ``read``, ``write`` or ``none`` on a namespace
         (``POST /api/v1/tenant/grants``). ``none`` is a direct grant that
-        gives no access."""
-        self._directory("POST", "/api/v1/tenant/grants",
-                        json={"username": username, "namespace": ns, "access": access})
+        gives no access.
+
+        ``kinds`` None sends no kinds, so a write grant keeps the ones it
+        has. A list replaces them and ``[]`` removes them (RFC-0035). Only a
+        tenant admin or the operator may send kinds, with access write."""
+        body: Dict[str, Any] = {"username": username, "namespace": ns, "access": access}
+        if kinds is not None:
+            body["kinds"] = kind_list(kinds)
+
+        self._directory("POST", "/api/v1/tenant/grants", json=body)
 
     def revoke_namespace(self, username: str, ns: str) -> None:
         """Remove a member's grant (``DELETE /api/v1/tenant/grants``)."""
@@ -152,10 +159,12 @@ class TenancyMixin:
     def set_team_grant(self, team: str, ns: str, access: str, kinds: Optional[List[str]] = None) -> None:
         """Set a team's access on a namespace
         (``PUT /api/v1/tenant/teams/{name}/grants``). ``kinds`` None sends
-        no kinds; a list, also an empty one, is sent."""
+        no kinds: a new write grant has none, and a write grant that exists
+        keeps its kinds. A list replaces them and ``[]`` removes them. A
+        read grant has no kinds."""
         body: Dict[str, Any] = {"namespace": ns, "access": access}
         if kinds is not None:
-            body["kinds"] = list(kinds)
+            body["kinds"] = kind_list(kinds)
 
         self._directory("PUT", _team_path(team) + "/grants", json=body)
 

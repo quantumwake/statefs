@@ -234,7 +234,7 @@ func TestARedirectDropsTheRouteAndKeepsTheTicket(t *testing.T) {
 		t.Fatal("the route survived the redirect that said it was wrong")
 	}
 
-	if _, _, ok := c.cachedTicket("ns", "write"); !ok {
+	if _, ok := c.cachedTicket("ns", "write"); !ok {
 		t.Fatal("the ticket was thrown away with the route; it is per namespace and verb, not per member")
 	}
 }
