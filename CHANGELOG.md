@@ -9,13 +9,34 @@
   groups, index management, `resolve` and the live tail (`events`).
   `clients/python/PARITY.md` lists them. A test fails when the Go client
   gets a method that the table does not have.
+- Replica reads: `head`, `scan`, `read_df` and `events` take
+  `read_mode=` and `at_least=`. `Target`, `Replica`, `ReadMode` and
+  `client.target(ns)` give the choice of member, as Go's
+  `Target.ReadURLFor` does.
+- `Client(in_cluster=True)` uses the members' in-cluster URLs.
+  `Client(id_token_source=fn)` takes the identity provider token from a
+  function.
+- Sign-in helpers: `pick_provider`, `same_issuer`, `account_orgs`,
+  `pick_org`, `parse_invitation`, `choose_tenants` and `printable`.
+- `PARITY.md` also lists the Go package's other names (helpers, types,
+  errors). The test fails when the Go package gets a name the table does
+  not have.
 - A directory or query call that gets `401` now exchanges the credential
   again and retries once, as the Go client does.
 - New exceptions, all of them `StatefsError`: `ConflictError` (HTTP 409),
-  `PassphraseRequiredError` (an `AuthError`), `EventsUnsupportedError` and
-  `NoProvidersRouteError` (both `NotFoundError`), `NoAccountsError` and
-  `DirectoryError`.
+  `UnauthenticatedError` (HTTP 401, an `AuthError`), `NotServableError`
+  (HTTP 507), `ExportCutError`, `PassphraseRequiredError` (an
+  `AuthError`), `EventsUnsupportedError` and `NoProvidersRouteError` (both
+  `NotFoundError`), `NoProviderError`, `NoAccountsError` and
+  `DirectoryError`. An error from an HTTP answer has `status` and `body`.
+  Its message now starts with `HTTP <status>:` for every status (a 404
+  and a 423 had the server's words only), and shows those words through
+  `printable`.
 - `delete_namespace` also drops the cached tickets of the namespace.
+- Fix: with urllib3 1.x, a `query_rows` or `export` answer cut short of
+  its `Content-Length` was taken as complete. It is now an error under
+  urllib3 1.x and 2.x.
+- Fix: the ticket request URL-encodes the namespace.
 
 The package version does not change, and nothing is published.
 

@@ -209,6 +209,41 @@ while True:
 
 A member without a live tail raises `EventsUnsupportedError`; use `scan`.
 
+### Replica reads
+
+`head`, `scan`, `read_df` and `events` read the leader. With `read_mode`
+a replica may serve the read. A replica can be behind the leader, so
+`at_least` excludes a replica that reported less than that position:
+
+```python
+from statefs_client import ReadMode
+
+rows = list(client.scan(ns, read_mode=ReadMode.REPLICA_FIRST, at_least=written))
+```
+
+`ReadMode.REPLICA_FIRST` uses a replica, and the leader only when no
+replica qualifies. `ReadMode.ANY` uses any eligible member. To choose the
+member yourself, `client.target(ns).read_url_for(mode, at_least)`.
+
+A program that runs inside the cluster and cannot resolve the external
+member hosts passes `Client(..., in_cluster=True)`.
+
+### Sign-in helpers
+
+The functions the Go CLI uses for a sign-in are in the package. They
+make no request:
+
+| Function | Use |
+|---|---|
+| `pick_provider(client.providers(), issuer="")` | the sign-in provider to use |
+| `account_orgs(account)`, `pick_org(slugs, asked, current)` | the organization to act in |
+| `parse_invitation(text)` | the code in a pasted invitation link |
+| `choose_tenants(err)` | the tenants a "choose a tenant" refusal lists |
+| `printable(text)` | a server's words, safe to show in a terminal |
+
+`Client(id_token_source=fn)` takes a function that answers a current
+identity provider token. The client calls it on every exchange.
+
 ## Request caps
 
 A member refuses rather than queues when a request is over a cap, and
