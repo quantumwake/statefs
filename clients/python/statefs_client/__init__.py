@@ -10,26 +10,40 @@ Quick start (Colab / Jupyter):
     rows = list(c.scan(ns))
 """
 
-from .client import (
-    Client,
-    StatefsError,
+from .client import Client
+from .errors import (
     AuthError,
-    NotFoundError,
+    ConflictError,
     CordonedError,
+    DirectoryError,
     DurabilityNotConfirmed,
+    EventsUnsupportedError,
     LeadershipUnsettled,
+    NoAccountsError,
+    NoProvidersRouteError,
+    NotFoundError,
     OverBudgetError,
+    PassphraseRequiredError,
+    StatefsError,
     TooLargeError,
 )
+from .events import EventStream
 
 __all__ = [
     "Client",
-    "StatefsError",
+    "EventStream",
     "AuthError",
-    "NotFoundError",
+    "ConflictError",
     "CordonedError",
+    "DirectoryError",
     "DurabilityNotConfirmed",
+    "EventsUnsupportedError",
     "LeadershipUnsettled",
+    "NoAccountsError",
+    "NoProvidersRouteError",
+    "NotFoundError",
     "OverBudgetError",
+    "PassphraseRequiredError",
+    "StatefsError",
     "TooLargeError",
 ]

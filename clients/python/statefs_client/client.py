@@ -27,8 +27,24 @@ from urllib.parse import urlencode, urlsplit
 
 import requests
 
+from .accounts import AccountsMixin
+from .cluster_admin import ClusterAdminMixin
 from .credentials import Credentials, IdentityFile
+from .errors import (
+    AuthError,
+    ConflictError,
+    CordonedError,
+    DurabilityNotConfirmed,
+    LeadershipUnsettled,
+    NotFoundError,
+    OverBudgetError,
+    PassphraseRequiredError,
+    StatefsError,
+    TooLargeError,
+)
+from .events import EventsMixin
 from .query_stream import QueryStreamMixin
+from .tenancy import TenancyMixin
 from .tickets import NO_ROUTE, TicketCache, minting_off, sign_headers
 
 Record = Dict[str, Any]
@@ -37,64 +53,6 @@ Record = Dict[str, Any]
 # pages postings at 10,000, and that many positions on a query line is
 # past what servers and proxies accept, so `rows` asks in batches.
 ROWS_PER_REQUEST = 256
-
-
-class StatefsError(Exception):
-    """Base error: unexpected HTTP answers land here with status + body."""
-
-
-class AuthError(StatefsError):
-    """Login refused, or a scoped call without a valid bearer (401/403)."""
-
-
-class NotFoundError(StatefsError):
-    """Namespace not pinned / unknown resource (404)."""
-
-
-class CordonedError(StatefsError):
-    """The namespace's writes are frozen (423)."""
-
-
-class LeadershipUnsettled(StatefsError):
-    """Leadership did not settle within the bounded retries."""
-
-
-class OverBudgetError(StatefsError):
-    """One of the member's two budget refusals is already spent —
-    HTTP 503, code "over_memory_budget" (2026-09-18 incident: the
-    block-load memory budget, already spent by other in-flight reads) or
-    "over_write_budget" (RFC-0022 D-M8: the member-wide unsealed-bytes
-    budget, already spent by other appends). Both are wrapped identically:
-    transient, retry_after names how long the member itself suggested
-    waiting (its own Retry-After header; None if it sent none). This
-    client never retries it automatically — a plain 503 is otherwise
-    "leadership in motion" on append (see Client.append), and
-    re-resolving/retrying a budget refusal would be wasted work that also
-    hides the refusal from the caller, who owns whatever policy comes
-    next."""
-
-    def __init__(self, message: str, retry_after: Optional[float]):
-        super().__init__(message)
-        self.retry_after = retry_after
-
-
-class TooLargeError(StatefsError):
-    """An append was refused as too large — HTTP 413, code
-    "append_too_large" (over APPEND_MAX_BYTES), "append_too_many_rows"
-    (over APPEND_MAX_ROWS), or "row_too_large" (RFC-0022 D-M9: one record
-    over APPEND_MAX_ROW_BYTES — the message names that record's index), or
-    a body an in-front proxy refused before it ever reached a member (no
-    "code" field, but still HTTP 413)."""
-
-
-class DurabilityNotConfirmed(StatefsError):
-    """A sync append is leader-durable and replicating, but the replica
-    quorum did not confirm within the leader's timeout. ``result`` holds
-    the leader-side append result; blind retries would duplicate rows."""
-
-    def __init__(self, message: str, result: Optional[dict]):
-        super().__init__(message)
-        self.result = result
 
 
 def _encode_kind(value: Any) -> Tuple[str, str]:
@@ -122,7 +80,7 @@ def _encode_kind(value: Any) -> Tuple[str, str]:
     raise StatefsError(f"unsupported key type {type(value).__name__}")
 
 
-class Client(QueryStreamMixin):
+class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryStreamMixin):
     """One statefs cluster: directory + its groups.
 
     Args:
@@ -208,9 +166,10 @@ class Client(QueryStreamMixin):
         * ``"none"`` — a member's data plane: nothing. Those calls are
           ticket-signed (``_data_request``); a bearer or a cluster token
           on them is a credential handed to a host that has no use for it.
-        * ``"enrollment"`` — ``/auth/enroll``: nothing, whoever calls. Its
-          token is the proof. ``"none"`` leaves the caller's own session
-          alone; this one takes only its connection settings
+        * ``"enrollment"`` — ``/auth/enroll`` and the other calls that carry
+          only what the caller names: nothing of this client. The body or
+          the named header is the proof. ``"none"`` leaves the caller's own
+          session alone; this one takes only its connection settings
           (``_connection_only``), and nothing from ``~/.netrc``.
         """
         parts = urlsplit(base)
@@ -291,6 +250,30 @@ class Client(QueryStreamMixin):
             raise StatefsError(f"HTTP {resp.status_code}: a redirect to {resp.headers.get('Location', '')!r}, "
                                "which this client does not follow")
 
+    def _authed(self, method: str, base: str, path: str, auth: str = "control", **kw) -> requests.Response:
+        """``_request`` for the directory and the query service, with ONE
+        refresh-and-retry on 401. A 401 is refused at authentication, so a
+        retried write is safe. A pre-issued token cannot be refreshed."""
+        resp = self._request(method, base, path, auth=auth, **kw)
+        if resp.status_code != 401 or self._pre_issued or not self.credentials.configured():
+            return resp
+
+        resp.close()
+        self._drop_bearer()
+        return self._request(method, base, path, auth=auth, **kw)
+
+    def _directory(self, method: str, path: str, **kw) -> Any:
+        """One JSON call to the directory on the control plane."""
+        resp = self._authed(method, self.directory, path, **kw)
+        self._refuse_redirect(resp)
+        return self._json(resp)
+
+    def _forget_owner(self, ns: str) -> None:
+        """Forget who serves ``ns``: the leader, and the tickets."""
+        self._leaders.pop(ns, None)
+        self._tickets.drop(f"{ns}|read")
+        self._tickets.drop(f"{ns}|write")
+
     def _json(self, resp: requests.Response) -> Any:
         over_budget = self._over_budget(resp)
         if over_budget:
@@ -301,6 +284,9 @@ class Client(QueryStreamMixin):
 
         if resp.status_code == 404:
             raise NotFoundError(resp.text[:200])
+
+        if resp.status_code == 409:
+            raise ConflictError(f"HTTP 409: {resp.text[:200]}")
 
         if resp.status_code == 423:
             raise CordonedError(resp.text[:200])
@@ -501,9 +487,7 @@ class Client(QueryStreamMixin):
         if username:
             body["username"] = username
 
-        resp = self._request("POST", self.directory, "/auth/enroll", auth="enrollment", json=body)
-        self._refuse_redirect(resp)
-        return self._json(resp)
+        return self._post_enrollment(body)
 
     # ── namespace identity ─────────────────────────────────────────────
 
@@ -518,42 +502,33 @@ class Client(QueryStreamMixin):
         ``name`` is None. ``display_name`` is the human, searchable name
         (unique within your tenant); ``scope={"tags": [...]}`` tags it.
         ``durability='sync'`` sets the floor at birth."""
-        out = self._json(self._request(
-            "POST", self.directory, "/api/v1/cluster/namespaces",
-            json={"namespace": name or "", "scope": scope or {},
-                  "durability": durability or "", "display_name": display_name or ""},
-        ))
+        out = self._directory("POST", "/api/v1/cluster/namespaces", json={
+            "namespace": name or "", "scope": scope or {},
+            "durability": durability or "", "display_name": display_name or ""})
         return out["namespace"]
 
     def find_by_name(self, q: str, limit: int = 100) -> List[Dict[str, Any]]:
         """Namespaces in your tenant whose display name contains ``q``."""
-        out = self._json(self._request(
-            "GET", self.directory, f"/api/v1/cluster/namespaces?limit={limit}&q=" + requests.utils.quote(q)))
+        out = self._directory("GET", f"/api/v1/cluster/namespaces?limit={limit}&q=" + requests.utils.quote(q))
         return out.get("namespaces") or []
 
     def namespace(self, ns: str) -> Dict[str, Any]:
         """The identity record: placement, scope, cordon, durability."""
-        return self._json(self._request(
-            "GET", self.directory, f"/api/v1/cluster/namespaces/{ns}"))
+        return self._directory("GET", f"/api/v1/cluster/namespaces/{ns}")
 
     def find(self, scope: Dict[str, Any], limit: int = 100) -> List[Dict[str, Any]]:
         """Namespaces whose scope CONTAINS every given key (supersets
         match). With auth enabled, your claims intersect automatically."""
-        out = self._json(self._request(
-            "GET", self.directory,
-            f"/api/v1/cluster/namespaces?limit={limit}&scope=" + requests.utils.quote(json.dumps(scope)),
-        ))
+        out = self._directory(
+            "GET", f"/api/v1/cluster/namespaces?limit={limit}&scope=" + requests.utils.quote(json.dumps(scope)))
         return out.get("namespaces") or []
 
     def set_durability(self, ns: str, mode: str) -> None:
-        self._json(self._request(
-            "POST", self.directory, f"/api/v1/cluster/namespaces/{ns}/durability",
-            json={"mode": mode}))
+        self._directory("POST", f"/api/v1/cluster/namespaces/{ns}/durability", json={"mode": mode})
 
     def cordon(self, ns: str, on: bool = True) -> None:
         verb = "cordon" if on else "uncordon"
-        self._json(self._request(
-            "POST", self.directory, f"/api/v1/cluster/namespaces/{ns}/{verb}"))
+        self._directory("POST", f"/api/v1/cluster/namespaces/{ns}/{verb}")
 
     def delete_namespace(self, ns: str) -> Dict[str, str]:
         """Move the namespace to the trash: writes refused on every
@@ -563,18 +538,14 @@ class Client(QueryStreamMixin):
         The cached leader for ``ns`` is dropped: a stale handle used after
         the delete must fail at the directory ("namespace not pinned"),
         never silently append ORPHAN rows to the old leader."""
-        out = self._json(self._request(
-            "DELETE", self.directory, f"/api/v1/cluster/namespaces/{ns}"))
-        self._leaders.pop(ns, None)
-        return out.get("members") or {}
+        return self.delete_namespace_result(ns).get("members") or {}
 
     def trash(self) -> List[Dict[str, Any]]:
         """The deleted namespaces you may restore, soonest purge first.
         Each has ``namespace``, ``display_name``, ``deleted_at``,
         ``purge_after`` and ``days_left``. A tenant admin sees the
         tenant's whole trash; any other seat sees what it owns."""
-        out = self._json(self._request(
-            "GET", self.directory, "/api/v1/cluster/namespaces?deleted=true"))
+        out = self._directory("GET", "/api/v1/cluster/namespaces?deleted=true")
         return out.get("namespaces") or []
 
     def restore_namespace(self, ns: str) -> Dict[str, Any]:
@@ -582,15 +553,13 @@ class Client(QueryStreamMixin):
         may restore is who may delete. Raises ``NotFoundError`` when the
         namespace is not in the trash you may see; the answer's
         ``cordoned`` is the write freeze it had before the delete."""
-        return self._json(self._request(
-            "POST", self.directory, f"/api/v1/cluster/namespaces/{ns}/restore"))
+        return self._directory("POST", f"/api/v1/cluster/namespaces/{ns}/restore")
 
     # ── routing ────────────────────────────────────────────────────────
 
     def route(self, ns: str) -> Dict[str, Any]:
         """Read-only routing: the owning group + current leader."""
-        return self._json(self._request(
-            "GET", self.directory, f"/api/v1/cluster/route/{ns}"))
+        return self._directory("GET", f"/api/v1/cluster/route/{ns}")
 
     def _leader(self, ns: str, refresh: bool = False) -> str:
         if refresh or ns not in self._leaders:
@@ -886,9 +855,7 @@ class Client(QueryStreamMixin):
         dropped, and ``[]`` drops every index. Permission is the namespace
         lifecycle rule durability and cordon use — the owning bearer, not
         merely a writer."""
-        self._json(self._request(
-            "PATCH", self.directory, f"/api/v1/cluster/namespaces/{ns}/indexes",
-            json={"indexes": definitions}))
+        self._directory("PATCH", f"/api/v1/cluster/namespaces/{ns}/indexes", json={"indexes": definitions})
 
     # ── server-side query (RFC-0008) ───────────────────────────────────
 
@@ -897,7 +864,7 @@ class Client(QueryStreamMixin):
 
         The directory RESOLVES, never proxies — the SQL goes to the
         returned URL directly. Returns ``{"tenant": ..., "url": ...}``."""
-        return self._json(self._request("GET", self.directory, "/api/v1/query/endpoint"))
+        return self._directory("GET", "/api/v1/query/endpoint")
 
     def query(self, ns: str, sql: str, filter: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Run read-only SQL SERVER-side on your tenant's isolated DuckDB
@@ -919,7 +886,7 @@ class Client(QueryStreamMixin):
         if filter:
             body["filter"] = filter
 
-        return self._json(self._request("POST", self._query_url, "/api/v1/query", auth="bearer", json=body))
+        return self._json(self._authed("POST", self._query_url, "/api/v1/query", auth="bearer", json=body))
 
     def query_df(self, ns: str, sql: str):
         """A server-side query as a pandas DataFrame."""

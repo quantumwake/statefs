@@ -31,7 +31,7 @@ EXPORT_CHUNK = 1 << 20
 
 class QueryStreamMixin:
     """The streamed query surface. ``Client`` inherits it; it uses the
-    client's ``_request``, ``_json``, ``query_endpoint`` and
+    client's ``_authed``, ``_json``, ``query_endpoint`` and
     ``_query_url``."""
 
     def _query_base(self) -> str:
@@ -50,7 +50,7 @@ class QueryStreamMixin:
         if filter:
             body["filter"] = filter
 
-        resp = self._request("POST", self._query_base(), "/api/v1/query", auth="bearer", json=body,
+        resp = self._authed("POST", self._query_base(), "/api/v1/query", auth="bearer", json=body,
                              headers={"Accept": "application/x-ndjson"}, stream=True)
         with resp:
             if resp.status_code != 200:
@@ -85,7 +85,7 @@ class QueryStreamMixin:
         if filter:
             body["filter"] = filter
 
-        resp = self._request("POST", self._query_base(), "/api/v1/query/export", auth="bearer", json=body,
+        resp = self._authed("POST", self._query_base(), "/api/v1/query/export", auth="bearer", json=body,
                              stream=True, timeout=timeout)
         partial = path + ".partial"
         with resp:
