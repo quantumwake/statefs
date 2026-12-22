@@ -15,7 +15,20 @@ The clients now support the allowed kinds of RFC-0035.
 | A refused append | `*KindNotAllowedError`, `IsKindNotAllowed` | `KindNotAllowedError` |
 
 - Both refusal errors give the position of the row and its kind.
-- Python: `set_team_grant` refuses one string as `kinds`, with `TypeError`.
+- After a `kind_not_allowed` refusal, both clients drop the write ticket of
+  the namespace. The append is not sent again; the next append and
+  `WriteKinds`/`write_kinds` get a new ticket with the rules as they are
+  now. Before a refusal, the answer can be as old as the ticket.
+- Go: `SetAllowedKinds` refuses a nil list with `ErrKindListMissing` and
+  sends nothing (the directory refuses a missing list too). Python's
+  `set_allowed_kinds` raises `TypeError` for None.
+- Go: `GrantNamespaceWith` and `SetTeamGrant` send `[]` for a pointer to a
+  nil slice. Before, they sent `null`, which the directory reads as no
+  field: the grant kept its kinds.
+- Python (behaviour change): `grant_namespace`, `set_team_grant` and
+  `set_allowed_kinds` refuse one string as `kinds`, with `TypeError`.
+  Before, `set_team_grant(..., kinds="post.x")` sent the letters of the
+  string as a list of one-letter kinds. A string was always a bug.
 
 ### Python client
 

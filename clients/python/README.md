@@ -234,7 +234,10 @@ except KindNotAllowedError as err:
 `allowed_kinds(ns)` reads the rules and `clear_allowed_kinds(ns)` removes
 them. Only a tenant admin or the operator sets rules and grant kinds.
 `write_kinds` answers from the cached ticket, so a change of the rules can
-take as long as the life of a ticket (5 minutes by default).
+take as long as the life of a ticket (5 minutes by default). A
+`KindNotAllowedError` drops the write ticket: the append is not sent again,
+but the next `append` or `write_kinds` gets a new ticket with the rules as
+they are now.
 
 ### Replica reads
 
