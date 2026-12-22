@@ -91,6 +91,9 @@ class AccountsMixin:
         """Present the durable credential once (``POST /auth/token``) and
         answer the seat it opens: ``tenant``, ``memberships``, ``claims``,
         ``expires_in``. Nothing is cached and the token is left out."""
+        if not self.credentials.configured():
+            raise StatefsError("whoami needs a credential: an api key, a key file, a password or an id token")
+
         resp = self._request("POST", self.directory, "/auth/token", auth="enrollment",
                              json=self.credentials.exchange_body())
         self._refuse_redirect(resp)
@@ -112,7 +115,10 @@ class AccountsMixin:
         if len(resp.content) > PROVIDERS_BODY_CAP:
             raise StatefsError("sign-in providers: the answer is too large")
 
-        return resp.json().get("providers") or []
+        try:
+            return resp.json().get("providers") or []
+        except (ValueError, AttributeError) as e:
+            raise StatefsError(f"sign-in providers: the answer is not a provider list: {e}") from e
 
     # ── tenant invitations (machines and agents) ───────────────────────
 
@@ -189,6 +195,10 @@ class AccountsMixin:
         (``POST /api/v1/tenant/person-invitations``, an admin seat's acting
         token). The answer holds ``code``, the secret, shown once.
         ``email`` "" lets anyone with the code redeem it."""
+        bearer = self._bearer()
+        if not bearer:
+            raise StatefsError("invite_person needs an admin seat's credential (an acting token)")
+
         body: Dict[str, Any] = {"admin": admin}
         if email:
             body["email"] = email
@@ -196,7 +206,7 @@ class AccountsMixin:
         if uses > 0:
             body["uses"] = uses
 
-        out = self._bearer_call("POST", "/api/v1/tenant/person-invitations", self._bearer() or "", body)
+        out = self._bearer_call("POST", "/api/v1/tenant/person-invitations", bearer, body)
         return dict(out.get("invitation") or {}, code=out.get("token", ""))
 
     def _account_call(self, method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -236,4 +246,6 @@ def _refuse(resp) -> None:
     if (resp.status_code in (404, 405) and not code) or code == "accounts_disabled":
         raise NoAccountsError("this directory has no accounts")
 
-    raise DirectoryError(resp.status_code, code, message or resp.text.strip()[:200], signup)
+    err = DirectoryError(resp.status_code, code, message or resp.text.strip()[:200], signup)
+    err.body = resp.text[:8 << 10]
+    raise err

@@ -37,10 +37,13 @@ from .errors import (
     DurabilityNotConfirmed,
     LeadershipUnsettled,
     NotFoundError,
+    NotServableError,
     OverBudgetError,
     PassphraseRequiredError,
     StatefsError,
     TooLargeError,
+    UnauthenticatedError,
+    printable,
 )
 from .events import EventsMixin
 from .query_stream import QueryStreamMixin
@@ -78,6 +81,34 @@ def _encode_kind(value: Any) -> Tuple[str, str]:
         return repr(float(value)), "number"
 
     raise StatefsError(f"unsupported key type {type(value).__name__}")
+
+
+# HTTP status → the exception it raises. 413 is append_too_large,
+# append_too_many_rows or row_too_large (RFC-0022 D-M9), or an in-front
+# proxy's own 413 with no "code" field: either way, too large.
+_STATUS_ERRORS = {
+    401: UnauthenticatedError,
+    403: AuthError,
+    404: NotFoundError,
+    409: ConflictError,
+    413: TooLargeError,
+    423: CordonedError,
+    507: NotServableError,
+}
+
+# How much of a refusal body an error keeps (Go: refusalBodyLimit).
+_BODY_KEPT = 8 << 10
+
+
+def _http_error(resp: requests.Response, over_budget: Optional[OverBudgetError] = None) -> StatefsError:
+    """The exception for a refusal: the class its status names (a 503
+    budget refusal is ``over_budget``), with ``status`` and ``body`` set."""
+    body = resp.text[:_BODY_KEPT]
+    err = over_budget or _STATUS_ERRORS.get(resp.status_code, StatefsError)(
+        f"HTTP {resp.status_code}: {printable(body[:200])}")
+    err.status = resp.status_code
+    err.body = body
+    return err
 
 
 class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryStreamMixin):
@@ -275,32 +306,13 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         self._tickets.drop(f"{ns}|write")
 
     def _json(self, resp: requests.Response) -> Any:
-        over_budget = self._over_budget(resp)
-        if over_budget:
-            raise over_budget
+        """A 2xx answer's JSON, or the error its status means. Every error
+        carries ``status`` and ``body``; its message shows the server's
+        words through ``printable``."""
+        if resp.status_code < 400:
+            return resp.json()
 
-        if resp.status_code in (401, 403):
-            raise AuthError(f"HTTP {resp.status_code}: {resp.text[:200]}")
-
-        if resp.status_code == 404:
-            raise NotFoundError(resp.text[:200])
-
-        if resp.status_code == 409:
-            raise ConflictError(f"HTTP 409: {resp.text[:200]}")
-
-        if resp.status_code == 423:
-            raise CordonedError(resp.text[:200])
-
-        if resp.status_code == 413:
-            # append_too_large / append_too_many_rows / row_too_large
-            # (RFC-0022 D-M9) — or an in-front proxy's own 413 with no
-            # "code" field. Either way, still too large.
-            raise TooLargeError(f"HTTP 413: {resp.text[:200]}")
-
-        if resp.status_code >= 400:
-            raise StatefsError(f"HTTP {resp.status_code}: {resp.text[:200]}")
-
-        return resp.json()
+        raise _http_error(resp, self._over_budget(resp))
 
     # ── data-plane tickets (RFC-0011) ──────────────────────────────────
 
@@ -318,7 +330,7 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         if cached:
             return cached
 
-        resp = self._request("GET", self.directory, f"/auth/ticket?ns={ns}&verbs={verb}")
+        resp = self._request("GET", self.directory, "/auth/ticket?" + urlencode({"ns": ns, "verbs": verb}))
         if resp.status_code == 404 and minting_off(resp.text):
             # This deployment mints no tickets: remember and stop asking. Any
             # other 404 is about this one namespace, and raises below.

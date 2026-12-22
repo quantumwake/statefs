@@ -7,11 +7,24 @@ from typing import Optional
 
 
 class StatefsError(Exception):
-    """Base error: unexpected HTTP answers land here with status + body."""
+    """Base error: unexpected HTTP answers land here with status + body.
+
+    An error made from an HTTP answer carries ``status`` (the HTTP status)
+    and ``body`` (the server's words, at most 8 KiB). Both are None and ""
+    for an error raised before any answer."""
+
+    status: Optional[int] = None
+    body: str = ""
 
 
 class AuthError(StatefsError):
     """Login refused, or a scoped call without a valid bearer (401/403)."""
+
+
+class UnauthenticatedError(AuthError):
+    """HTTP 401: the credential itself was refused (rejected, or a token
+    that expired). Exchanging the credential again may cure it. A 403 is a
+    refusal of access and stays a plain ``AuthError``. Go: ``IsUnauthenticated``."""
 
 
 class NotFoundError(StatefsError):
@@ -54,6 +67,18 @@ class TooLargeError(StatefsError):
     "code" field, but still HTTP 413)."""
 
 
+class NotServableError(StatefsError):
+    """HTTP 507, code "block_exceeds_budget": the block this read needs is
+    larger than the member's whole block-load budget. Unlike
+    ``OverBudgetError``, a retry on the same member never succeeds: read a
+    smaller page or raise the budget. Go: ``IsNotServable``."""
+
+
+class ExportCutError(StatefsError):
+    """An export whose answer ended before the Parquet file was complete.
+    No file is left at the path. Go: ``ErrExportCut``."""
+
+
 class DurabilityNotConfirmed(StatefsError):
     """A sync append is leader-durable and replicating, but the replica
     quorum did not confirm within the leader's timeout. ``result`` holds
@@ -82,6 +107,10 @@ class NoProvidersRouteError(NotFoundError):
     """The directory is older than ``GET /auth/providers``."""
 
 
+class NoProviderError(StatefsError):
+    """The directory lists no sign-in provider. Go: ``ErrNoProvider``."""
+
+
 class NoAccountsError(StatefsError):
     """This directory does not serve the account routes."""
 
@@ -98,3 +127,34 @@ class DirectoryError(StatefsError):
         self.code = code
         self.message = message
         self.signup = signup
+
+
+# The escapes Go's strconv.QuoteRune writes for these characters.
+_SHORT_ESCAPES = {"\a": "\\a", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\v": "\\v"}
+
+
+def printable(text: str) -> str:
+    """Text of another machine, safe to show in a terminal. A server's
+    words can hold control characters, which move the cursor or change the
+    title, and marks that turn the direction of the text. Each such
+    character becomes its escape (``\\n``, ``\\x1b``, ``\\u202e``) on the
+    same line. Go: ``Printable``."""
+    if text.isprintable():
+        return text
+
+    return "".join(ch if ch.isprintable() else _escape(ch) for ch in text)
+
+
+def _escape(ch: str) -> str:
+    """One character as Go's strconv.QuoteRune writes it, without quotes."""
+    if ch in _SHORT_ESCAPES:
+        return _SHORT_ESCAPES[ch]
+
+    code = ord(ch)
+    if code < 0x80:
+        return f"\\x{code:02x}"
+
+    if code < 0x10000:
+        return f"\\u{code:04x}"
+
+    return f"\\U{code:08x}"

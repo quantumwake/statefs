@@ -11,6 +11,7 @@ Quick start (Colab / Jupyter):
 """
 
 from .client import Client
+from .credentials import Credentials, IdentityFile
 from .errors import (
     AuthError,
     ConflictError,
@@ -18,32 +19,44 @@ from .errors import (
     DirectoryError,
     DurabilityNotConfirmed,
     EventsUnsupportedError,
+    ExportCutError,
     LeadershipUnsettled,
     NoAccountsError,
+    NoProviderError,
     NoProvidersRouteError,
     NotFoundError,
+    NotServableError,
     OverBudgetError,
     PassphraseRequiredError,
     StatefsError,
     TooLargeError,
+    UnauthenticatedError,
+    printable,
 )
 from .events import EventStream
 
 __all__ = [
     "Client",
+    "Credentials",
     "EventStream",
+    "IdentityFile",
+    "printable",
     "AuthError",
     "ConflictError",
     "CordonedError",
     "DirectoryError",
     "DurabilityNotConfirmed",
     "EventsUnsupportedError",
+    "ExportCutError",
     "LeadershipUnsettled",
     "NoAccountsError",
+    "NoProviderError",
     "NoProvidersRouteError",
     "NotFoundError",
+    "NotServableError",
     "OverBudgetError",
     "PassphraseRequiredError",
     "StatefsError",
     "TooLargeError",
+    "UnauthenticatedError",
 ]
