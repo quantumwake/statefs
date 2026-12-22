@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.7.8 (2026-12-22)
+
+Client release: the Python client offers what the Go client offers, and both clients support allowed kinds (RFC-0035). The server and the consoles do not change.
 
 ### Allowed kinds in the Go and Python clients
 
