@@ -20,6 +20,7 @@ from statefs_client import (
     NotFoundError,
     PassphraseRequiredError,
     StatefsError,
+    UnauthenticatedError,
 )
 
 BIG = 1785086675490691000
@@ -233,6 +234,20 @@ def test_a_401_is_exchanged_and_retried_once(stub):
     calls = [r for r in stub.seen if r["path"] == "/api/v1/tenant/teams"]
     assert [r["headers"]["Authorization"] for r in calls] == ["Bearer old", "Bearer new"]
     assert [r["body"] for r in calls] == [{"name": "t"}] * 2
+
+
+def test_a_401_that_persists_is_retried_only_once(stub):
+    """The second 401 is the answer: no third send, even when the next one
+    would succeed."""
+    stub.on("POST", "/auth/token", {"token": "acting", "expires_in": 900})
+    for status in (401, 401, 200):
+        stub.on("GET", "/api/v1/tenant/teams", {"teams": []} if status == 200 else {"error": "no"}, status=status)
+
+    with pytest.raises(UnauthenticatedError):
+        stub.client(token=None, api_key="sk_x").list_teams()
+
+    assert len([r for r in stub.seen if r["path"] == "/api/v1/tenant/teams"]) == 2
+    assert len([r for r in stub.seen if r["path"] == "/auth/token"]) == 2
 
 
 def test_a_pre_issued_token_is_not_retried(stub):

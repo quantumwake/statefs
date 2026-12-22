@@ -146,6 +146,39 @@ def test_events_from_a_replica(stub):
     assert list(stream) == [(0, [{"a": 1}])]
 
 
+def test_a_replica_scan_keeps_one_member_for_the_head_and_every_page(stub):
+    """Two live replicas: the scan asks the route once, and the head and
+    all three pages go to the member it picked."""
+    other = Stub()
+    try:
+        replicas = [{"base_url": s.url, "status": "ACTIVE", "position": 6} for s in (stub, other)]
+        stub.on("GET", "/api/v1/cluster/route/ns", {"node_id": "g", "primary": {"base_url": DEAD},
+                                                    "replicas": replicas})
+        for s in (stub, other):
+            s.on("GET", "/api/v1/state/ns", {"total_rows": 6})
+            for page in range(3):
+                s.on("GET", "/api/v1/state/ns", {"records": [{"a": 2 * page}, {"a": 2 * page + 1}]})
+
+        c = stub.client(token=None, cluster_token=None)
+        rows = list(c.scan("ns", page=2, read_mode=ReadMode.REPLICA_FIRST))
+        assert rows == [{"a": i} for i in range(6)]
+        assert len([r for r in stub.seen if r["path"] == "/api/v1/cluster/route/ns"]) == 1
+        reads = [[r["query"] for r in s.seen if r["path"] == "/api/v1/state/ns"] for s in (stub, other)]
+        assert sorted(reads, key=len) == [[], ["offset=0&limit=0", "offset=0&limit=2", "offset=2&limit=2",
+                                              "offset=4&limit=2"]]
+    finally:
+        other.close()
+
+
+def test_in_cluster_replica_reads_use_the_control_url(stub):
+    stub.on("GET", "/api/v1/cluster/route/ns", {
+        "node_id": "g", "primary": {"base_url": DEAD},
+        "replicas": [{"base_url": DEAD, "control_url": stub.url, "status": "ACTIVE", "position": 5}]})
+    stub.on("GET", "/api/v1/state/ns", {"total_rows": 4})
+    c = stub.client(token=None, cluster_token=None, in_cluster=True)
+    assert c.head("ns", read_mode=ReadMode.REPLICA_FIRST) == 4
+
+
 def test_in_cluster_reads_and_writes_use_the_control_url(stub):
     stub.on("GET", "/api/v1/cluster/route/ns", {"primary": {"base_url": DEAD, "control_url": stub.url}})
     stub.on("GET", "/api/v1/state/ns", {"total_rows": 3})
@@ -322,6 +355,16 @@ def test_errors_by_status(stub, status, error, not_error):
     assert not_error is None or not isinstance(e.value, not_error)
     assert (e.value.status, e.value.body) == (status, '{"error":"no\x1b[2J"}')
     assert str(e.value) == f'HTTP {status}: {{"error":"no\\x1b[2J"}}'
+
+
+def test_an_error_keeps_at_most_8_kib_of_the_body(stub):
+    body = "x" * (20 << 10)
+    stub.on("GET", "/api/v1/tenant/teams", body.encode(), status=500)
+    with pytest.raises(StatefsError) as e:
+        stub.client().list_teams()
+
+    assert e.value.body == body[:8 << 10]
+    assert str(e.value) == "HTTP 500: " + "x" * 200
 
 
 def test_a_401_is_an_auth_error(stub):
