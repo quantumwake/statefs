@@ -1,12 +1,19 @@
 # Parity with the Go client
 
-Each exported method of the Go client (`client/*.go`) has one row here.
-[`tests/test_parity.py`](tests/test_parity.py) fails when a Go method has
-no row, or when a row names a Python attribute that `Client` does not have.
-When you add a Go method, add the Python method and its row.
+The Python client offers what the Go client (`client/*.go`) offers. Two
+tables list it: one row per exported method of Go's `Client`, and one row
+per other exported name of the package.
+[`tests/test_parity.py`](tests/test_parity.py) fails when a Go name has no
+row, or when a row names a Python name that does not exist. Go types that
+only hold an answer or a call's options are listed in that test instead:
+Python answers JSON as dicts and takes keyword arguments.
 
-Status: **existed** (before this table), **added**, or **Go-only**.
-Test names are in [`tests/`](tests).
+When you add to the Go client, add the Python counterpart and its row.
+
+Status: **existed** (before this table), **added**, or **Go-only** (with
+the reason). Test names are in [`tests/`](tests).
+
+## Client methods
 
 67 Go methods: 25 existed, 41 added, 1 Go-only.
 
@@ -17,8 +24,8 @@ Test names are in [`tests/`](tests).
 | `CreateOrg` | `create_org` | added | `test_go_parity_calls.py::test_account_call[create_org]` |
 | `RedeemInvitation` | `redeem_invitation` | added | `test_go_parity_calls.py::test_account_call[redeem_invitation]` |
 | `InvitePerson` | `invite_person` | added | `test_go_parity_calls.py::test_invite_person` |
-| `Route` | `route` | existed | `test_go_parity_calls.py::test_directory_call[route]` |
-| `Scan` | `scan` | existed | `test_client.py::test_scan_streams_exact_ints` |
+| `Route` | `route` | existed | `test_go_parity_features.py::test_target_from_the_route_answer` |
+| `Scan` | `scan` | existed | `test_go_parity_features.py::test_scan_reads_from_a_replica` |
 | `Resolve` | `resolve` | added | `test_go_parity_calls.py::test_directory_call[resolve]` |
 | `Appender` | — | Go-only: Go streaming write type; Python has `append`, which follows leadership per call | — |
 | `SetDurability` | `set_durability` | existed | `test_go_parity_calls.py::test_directory_call[set_durability]` |
@@ -54,7 +61,7 @@ Test names are in [`tests/`](tests).
 | `CreateNamespaceWith` | `create_namespace_with` | added | `test_go_parity_calls.py::test_directory_call[create_namespace_with]` |
 | `FindNamespacesByName` | `find_by_name` | existed | `test_go_parity_calls.py::test_directory_call[find_by_name]` |
 | `FindNamespacesByOwner` | `find_by_owner` | added | `test_go_parity_calls.py::test_directory_call[find_by_owner]` |
-| `Head` | `head` | existed | `test_client.py::test_head_asks_for_zero_rows` |
+| `Head` | `head` | existed | `test_go_parity_features.py::test_a_replica_behind_at_least_is_not_read` |
 | `ActingToken` | `token` | existed | `test_go_parity_calls.py::test_token_is_the_acting_token` |
 | `GrantNamespace` | `grant_namespace` | added | `test_go_parity_calls.py::test_directory_call[grant_namespace]` |
 | `RevokeNamespace` | `revoke_namespace` | added | `test_go_parity_calls.py::test_directory_call[revoke_namespace]` |
@@ -80,22 +87,100 @@ Test names are in [`tests/`](tests).
 | `Trash` | `trash` | existed | `test_client.py::test_trash_lists_deleted_namespaces` |
 | `RestoreNamespace` | `restore_namespace` | existed | `test_client.py::test_restore_namespace` |
 
+## Package API
+
+56 Go names: 11 existed, 26 added, 19 Go-only. Python names are
+attributes of `statefs_client`.
+
+| Go name | Python | Status | Test |
+|---|---|---|---|
+| `Client` | `Client` | existed | `test_client.py::test_create_namespace` |
+| `New` | `Client` | existed | `test_client.py::test_create_namespace` |
+| `NewIngressHTTPClient` | `Client` | existed | `test_query_stream.py::test_query_rows_yields_each_row` |
+| `Credentials` | `Credentials` | existed | `test_go_parity_features.py::test_id_token_precedence` |
+| `Credentials.Configured` | `Credentials.configured` | existed | `test_cluster_token_identity.py::test_cluster_token_skips_the_default_identity_file` |
+| `CredentialsFromEnv` | `Credentials.from_env` | existed | `test_cluster_token_identity.py::test_cluster_token_still_takes_the_environment` |
+| `IDTokenSource` | `Credentials.id_token_source` | added | `test_go_parity_features.py::test_id_token_source_is_asked_on_every_exchange` |
+| `Target` | `Target` | added | `test_go_parity_features.py::test_target_from_the_route_answer` |
+| `Replica` | `Replica` | added | `test_go_parity_features.py::test_target_from_the_route_answer` |
+| `ReadMode` | `ReadMode` | added | `test_go_parity_features.py::test_primary_only_and_unknown_modes_read_the_leader` |
+| `Target.ReadURL` | `Target.read_url` | added | `test_go_parity_features.py::test_replica_first_falls_back_to_the_leader_then_the_group` |
+| `Target.ReadURLFor` | `Target.read_url_for` | added | `test_go_parity_features.py::test_replica_first_spreads_over_eligible_replicas` |
+| `Target.InClusterReadURL` | `Target.in_cluster_read_url` | added | `test_go_parity_features.py::test_in_cluster_urls_prefer_the_control_url` |
+| `Target.InClusterReadURLFor` | `Target.in_cluster_read_url_for` | added | `test_go_parity_features.py::test_in_cluster_urls_prefer_the_control_url` |
+| `Appender` | — | Go-only: a Go write session; Python's `append` follows leadership per call | — |
+| `Appender.Append` | — | Go-only: Python's `append` | — |
+| `AppenderOption` | — | Go-only: Python's `append` takes `sync=` | — |
+| `WithSync` | — | Go-only: Python's `append(ns, rows, sync=True)` | — |
+| `Cache` | — | Go-only: see "The route and ticket cache" below | — |
+| `DiskCache` | — | Go-only: see "The route and ticket cache" below | — |
+| `NewDiskCache` | — | Go-only: see "The route and ticket cache" below | — |
+| `DiskCache.Get` | — | Go-only: see "The route and ticket cache" below | — |
+| `DiskCache.Put` | — | Go-only: see "The route and ticket cache" below | — |
+| `DiskCache.Drop` | — | Go-only: see "The route and ticket cache" below | — |
+| `Pick` | `Pick` | added | `test_go_parity_features.py::test_pick_org` |
+| `PickOrg` | `pick_org` | added | `test_go_parity_features.py::test_pick_org` |
+| `Account.Orgs` | `account_orgs` | added | `test_go_parity_features.py::test_account_orgs` |
+| `Slugs` | — | Go-only: in Python, `[o["slug"] for o in orgs]` | — |
+| `ChooseTenants` | `choose_tenants` | added | `test_go_parity_features.py::test_choose_tenants_from_a_real_exchange` |
+| `ParseInvitation` | `parse_invitation` | added | `test_go_parity_features.py::test_parse_invitation` |
+| `PickProvider` | `pick_provider` | added | `test_go_parity_features.py::test_pick_provider` |
+| `SameIssuer` | `same_issuer` | added | `test_go_parity_features.py::test_pick_provider` |
+| `Provider.Scopes` | — | Go-only: in Python, `provider["scope"].split()` | — |
+| `Printable` | `printable` | added | `test_go_parity_features.py::test_printable` |
+| `DirectoryError` | `DirectoryError` | added | `test_go_parity_calls.py::test_account_call_refused` |
+| `DirectoryCode` | — | Go-only: read `DirectoryError.code` | — |
+| `DirectorySignup` | — | Go-only: read `DirectoryError.signup` | — |
+| `ErrNoAccounts` | `NoAccountsError` | added | `test_go_parity_calls.py::test_a_directory_without_accounts` |
+| `ErrNoProvidersRoute` | `NoProvidersRouteError` | added | `test_go_parity_calls.py::test_providers_refused` |
+| `ErrNoProvider` | `NoProviderError` | added | `test_go_parity_features.py::test_pick_provider` |
+| `ErrPassphraseRequired` | `PassphraseRequiredError` | added | `test_go_parity_calls.py::test_enroll_asks_for_a_passphrase` |
+| `ErrEventsUnsupported` | `EventsUnsupportedError` | added | `test_go_parity_calls.py::test_events_refusals` |
+| `ErrDurabilityNotConfirmed` | `DurabilityNotConfirmed` | existed | `test_client.py::test_sync_202_raises_with_result` |
+| `ErrExportCut` | `ExportCutError` | added | `test_query_stream.py::test_export_cut_leaves_no_file` |
+| `QueryError` | — | Go-only: Python raises the class of the status (`TooLargeError` for 413), with `status` and `body` | — |
+| `IsConflict` | `ConflictError` | added | `test_go_parity_calls.py::test_conflict_and_cordon_are_told_apart` |
+| `IsNotFound` | `NotFoundError` | existed | `test_go_parity_calls.py::test_directory_call_refused` |
+| `IsUnauthenticated` | `UnauthenticatedError` | added | `test_go_parity_features.py::test_errors_by_status` |
+| `IsRefused` | — | Go-only: in Python, `except (AuthError, CordonedError)` | — |
+| `IsTooLarge` | `TooLargeError` | existed | `test_write_budget_and_row_cap.py::test_row_too_large_raises_too_large_error` |
+| `IsOverBudget` | `OverBudgetError` | existed | `test_write_budget_and_row_cap.py::test_over_write_budget_maps_like_over_memory_budget` |
+| `OverBudgetError` | `OverBudgetError` | existed | `test_write_budget_and_row_cap.py::test_over_memory_budget_still_maps` |
+| `RetryAfter` | — | Go-only: read `OverBudgetError.retry_after` | — |
+| `IsNotServable` | `NotServableError` | added | `test_go_parity_features.py::test_errors_by_status` |
+| `IndexStateReady` | — | Go-only: compare `indexes(ns)[name]["state"]` with `"ready"` | — |
+| `IndexStateBuilding` | — | Go-only: compare `indexes(ns)[name]["state"]` with `"building"` | — |
+
 ## Where the two differ
 
 - Python takes keyword arguments and answers the directory's JSON as dicts.
-- `head`, `scan`, `indexes`, `lookup`, `range`, `search` and `rows` find the
-  member themselves. Go's `Head` and `Scan` take a member URL.
+- `head`, `scan`, `events`, `indexes`, `lookup`, `range`, `search` and
+  `rows` find the member themselves. Go's `Head`, `Scan` and `Events` take
+  a member URL. In Python, `head`, `scan`, `read_df` and `events` take
+  `read_mode=` and `at_least=` (the arguments of Go's `ReadURLFor`), and
+  `events` also takes `member_url=`. `target(ns)` answers the `Target`
+  that Go's `Route` answers; `route(ns)` answers the directory's JSON.
+- A replica read asks the directory for the route each time, because
+  replica positions move every second. A leader read keeps the leader
+  until a call says it moved, as before.
 - Go's `Appender` places a new namespace when the client holds a cluster
   token. In Python, call `resolve` before the first `append`.
 - `events` is an iterator. `stream.position` is the number Go's `Events`
   returns. As in Go, you open the next stream yourself.
+- `Client(in_cluster=True)` (Go: `Client.InCluster`) uses each member's
+  in-cluster control URL for every routed data call, appends included. Go
+  uses it for the index calls only. A 307 names the leader's external URL,
+  so an in-cluster `append` asks the directory again instead.
+- `Client(id_token_source=...)` (Go: `Credentials.IDTokenSource`) is a
+  callable with no arguments that answers a current token.
+- Every error made from an HTTP answer carries `status` and `body`. Its
+  message shows the server's words through `printable`, as Go's errors do.
 
-## Go features outside the method list
+## The route and ticket cache
 
-The guard does not check these. Python does not have them yet.
-
-- Replica reads (`ReadMode`, `Target.ReadURLFor`). Python reads the leader.
-- The cache of routes and tickets on disk (`Cache`, `NewDiskCache`).
-- In-cluster member URLs (`InCluster`) and in-process `IDTokenSource`.
-- Sign-in helpers: `ParseInvitation`, `ChooseTenants`, `PickOrg`,
-  `PickProvider`, `Account.Orgs`, `Printable`.
+Go-only. The Go CLI starts a new process for each command, so Go keeps
+routes and tickets in a cache on disk (`Cache`, `NewDiskCache`) to spare
+each command a round trip to the directory. A Python program is one
+long-lived process, and the client already keeps both in memory for its
+whole life. A ticket is also a MAC key: a disk copy is a credential on
+disk, which a Python program has no need to hold.
