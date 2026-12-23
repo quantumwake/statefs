@@ -312,9 +312,9 @@ CREATE INDEX IF NOT EXISTS idx_invitation_tenant ON statefs_invitation(tenant_id
 ALTER TABLE statefs_invitation ADD COLUMN IF NOT EXISTS passphrase_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE statefs_invitation ADD COLUMN IF NOT EXISTS failed_attempts INTEGER NOT NULL DEFAULT 0;
 
--- Sponsorship: the seat that stands behind an invited identity. One level
--- deep by construction (an invited agent can never mint invitations —
--- that needs an admin seat with `manage`). retired_at keeps the seat as a
+-- Sponsorship: the seat that stands behind an invited identity. A seat
+-- that has a sponsor cannot sponsor another seat. The end of a sponsor
+-- retires every seat it stands behind. retired_at keeps the seat as a
 -- name for ownership, grants and audit after the identity is swept.
 ALTER TABLE statefs_membership ADD COLUMN IF NOT EXISTS sponsor_id UUID REFERENCES statefs_membership(id) ON DELETE SET NULL;
 ALTER TABLE statefs_membership ADD COLUMN IF NOT EXISTS retired_at TIMESTAMPTZ;

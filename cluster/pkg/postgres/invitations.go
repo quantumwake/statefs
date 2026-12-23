@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -146,8 +147,31 @@ func encodeLabels(labels map[string]string) []byte {
 // minted with a sponsor is marked sponsored: it redeems only while that
 // seat is live (sponsorLiveSQL).
 func (s *Store) CreateInvitation(ctx context.Context, tokenHash string, v Invitation) (Invitation, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Invitation{}, fmt.Errorf("create invitation: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if v.SponsorID != nil && *v.SponsorID != "" {
+		caller := ""
+		if v.CreatedBy != nil {
+			caller = *v.CreatedBy
+		}
+
+		live, err := lockSponsorSeat(ctx, tx, v.TenantID, caller, *v.SponsorID)
+		if err != nil {
+			return Invitation{}, fmt.Errorf("create invitation: sponsor: %w", err)
+		}
+
+		if !live {
+			return Invitation{}, ErrSponsorRefused
+		}
+	}
+
 	var id string
-	err := s.db.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`INSERT INTO statefs_invitation
 		   (tenant_id, token_hash, kind, caps, name_prefix, uses_left, uses_total,
 		    ephemeral_secs, sponsor_id, sponsor_access, labels, created_by, expires_at, passphrase_hash,
@@ -158,6 +182,10 @@ func (s *Store) CreateInvitation(ctx context.Context, tokenHash string, v Invita
 		v.PassphraseHash, v.SponsorID != nil, v.SponsorSignIn).Scan(&id)
 	if err != nil {
 		return Invitation{}, conflictOr(err, "create invitation")
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Invitation{}, fmt.Errorf("create invitation: %w", err)
 	}
 
 	return s.invitationByID(ctx, id)
@@ -334,6 +362,39 @@ func (s *Store) RedeemInvitation(ctx context.Context, red Redemption) (Enrollmen
 
 	defer func() { _ = tx.Rollback() }()
 
+	// Lock the sponsor seat before the invitation row. A leave locks the
+	// seat, then revokes the invitation. This path uses that order.
+	var peekTenant string
+	var peekSponsor, peekCreator sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT v.tenant_id, v.sponsor_id, v.created_by FROM statefs_invitation v
+		  WHERE v.token_hash = $1 AND v.revoked_at IS NULL AND v.expires_at > now()
+		    AND (v.uses_left > 0 OR v.uses_left = -1) AND `+sponsorLiveSQL, red.TokenHash).
+		Scan(&peekTenant, &peekSponsor, &peekCreator)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Enrollment{}, ErrInvitationSpent
+	}
+
+	if err != nil {
+		return Enrollment{}, fmt.Errorf("redeem invitation: sponsor: %w", err)
+	}
+
+	if peekSponsor.Valid {
+		caller := ""
+		if peekCreator.Valid {
+			caller = peekCreator.String
+		}
+
+		live, err := lockSponsorSeat(ctx, tx, peekTenant, caller, peekSponsor.String)
+		if err != nil {
+			return Enrollment{}, fmt.Errorf("redeem invitation: sponsor: %w", err)
+		}
+
+		if !live {
+			return Enrollment{}, ErrInvitationSpent
+		}
+	}
+
 	var invID, tenantID, kind, sponsorAccess string
 	var sponsorID, invitationCreatedBy sql.NullString
 	var ephemeral int
@@ -460,44 +521,162 @@ func (s *Store) TouchIdentityExpiry(ctx context.Context, identityID string) {
 		  WHERE id = $1 AND idle_secs > 0`, identityID)
 }
 
+// expiredIdentityBefore runs for each candidate after the list and before
+// that identity's transaction. It is nil in production. A test renews the
+// identity here, or fails one identity.
+var expiredIdentityBefore func(identityID string) error
+
 // RetireExpiredIdentities is the sweeper: an ephemeral identity whose idle
 // window has passed loses its authenticators (so no exchange can succeed
 // again) and its seats are stamped retired_at. Nothing about the rows
 // themselves is deleted — ownership, grants and audit still resolve to a
 // name. Answers how many identities were retired.
 //
+// The candidate list is read with no transaction. Each identity then has
+// its own short transaction. The identity row is locked first, as a
+// deletion locks it, and the expiry is read again under that lock. A
+// renewal that committed first keeps the identity. The seats are locked
+// in id order, the same way the other departures lock them.
+//
+// An error at one identity is logged. The sweep goes on with the next
+// one. A second sweep waits on the identity lock, then finds the keys
+// already gone and retires nothing.
+//
+// Each lapsed identity first ends the seats it stands behind, the same
+// way a departure does (retireSponsoredBy). Then its own keys and its
+// own seats end.
+//
 // Round three review: an unused statefs_enrollment_token is the same live
 // credential an authenticator is (RetireMembership's fix, applications.go)
 // — a lapsed identity's `en_` token would otherwise still redeem after the
 // sweep, handing the redeemer a fresh key onto an identity this very
-// sweep meant to shut down. Swept in the same statement.
+// sweep meant to shut down. Swept in the same transaction.
 func (s *Store) RetireExpiredIdentities(ctx context.Context) (int, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`WITH lapsed AS (
-		     SELECT id FROM statefs_identity
-		      WHERE expires_at IS NOT NULL AND expires_at < now()
-		        AND EXISTS (SELECT 1 FROM statefs_authenticator a WHERE a.identity_id = statefs_identity.id)
-		      LIMIT 1000
-		 ), keys AS (
-		     DELETE FROM statefs_authenticator WHERE identity_id IN (SELECT id FROM lapsed)
-		 ), tokens AS (
-		     DELETE FROM statefs_enrollment_token WHERE identity_id IN (SELECT id FROM lapsed) AND used_at IS NULL
-		 ), seats AS (
-		     UPDATE statefs_membership SET retired_at = now()
-		      WHERE identity_id IN (SELECT id FROM lapsed) AND retired_at IS NULL
-		 )
-		 SELECT count(*) FROM lapsed`)
+		`SELECT id FROM statefs_identity
+		  WHERE expires_at IS NOT NULL AND expires_at < now()
+		    AND EXISTS (SELECT 1 FROM statefs_authenticator a WHERE a.identity_id = statefs_identity.id)
+		  LIMIT 1000`)
 	if err != nil {
 		return 0, fmt.Errorf("retire identities: %w", err)
 	}
 
-	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("retire identities: %w", err)
+		}
+
+		ids = append(ids, id)
+	}
+
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("retire identities: %w", err)
+	}
+
 	n := 0
-	if rows.Next() {
-		if err := rows.Scan(&n); err != nil {
-			return 0, err
+	for _, id := range ids {
+		if expiredIdentityBefore != nil {
+			if err := expiredIdentityBefore(id); err != nil {
+				slog.Warn("retire identities: one identity", "identity", id, "error", err)
+				continue
+			}
+		}
+
+		retired, err := s.retireOneExpiredIdentity(ctx, id)
+		if err != nil {
+			slog.Warn("retire identities: one identity", "identity", id, "error", err)
+			continue
+		}
+
+		if retired {
+			n++
 		}
 	}
 
-	return n, rows.Err()
+	return n, nil
+}
+
+// retireOneExpiredIdentity retires one candidate, or retires nothing when
+// the identity was renewed or another sweep already took its keys.
+func (s *Store) retireOneExpiredIdentity(ctx context.Context, id string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("retire identities: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	// The identity row first, as DeleteIdentity locks it. The expiry is
+	// read again under that lock. A renewal waits, or it has committed
+	// and this read sees it.
+	var still bool
+	err = tx.QueryRowContext(ctx,
+		`SELECT expires_at IS NOT NULL AND expires_at < now()
+		    AND EXISTS (SELECT 1 FROM statefs_authenticator a WHERE a.identity_id = statefs_identity.id)
+		   FROM statefs_identity
+		  WHERE id = $1
+		    FOR UPDATE`, id).Scan(&still)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("retire identities: %w", err)
+	}
+
+	if !still {
+		return false, nil
+	}
+
+	// The seat, then the seats below it. The same order as a removal.
+	seatRows, err := tx.QueryContext(ctx,
+		`SELECT id FROM statefs_membership
+		  WHERE identity_id = $1 AND retired_at IS NULL
+		  ORDER BY id
+		    FOR NO KEY UPDATE`, id)
+	if err != nil {
+		return false, fmt.Errorf("retire identities: lock seats: %w", err)
+	}
+
+	for seatRows.Next() {
+		var seat string
+		if err := seatRows.Scan(&seat); err != nil {
+			seatRows.Close()
+			return false, fmt.Errorf("retire identities: lock seats: %w", err)
+		}
+	}
+
+	seatRows.Close()
+	if err := seatRows.Err(); err != nil {
+		return false, fmt.Errorf("retire identities: lock seats: %w", err)
+	}
+
+	if err := retireSponsoredByIdentity(ctx, tx, id); err != nil {
+		return false, fmt.Errorf("retire identities: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM statefs_authenticator WHERE identity_id = $1`, id); err != nil {
+		return false, fmt.Errorf("retire identities: delete authenticators: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM statefs_enrollment_token WHERE identity_id = $1 AND used_at IS NULL`, id); err != nil {
+		return false, fmt.Errorf("retire identities: delete enrollment tokens: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE statefs_membership SET retired_at = now()
+		  WHERE identity_id = $1 AND retired_at IS NULL`, id); err != nil {
+		return false, fmt.Errorf("retire identities: retire seats: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("retire identities: %w", err)
+	}
+
+	return true, nil
 }
