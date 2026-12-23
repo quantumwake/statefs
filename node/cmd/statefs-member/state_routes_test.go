@@ -845,20 +845,79 @@ func admitWrites(member *node.Node) {
 // The append route charges the verified ticket. With the holder removed,
 // the identity share does not apply and the second append is accepted.
 func TestTheAppendRouteChargesTheTicket(t *testing.T) {
+	measure := openRouteEngine(t, 1<<20, 1<<20, 1<<20)
+	postMeasure := newTenantRoute(t, measure)
+	if code, msg := postMeasure("alice", "acme", "ns-measure"); code != http.StatusOK {
+		t.Fatalf("measure append = %d %s", code, msg)
+	}
+	row := measure.WriteBudgetStats().HeldBytes
+	if row < 2 {
+		t.Fatalf("one row holds %d", row)
+	}
+
+	budget := 2 * row
+	eng := openRouteEngine(t, budget, 1, budget)
+	post := newTenantRoute(t, eng)
+	if code, msg := post("alice", "acme", "ns-a"); code != http.StatusOK {
+		t.Fatalf("first append = %d %s", code, msg)
+	}
+	if code, msg := post("alice", "acme", "ns-b"); code != http.StatusServiceUnavailable {
+		t.Fatalf("same identity past its share = %d %s", code, msg)
+	}
+	if code, msg := post("bob", "other", "ns-c"); code != http.StatusOK {
+		t.Fatalf("another identity = %d %s", code, msg)
+	}
+}
+
+// The append route charges the ticket's tenant. With the tenant removed,
+// the tenant share does not apply and the third append is accepted.
+func TestTheAppendRouteChargesTheTenant(t *testing.T) {
+	measure := openRouteEngine(t, 1<<20, 1<<20, 1<<20)
+	postMeasure := newTenantRoute(t, measure)
+	if code, msg := postMeasure("bob", "other", "ns-measure"); code != http.StatusOK {
+		t.Fatalf("measure append = %d %s", code, msg)
+	}
+	row := measure.WriteBudgetStats().HeldBytes
+	if row < 2 {
+		t.Fatalf("one row holds %d", row)
+	}
+
+	// Three rows fit in the total. The third row is past the high mark, so
+	// only the tenant share can refuse it.
+	budget := 3*row + row/2
+	eng := openRouteEngine(t, budget, budget, 1)
+	post := newTenantRoute(t, eng)
+	if code, msg := post("bob", "other", "ns-a"); code != http.StatusOK {
+		t.Fatalf("other tenant = %d %s", code, msg)
+	}
+	if code, msg := post("alice", "acme", "ns-b"); code != http.StatusOK {
+		t.Fatalf("first append of the tenant = %d %s", code, msg)
+	}
+	if code, msg := post("alice", "acme", "ns-c"); code != http.StatusServiceUnavailable {
+		t.Fatalf("same tenant past its share = %d %s", code, msg)
+	}
+}
+
+func openRouteEngine(t *testing.T, budget, identityShare, tenantShare int64) *engine.Engine {
+	t.Helper()
 	dir := t.TempDir()
 	cfg := engine.DefaultConfig()
 	cfg.LocalPath = filepath.Join(dir, "blocks")
 	cfg.ManifestPath = filepath.Join(dir, "statefs.db")
 	cfg.WALEnabled = true
-	cfg.WriteBudgetBytes = 1 << 20
-	cfg.WriteIdentityShareBytes = 1
-	cfg.WriteTenantShareBytes = 1 << 20
+	cfg.WriteBudgetBytes = budget
+	cfg.WriteIdentityShareBytes = identityShare
+	cfg.WriteTenantShareBytes = tenantShare
 	eng, err := engine.NewEngine(cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = eng.Close() })
+	return eng
+}
 
+func newTenantRoute(t *testing.T, eng *engine.Engine) func(user, tenant, ns string) (int, string) {
+	t.Helper()
 	member := newCapsTestMember(t, eng)
 	admitWrites(member)
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
@@ -867,8 +926,7 @@ func TestTheAppendRouteChargesTheTicket(t *testing.T) {
 	registerStateRoutes(mux, member, eng, gate, defaultTestCaps(), &node.ReadMeter{})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-
-	post := func(user, tenant, ns string) (int, string) {
+	return func(user, tenant, ns string) (int, string) {
 		t.Helper()
 		body := []byte(`[{"k":"v"}]`)
 		now := time.Now()
@@ -893,16 +951,6 @@ func TestTheAppendRouteChargesTheTicket(t *testing.T) {
 		defer resp.Body.Close()
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return resp.StatusCode, string(msg)
-	}
-
-	if code, msg := post("alice", "acme", "ns-a"); code != http.StatusOK {
-		t.Fatalf("first append = %d %s", code, msg)
-	}
-	if code, msg := post("alice", "acme", "ns-b"); code != http.StatusServiceUnavailable {
-		t.Fatalf("same identity past its share = %d %s", code, msg)
-	}
-	if code, msg := post("bob", "other", "ns-c"); code != http.StatusOK {
-		t.Fatalf("another identity = %d %s", code, msg)
 	}
 }
 
@@ -937,6 +985,16 @@ func TestWriteIdentityShareCoversTwoSegments(t *testing.T) {
 // member is 256 MiB admitted, measured at 577.6 MiB of peak heap with 8
 // namespaces sealing at once — which leaves room for BLOCK_LOAD_BUDGET_BYTES'
 // own 512 MiB under the 1.6 GiB GOMEMLIMIT.
+func TestTheDefaultTenantShareIsHalfTheBudget(t *testing.T) {
+	t.Setenv("WRITE_TENANT_SHARE_BYTES", "")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := engine.DefaultConfig()
+	cfg.WriteBudgetBytes = 800
+	if got := writeTenantShareBytes(logger, cfg); got != 400 {
+		t.Fatalf("tenant share %d, want half of the budget", got)
+	}
+}
+
 func TestWriteBudgetBytesDefaultsToAnEighth(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	const appendMax = 8 << 20

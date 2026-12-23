@@ -36,6 +36,35 @@ func fillShare(t *testing.T, e *Engine, ctx context.Context, prefix string) int 
 	return 0
 }
 
+// The relief of a refused share stops at half of that share. A small refusal
+// must not leave the target at the full share.
+func TestTheShareReliefTargetIsHalf(t *testing.T) {
+	e, relief := openManual(t, reliefConfig(t.TempDir(), 100000))
+	e.writeBudget.mu.Lock()
+	e.writeBudget.identityShare = 100000
+	e.writeBudget.tenantShare = 8000
+	e.writeBudget.mu.Unlock()
+
+	acme := writeHolder{identity: "alice", tenant: "acme"}
+	other := writeHolder{identity: "bob", tenant: "other"}
+	if err := e.writeBudget.tryAdmit(70000, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.writeBudget.tryAdmit(6000, acme); err != nil {
+		t.Fatal(err)
+	}
+	e.writeBudget.noteShareRefusal(3000, acme)
+	relief.noteShares(time.Now())
+
+	got := relief.shares[writeHolder{tenant: "acme"}]
+	if got == nil {
+		t.Fatal("the refused tenant share was not taken")
+	}
+	if got.target != 4000 {
+		t.Fatalf("target %d, want half of the tenant share", got.target)
+	}
+}
+
 // A share can be full of quiet namespaces while the member has room. The
 // relief must give that share its bytes back, and leave the others' small
 // segments alone.

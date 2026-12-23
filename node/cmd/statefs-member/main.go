@@ -115,7 +115,7 @@
 //	               minutes-long stream barely registers on — this bounds what
 //	               it HOLDS, so one identity cannot starve other tenants
 //	MEMBER_EVENTS_MAX_PER_TENANT  live tails one tenant may hold at once
-//	               (default 128, half of MEMBER_EVENTS_MAX_STREAMS; 0 = unbounded)
+//	               (default the member-wide cap; 0 = unbounded)
 //	MEMBER_EVENTS_WRITE_TIMEOUT  a reader slower than this is dropped (default 10s)
 //	MEMBER_EVENTS_HEARTBEAT  idle `head` event cadence (default 15s)
 //	MEMBER_EVENTS_MAX_LIFE  the longest a stream may live where there is no
@@ -274,7 +274,7 @@ func main() {
 	}
 	engineConfig.WriteIdentityShareBytes = shareBytesOr(logger, "WRITE_IDENTITY_SHARE_BYTES", engineConfig.WriteBudgetBytes,
 		writeIdentityShareDefault(engineConfig.WriteBudgetBytes, segmentMax, appendMaxBytes))
-	engineConfig.WriteTenantShareBytes = shareBytes(logger, "WRITE_TENANT_SHARE_BYTES", engineConfig.WriteBudgetBytes, 2)
+	engineConfig.WriteTenantShareBytes = writeTenantShareBytes(logger, engineConfig)
 
 	// Members default to interval fsync: the engine default ("always")
 	// fsyncs EVERY append — leaders and every follower replica-apply —
@@ -1226,6 +1226,11 @@ func writeIdentityShareDefault(budget, segmentMax, appendMax int64) int64 {
 	}
 
 	return n
+}
+
+// writeTenantShareBytes is half of the write budget when the env is unset.
+func writeTenantShareBytes(logger *slog.Logger, engineConfig engine.Config) int64 {
+	return shareBytes(logger, "WRITE_TENANT_SHARE_BYTES", engineConfig.WriteBudgetBytes, 2)
 }
 
 // shareBytes is limit/parts when the env is unset or 0. A positive value

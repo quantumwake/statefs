@@ -348,6 +348,12 @@ func (e *Engine) walSync(seg *segment) error {
 // cut a one-row block. Pending segments are sealed first. This path does
 // not wait for SegmentMaxAge. The age sweep still does.
 func (e *Engine) sealForShare(ctx context.Context, namespace string, h *nsHandle, size int64, holder writeHolder) (*segment, error) {
+	// A failed seal holds this namespace for the relief hold. A refused
+	// append does not try that seal again until the hold ends.
+	if h.reliefHold.Load() > time.Now().UnixNano() {
+		return nil, ErrOverWriteBudget
+	}
+
 	for n := 0; n < 16; n++ {
 		if !e.writeBudget.shareWouldRefuse(size, holder) {
 			return e.activeSegment(h), nil

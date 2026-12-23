@@ -178,8 +178,8 @@ limits:
   # Live tails one identity may hold. Empty uses the member default, 64.
   # 0 means no per-identity cap.
   eventsMaxPerIdentity: ""
-  # Live tails one tenant may hold. Empty uses the member default, 128,
-  # half of the member-wide cap of 256. 0 means no per-tenant cap.
+  # Live tails one tenant may hold. Empty uses the member-wide cap.
+  # 0 means no per-tenant cap.
   eventsMaxPerTenant: ""
   readMaxBytes: ""
   appendMaxBytes: ""

@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 )
 
 // ErrOverWriteBudget is returned when a client append's WAL payload bytes
@@ -64,6 +65,10 @@ type writeBudget struct {
 	// takeShares, the largest one it refused. A key names one share: its
 	// identity or its tenant, never both.
 	refusedShares map[writeHolder]int64
+	// refusedUntil names a tenant the member total refused, until this time.
+	// That tenant counts as another tenant, so the tenant that filled the
+	// member does not take the freed room back at once.
+	refusedUntil map[string]time.Time
 }
 
 // writeHolder is the identity and tenant a client append charges. Empty
@@ -182,16 +187,18 @@ func (b *writeBudget) tryAdmit(size int64, h writeHolder) error {
 	defer b.mu.Unlock()
 	if b.current+b.promised+size > b.limit {
 		b.noteRefusal(size)
+		b.noteRefusedTenant(h.tenant)
 		return ErrOverWriteBudget
 	}
 
-	if !shareFits(b.byIdentity, h.identity, b.identityShare, size) {
+	// A share refuses only when this append would pass the member's high
+	// mark. Below that mark the relief seals quiet segments, and the
+	// append is admitted.
+	if b.pastShareMark(size) && !shareFits(b.byIdentity, h.identity, b.identityShare, size) {
 		return errOverWriteShare
 	}
 
-	// The tenant share applies only while another tenant holds bytes.
-	// One tenant alone may use the whole write budget.
-	if anotherTenantHolds(b.byTenant, h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
+	if b.pastShareMark(size) && b.tenantShareApplies(h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
 		return errOverWriteShare
 	}
 
@@ -215,7 +222,16 @@ func (b *writeBudget) shareWouldRefuse(size int64, h writeHolder) bool {
 		return false
 	}
 
+	if !b.pastShareMark(size) {
+		return false
+	}
+
 	if !shareFits(b.byIdentity, h.identity, b.identityShare, size) {
+		return true
+	}
+
+	// A tenant the member total refused holds nothing, and still counts.
+	if !anotherTenantHolds(b.byTenant, h.tenant) && b.tenantShareApplies(h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
 		return true
 	}
 
@@ -234,6 +250,77 @@ func anotherTenantHolds(held map[string]int64, tenant string) bool {
 	return false
 }
 
+// noteRefusedTenant remembers a tenant the member total refused, for the
+// relief hold. The caller holds mu.
+func (b *writeBudget) noteRefusedTenant(tenant string) {
+	if tenant == "" {
+		return
+	}
+
+	if b.refusedUntil == nil {
+		b.refusedUntil = map[string]time.Time{}
+	}
+	b.refusedUntil[tenant] = time.Now().Add(reliefMaxWait)
+}
+
+// pastShareMark reports that this append would pass the member's high mark.
+// A share refuses only then. The caller holds mu.
+func (b *writeBudget) pastShareMark(size int64) bool {
+	return b.current+b.promised+size > b.limit-b.limit/4
+}
+
+// tenantShareApplies is the one rule for a tenant share. It applies while
+// another tenant holds unsealed bytes, or while a tenant the member total
+// refused is still inside the relief hold. One tenant alone, with no such
+// refusal, may use the whole write budget. The caller holds mu.
+func (b *writeBudget) tenantShareApplies(tenant string) bool {
+	if anotherTenantHolds(b.byTenant, tenant) {
+		return true
+	}
+
+	now := time.Now()
+	for key, until := range b.refusedUntil {
+		if !until.After(now) {
+			delete(b.refusedUntil, key)
+			continue
+		}
+		if key != tenant {
+			return true
+		}
+	}
+
+	return false
+}
+
+// highShares answers each share that holds its high mark or more, with the
+// share's limit. The relief seals those quiet segments with no refusal.
+func (b *writeBudget) highShares() map[writeHolder]int64 {
+	if b == nil {
+		return nil
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var high map[writeHolder]int64
+	note := func(share writeHolder, held, limit int64) {
+		if limit <= 0 || held < limit-limit/4 {
+			return
+		}
+		if high == nil {
+			high = map[writeHolder]int64{}
+		}
+		high[share] = limit
+	}
+	for id, held := range b.byIdentity {
+		note(writeHolder{identity: id}, held, b.identityShare)
+	}
+	for tenant, held := range b.byTenant {
+		note(writeHolder{tenant: tenant}, held, b.tenantShare)
+	}
+
+	return high
+}
+
 // noteShareRefusal records for the relief that a share refused an append and
 // that sealing the append's own namespace did not help. The client gets a
 // 503 for it, so it counts as a refusal.
@@ -245,8 +332,18 @@ func (b *writeBudget) noteShareRefusal(size int64, h writeHolder) {
 		b.refusedShares = map[writeHolder]int64{}
 	}
 
+	if !b.pastShareMark(size) {
+		return
+	}
+
 	if !shareFits(b.byIdentity, h.identity, b.identityShare, size) {
 		share := writeHolder{identity: h.identity}
+		b.refusedShares[share] = max(b.refusedShares[share], size)
+	}
+
+	// A tenant the member total refused holds nothing, and still counts.
+	if !anotherTenantHolds(b.byTenant, h.tenant) && b.tenantShareApplies(h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
+		share := writeHolder{tenant: h.tenant}
 		b.refusedShares[share] = max(b.refusedShares[share], size)
 	}
 

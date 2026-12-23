@@ -26,6 +26,17 @@
 
   A sponsor's seat is read under a lock when an agent is seated.
 
+### Changed
+
+- A write share refuses an append only when the member is at its high mark.
+  Below that mark, quiet segments of a full share seal and the append is
+  admitted. One tenant alone may use the write budget. A tenant the member
+  total refused counts as another tenant for the relief hold, so the tenant
+  that filled the member does not take the freed room straight back.
+- The default cap on one tenant's live tails is the member-wide cap. A
+  refused append does not seal again while a failed seal still holds that
+  namespace.
+
 ## v0.7.8 (2026-12-22)
 
 Client release: the Python client offers what the Go client offers, and both clients support allowed kinds (RFC-0035). The server and the consoles do not change.

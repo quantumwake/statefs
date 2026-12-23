@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/quantumwake/statefs/pkg/types"
 )
@@ -18,8 +19,9 @@ func TestWriteShareStopsOneIdentity(t *testing.T) {
 	ctx := context.Background()
 	one := bigRecs(0, 1, 3000)
 	size := walEncodedSize(one)
-	share := 2 * size
-	cfg := writeBudgetConfig(t.TempDir(), share*8)
+	budget := size * 8
+	share := budget - budget/4
+	cfg := writeBudgetConfig(t.TempDir(), budget)
 	cfg.WriteIdentityShareBytes = share
 	cfg.WriteTenantShareBytes = share
 	e := openEngine(t, cfg)
@@ -117,6 +119,7 @@ func TestALoneWriterIsNotRefused(t *testing.T) {
 	cfg.MaxRowsPerFile = 0
 	cfg.MemtableMaxBytes = 0
 	cfg.FlushThreshold = 1000
+	cfg.SegmentMaxAge = time.Second
 	cfg.WriteIdentityShareBytes = share
 	cfg.WriteTenantShareBytes = share * 2
 	e := openEngine(t, cfg)
@@ -156,10 +159,10 @@ func TestAShareSealDoesNotMakeATinyBlock(t *testing.T) {
 	ctx := context.Background()
 	one := []types.Record{{"p": "x"}}
 	size := walEncodedSize(one)
-	cfg := writeBudgetConfig(t.TempDir(), size*8)
+	cfg := writeBudgetConfig(t.TempDir(), size*2)
 	cfg.FlushThreshold = 1000
 	cfg.WriteIdentityShareBytes = size
-	cfg.WriteTenantShareBytes = size * 8
+	cfg.WriteTenantShareBytes = size * 2
 	e := openEngine(t, cfg)
 	defer e.Close()
 
@@ -222,5 +225,125 @@ func TestAFailedWALWriteGivesTheShareBack(t *testing.T) {
 	active.walMu.Unlock()
 	if _, err := e.Append(alice, "ns", one); err != nil {
 		t.Fatalf("the share was not given back: %v", err)
+	}
+}
+
+// The lone-tenant rule is one function. tryAdmit, shareWouldRefuse and
+// noteShareRefusal each use it. A zero share becomes half of the budget.
+func TestTheLoneTenantRuleHasOneAnswer(t *testing.T) {
+	b := newWriteBudget(800)
+	if b.identityShare != 400 || b.tenantShare != 400 {
+		t.Fatalf("default shares identity %d tenant %d, want half of 800", b.identityShare, b.tenantShare)
+	}
+
+	alone := writeHolder{identity: "alice", tenant: "acme"}
+	if err := b.tryAdmit(500, alone); err != nil {
+		t.Fatalf("a lone tenant below the high mark: %v", err)
+	}
+	if b.shareWouldRefuse(50, alone) {
+		t.Fatal("shareWouldRefuse refused a lone tenant below the high mark")
+	}
+	b.noteShareRefusal(50, alone)
+	if shares := b.takeShares(); len(shares) != 0 {
+		t.Fatalf("noteShareRefusal recorded a lone tenant: %v", shares)
+	}
+
+	other := writeHolder{identity: "bob", tenant: "other"}
+	if err := b.tryAdmit(10, other); err != nil {
+		t.Fatalf("the other tenant: %v", err)
+	}
+	if b.shareWouldRefuse(50, alone) {
+		t.Fatal("shareWouldRefuse refused below the high mark while another tenant holds bytes")
+	}
+
+	// 510 held. The high mark of 800 is 600. This append passes it, and the
+	// tenant share is 400.
+	if err := b.tryAdmit(100, alone); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("tryAdmit past the high mark with another tenant = %v", err)
+	}
+	if !b.shareWouldRefuse(100, alone) {
+		t.Fatal("shareWouldRefuse admitted past the high mark")
+	}
+	b.noteShareRefusal(100, alone)
+	shares := b.takeShares()
+	if _, ok := shares[writeHolder{tenant: "acme"}]; !ok {
+		t.Fatalf("noteShareRefusal did not record the tenant share: %v", shares)
+	}
+}
+
+// A lone tenant past the high mark is not a share refusal. The tenant share
+// stays off until another tenant holds bytes.
+func TestALoneTenantPastTheHighMarkIsNotAShareRefusal(t *testing.T) {
+	b := newWriteBudgetWithShares(800, 800, 400)
+	alone := writeHolder{identity: "alice", tenant: "acme"}
+	if err := b.tryAdmit(500, alone); err != nil {
+		t.Fatal(err)
+	}
+
+	// 500 + 150 passes the high mark of 600. The tenant share is 400.
+	if b.shareWouldRefuse(150, alone) {
+		t.Fatal("shareWouldRefuse refused a lone tenant past the high mark")
+	}
+	if err := b.tryAdmit(150, alone); err != nil {
+		t.Fatalf("tryAdmit past the high mark for a lone tenant: %v", err)
+	}
+	b.noteShareRefusal(150, alone)
+	if shares := b.takeShares(); len(shares) != 0 {
+		t.Fatalf("noteShareRefusal recorded a lone tenant past the high mark: %v", shares)
+	}
+}
+
+// Another tenant past the high mark makes the tenant share refuse. The
+// identity share still fits, so only the tenant rule can refuse.
+func TestAnotherTenantShareRefusalPastTheHighMark(t *testing.T) {
+	b := newWriteBudgetWithShares(800, 800, 400)
+	alone := writeHolder{identity: "alice", tenant: "acme"}
+	other := writeHolder{identity: "bob", tenant: "other"}
+	if err := b.tryAdmit(500, alone); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.tryAdmit(10, other); err != nil {
+		t.Fatal(err)
+	}
+	if !b.shareWouldRefuse(100, alone) {
+		t.Fatal("shareWouldRefuse admitted past the high mark")
+	}
+	b.noteShareRefusal(100, alone)
+	if _, ok := b.takeShares()[writeHolder{tenant: "acme"}]; !ok {
+		t.Fatal("noteShareRefusal did not record the tenant share")
+	}
+}
+
+// A tenant the member total refused counts as another tenant for the relief
+// hold, even after it holds no bytes.
+func TestARefusedTenantKeepsTheShare(t *testing.T) {
+	b := newWriteBudgetWithShares(100, 100, 50)
+	full := writeHolder{identity: "alice", tenant: "acme"}
+	if err := b.tryAdmit(100, full); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.tryAdmit(1, writeHolder{identity: "bob", tenant: "other"}); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("a full member = %v", err)
+	}
+	b.release(reservationOf(40, full))
+	b.mu.Lock()
+	holds := anotherTenantHolds(b.byTenant, "acme")
+	applies := b.tenantShareApplies("acme")
+	b.mu.Unlock()
+	if holds {
+		t.Fatal("the other tenant holds bytes")
+	}
+	if !applies {
+		t.Fatal("the refused tenant did not keep the share")
+	}
+	if !b.shareWouldRefuse(20, full) {
+		t.Fatal("shareWouldRefuse admitted during the relief hold")
+	}
+	b.noteShareRefusal(20, full)
+	if _, ok := b.takeShares()[writeHolder{tenant: "acme"}]; !ok {
+		t.Fatal("noteShareRefusal did not record the tenant during the relief hold")
+	}
+	if err := b.tryAdmit(20, full); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("tryAdmit after the total refusal = %v", err)
 	}
 }

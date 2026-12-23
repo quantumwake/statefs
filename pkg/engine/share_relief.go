@@ -11,8 +11,8 @@
 //
 // The rules are those of budget_relief.go: only segments that were open when
 // the append was refused, over as many rounds as it takes, with no second
-// refusal. There is no high mark for a share: without a refusal nothing here
-// runs.
+// refusal. A share also has a high mark. At three quarters of the share the
+// relief seals quiet segments down to one half, with no refusal.
 package engine
 
 import (
@@ -73,6 +73,18 @@ func (r *budgetRelief) noteShares(now time.Time) {
 			r.shares = map[writeHolder]*shareRelief{}
 		}
 		r.shares[share] = &shareRelief{target: target, refusedAt: now}
+	}
+
+	// A share at its high mark is relieved with no refusal. refusedAt stays
+	// zero, so only quiet segments are taken.
+	for share, limit := range r.e.writeBudget.highShares() {
+		if r.shares[share] != nil {
+			continue
+		}
+		if r.shares == nil {
+			r.shares = map[writeHolder]*shareRelief{}
+		}
+		r.shares[share] = &shareRelief{target: limit / 2}
 	}
 
 	for share, relief := range r.shares {
