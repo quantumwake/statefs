@@ -83,7 +83,7 @@ Limits and admission (over a limit the member answers 413, or 429 with `Retry-Af
 | `BLOCK_LOAD_IDENTITY_SHARE_BYTES` | one eighth of `BLOCK_LOAD_BUDGET_BYTES` | tail bytes one identity may hold; `0` is not accepted |
 | `BLOCK_LOAD_TENANT_SHARE_BYTES` | one quarter of `BLOCK_LOAD_BUDGET_BYTES` | tail bytes one tenant may hold; `0` is not accepted |
 | `WRITE_IDENTITY_SHARE_BYTES` | two segment maxima plus one append | unsealed bytes one identity may hold; `0` is not accepted |
-| `WRITE_TENANT_SHARE_BYTES` | one half of `WRITE_BUDGET_BYTES` | unsealed bytes one tenant may hold. The rest of the write budget stays free for other tenants. `0` is not accepted |
+| `WRITE_TENANT_SHARE_BYTES` | one half of `WRITE_BUDGET_BYTES` | unsealed bytes one tenant may hold while another tenant holds bytes. One tenant alone may use the write budget. `0` is not accepted |
 | `MEMBER_EVENTS_WRITE_TIMEOUT` | `10s` | drop a slower reader |
 | `MEMBER_EVENTS_HEARTBEAT` | `15s` | idle `head` event cadence |
 | `MEMBER_EVENTS_MAX_LIFE` | `5m` | longest stream life when there is no ticket expiry to honour |
@@ -113,7 +113,7 @@ A live tail that is over a count cap is refused at open. The answer is 503, with
 
 Tail bytes are a share of the block-load budget. One identity and one tenant each have a share. A new tail that is over its share is 503 `over_memory_budget`. A tail of another identity, or of another tenant, still opens.
 
-Unsealed write bytes are a share of the write budget. One identity and one tenant each have a share. The tenant share always applies, so the rest of the write budget stays free for other tenants. An append that would put this namespace's writer over a share is not refused when this namespace's active segment holds at least 1 MiB, or at least the flush threshold (1,000 rows unless that setting is changed). The member seals that segment and then accepts the append. A smaller segment stays open, and the append is refused. The member does not seal another namespace on this path. An append that would put the member over its write budget is 503 `over_write_budget`. Another tenant can still append.
+Unsealed write bytes are a share of the write budget. One identity and one tenant each have a share. The tenant share applies while another tenant holds unsealed bytes. One tenant alone may use the write budget. An append that would put this namespace's writer over a share is not refused when this namespace's active segment holds at least 1 MiB, or at least the flush threshold (1,000 rows unless that setting is changed). The member seals that segment and then accepts the append. A smaller segment stays open, and the append is refused. The member does not seal another namespace on this path. An append that would put the member over its write budget is 503 `over_write_budget`. Another tenant can still append.
 
 An open tail that cannot take its byte charge sends `head` and tries again. The `head` value is the namespace head. The tail stops when its ticket expires. A new tail that cannot take a charge is 503 `over_memory_budget`. The batch cap counts the marshalled body. A page still returns at least one row.
 

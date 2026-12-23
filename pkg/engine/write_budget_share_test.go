@@ -11,9 +11,9 @@ import (
 )
 
 // One identity's unsealed bytes stop at its share. The same tenant's other
-// identity stops at the tenant share, even when no other tenant holds
-// bytes. Another tenant is still admitted, because the member budget is
-// larger than the tenant share. Deleting the namespaces gives the share back.
+// identity is admitted while no other tenant holds bytes. Once another
+// tenant holds bytes, that identity stops at the tenant share. Deleting
+// the namespaces gives the share back.
 func TestWriteShareStopsOneIdentity(t *testing.T) {
 	ctx := context.Background()
 	one := bigRecs(0, 1, 3000)
@@ -47,8 +47,8 @@ func TestWriteShareStopsOneIdentity(t *testing.T) {
 	if got := budgetHeld(e); got > share {
 		t.Fatalf("alice holds %d bytes, the share is %d and the member budget is larger", got, share)
 	}
-	if _, err := e.Append(carol, "carol", one); !errors.Is(err, ErrOverWriteBudget) {
-		t.Fatalf("same tenant once the tenant share is full: %v, want ErrOverWriteBudget", err)
+	if _, err := e.Append(carol, "carol", one); err != nil {
+		t.Fatalf("same tenant while no other tenant holds bytes: %v", err)
 	}
 	if _, err := e.Append(bob, "bob", one); err != nil {
 		t.Fatalf("another tenant: %v", err)
@@ -67,6 +67,36 @@ func TestWriteShareStopsOneIdentity(t *testing.T) {
 	}
 	if _, err := e.Append(alice, "a-after", one); err != nil {
 		t.Fatalf("alice after the namespaces were deleted: %v", err)
+	}
+}
+
+// One tenant alone writes past half of the write budget. After another
+// tenant holds bytes, the first tenant stops at that half.
+func TestALoneTenantPassesTheHalf(t *testing.T) {
+	ctx := context.Background()
+	one := bigRecs(0, 1, 3000)
+	size := walEncodedSize(one)
+	budget := size * 8
+	cfg := writeBudgetConfig(t.TempDir(), budget)
+	cfg.WriteIdentityShareBytes = budget
+	cfg.WriteTenantShareBytes = budget / 2
+	e := openEngine(t, cfg)
+	defer e.Close()
+
+	alice := WithWriteHolder(ctx, "alice", "acme")
+	for i := 0; i < 6; i++ {
+		if _, err := e.Append(alice, fmt.Sprintf("n%d", i), one); err != nil {
+			t.Fatalf("append %d while alone: %v", i, err)
+		}
+	}
+
+	bob := WithWriteHolder(ctx, "bob", "other")
+	if _, err := e.Append(bob, "bob", one); err != nil {
+		t.Fatalf("another tenant: %v", err)
+	}
+
+	if _, err := e.Append(alice, "n-more", one); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("same tenant once another holds bytes: %v, want ErrOverWriteBudget", err)
 	}
 }
 

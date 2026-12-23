@@ -136,8 +136,8 @@
 //	               (default two segment maxima plus one append, clamped to
 //	               the write budget; 0 is not accepted)
 //	WRITE_TENANT_SHARE_BYTES  the same for one tenant (default one half).
-//	               The bound always applies. The rest of the write budget
-//	               stays free for other tenants.
+//	               The bound applies while another tenant holds unsealed
+//	               bytes. One tenant alone may use the whole write budget.
 //
 // The API mirrors the door's answers honestly. The data plane checks the
 // per-request ticket when the directory advertises a verify key:

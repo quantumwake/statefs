@@ -138,8 +138,8 @@ func (u budgetUse) lowMark() int64 { return u.limit / 2 }
 // identity share at zero: it sets two segment maxima plus one append
 // before it builds the engine, so a writer can fill the next segment
 // while the previous one is still sealing. The tenant share stays one
-// half, and tryAdmit always applies it. The rest of the budget stays
-// free for other tenants.
+// half. It applies only while another tenant holds unsealed bytes. One
+// tenant alone may use the whole write budget.
 func newWriteBudget(limitBytes int64) *writeBudget {
 	return newWriteBudgetWithShares(limitBytes, 0, 0)
 }
@@ -189,9 +189,9 @@ func (b *writeBudget) tryAdmit(size int64, h writeHolder) error {
 		return errOverWriteShare
 	}
 
-	// The tenant share always applies. One tenant cannot fill the member
-	// budget while the others hold nothing.
-	if !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
+	// The tenant share applies only while another tenant holds bytes.
+	// One tenant alone may use the whole write budget.
+	if anotherTenantHolds(b.byTenant, h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
 		return errOverWriteShare
 	}
 
@@ -219,7 +219,19 @@ func (b *writeBudget) shareWouldRefuse(size int64, h writeHolder) bool {
 		return true
 	}
 
-	return !shareFits(b.byTenant, h.tenant, b.tenantShare, size)
+	return anotherTenantHolds(b.byTenant, h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size)
+}
+
+// anotherTenantHolds reports that a tenant other than this one holds
+// unsealed bytes. The tenant share applies only then.
+func anotherTenantHolds(held map[string]int64, tenant string) bool {
+	for key, n := range held {
+		if key != tenant && n > 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 // noteShareRefusal records for the relief that a share refused an append and
@@ -238,7 +250,7 @@ func (b *writeBudget) noteShareRefusal(size int64, h writeHolder) {
 		b.refusedShares[share] = max(b.refusedShares[share], size)
 	}
 
-	if !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
+	if anotherTenantHolds(b.byTenant, h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
 		share := writeHolder{tenant: h.tenant}
 		b.refusedShares[share] = max(b.refusedShares[share], size)
 	}

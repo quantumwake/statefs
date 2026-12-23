@@ -311,10 +311,10 @@ type Config struct {
 	WriteIdentityShareBytes int64
 
 	// WriteTenantShareBytes is the same bound for one tenant. 0 means one
-	// half of WriteBudgetBytes. The bound always applies, so the rest of
-	// the write budget stays free for other tenants. A recovered tail and
-	// a replica apply count on the member total only. They have no live
-	// ticket to charge.
+	// half of WriteBudgetBytes. The bound applies while another tenant
+	// holds unsealed bytes. One tenant alone may use the whole write
+	// budget. A recovered tail and a replica apply count on the member
+	// total only. They have no live ticket to charge.
 	WriteTenantShareBytes int64
 
 	// SealRowGroupBytes is the byte target streamSealBlock (wal_view.go,
