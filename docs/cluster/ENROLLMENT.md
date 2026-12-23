@@ -57,10 +57,12 @@ sequenceDiagram
 | Register | same request | — | `AddAuthenticator(identity, public_key, alg, material, label, caps)` | an `AUTHENTICATOR` row of kind `public_key`; the console lists it, the graph draws it |
 | Use | `POST /auth/token` | the host, by signed assertion | `PublicKeysOf(username)` — every unexpired public-key authenticator on the identity is tried | an acting token whose `caps` are the enrolled key's (narrowing only). Every call must carry a FRESHLY signed assertion (a fresh `iat` and `nonce`) — a re-sent one, including one re-sent after the exchange answers "choose a tenant" (§1), is a replay of the same (sub, nonce) pair and is refused (401), never silently accepted a second time (RFC-0019 review F9). |
 
-What the token does **not** carry: it is bound to an identity, not to a
-tenant, host, or IP. The identity's memberships decide which tenants the
-enrolled key can later act in (the exchange demands a tenant choice when
-there are several). Anyone holding an unused token inside its 15-minute
+The token is bound to an identity and to the tenant where it was minted.
+The enrolled key signs in to that tenant and to no other, also when the
+identity has seats in several
+([PERMISSIONS.md §1b](PERMISSIONS.md#1b-a-credential-acts-in-the-tenant-where-it-was-made)).
+What the token does **not** carry: it is not bound to a host or an IP.
+Anyone holding an unused token inside its 15-minute
 window can register *a* public key on that identity — so the token is
 handed over once, out of band, exactly like a one-time invite.
 
@@ -105,17 +107,42 @@ https://directory.example.com/enroll#en_3kq…      ← <PUBLIC_URL>/enroll#<tok
 
 - The base is the directory's public address (`PUBLIC_URL`, set by the
   chart from the ingress domain; the server falls back to the forwarded
-  host). The CLI takes `scheme://host` from it as `--directory`.
+  host). The CLI takes `scheme://host` from it, so `--directory` is not
+  needed. A `--directory` that names another address is refused before
+  anything is sent.
 - The token rides in the **fragment**: browsers and proxies never send
   fragments, so it cannot land in an access log.
 - `statefs enroll <url>` records the directory in the identity file
-  (`directory` field), so the CLI and SDKs on that host default to the
-  installation they enrolled with.
+  (`directory` field), so the CLI on that host defaults to the
+  installation it enrolled with. `DIRECTORY_URL`, `STATEFS_DOMAIN` and the
+  default of the build come before it. When they name another directory,
+  nothing is recorded, and the command says so.
+- A key file that already names a directory keeps it: `statefs enroll`
+  refuses a URL of another directory. `statefs login <url> --username
+  <name>` makes a separate key for it.
+- The URL must be `https://`. `http://` works for this machine, and with
+  `--allow-http` on a private network that you trust: the token and the
+  passphrase then travel in clear text.
+- `statefs enroll` signs in as nobody: the token is the proof. The context
+  of a person who uses that machine stays as it is.
 
 ## 5. Doing it
 
 On either console: select the service or agent → **enrollment URL**; it
-is minted inline in the inspector and shown once. On the host:
+is minted inline in the inspector and shown once. On the host, one line
+makes the key, enrolls it, and makes the member the current context of
+`statefs` there:
+
+```sh
+statefs login "https://directory.example.com/enroll#en_…" --username etl
+```
+
+It prints where the key file is. `statefs context use` goes back to
+another context.
+
+To keep the current context, and to have the key where the SDKs look for
+it, use two lines (`statefs` v0.7.7 or later; before it, `enroll` failed on
+a new machine):
 
 ```sh
 statefs keygen --username etl                          # writes ~/.statefs/identity (0600)
@@ -124,6 +151,7 @@ export STATEFS_KEY_FILE=~/.statefs/identity            # the SDKs pick it up
 ```
 
 A bare token still works: `statefs enroll --directory <url> --enroll-token en_…`.
+Without `--directory` it goes to the directory of the current context.
 
 Or with the Python client (`pip install "statefs-client[keypair]"`):
 
@@ -291,9 +319,9 @@ become unreadable to them. Rather than a grant per namespace:
 - A sponsor may `read` any namespace owned by a seat it sponsors, and with
   `sponsor_access: own` may act as its **owner** (re-scope, cordon, share,
   delete). One extra lookup in the access path, beside `owner == me`.
-- Sponsorship is one level deep by construction: minting an invitation
-  needs an admin seat with `manage`, which an invited agent never has, so
-  chains cannot arise. It does not run backwards either — an agent gets
+- A seat that has a sponsor cannot sponsor another seat. The end of a
+  sponsor retires every seat it stands behind. A sponsored seat is not
+  an administrator. It does not run backwards either — an agent gets
   nothing on its sponsor's namespaces.
 
 ### 7.5 Ephemeral identities and what they leave behind
@@ -396,7 +424,8 @@ mints its enrollment URL (`POST /api/v1/tenant/enroll-tokens?tenant=_cluster`)
 with **scopes** in place of capabilities (`tenant.create`, `tenant.read`,
 `member.create`, `enroll.mint`; empty means all four; the tenant-plane words
 are refused), and hands the URL over once. The application runs
-`statefs keygen` and `statefs enroll <url>` unchanged, then exchanges a
+`statefs login <url> --username <application>` (or `statefs keygen` and
+`statefs enroll <url>`), then exchanges a
 signed assertion with `tenant: "_cluster"` for an **operator token** whose
 capabilities are its scopes. Its keys are ordinary `public_key`
 authenticators ("application keys"), several may be live for a rotation, and

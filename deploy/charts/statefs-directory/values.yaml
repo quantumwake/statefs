@@ -73,7 +73,8 @@ registerToken: ""          # ignored with secrets.create/existingSecret (key reg
 # Per-client version floor GET /api/v1/version serves under "min_clients":
 # comma-separated name=version pairs. "" = no floors (the route still
 # answers, with min_clients: {}). Raising a floor needs no code change: change this value
-# and roll the directory.
+# and roll the directory. A parley below its floor is refused with 426
+# client_too_old and the upgrade commands (docs/cluster/ARCHITECTURE.md §7a).
 #
 # Set it in a VALUES FILE, as one quoted string:
 #

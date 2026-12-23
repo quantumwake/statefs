@@ -372,21 +372,21 @@ func TestVerify_ClusterSeatWithoutScope_Refused(t *testing.T) {
 	}
 }
 
-// TestVerify_KeyMintedInAnotherTenantFamily_Invalid pins the route's
-// liveness to the EXCHANGE's (D-A7, credentialEntersSeat): agent11's key
+// TestVerify_KeyMintedInAnotherTenant_Invalid pins the route's
+// liveness to the EXCHANGE's (credentialActsIn): agent11's key
 // is minted in a tenant vapp11 created, and the same identity is then
 // seated by the operator in an operator-created tenant. /auth/token
-// refuses that key into the operator tenant's seat (another tenant
-// family), so verify must answer valid:false there — and valid:true in
+// refuses that key into the operator tenant's seat (another
+// tenant), so verify must answer valid:false there — and valid:true in
 // the tenant the key was minted in, where the exchange also succeeds.
 // Two doors, one answer about the same key.
-func TestVerify_KeyMintedInAnotherTenantFamily_Invalid(t *testing.T) {
+func TestVerify_KeyMintedInAnotherTenant_Invalid(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 	tok := seatVerifyApp(t, ts, "vapp11", "vtenant11", []string{"tenant.create", "tenant.read", "member.create", "enroll.mint"})
 	priv, _ := seatAgentWithKey(t, ts, "vtenant11", tok, "agent11")
 
 	resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants",
-		`{"slug":"vtenant11-op","display_name":"V","admin":{"username":"vtenant11-admin","password":"pw"}}`)
+		`{"slug":"vtenant11-op","display_name":"V","admin":{"username":"vtenant11-op-admin","password":"pw"}}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("create the operator's tenant: %d %s", resp.StatusCode, bodyOf(t, resp))
 	}
@@ -399,11 +399,11 @@ func TestVerify_KeyMintedInAnotherTenantFamily_Invalid(t *testing.T) {
 	// The exchange door, on the very same key: refused into the operator
 	// tenant, accepted into the tenant it was minted in.
 	exchange(t, ts, fmt.Sprintf(`{"assertion":%q,"tenant":"vtenant11-op"}`,
-		assertion.Sign(priv, "agent11", time.Now())), http.StatusUnauthorized)
+		assertion.Sign(priv, "agent11", time.Now())), http.StatusBadRequest)
 	exchange(t, ts, fmt.Sprintf(`{"assertion":%q,"tenant":"vtenant11"}`,
 		assertion.Sign(priv, "agent11", time.Now())), http.StatusOK)
 
-	message := []byte("which family is this key in")
+	message := []byte("which tenant is this key from")
 	signature := ed25519.Sign(priv, message)
 	body := verifyBody(base64.StdEncoding, "agent11", message, signature)
 

@@ -92,7 +92,7 @@ Flags on every verb:
 | `--domain` | ingress hostname suffix (kind rigs) |
 | `--ingress` | address serving `*.<domain>` hosts (kind: `127.0.0.1:80`) |
 
-The directory is taken from the first of these that is set: `--directory`, the context, `DIRECTORY_URL`, `https://directory.$STATEFS_DOMAIN`, or the build's default domain. With none, every verb except `login`, `keygen`, `context` and `local` refuses to run.
+The directory is taken from the first of these that is set: `--directory`, the context, `DIRECTORY_URL`, `https://directory.$STATEFS_DOMAIN`, the build's default domain, or the directory that `~/.statefs/identity` enrolled with. With none, every verb except `login`, `keygen`, `enroll`, `context` and `local` refuses to run. `enroll` takes the directory from its enrollment URL; a `--directory` that names another one is refused, and so is a key file of another directory. An enrollment needs `https://`; `http://` works for this machine, and with `--allow-http` on a private network.
 
 | Environment | Meaning |
 |---|---|

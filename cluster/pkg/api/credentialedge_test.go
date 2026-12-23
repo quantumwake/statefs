@@ -6,13 +6,11 @@ import (
 	"testing"
 )
 
-// SR-41 (security review 2026-09-25): a tenant admin could seat any
-// existing identity by username (SR-26), reset its GLOBAL password, and
-// sign in to that identity's other tenants as it, admin caps included.
-// An admin's power over another member's credential now ends at the
-// tenant's edge: it holds only while every live seat the identity has is
-// in this tenant. The person and the operator are untouched; a key this
-// tenant minted is still this tenant's to revoke.
+// SR-41 (security review 2026-09-25): an admin's power over another
+// member's credential ends at the tenant's edge: it holds only while
+// every live seat the identity has is in this tenant. The person and the
+// operator are untouched; a key this tenant minted is still this tenant's
+// to revoke.
 func TestCredentialStopsAtTheTenantEdge(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 
@@ -32,7 +30,7 @@ func TestCredentialStopsAtTheTenantEdge(t *testing.T) {
 	// Then the operator gives victim a tenant of their own (an existing
 	// identity joins as admin; its password stays "v0"). From here on
 	// mallory's power over victim's credentials ends at evilco's edge.
-	opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"victimco","admin":{"username":"victim","password":"victim-secret"}}`)
+	opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"victimco","admin":{"username":"victim"}}`)
 
 	resp = call(t, ts, http.MethodPost, "/api/v1/tenant/members/victim/password", mallory, `{"password":"owned"}`)
 	b, _ := io.ReadAll(resp.Body)
@@ -41,9 +39,14 @@ func TestCredentialStopsAtTheTenantEdge(t *testing.T) {
 		t.Fatalf("admin reset of an identity seated elsewhere: %d %s, want 403", resp.StatusCode, b)
 	}
 	exchange(t, ts, `{"username":"victim","password":"owned","tenant":"victimco"}`, http.StatusUnauthorized)
-	victim, _ := exchange(t, ts, `{"username":"victim","password":"v0","tenant":"victimco"}`, http.StatusOK)
 
-	// The person resets their own, wherever they are seated.
+	// "v0" was set in evilco, so it does not open victimco: victim gets a
+	// key made there.
+	exchange(t, ts, `{"username":"victim","password":"v0","tenant":"victimco"}`, http.StatusBadRequest)
+	victim := keypairToken(t, ts, "", "victimco", "victim", []string{"read", "write", "own", "manage"})
+
+	// The person sets their own, wherever they are seated, and it signs in
+	// where it was set.
 	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/members/victim/password", victim, `{"password":"mine"}`); resp.StatusCode != http.StatusOK {
 		t.Fatalf("self reset: %d", resp.StatusCode)
 	}

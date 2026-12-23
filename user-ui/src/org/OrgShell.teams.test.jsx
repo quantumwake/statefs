@@ -9,6 +9,9 @@ import { api, signOut } from '../api'
 import { clear } from '../lib/cache'
 import OrgShell from './OrgShell'
 
+vi.mock('../graph/AccessGraph', () => ({ default: () => <div data-testid="graph" /> })) // its canvas needs a real layout
+const centredOn = (name) => waitFor(() => expect(screen.getByText(/^Centred on the team/).textContent).toContain(`the team ${name}:`))
+
 const GRAPH = { tenant: { slug: 'acme', display_name: 'Acme' }, members: [], authenticators: [], grants: [], namespace_count: 0, owned_counts: {}, granted_counts: {}, session_counts: {}, page_cap: 1000 }
 let teams
 function directory(who) {
@@ -50,6 +53,35 @@ describe('the Teams entry of the menu', () => {
   })
 })
 
+describe('the activity log', () => {
+  it('takes no line once the person moved, also before the old shell goes', async () => {
+    teams = []
+    let answer
+    directory('alice')
+    const plain = global.fetch
+    global.fetch = vi.fn((url, init = {}) => (init.method === 'POST' && String(url).endsWith('/tenant/teams') ? new Promise((r) => { answer = r }) : plain(url, init)))
+    await api.login('alice', 'x', 'acme')
+    const activity = { log: vi.fn(), events: [], flash: '' }
+    const make = async (name) => {
+      const view = render(<ThemeProvider theme={defaultTheme}><OrgShell config={{ product: {}, plugins: [] }} route={{ section: 'teams' }} activity={activity} onSwitch={vi.fn()} onAccount={vi.fn()} onSignOut={vi.fn()} /></ThemeProvider>)
+      fireEvent.click((await screen.findAllByRole('button', { name: 'New team' }))[0])
+      fireEvent.change(screen.getByPlaceholderText('reviewers'), { target: { value: name } })
+      fireEvent.keyDown(screen.getByPlaceholderText('reviewers'), { key: 'Enter' })
+      await waitFor(() => expect(answer).toBeTruthy())
+      return view
+    }
+    const send = async (name) => { answer({ ok: true, status: 200, json: async () => ({ team: { name } }) }); answer = null; await new Promise((r) => setTimeout(r, 20)) }
+    await make('one')
+    await send('one')
+    expect(activity.log).toHaveBeenCalledWith('team one made')
+    cleanup(); activity.log.mockClear()
+    await make('two')
+    await api.switchTenant('lab') // the shell of acme is still there
+    await send('two')
+    expect(activity.log).not.toHaveBeenCalled()
+  })
+})
+
 // A rename must not leave the team pages on "This team is gone" while the list is read again.
 describe('after a team rename', () => {
   const REVIEWERS = { name: 'reviewers', created_at: '2026-12-01T00:00:00Z', seat_count: 0, grant_count: 0, seats: [], grants: [] }
@@ -83,17 +115,17 @@ describe('after a team rename', () => {
     const activity = { log: vi.fn(), events: [], flash: '' }
     const view = render(tree({ section: 'teams', id: '' }, activity))
     fireEvent.click(await screen.findByRole('button', { name: /^reviewers/ }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Show namespaces' })) // focus: reviewers
-    view.rerender(tree({ section: 'namespaces', id: '' }, activity))
-    await screen.findByText(/The namespaces that the team reviewers has access to/)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show in graph' })) // focus: reviewers
+    view.rerender(tree({ section: 'graph', id: '' }, activity))
+    await centredOn('reviewers')
     view.rerender(tree({ section: 'teams', id: '' }, activity)) // the person goes back, and the focus stays
     fireEvent.click(await screen.findByRole('button', { name: /^reviewers/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Rename' }))
     fireEvent.change(screen.getByPlaceholderText('reviewers'), { target: { value: 'checkers' } })
     fireEvent.click(screen.getAllByRole('button', { name: 'Rename' }).pop())
     await waitFor(() => expect(screen.getByRole('button', { name: /^checkers/ }).getAttribute('aria-expanded')).toBe('true'))
-    view.rerender(tree({ section: 'namespaces', id: '' }, activity)) // before the list is read again
-    expect(await screen.findByText(/The namespaces that the team checkers has access to/)).toBeTruthy()
+    view.rerender(tree({ section: 'graph', id: '' }, activity)) // before the list is read again
+    await centredOn('checkers')
     expect(screen.queryByText('This team is gone')).toBeNull()
     late?.()
   })

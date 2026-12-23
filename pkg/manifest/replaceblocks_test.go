@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/quantumwake/statefs/pkg/types"
@@ -153,5 +154,30 @@ func TestNamespaceHeadsIsTheBatchOfRowCounts(t *testing.T) {
 	}
 	if _, listed := heads["gone"]; listed {
 		t.Fatalf("a namespace with only tombstoned blocks has no head: %v", heads)
+	}
+}
+
+// TestNamespacesOutOfRow: a gap, a gap at row 0, an overlap, two blocks for the
+// same rows and a wrong row count are found; blocks that are not ACTIVE and
+// namespaces that are whole are not.
+func TestNamespacesOutOfRow(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManifest(t)
+	moreRows, gone := testBlock("r1", "rows", 0, 9), testBlock("w4", "whole", 5, 14)
+	moreRows.RowCount++
+	gone.Status = types.BlockStatusTombstoned
+	mustInsert(t, m,
+		testBlock("w1", "whole", 0, 9), testBlock("w2", "whole", 10, 19), testBlock("w3", "whole", 20, 20), gone,
+		testBlock("o1", "one", 0, 9),
+		testBlock("g1", "gap", 0, 9), testBlock("g2", "gap", 11, 19),
+		testBlock("s1", "start", 5, 9),
+		testBlock("v1", "overlap", 0, 9), testBlock("v2", "overlap", 9, 19),
+		testBlock("t1", "twice", 0, 9), testBlock("t2", "twice", 0, 9),
+		moreRows, testBlock("r2", "rows", 10, 19),
+	)
+
+	got, err := m.NamespacesOutOfRow(ctx)
+	if want := []string{"gap", "overlap", "rows", "start", "twice"}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("%v, %v, want %v", got, err, want)
 	}
 }

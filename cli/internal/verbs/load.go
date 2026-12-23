@@ -346,9 +346,15 @@ func parseCell(s string) any {
 	}
 
 	if len(s) > 0 && (s[0] == '{' || s[0] == '[') {
+		// UseNumber: a number inside the cell keeps its digits when the
+		// structure is sent on and stored as JSON text.
+		decoder := json.NewDecoder(strings.NewReader(s))
+		decoder.UseNumber()
 		var v any
-		if err := json.Unmarshal([]byte(s), &v); err == nil {
-			return v
+		if err := decoder.Decode(&v); err == nil {
+			if _, trailing := decoder.Token(); errors.Is(trailing, io.EOF) {
+				return v
+			}
 		}
 	}
 

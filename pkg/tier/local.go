@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/quantumwake/statefs/pkg/internal/durable"
 )
 
 // LocalStorage implements types.TierStorage for local disk. All paths are
@@ -18,20 +20,23 @@ type LocalStorage struct {
 // NewLocalStorage creates a new local disk tier rooted at basePath.
 // The directory is created if it doesn't exist.
 func NewLocalStorage(basePath string) (*LocalStorage, error) {
-	if err := os.MkdirAll(basePath, 0755); err != nil {
+	if err := durable.MkdirAll(basePath, 0755); err != nil {
 		return nil, fmt.Errorf("create base dir: %w", err)
 	}
 	return &LocalStorage{basePath: basePath}, nil
 }
 
 // Write creates (or truncates) the file at path, streams data into it, and
-// fsyncs before returning the byte count.
+// fsyncs the file and then its directory before it returns the byte count.
+// The caller records the block in the manifest next and can then remove the
+// only other copy of its rows (a WAL file, the source blocks of a merge), so
+// the block must keep its name as well as its bytes after a power loss.
 func (l *LocalStorage) Write(ctx context.Context, path string, data io.Reader) (int64, error) {
 	fullPath := l.fullPath(path)
 
 	// Ensure parent directory exists.
 	dir := filepath.Dir(fullPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := durable.MkdirAll(dir, 0755); err != nil {
 		return 0, fmt.Errorf("create dir %s: %w", dir, err)
 	}
 
@@ -46,8 +51,20 @@ func (l *LocalStorage) Write(ctx context.Context, path string, data io.Reader) (
 		return n, fmt.Errorf("write file: %w", err)
 	}
 
-	return n, f.Sync()
+	if err := f.Sync(); err != nil {
+		return n, fmt.Errorf("sync file: %w", err)
+	}
+
+	if err := syncDir(dir); err != nil {
+		return n, fmt.Errorf("sync dir %s: %w", dir, err)
+	}
+
+	return n, nil
 }
+
+// syncDir is durable.SyncDir. Tests put a failing one in its place, because
+// only a power loss can show that this sync is missing.
+var syncDir = durable.SyncDir
 
 // Read opens the file at path; the caller must Close it.
 func (l *LocalStorage) Read(ctx context.Context, path string) (io.ReadCloser, error) {

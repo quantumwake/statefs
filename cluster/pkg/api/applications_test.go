@@ -935,8 +935,8 @@ func TestKeyMintedInATenantNeverEntersCluster(t *testing.T) {
 	}
 	decode(t, resp, &minted)
 
-	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"_cluster"}`, minted.Key)); resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("acme-minted key exchanged into _cluster: %d, want 401", resp.StatusCode)
+	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"_cluster"}`, minted.Key)); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("acme-minted key exchanged into _cluster: %d, want 400", resp.StatusCode)
 	}
 }
 
@@ -957,17 +957,15 @@ func TestLegacyKeyWithoutMintTenantNeverEntersCluster(t *testing.T) {
 	}
 
 	signed := assertion.Sign(priv, "legacyapp", time.Now())
-	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"assertion":%q,"tenant":"_cluster"}`, signed)); resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("legacy (NULL minted-in-tenant) key exchanged into _cluster: %d, want 401", resp.StatusCode)
+	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"assertion":%q,"tenant":"_cluster"}`, signed)); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("legacy (NULL minted-in-tenant) key exchanged into _cluster: %d, want 403", resp.StatusCode)
 	}
 }
 
-// TestTenantMintedKeyStillEntersASecondTenantSeat is F2's existing-behavior
-// guard: the mint-tenant gate applies ONLY when the picked seat is
-// _cluster — a key minted in one ordinary tenant still exchanges into any
-// OTHER tenant seat the same identity holds (the identity smoke's "one
-// identity in two tenants" oracle depends on this).
-func TestTenantMintedKeyStillEntersASecondTenantSeat(t *testing.T) {
+// TestSelfMintedKeyActsOnlyInItsTenant: a key a person made for itself in
+// t1 acts in t1 and not in the person's seat in t2. Who made it does not
+// widen it (credentialhome.go).
+func TestSelfMintedKeyActsOnlyInItsTenant(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 	opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"t1","display_name":"T1","admin":{"username":"carol","password":"c"}}`)
 	opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"t2","display_name":"T2","admin":{"username":"other","password":"o"}}`)
@@ -987,8 +985,12 @@ func TestTenantMintedKeyStillEntersASecondTenantSeat(t *testing.T) {
 	}
 	decode(t, resp, &minted)
 
-	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"t2"}`, minted.Key)); resp.StatusCode != http.StatusOK {
-		t.Fatalf("t1-minted key could not exchange into t2 seat: %d, want 200 (unchanged tenant-plane behavior)", resp.StatusCode)
+	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"t2"}`, minted.Key)); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("t1-minted key into the t2 seat: %d, want 400", resp.StatusCode)
+	}
+
+	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"t1"}`, minted.Key)); resp.StatusCode != http.StatusOK {
+		t.Fatalf("t1-minted key into t1: %d, want 200", resp.StatusCode)
 	}
 }
 
@@ -1185,8 +1187,8 @@ func TestClusterMintedKeyNeverEntersATenantSeat(t *testing.T) {
 		t.Fatalf("a _cluster-minted key could not enter its own cluster seat: %d %s", resp.StatusCode, bodyOf(t, resp))
 	}
 
-	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"acme"}`, minted.Key)); resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("a _cluster-minted key entered a tenant seat: %d, want 401", resp.StatusCode)
+	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"acme"}`, minted.Key)); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a _cluster-minted key entered a tenant seat: %d, want 400", resp.StatusCode)
 	}
 
 	// bob's own password is untouched: the binding is on minted
@@ -1263,15 +1265,13 @@ func TestManageClusterSeatMayNameExistingIdentities(t *testing.T) {
 }
 
 // TestApplicationMintedKeyNeverEntersAnOperatorTenant is R2 (RFC-0019 §14
-// review): a credential minted in a tenant an application created may
-// enter only tenant seats whose tenant that SAME application created —
-// closing the residual leak D-A6 left at exchange time. App B creates tb,
+// review): a credential minted in a tenant an application created acts in
+// that tenant, not in an operator's. App B creates tb,
 // mints its own passwordless admin "shared-p" a manage enrollment token
 // there (allowed: shared-p is seated only in tb, a tenant App B made);
 // shared-p redeems it with its own keypair. The operator then seats
-// shared-p into ITS OWN tenant. The key still exchanges into tb (the
-// family it was minted in) but never into the operator's tenant (a
-// different family) — even though shared-p now holds a live seat there.
+// shared-p into ITS OWN tenant. The key still exchanges into tb (where
+// it was minted) but never into the operator's tenant — even though shared-p now holds a live seat there.
 func TestApplicationMintedKeyNeverEntersAnOperatorTenant(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 
@@ -1313,22 +1313,20 @@ func TestApplicationMintedKeyNeverEntersAnOperatorTenant(t *testing.T) {
 	}
 
 	blocked := assertion.Sign(priv, "shared-p-r2", time.Now())
-	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"assertion":%q,"tenant":"ops-r2"}`, blocked)); resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("tb-minted key exchanged into an operator tenant: %d, want 401", resp.StatusCode)
+	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"assertion":%q,"tenant":"ops-r2"}`, blocked)); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("tb-minted key exchanged into an operator tenant: %d, want 400", resp.StatusCode)
 	}
 
 	allowed := assertion.Sign(priv, "shared-p-r2", time.Now())
 	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"assertion":%q,"tenant":"tb-r2"}`, allowed)); resp.StatusCode != http.StatusOK {
-		t.Fatalf("tb-minted key could not enter its own family's tenant: %d, want 200", resp.StatusCode)
+		t.Fatalf("tb-minted key could not enter the tenant it was minted in: %d, want 200", resp.StatusCode)
 	}
 }
 
-// TestOperatorMintedKeyStillEntersASecondOperatorTenant is R2's control
-// (RFC-0019 §14 review): both tenants are operator-created (creator nil
-// on both sides), so the family rule's "both nil" branch keeps a key
-// minted in one operator tenant working in another — unchanged from
-// before R2.
-func TestOperatorMintedKeyStillEntersASecondOperatorTenant(t *testing.T) {
+// TestOperatorTenantKeyDoesNotEnterASecondOperatorTenant: two tenants the
+// operator made are two organizations. A key minted in one does not act in
+// the other, and the answer is the one a tenant with no seat gets.
+func TestOperatorTenantKeyDoesNotEnterASecondOperatorTenant(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 	opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"acme-r2","display_name":"Acme","admin":{"username":"carol-r2","password":"c"}}`)
 	opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"beta-r2","display_name":"Beta","admin":{"username":"other-r2","password":"o"}}`)
@@ -1348,8 +1346,8 @@ func TestOperatorMintedKeyStillEntersASecondOperatorTenant(t *testing.T) {
 	}
 	decode(t, resp, &minted)
 
-	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"beta-r2"}`, minted.Key)); resp.StatusCode != http.StatusOK {
-		t.Fatalf("acme-minted key could not exchange into beta (both operator-created): %d, want 200", resp.StatusCode)
+	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"beta-r2"}`, minted.Key)); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("acme-minted key into beta (both operator-created): %d, want 400", resp.StatusCode)
 	}
 }
 

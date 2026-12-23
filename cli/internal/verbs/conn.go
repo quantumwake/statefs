@@ -21,6 +21,7 @@ import (
 
 	"github.com/quantumwake/statefs/client"
 	"github.com/quantumwake/statefs/pkg/contexts"
+	"github.com/quantumwake/statefs/pkg/identityfile"
 )
 
 // Conn is the connection every verb dials through. A main fills it from
@@ -145,6 +146,23 @@ var ErrNoConsole = errors.New("no console named: pass the console URL (login htt
 // is none; callers refuse with ErrNoDirectory.
 func DefaultDirectory() string {
 	return defaultHost("DIRECTORY_URL", "directory")
+}
+
+// DirectoryFor answers the directory of a context that names none, which
+// is how ~/.statefs/identity is used before any login: the default of the
+// shell or of the build, and the directory the key enrolled with only when
+// there is no default.
+func DirectoryFor(x contexts.Context) string {
+	if d := DefaultDirectory(); d != "" {
+		return d
+	}
+
+	f, err := identityfile.Read(x.IdentityFile())
+	if err != nil {
+		return ""
+	}
+
+	return f.Directory
 }
 
 // DefaultConsole answers the console host for the default installation,

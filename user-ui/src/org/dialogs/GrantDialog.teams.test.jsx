@@ -124,7 +124,7 @@ describe('an administrator changes the grant of a seat that a team gives access 
   it('says nothing, and guesses nothing, when the directory has no access view', async () => {
     view = false
     await open('alice', 'ana')
-    expect(notice()).not.toContain('A direct grant replaces')
+    expect(notice()).not.toContain('What you set for this member replaces')
     expect(notice()).toMatch(/Now: .*Read and write/)
   })
 
@@ -146,7 +146,7 @@ describe('the choice No access (a direct none over the team grants)', () => {
   it('is offered to an administrator for a seat that a team gives access to, with its help line', async () => {
     await open('alice', 'ana')
     expect(noneOffered()).toBeTruthy()
-    expect(notice()).toContain("Takes this seat out of what its teams give here. Revoke the grant to give the teams' access back.")
+    expect(notice()).toContain("Takes this member out of what the teams give here. Revoke the grant to give the teams' access back.")
     expect(screen.getByRole('radio', { name: 'No access (overrides team grants)' })).toBeTruthy()
   })
 
@@ -258,7 +258,7 @@ describe('an owner who is not an administrator', () => {
   it('sees no notice, and sees the refusal of the directory, which names the team', async () => {
     refuse = 'dee is in the team reviewers, which gives access here: only an administrator may change the direct grant'
     const f = await open('bob', 'dee')
-    expect(notice()).not.toContain('A direct grant replaces')
+    expect(notice()).not.toContain('What you set for this member replaces')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(refuse))
     expect(f.onClose).not.toHaveBeenCalled()

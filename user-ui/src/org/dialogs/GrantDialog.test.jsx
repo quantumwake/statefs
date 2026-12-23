@@ -141,7 +141,7 @@ describe('step 2: the accounts', () => {
   it('"Choose all" takes the accounts that need access, not the owner or an administrator', async () => {
     await open('alice', { namespace: 'n-talk', label: 'talk' })
     fireEvent.click(await screen.findByRole('button', { name: 'Choose all (3)' }))
-    expect(steps()[1]).toBe('Seat, carol, coder, gw')
+    expect(steps()[1]).toBe('Member, carol, coder, gw')
   })
 
   it('a retired seat is not in the list', async () => {
@@ -190,7 +190,7 @@ describe('step 3: the access', () => {
     click('Save')
     expect(await screen.findByText('Saved for 2. Not saved for coder: this seat is retired')).toBeTruthy()
     expect(f.onClose).not.toHaveBeenCalled()
-    expect(steps()[1]).toBe('Seat, coder')
+    expect(steps()[1]).toBe('Member, coder')
     await waitFor(() => expect(button('Save').disabled).toBe(false))
     expect(screen.getByRole('radio', { name: 'Read and write' }).checked).toBe(true)
     refuse = {}
@@ -202,7 +202,7 @@ describe('step 3: the access', () => {
   it('a step before can change, and the access that the person chose stays', async () => {
     await three()
     fireEvent.click(screen.getByRole('radio', { name: 'Read and write' }))
-    fireEvent.click(screen.getByRole('button', { name: /^Seat,/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Member,/ }))
     click('Remove gw')
     click('Next')
     await screen.findByText('What can these 2 accounts do in talk?')

@@ -36,6 +36,17 @@ export function leavable(orgs) {
   return (orgs || []).filter((t) => !t.mapped)
 }
 
+// hasLeft: the refusal of a "leave" that says the person has no seat there. An
+// earlier try did it, and its answer was lost.
+export const hasLeft = (e) => e?.code === 'not_a_member'
+
+// leaveError: the words for a "leave an organization" that did not end well.
+export function leaveError(e, slug) {
+  if (e?.code === 'last_admin') return `You are the last administrator of ${slug}. Make another member an administrator first.`
+  if ((!e?.status && !e?.code) || e.status >= 500) return 'No answer came from the directory, so home does not know if you left. Press Leave again to find out.'
+  return String(e?.message || e)
+}
+
 // quotaLeft: how many more organizations this account may create, or
 // null when the server did not say.
 export function quotaLeft(account) {

@@ -52,7 +52,7 @@ import { FRAME_HEADER, FRAME_PADDING, drawEdges, fitFor, foldedHome, freshFolds,
 //   Find my seat, Trace, a click on the canvas → onPin(selection)  the selection stays
 //                                             in the graph and pins the trace
 //   chevron          → onToggle(memberId)     show or hide its credentials
-//   `+` organization → onSeat()               seat a member
+//   `+` organization → onSeat()               add a member
 //   `+` member       → onCredential(memberId) key · public key · enrollment
 //   drag a member's right handle onto the namespaces → onGrant(memberId)
 // Nothing on the canvas mutates; the `+` and the drag open dialogs.
@@ -93,7 +93,7 @@ function MemberNode({ data }) {
   const who = personParts(data)
   const Icon = MEMBER_ICON[data.kind] || User
   const parts = [`${data.creds} credential${data.creds === 1 ? '' : 's'}`]
-  if (data.live) parts.push(`${data.live} live`)
+  if (data.live) parts.push('recent sign-in')
   if (data.owns) parts.push(`owns ${data.owns}`)
   if (data.granted) parts.push(`granted ${data.granted}`)
   const title = [who.name, who.email, who.username, data.kind, data.teams.length ? `teams: ${data.teams.join(', ')}` : ''].filter(Boolean).join(' · ')
@@ -101,7 +101,7 @@ function MemberNode({ data }) {
     <Card data={data} tint={data.tints[data.kind]} icon={<Icon size={15} aria-hidden />} title={<>{who.name}{data.self && <span className="font-normal text-studio-faint"> (you)</span>}</>}
       kind={`${data.kind}${data.is_admin ? ' · admin' : ''}`} sub={parts.join(' · ')}>
       <span className="flex flex-none flex-col items-center gap-0.5" title="">
-        {data.canAct && <button type="button" aria-label="Add a credential" title="Add a credential" onMouseDown={noDrag} onClick={stop(() => data.onCredential(data.id))} className={iconButton}><Plus size={13} aria-hidden /></button>}
+        {data.canAct && <button type="button" aria-label="Add a sign-in key" title="Add a sign-in key" onMouseDown={noDrag} onClick={stop(() => data.onCredential(data.id))} className={iconButton}><Plus size={13} aria-hidden /></button>}
         {data.creds > 0 && (
           <button type="button" aria-label={data.open ? 'Hide credentials' : 'Show credentials'} aria-expanded={data.open} title={data.open ? 'Hide credentials' : 'Show credentials'}
             onMouseDown={noDrag} onClick={stop(() => data.onToggle(data.id))} className={iconButton}>
@@ -129,7 +129,7 @@ function CredentialNode({ data }) {
 }
 
 function SessionsNode({ data }) {
-  return <Card data={data} tint={data.tints.sessions} icon={<Radio size={15} aria-hidden />} kind="Sessions" title={`${data.count} live`} sub="Click to list" />
+  return <Card data={data} tint={data.tints.sessions} icon={<Radio size={15} aria-hidden />} kind="Sessions" title={data.count > 0 ? 'Signed in' : 'Not signed in'} sub="In the last 15 minutes" />
 }
 
 // NamespacesNode: the organization's namespaces, a count; click opens the
@@ -139,7 +139,7 @@ function SessionsNode({ data }) {
 function NamespacesNode({ id, data }) {
   return (
     <Card data={data} tint={data.tints.namespaces} icon={<Layers size={15} aria-hidden />} kind="Namespaces" mono dashed
-      title={data.count.toLocaleString()} sub="Click to search · drop a member to grant"
+      title={data.count.toLocaleString()} sub="Click to search · drop a member to give access"
       data-handleid={IN} data-nodeid={id} data-handletype="target">
       <Handle id={IN} type="target" position="left" />
     </Card>
@@ -147,12 +147,12 @@ function NamespacesNode({ id, data }) {
 }
 
 // OrgNode: the organization, at the root (the topology's Directory).
-// Its `+` seats a member.
+// Its `+` adds a member.
 function OrgNode({ data }) {
   const words = `${data.members} member${data.members === 1 ? '' : 's'} · ${data.namespaces.toLocaleString()} namespace${data.namespaces === 1 ? '' : 's'}`
   return (
     <Card data={data} tint={data.tints.namespaces} icon={<Building2 size={15} aria-hidden />} kind="Organization" title={data.label} mono sub={words}>
-      {data.admin && <button type="button" aria-label="Seat a member" title="Seat a member" onMouseDown={noDrag} onClick={stop(data.onSeat)} className={iconButton}><Plus size={14} aria-hidden /></button>}
+      {data.admin && <button type="button" aria-label="Add a member" title="Add a member" onMouseDown={noDrag} onClick={stop(data.onSeat)} className={iconButton}><Plus size={14} aria-hidden /></button>}
     </Card>
   )
 }
@@ -161,7 +161,7 @@ function OrgNode({ data }) {
 // useCompoundView); folded it is a chip with its numbers.
 function FrameNode({ data, width, height }) {
   const tint = data.tints.team
-  const words = `${data.seats} seat${data.seats === 1 ? '' : 's'} · ${data.grants} team grant${data.grants === 1 ? '' : 's'}`
+  const words = `${data.seats} member${data.seats === 1 ? '' : 's'} · ${data.grants} namespace${data.grants === 1 ? '' : 's'}`
   const header = (
     <div className="pointer-events-auto flex cursor-grab flex-col gap-1 px-3 pt-2 font-sans" style={{ height: data.collapsed ? undefined : FRAME_HEADER - 6 }}>
       <div className="flex items-center gap-2">
@@ -207,7 +207,7 @@ function SeatButton({ id, onPin, onFind }) {
     if (!onFind()) return
     fitView({ nodes: [memberId(id)], maxZoom: 1, padding: 0.3, duration: 300 })
   }
-  return <TerminalButton size="small" variant="ghost" onClick={find}>Find my seat</TerminalButton>
+  return <TerminalButton size="small" variant="ghost" onClick={find}>Find me</TerminalButton>
 }
 
 // Legend: what the colours mean.
@@ -216,8 +216,8 @@ function Legend({ look }) {
   const dot = (color, label) => <StatusDot color={color} label={label} size={7} labelTone="text" />
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-studio-line bg-studio-header px-3 py-2 text-xs text-studio-faint">
-      <span className="font-semibold uppercase tracking-[0.06em] text-studio-quiet">Seats</span>
-      {dot(t.person, 'Person')}{dot(t.service, 'Service')}{dot(t.agent, 'Agent')}{dot(t.credential, 'Credential')}{dot(t.sessions, 'Live sessions')}
+      <span className="font-semibold uppercase tracking-[0.06em] text-studio-quiet">Members</span>
+      {dot(t.person, 'Person')}{dot(t.service, 'Service')}{dot(t.agent, 'Agent')}{dot(t.credential, 'Credential')}{dot(t.sessions, 'Sign-ins, last 15 minutes')}
       <span className="font-semibold uppercase tracking-[0.06em] text-studio-quiet">Trace</span>
       {dot(look.trace.upstream, 'Depends on')}{dot(look.trace.downstream, 'Depended on by')}
     </div>
@@ -237,8 +237,8 @@ function menuFor(target, defaults, ctx) {
       { label: 'Fold every team', onSelect: () => compound.collapseAll() },
       { label: 'Unfold every team', onSelect: () => compound.expandAll() },
       { type: 'separator' },
-      ...(selfId ? [{ label: 'Find my seat', onSelect: () => onPin({ type: 'member', id: selfId }) }] : []),
-      ...(viewer.is_admin ? [{ label: 'Seat a member…', icon: '+', onSelect: handlers.onSeat }] : []),
+      ...(selfId ? [{ label: 'Find me', onSelect: () => onPin({ type: 'member', id: selfId }) }] : []),
+      ...(viewer.is_admin ? [{ label: 'Add a member…', icon: '+', onSelect: handlers.onSeat }] : []),
       { label: 'Browse namespaces', onSelect: () => handlers.onSelect({ type: 'namespaces' }) },
       { type: 'separator' },
       ...viewOnly(defaults).filter((i) => i.label !== 'Select all'),
@@ -247,7 +247,7 @@ function menuFor(target, defaults, ctx) {
   if (target.kind === 'edge') {
     const m = target.edge.data?.member
     return tidy([
-      ...(m ? [{ label: 'Show what this seat holds', onSelect: () => handlers.onSelect({ type: 'member', id: m }) }, { type: 'separator' }] : []),
+      ...(m ? [{ label: 'Show what this member has', onSelect: () => handlers.onSelect({ type: 'member', id: m }) }, { type: 'separator' }] : []),
       ...viewOnly(defaults),
     ])
   }
@@ -260,7 +260,7 @@ function menuFor(target, defaults, ctx) {
     case 'org':
       return tidy([
         { label: 'Open the organization', onSelect: () => handlers.onSelect(open) },
-        ...(d.admin ? [{ label: 'Seat a member…', icon: '+', onSelect: handlers.onSeat }] : []),
+        ...(d.admin ? [{ label: 'Add a member…', icon: '+', onSelect: handlers.onSeat }] : []),
         trace,
         { type: 'separator' },
         { label: 'Copy organization short name', onSelect: () => copyText(d.label, 'organization short name', say) },
@@ -281,8 +281,8 @@ function menuFor(target, defaults, ctx) {
         ...(d.creds > 0 ? [{ label: d.open ? 'Hide credentials' : 'Show credentials', onSelect: () => handlers.onToggle(d.id) }] : []),
         trace,
         { type: 'separator' },
-        { label: 'Grant a namespace…', onSelect: () => onGrant(d.id) },
-        ...(d.canAct ? [{ label: 'Add a credential…', icon: '+', onSelect: () => handlers.onCredential(d.id) }] : []),
+        { label: 'Give access…', onSelect: () => onGrant(d.id) },
+        ...(d.canAct ? [{ label: 'Add a sign-in key…', icon: '+', onSelect: () => handlers.onCredential(d.id) }] : []),
         { type: 'separator' },
         { label: 'Copy identity id', onSelect: () => copyText(d.identity_id, 'identity id', say) },
         { label: 'Copy username', onSelect: () => copyText(d.username, 'username', say) },
@@ -297,7 +297,7 @@ function menuFor(target, defaults, ctx) {
         { type: 'separator' }, ...focus,
       ])
     case 'sessions':
-      return tidy([{ label: 'List live sessions', onSelect: () => handlers.onSelect(open) }, { type: 'separator' }, ...focus])
+      return tidy([{ label: 'List the sign-ins', onSelect: () => handlers.onSelect(open) }, { type: 'separator' }, ...focus])
     case 'namespaces':
       return tidy([{ label: 'Search namespaces', onSelect: () => handlers.onSelect(open) }, trace, { type: 'separator' }, ...focus])
     default:
@@ -420,7 +420,7 @@ export default function IdentityGraph({ graph, teams, selection, open, onSelect,
         <TerminalButton size="small" variant="secondary" onClick={() => (anyFolded ? compound.expandAll() : compound.collapseAll())}>
           {anyFolded ? 'Unfold all' : 'Fold all'}
         </TerminalButton>
-        <span className="ml-auto hidden text-xs text-studio-faint lg:inline">Hover to trace · click to open · drag a member onto the namespaces to grant · right-click for more</span>
+        <span className="ml-auto hidden text-xs text-studio-faint lg:inline">Hover to trace · click to open · drag a member onto the namespaces to give access · right-click for more</span>
       </div>
       <div ref={box} className="relative min-h-0 flex-1" style={{ opacity: ready ? 1 : 0, transition: 'opacity 200ms' }}>
         <KGraphCanvas

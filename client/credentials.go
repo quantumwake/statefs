@@ -52,7 +52,7 @@ type Credentials struct {
 	Password       string
 	KeyFile        string             // path to an identity file
 	Identity       *identityfile.File // an already-loaded identity (inline env form)
-	Tenant         string             // acting tenant; required when the identity sits in several
+	Tenant         string             // acting tenant; a password or a key signs in only to the tenant where it was made
 }
 
 // Configured answers whether any authenticator is present.
@@ -157,7 +157,7 @@ func (c *Client) exchange(ctx context.Context) (string, time.Time, error) {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.sendProof(req)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -176,7 +176,7 @@ func (c *Client) exchange(ctx context.Context) (string, time.Time, error) {
 			return c.Credentials.APIKey, time.Time{}, nil
 		}
 
-		return "", time.Time{}, fmt.Errorf("token exchange: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return "", time.Time{}, fmt.Errorf("token exchange: HTTP %d: %s", resp.StatusCode, Printable(strings.TrimSpace(string(msg))))
 	}
 
 	var out struct {
@@ -235,8 +235,8 @@ func (c *Client) exchangeBody(ctx context.Context) ([]byte, error) {
 }
 
 // Whoami presents the durable credential once and answers the seat it
-// opens: the acting claims (sub, tenant, kind, is_admin, caps) and every
-// tenant the identity is seated in. Nothing is cached — it is the
+// opens: the acting claims (sub, tenant, kind, is_admin, caps) and the
+// tenants this credential signs in to. Nothing is cached — it is the
 // `whoami` verb, not a request path.
 func (c *Client) Whoami(ctx context.Context) (Whoami, error) {
 	if c.Directory == "" {
@@ -254,7 +254,7 @@ func (c *Client) Whoami(ctx context.Context) (Whoami, error) {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.sendProof(req)
 	if err != nil {
 		return Whoami{}, err
 	}
@@ -262,7 +262,7 @@ func (c *Client) Whoami(ctx context.Context) (Whoami, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return Whoami{}, fmt.Errorf("token exchange: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return Whoami{}, fmt.Errorf("token exchange: HTTP %d: %s", resp.StatusCode, Printable(strings.TrimSpace(string(msg))))
 	}
 
 	var out Whoami

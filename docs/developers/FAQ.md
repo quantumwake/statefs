@@ -106,6 +106,10 @@ Not by itself. An append has no idempotency key and no expected-position check, 
 
 By default a member accepts an append of up to 8 MiB, 10,000 rows, and 1 MiB per row. A larger append gets HTTP 413 with a code (`append_too_large`, `append_too_many_rows`, `row_too_large`): split the batch and send the parts. A read page has at most 4,096 rows and 8 MiB, and can come back short, so page with `has_more` and `next_offset`. The operator can change these limits. See [clients/python/README.md](../../clients/python/README.md#request-caps) and [RFC-0022](../rfcs/engine/RFC-0022-member-request-caps.md).
 
+### Are numbers stored exactly?
+
+Yes, with one exception. A JSON integer is stored as an int64, so an integer beyond 2^53 (an id, a nanosecond timestamp) reads back with every digit. A number with a fraction or an exponent is stored as a float64. An integer that neither int64 nor float64 holds unchanged (`18446744073709551615`), or a number outside the float64 range, is refused with HTTP 400 and the code `bad_number`: send it as a string. The exception: in a column that also holds a fraction, or a whole float outside the int64 range, an integer beyond 2^53 rounds when its block seals. Rows written with v0.7.4 or earlier were rounded to a float64 when they were written, and keep that value. Beside new integer rows they print as an int64: in SQL from the first new seal, in the member's read from the merge (`WHERE id::DOUBLE = …` still finds them by their old digits). A column that holds any string is a string column: a number in it reads back as its text. A number beside a bool or an object, with no string, is a JSON column. See the [CHANGELOG](../../CHANGELOG.md).
+
 ### What happens when the primary fails?
 
 The directory sees that the primary stopped sending heartbeats. It promotes the live replica that is most caught up, and the clients follow the new primary. A term number stops the old primary from writing if it comes back. Rows that the old primary acknowledged but did not ship to a replica are lost. A row written with `sync` was on a replica before the append returned, so it survives. See [SCENARIOS.md](../../docs/cluster/SCENARIOS.md).

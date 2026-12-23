@@ -302,6 +302,21 @@ func TestWriteAppendErrorOverWriteBudgetReturns503(t *testing.T) {
 	}
 }
 
+// TestWriteAppendErrorDamagedWAL: the client learns that an operator must act,
+// and it does not learn a path on the member's disk.
+func TestWriteAppendErrorDamagedWAL(t *testing.T) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/state/ns", nil)
+	writeAppendError(rec, req, fmt.Errorf("append: %w", &engine.DamagedWALError{Namespace: "ns", Path: "/data/blocks/ns/wal/0.wal", Reason: "bad wal magic"}))
+	var out map[string]string
+	if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusInternalServerError || out["code"] != "wal_damaged" || strings.Contains(out["error"], "/data") {
+		t.Fatalf("status %d, body %v", rec.Code, out)
+	}
+}
+
 // TestWriteAppendErrorWrappedOverWriteBudgetStillMaps pins that a WRAPPED
 // ErrOverWriteBudget (fmt.Errorf("...: %w", ...), the shape a real engine
 // call actually returns) still maps via errors.Is, not a direct ==.

@@ -89,6 +89,7 @@ export function IndexesSection({ ns, canManage, log }) {
         content={confirm?.verb === 'drop'
           ? `Drop ${confirm?.name}? Every member deletes what it built, and lookups on it stop. You can add it again later; it is then built again from the first row.`
           : `Rebuild ${confirm?.name}? Every member deletes what it built and builds it again from the first row. Until it is ready, lookups on it are refused.`}
+        acceptLabel={confirm?.verb === 'drop' ? 'Drop index' : 'Rebuild index'} acceptVariant={confirm?.verb === 'drop' ? 'danger' : 'primary'}
         onCancel={() => setConfirm(null)} onAccept={act} />
     </>
   )

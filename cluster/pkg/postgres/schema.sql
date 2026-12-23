@@ -312,9 +312,9 @@ CREATE INDEX IF NOT EXISTS idx_invitation_tenant ON statefs_invitation(tenant_id
 ALTER TABLE statefs_invitation ADD COLUMN IF NOT EXISTS passphrase_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE statefs_invitation ADD COLUMN IF NOT EXISTS failed_attempts INTEGER NOT NULL DEFAULT 0;
 
--- Sponsorship: the seat that stands behind an invited identity. One level
--- deep by construction (an invited agent can never mint invitations —
--- that needs an admin seat with `manage`). retired_at keeps the seat as a
+-- Sponsorship: the seat that stands behind an invited identity. A seat
+-- that has a sponsor cannot sponsor another seat. The end of a sponsor
+-- retires every seat it stands behind. retired_at keeps the seat as a
 -- name for ownership, grants and audit after the identity is swept.
 ALTER TABLE statefs_membership ADD COLUMN IF NOT EXISTS sponsor_id UUID REFERENCES statefs_membership(id) ON DELETE SET NULL;
 ALTER TABLE statefs_membership ADD COLUMN IF NOT EXISTS retired_at TIMESTAMPTZ;
@@ -468,17 +468,16 @@ CREATE INDEX IF NOT EXISTS idx_assertion_nonce_expiry ON statefs_assertion_nonce
 -- ─── RFC-0019 release review (2026-09-13): F2, F6, cleanup ─────────────
 -- F2: a credential exchanges into _cluster only if it was minted THROUGH
 -- ?tenant=_cluster (identity.go's handleToken). The tenant the mint
--- happened in — NULL for a password or a legacy pre-column token, the
--- minting actor's own tenant otherwise (identity.go's mintedInTenant).
+-- happened in — NULL for a legacy pre-column row, the minting actor's own
+-- tenant otherwise (identity.go's mintedInTenant).
 ALTER TABLE statefs_authenticator ADD COLUMN IF NOT EXISTS minted_in_tenant_id UUID REFERENCES statefs_tenant(id) ON DELETE SET NULL;
 ALTER TABLE statefs_enrollment_token ADD COLUMN IF NOT EXISTS minted_in_tenant_id UUID REFERENCES statefs_tenant(id) ON DELETE SET NULL;
 
 -- ─── minted_in_tenant_id CASCADEs ─────
--- ON DELETE SET NULL was wrong: tenantSeatAcceptsCredential treats a NULL
--- (unstamped) mint tenant as legacy and lets it through, so deleting the
--- tenant a credential was minted in used to UNCONFINE that credential
--- rather than end it — the opposite of D-A7. A credential dies with the
--- tenant it was minted in instead.
+-- ON DELETE SET NULL was wrong: an unstamped credential is read as a
+-- legacy row, so deleting the tenant a credential was minted in could
+-- change where that credential signs in rather than end it. A credential
+-- dies with the tenant it was minted in instead.
 --
 -- Safe on every boot, in all three states: a database that already
 -- CASCADEs (confdeltype = 'c') is skipped outright, one that still SET
@@ -510,6 +509,17 @@ BEGIN
                 FOREIGN KEY (minted_in_tenant_id) REFERENCES statefs_tenant(id) ON DELETE CASCADE;
     END IF;
 END $$;
+
+-- A credential signs in to the tenant where it was made, and nowhere else
+-- (2026-12-20, credentialhome.go). So a password carries
+-- minted_in_tenant_id too: the tenant where it was set. password_stamp is
+-- the SHA-256 of the stored password hash that the tenant belongs to. A
+-- build that predates this column replaces a password in place and leaves
+-- the tenant behind; then the two do not match and the tenant is not used.
+-- '' on every other kind, and on a password that such a build wrote.
+-- Additive: a constant default rewrites no row, and no row is backfilled.
+-- An older build ignores the column.
+ALTER TABLE statefs_authenticator ADD COLUMN IF NOT EXISTS password_stamp TEXT NOT NULL DEFAULT '';
 
 -- Cleanup the review asked for: the provenance column (D-A3, F7) is read
 -- on every application-confinement check (confinedTenant, TenantsCreatedBy)

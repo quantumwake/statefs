@@ -38,7 +38,7 @@ export function guideFor({ admin, plugins, limits, channels }) {
     },
     {
       id: 'people', title: 'Let others in', why: 'Decide who can read a channel, and who can also write in it.',
-      steps: [...(admin ? ['Invite the person to the organization.'] : []), admin ? 'Open the channel.' : 'Open a channel that you own.', 'Under “Shared with”, click “Share with a member” and choose read or write.'],
+      steps: [...(admin ? ['Invite the person to the organization.'] : []), admin ? 'Open the channel.' : 'Open a channel that you own.', 'Under “Shared with”, click “Give access” and choose read or write.'],
       ...(admin ? { go: { label: 'Invite a person', dialog: 'invite' } } : {}), pick: true,
     },
   ]

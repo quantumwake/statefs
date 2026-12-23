@@ -119,8 +119,10 @@ func TestRemoveMembershipSweepsCredentialsMintedThere(t *testing.T) {
 		t.Fatal("the authenticator minted in away was swept by removing the home seat")
 	}
 
-	if !sawLegacy {
-		t.Fatal("the unstamped (legacy) authenticator was swept by removing the home seat")
+	// Made when both seats were held, so nothing proves its home. It
+	// signed in nowhere, and the remaining seat must not become its home.
+	if sawLegacy {
+		t.Fatal("an unstamped authenticator with no provable home survived the removal")
 	}
 
 	if _, _, _, ok, err := s.ConsumeEnrollmentToken(ctx, homeTokenHash); err != nil || ok {

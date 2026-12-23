@@ -23,14 +23,15 @@
 //     sponsor_signin, and so is the invitation. When the sponsor's seat is
 //     removed, retired or left, the agents go with it and its unredeemed
 //     tokens and invitations are revoked (postgres/sponsors.go).
-//   - (b) Sponsor activity (refuseInactiveSponsor). A sponsor_signin seat's
+//   - (b) Sponsor activity (inactiveSponsor). A sponsor_signin seat's
 //     exchanges and tickets answer 403 sponsor_inactive while its sponsor
 //     has not signed in (an id_token exchange or an account call) within
 //     the sponsor's issuer's sponsor_max_idle (default 7 days). Nothing
 //     is revoked: the next sign-in of the sponsor brings the agent back.
 //
-// Seats made any other way (by the operator, by a password or key
-// session) never carry sponsor_signin, so they are unaffected.
+// A password session has no via, so a seat it sponsors has no
+// sponsor_signin. A session that names how it signed in sets the rule.
+// The operator, an application and a cluster seat cannot sponsor.
 //
 // RFC-0034 opens a second door of the same shape, for credentials:
 //
@@ -44,7 +45,7 @@
 //     (statefs_authenticator.sponsor_id); a credential for an agent also
 //     makes that seat sponsored with the sign-in rule, in the same
 //     transaction (postgres AddSponsoredAuthenticator).
-//   - The gate (refuseSponsoredCredential), at the exchange and at the
+//   - The gate (stoppedCredential), at the exchange and at the
 //     ticket route: the credential acts only in its sponsor seat's
 //     tenant, and only while that seat is live, its identity holds an
 //     enabled binding of an issuer this directory trusts, and its last
@@ -59,8 +60,13 @@
 //     ignores sponsor_id can expose. The exchange refuses an expired key
 //     (its store lookup) and mints no acting token that outlives the key;
 //     the ticket route refuses a token whose credential has expired or
-//     was revoked (refuseEndedCredential). Credentials minted any other
+//     was revoked (endedCredential). Credentials minted any other
 //     way keep their own rules.
+//
+// A token that these gates refuse a ticket gets no route answer either:
+// sessionDenial runs them for both (identity.go handleTicket, server.go
+// tenantMayRoute). The ticket route says why; the route answer says only
+// that the name is not pinned.
 package api
 
 import (
@@ -200,42 +206,99 @@ func (s *Server) refuseSponsoredTarget(w http.ResponseWriter, r *http.Request, a
 	return false
 }
 
-// refuseInactiveSponsor is the sponsor-activity gate for one seat, run by
-// the exchange (for a seat carrying sponsor_signin) and by the ticket
-// route (for a token carrying the claim). It refuses (403) when the seat
-// is retired, when its sponsor seat is gone or retired, or when the
-// sponsor has not signed in within its issuer's sponsor_max_idle (an
-// issuer no longer trusted has no window: refused). answers true when it
-// refused.
-func (s *Server) refuseInactiveSponsor(w http.ResponseWriter, r *http.Request, membershipID string) bool {
-	if s.sponsors == nil {
-		writeErrorCode(w, http.StatusForbidden, codeSponsorInactive, "this directory cannot check this seat's sponsor")
+// denial is a decision to refuse a caller, and the answer of a route that
+// tells the caller why. Each gate below decides first and answers a denial
+// (nil: not refused); writeDenial writes it. So a route that must not say
+// why (tenantMayRoute) runs the same rule and writes its own answer.
+type denial struct {
+	status int
+	code   string // "" for an answer with no code
+	msg    string
+	err    error // a store read that failed: refused, and answered as 500
+}
+
+// writeDenial writes d's answer. answers true when d refuses.
+func (s *Server) writeDenial(w http.ResponseWriter, r *http.Request, d *denial) bool {
+	if d == nil {
+		return false
+	}
+
+	if d.err != nil {
+		s.writeInternal(w, r, d.err)
 		return true
 	}
 
-	st, found, err := s.sponsors.SponsorStateOf(r.Context(), membershipID)
-	if err != nil {
-		s.writeInternal(w, r, err)
+	if d.code == "" {
+		writeError(w, d.status, d.msg)
 		return true
+	}
+
+	writeErrorCode(w, d.status, d.code, d.msg)
+	return true
+}
+
+// sessionDenial decides whether an acting token still acts, re-checked at
+// every ticket and every route answer: a sponsored seat against its sponsor
+// and itself (RFC-0031 phase 2), and a token from a sponsored credential
+// against the seat that minted the credential and against the credential
+// (RFC-0034). A token with none of these claims is never refused here.
+func (s *Server) sessionDenial(ctx context.Context, id auth.Identity) *denial {
+	if id.SponsorSignIn {
+		if d := s.inactiveSponsor(ctx, id.MembershipID); d != nil {
+			return d
+		}
+	}
+
+	if id.SponsorSeat != "" {
+		if d := s.stoppedCredential(ctx, id.SponsorSeat, id.TenantID); d != nil {
+			return d
+		}
+	}
+
+	if id.SponsoredCredential == "" {
+		return nil
+	}
+
+	return s.endedCredential(ctx, id.SponsoredCredential)
+}
+
+// refuseInactiveSponsor writes inactiveSponsor's answer, for the exchange.
+// answers true when it refused.
+func (s *Server) refuseInactiveSponsor(w http.ResponseWriter, r *http.Request, membershipID string) bool {
+	return s.writeDenial(w, r, s.inactiveSponsor(r.Context(), membershipID))
+}
+
+// inactiveSponsor is the sponsor-activity gate for one seat, run by the
+// exchange (for a seat carrying sponsor_signin) and by sessionDenial (for a
+// token carrying the claim). It refuses (403) when the seat is retired,
+// when its sponsor seat is gone or retired, or when the sponsor has not
+// signed in within its issuer's sponsor_max_idle (an issuer no longer
+// trusted has no window: refused).
+func (s *Server) inactiveSponsor(ctx context.Context, membershipID string) *denial {
+	if s.sponsors == nil {
+		return &denial{status: http.StatusForbidden, code: codeSponsorInactive, msg: "this directory cannot check this seat's sponsor"}
+	}
+
+	st, found, err := s.sponsors.SponsorStateOf(ctx, membershipID)
+	if err != nil {
+		return &denial{err: err}
 	}
 
 	if !found || !st.SeatLive {
-		writeErrorCode(w, http.StatusForbidden, "seat_retired", "this seat has been retired")
-		return true
+		return &denial{status: http.StatusForbidden, code: "seat_retired", msg: "this seat has been retired"}
 	}
 
 	if !st.Required {
-		return false
+		return nil
 	}
 
 	reason := s.sponsorInactiveReason(st)
 	if reason == "" {
-		return false
+		return nil
 	}
 
 	s.log.Info("sponsored agent refused", "membership", membershipID, "reason", reason)
-	writeErrorCode(w, http.StatusForbidden, codeSponsorInactive, reason)
-	return true
+	return &denial{status: http.StatusForbidden, code: codeSponsorInactive, msg: reason}
 }
 
 // sponsorInactiveReason answers why a sponsored seat may not act now, or
@@ -379,39 +442,40 @@ func (s *Server) mintSponsoredCredential(w http.ResponseWriter, r *http.Request,
 	return rec, true
 }
 
-// refuseSponsoredCredential is the sponsored-credential gate (RFC-0034),
-// run by the exchange for a credential that names a sponsor seat and by
-// the ticket route for a token that carries one. It refuses when the
-// sponsor seat is in another tenant than tenantID (401, as for any
-// credential that does not prove this seat), and 403 sponsor_inactive
-// when the seat is gone or retired, its identity holds no enabled
-// provider binding, or its last sign-in is outside the issuer's
-// sponsor_max_idle. answers true when it refused.
+// refuseSponsoredCredential writes stoppedCredential's answer, for the
+// exchange. answers true when it refused.
 func (s *Server) refuseSponsoredCredential(w http.ResponseWriter, r *http.Request, sponsorSeat, tenantID string) bool {
+	return s.writeDenial(w, r, s.stoppedCredential(r.Context(), sponsorSeat, tenantID))
+}
+
+// stoppedCredential is the sponsored-credential gate (RFC-0034), run by
+// the exchange for a credential that names a sponsor seat and by
+// sessionDenial for a token that carries one. It refuses when the sponsor
+// seat is in another tenant than tenantID (401, as for any credential that
+// does not prove this seat), and 403 sponsor_inactive when the seat is gone
+// or retired, its identity holds no enabled provider binding, or its last
+// sign-in is outside the issuer's sponsor_max_idle.
+func (s *Server) stoppedCredential(ctx context.Context, sponsorSeat, tenantID string) *denial {
 	if s.sponsors == nil {
-		writeErrorCode(w, http.StatusForbidden, codeSponsorInactive, "this directory cannot check this credential's sponsor")
-		return true
+		return &denial{status: http.StatusForbidden, code: codeSponsorInactive, msg: "this directory cannot check this credential's sponsor"}
 	}
 
-	st, found, err := s.sponsors.SponsorSeatStateOf(r.Context(), sponsorSeat)
+	st, found, err := s.sponsors.SponsorSeatStateOf(ctx, sponsorSeat)
 	if err != nil {
-		s.writeInternal(w, r, err)
-		return true
+		return &denial{err: err}
 	}
 
 	if found && st.TenantID != tenantID {
-		writeError(w, http.StatusUnauthorized, "invalid credentials")
-		return true
+		return &denial{status: http.StatusUnauthorized, msg: "invalid credentials"}
 	}
 
 	reason := s.sponsoredCredentialReason(st, found)
 	if reason == "" {
-		return false
+		return nil
 	}
 
 	s.log.Info("sponsored credential refused", "sponsor", sponsorSeat, "reason", reason)
-	writeErrorCode(w, http.StatusForbidden, codeSponsorInactive, reason)
-	return true
+	return &denial{status: http.StatusForbidden, code: codeSponsorInactive, msg: reason}
 }
 
 // sponsoredCredentialReason answers why a sponsored credential may not act
@@ -541,26 +605,24 @@ func sponsoredTTL(ttl time.Duration, expires *time.Time) (time.Duration, bool) {
 	return min(ttl, left), true
 }
 
-// refuseEndedCredential refuses (403 credential_ended) a token minted from
-// a sponsored credential that has since been revoked or passed its hard
-// expiry (RFC-0034). answers true when it refused.
-func (s *Server) refuseEndedCredential(w http.ResponseWriter, r *http.Request, credentialID string) bool {
+// endedCredential refuses (403 credential_ended) a token minted from a
+// sponsored credential that has since been revoked or passed its hard
+// expiry (RFC-0034). Only sessionDenial runs it: the exchange finds an
+// ended credential in its own lookup.
+func (s *Server) endedCredential(ctx context.Context, credentialID string) *denial {
 	if s.sponsors == nil {
-		writeErrorCode(w, http.StatusForbidden, "credential_ended", "this directory cannot check this session's credential")
-		return true
+		return &denial{status: http.StatusForbidden, code: "credential_ended", msg: "this directory cannot check this session's credential"}
 	}
 
-	live, err := s.sponsors.SponsoredCredentialLive(r.Context(), credentialID)
+	live, err := s.sponsors.SponsoredCredentialLive(ctx, credentialID)
 	if err != nil {
-		s.writeInternal(w, r, err)
-		return true
+		return &denial{err: err}
 	}
 
 	if live {
-		return false
+		return nil
 	}
 
-	writeErrorCode(w, http.StatusForbidden, "credential_ended",
-		"the credential this session came from has expired or was revoked; sign in again")
-	return true
+	return &denial{status: http.StatusForbidden, code: "credential_ended",
+		msg: "the credential this session came from has expired or was revoked; sign in again"}
 }

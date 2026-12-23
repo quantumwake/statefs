@@ -194,6 +194,16 @@ for (let i = 1; i <= 12; i++) {
   const n = ns('lab', `session ${String(i).padStart(2, '0')} · lab-bot`, lAlice, [], 1 + i / 4)
   n.scope = { kind: 'conversation', mode: 'agent', class: ['private', 'session'] }
 }
+// The trash (trash.go): a deleted namespace is kept RETENTION days. acme has
+// three: one with its last day today, and one that belongs to bob.
+const RETENTION = 30
+const inDays = (n) => new Date(Date.now() + n * 86400e3).toISOString()
+const trash = (n, by, left) => Object.assign(n, { deleted_at: inDays(left - RETENTION), deleted_by: by.id, purge_after: inDays(left) })
+trash(ns('acme', 'old-imports', aIngest, ['batch'], 900), aAlice, 0.5)
+trash(ns('acme', 'q3-experiments', aAlice, ['finance'], 800), aAlice, 12)
+trash(ns('acme', 'bob-scratch', aBob, [], 700), aBob, 27)
+const daysLeft = (n) => Math.max(0, Math.ceil((new Date(n.purge_after) - Date.now()) / 86400e3))
+const trashRow = (n) => ({ namespace: n.namespace, display_name: n.display_name, deleted_at: n.deleted_at, deleted_by: n.deleted_by, purge_after: n.purge_after, days_left: daysLeft(n), owner_membership_id: n.owner_membership_id, created_by_membership_id: null, purge_started: false })
 grants.push({ membership_id: aBob.id, username: 'bob', namespace: nTrades.namespace, access: 'read', kinds: [], created_at: ago(20) })
 grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nTrades.namespace, access: 'write', kinds: [], created_at: ago(18) })
 grants.push({ membership_id: aCarol.id, username: 'carol', namespace: nEvents.namespace, access: 'read', kinds: [], created_at: ago(10) })
@@ -223,6 +233,19 @@ const aOld = seat('acme', 'oldbot')
 aOld.retired_at = ago(5)
 teamList.push({ tenant: 'acme', name: 'legacy', created_at: ago(60), members: [aOld.id] })
 teamGrants.push({ team: 'legacy', namespace: nBobTalk.namespace, access: 'read', kinds: [], created_at: ago(5) })
+// MOCK_LONG=<n>: long lists for one member. coder makes n namespaces, and the team
+// "game studio team" (coder and every seat of MOCK_FLEET) gets n others. One name
+// has the longest length that the directory takes (128). Off by default.
+const LONG = Number(process.env.MOCK_LONG || 0)
+if (LONG) {
+  teamList.push({ tenant: 'acme', name: 'game studio team', created_at: ago(50), members: [aCoder.id, ...memberships.filter((m) => m.tenant === 'acme' && /^(agent|svc)-/.test(m.username)).map((m) => m.id)] })
+  for (let i = 1; i <= LONG; i++) {
+    const nr = String(i).padStart(3, '0')
+    ns('acme', `coder-notes-${nr}`, aCoder, [], 300 + i)
+    const shared = ns('acme', i === 1 ? `games-studio-${'long-name-'.repeat(11)}end`.padEnd(128, 'x').slice(0, 128) : `games-studio-${nr}`, aIngest, [], 600 + i)
+    teamGrants.push({ team: 'game studio team', namespace: shared.namespace, access: 'write', kinds: [], created_at: ago(20) })
+  }
+}
 grants.push({ membership_id: aOld.id, username: 'oldbot', namespace: nBobTalk.namespace, access: 'write', kinds: [], created_at: ago(5) })
 const teamsOf = (T) => teamList.filter((t) => t.tenant === T)
 const teamNamed = (T, name) => teamsOf(T).find((t) => t.name === name)
@@ -497,7 +520,9 @@ async function route(req, res) {
   const T = a.tenant
   const me = a.membership
   const admin = me.is_admin
-  const tenantNs = () => namespaces.filter((n) => n.tenant === T)
+  const tenantNs = () => namespaces.filter((n) => n.tenant === T && !n.deleted_at)
+  // Who sees a deleted namespace: an administrator, or its owner (trashVisibleTo; a sponsor is not modelled).
+  const trashed = () => namespaces.filter((n) => n.tenant === T && n.deleted_at && (admin || n.owner_membership_id === me.id))
 
   if (p === '/api/v1/query/endpoint') return json(res, 200, { url: `http://localhost:${PORT}/q` })
   if (p === '/api/v1/tenant/graph') {
@@ -512,7 +537,8 @@ async function route(req, res) {
     const sessions = {}
     for (const t of tokens.values()) if (t.tenant === T) sessions[t.membership.id] = (sessions[t.membership.id] || 0) + 1
     if (!admin) { members = members.filter((m) => m.id === me.id); creds = credsOf(a.identity.id); gs = gs.filter((g) => g.membership_id === me.id) }
-    return json(res, 200, { tenant: tenants.get(T), members, authenticators: creds, grants: gs, namespace_count: tenantNs().length, owned_counts: owned, granted_counts: granted, session_counts: sessions, page_cap: 1000 })
+    // As the directory: the tenant record of a seat has no display name.
+    return json(res, 200, { tenant: { ...tenants.get(T), display_name: '' }, members, authenticators: creds, grants: gs, namespace_count: tenantNs().length, owned_counts: owned, granted_counts: granted, session_counts: sessions, page_cap: 1000 })
   }
   // Access paths (RFC-0039 §6.3 Routes). The routes of one (seat,
   // namespace) pair, by the RFC's rules: a direct grant replaces every team
@@ -574,6 +600,10 @@ async function route(req, res) {
   if (p === '/api/v1/tenant/members' && M === 'POST') {
     if (!admin) return fail(res, 403, 'admin_required')
     const b = await readBody(req)
+    // sponsor: "me" for an agent or a service, never another member. MOCK_SPONSOR_ME=off: an older directory, which does not know the field.
+    const mine = b.sponsor !== undefined && process.env.MOCK_SPONSOR_ME !== 'off'
+    if (mine && (b.sponsor !== 'me' || !['agent', 'service'].includes(b.kind) || b.is_admin)) return json(res, 400, { error: 'sponsor must be "me", for an agent or a service that is no administrator' })
+    if (mine && identities.has(b.username)) return fail(res, 409, 'identity_exists', 'that name is already used by another identity')
     // create_only: a name that exists is refused, never seated (the
     // directory's rule); an organization's own names are prefixed <slug>.
     if (b.create_only) {
@@ -583,10 +613,10 @@ async function route(req, res) {
       seat(T, wanted, !!b.is_admin, 0)
       return json(res, 200, { ok: true, username: wanted })
     }
-    if (!identities.has(b.username)) identity(b.username, b.kind || 'person', { password: b.password })
+    if (!identities.has(b.username)) identity(b.username, b.kind || 'person', { password: b.password, ...(mine ? { sponsor: a.identity.username } : {}) })
     if (inTenant(T).some((m) => m.username === b.username)) return fail(res, 409, 'already_member')
-    seat(T, b.username, !!b.is_admin, 0)
-    return json(res, 200, { ok: true })
+    // The mock signs in with a password here, so the seat does not depend on a sign-in.
+    return json(res, 200, { member: { ...seat(T, b.username, !!b.is_admin, 0), sponsor_signin: false }, username: b.username, prefixed: false })
   }
   const member = /^\/api\/v1\/tenant\/members\/([^/]+)$/.exec(p)
   if (member) {
@@ -888,8 +918,10 @@ async function route(req, res) {
     const limit = Number(url.searchParams.get('limit') || 100)
     const offset = Number(url.searchParams.get('offset') || 0)
     const inTags = (n) => url.searchParams.get('tags') === 'true' && (n.scope?.tags || []).some((t) => t.toLowerCase().includes(q))
-    // The trash: this mock deletes for good, so it is always empty.
-    if (url.searchParams.get('deleted') === 'true') return json(res, 200, { count: 0, namespaces: [], retention_days: 30 })
+    if (url.searchParams.get('deleted') === 'true') {
+      const rows = trashed().sort((x, y) => x.purge_after.localeCompare(y.purge_after)).map(trashRow)
+      return json(res, 200, { count: rows.length, namespaces: rows, retention_days: RETENTION })
+    }
     // ?scope= without q: the namespaces whose scope contains every pair, as
     // jsonb @> does; newest first, no offset, no page_cap (FindByScope).
     if (!url.searchParams.has('q')) {
@@ -946,13 +978,21 @@ async function route(req, res) {
     n.allowed_kinds = { everyone: b.everyone, by_grant: b.by_grant }
     return json(res, 200, { namespace: n.namespace, allowed_kinds: n.allowed_kinds })
   }
+  const back = /^\/api\/v1\/cluster\/namespaces\/([^/]+)\/restore$/.exec(p)
+  if (back && M === 'POST') {
+    const n = trashed().find((x) => x.namespace === back[1])
+    if (!n) return json(res, 404, { error: 'namespace not in the trash' })
+    if (!daysLeft(n)) return json(res, 410, { error: 'the retention window has closed; this namespace is being purged', code: 'namespace_purge_due', namespace: n.namespace })
+    for (const k of ['deleted_at', 'deleted_by', 'purge_after']) delete n[k]
+    return json(res, 200, { namespace: n.namespace, restored: true, cordoned: false, members: [] })
+  }
   const nsOne = /^\/api\/v1\/cluster\/namespaces\/([^/]+)$/.exec(p)
   if (nsOne) {
-    const n = tenantNs().find((x) => x.namespace === nsOne[1])
+    const n = tenantNs().find((x) => x.namespace === nsOne[1]) || (M === 'GET' && trashed().find((x) => x.namespace === nsOne[1]))
     if (!n) return fail(res, 404, 'not_found', 'namespace not found')
     if (M === 'GET') return json(res, 200, n)
     if (M === 'PATCH') { const b = await readBody(req); Object.assign(n.scope, b.scope || {}); return json(res, 200, n) }
-    if (M === 'DELETE') { namespaces.splice(namespaces.indexOf(n), 1); return json(res, 200, { ok: true }) }
+    if (M === 'DELETE') return json(res, 200, trashRow(trash(n, me, RETENTION)))
   }
   return fail(res, 404, 'not_found', 'no such route in the mock')
 }

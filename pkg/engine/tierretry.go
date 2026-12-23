@@ -46,6 +46,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/quantumwake/statefs/pkg/internal/durable"
 )
 
 const (
@@ -301,7 +303,7 @@ func appendTierEntries(file string, entries []tierEntry) error {
 		return nil
 	}
 
-	return syncDir(filepath.Dir(file))
+	return durable.SyncDir(filepath.Dir(file))
 }
 
 // rewriteTierEntries replaces the file with the entries by atomic rename:
@@ -349,17 +351,7 @@ func rewriteTierEntries(file string, entries []tierEntry) error {
 		return err
 	}
 
-	return syncDir(filepath.Dir(file))
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-
-	defer d.Close()
-	return d.Sync()
+	return durable.SyncDir(filepath.Dir(file))
 }
 
 // startTierRetry runs the retry loop; a no-op with the feature off, with no

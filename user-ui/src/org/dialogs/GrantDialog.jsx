@@ -25,6 +25,7 @@ import { nameFor } from '../../lib/people'
 import { LEVEL, afterWords, noneKept, nowWords, openToAll, sponsorsOwner, standing } from '../../lib/access'
 import { directLoss, noneItem, sourceWords } from '../../lib/teamGrants'
 import * as Kinds from '../../lib/allowedKinds'
+import { endIfMoved, inOneOrg, stopTold } from '../../lib/oneOrg'
 import { Buttons, Problem, Result, TypeName } from '../../kinds/RulesEditor'
 import { AccountPicture, exampleRows } from '../../kinds/pictures'
 import { LimitsButton, LimitsDialog } from '../inspect/allowedKinds'
@@ -229,8 +230,13 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   // window stays open with only those, and says why. When the window closes
   // during a save, the accounts that are left are not saved, and the window
   // that opens after it is not touched.
-  const save = async () => {
+  // A switch of the organization in between stops the rest (lib/oneOrg.js).
+  const save = () => {
     if (warn && !warned) return setWarned(true)
+    const nameIt = (x) => (x === pick.namespace ? nsLabel(pick) : nameOf(x))
+    return inOneOrg(`Sharing ${nsLabel(pick)}`, saveEach, { nameOf: nameIt }).catch(stopTold)
+  }
+  const saveEach = async (a) => {
     const mine = run.current
     const gone = () => run.current !== mine
     setErr('')
@@ -238,19 +244,20 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
     for (const [i, u] of who.entries()) {
       if (gone()) {
         log(`The window was closed. Not saved for ${who.slice(i).map(nameOf).join(', ')}`)
-        return onDone()
+        return onDone({ records: false })
       }
       setBusy(who.length > 1 ? `Saving ${i + 1} of ${who.length}…` : 'Saving…')
       try {
-        await api.addGrant(u, pick.namespace, access, admin && writes && kindsChanged ? kinds : undefined)
+        await a.addGrant(u, pick.namespace, access, admin && writes && kindsChanged ? kinds : undefined)
         log(none ? `${nameOf(u)} has no access to ${nsLabel(pick)} (overrides team grants)` : `${nameOf(u)} can ${writes ? 'read and write' : 'read'} ${nsLabel(pick)}`)
       } catch (e) {
+        endIfMoved(e)
         failed.push([u, String(e.message || e)]); log(`sharing with ${nameOf(u)} failed: ${e.message || e}`)
       }
     }
-    if (gone()) return onDone()
+    if (gone()) return onDone({ records: false })
     setBusy('')
-    if (failed.length < who.length) onDone()
+    if (failed.length < who.length) onDone({ records: false })
     if (!failed.length) return onClose()
     const saved = who.length - failed.length
     const left = failed.map(([u]) => u)
@@ -278,7 +285,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const stepBar = (order) => (
     <Steps order={order} step={step} onStep={(s) => { setErr(''); setLimits(false); setStep(s) }} items={[
       { id: 'namespace', name: 'Namespace', value: pick ? nsLabel(pick) : '', off: !!busy },
-      { id: 'people', name: 'Seat', value: who.map(nameOf).join(', '), off: !!busy },
+      { id: 'people', name: 'Member', value: who.map(nameOf).join(', '), off: !!busy },
       { id: 'access', name: 'Access', value: (ready && pick && who.length && LEVEL[access]) || '', off: !pick || !who.length },
     ]} />
   )
@@ -334,7 +341,7 @@ export function GrantDialog({ target, members, onClose, onDone, log }) {
   const teamNotes = !admin || !read || !access || !seatItems ? [] : who.map((u) => {
     // A seat with a direct none is not in the access view: its row is made from the grants list.
     const item = seatItems.get(u) || (ownOf(u)?.access === 'none' ? noneItem(at.rows.filter((g) => g.username === u)) : seatItems.get(u))
-    if (item === undefined) return { lead: `Could not check the teams of ${nameOf(u)}.`, text: 'A direct grant replaces what a team gives, all of it.' }
+    if (item === undefined) return { lead: `Could not check the teams of ${nameOf(u)}.`, text: 'What you set for this member replaces what a team gives, all of it.' }
     return directLoss({ who: nameOf(u), item, access, kinds: u === one ? kinds : ownOf(u)?.kinds || [], rules })
   }).filter(Boolean)
   return (

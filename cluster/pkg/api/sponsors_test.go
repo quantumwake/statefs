@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -136,8 +137,35 @@ func (s *sponsorRig) posts(t *testing.T, acting string) string {
 		t.Fatal(err)
 	}
 
+	// The directory's own pin, in memory here, is what the route reads.
+	resp := opCall(t, s.ts, http.MethodPost, "/api/v1/cluster/resolve/"+ns, "")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("resolve %s: %d", ns, resp.StatusCode)
+	}
+
 	s.mustDo(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=write", acting, "", http.StatusOK)
+	s.routes(t, "a live session", ns, acting, true)
 	return ns
+}
+
+// routes checks the route answer for a session: 200, or byte for byte the
+// answer of a name that is not pinned. It must agree with the ticket route,
+// so each ticket check of a stopped session has one.
+func (s *sponsorRig) routes(t *testing.T, when, ns, session string, want bool) {
+	t.Helper()
+	got := routeAnswerOf(t, s.ts, ns, session)
+	if want {
+		if got.status != http.StatusOK {
+			t.Fatalf("%s: route %d %s, want 200", when, got.status, got.body)
+		}
+
+		return
+	}
+
+	if none := routeAnswerOf(t, s.ts, "nowhere-"+s.run, session); !reflect.DeepEqual(got, none) {
+		t.Fatalf("%s: route %+v, want the answer of an unpinned name %+v", when, got, none)
+	}
 }
 
 // claimsOfToken reads an acting token's claims (the rig signed it; the
@@ -317,7 +345,7 @@ func TestSponsoredAgentPermissionMatrix(t *testing.T) {
 
 	hash, _ := auth.HashPassword("boss-pw")
 	boss, _ := s.store.CreateIdentity(ctx, "boss-"+s.run, "person", nil)
-	_ = s.store.SetPassword(ctx, boss.ID, hash, nil)
+	_ = s.store.SetPassword(ctx, boss.ID, hash, corp.ID, nil)
 	_, _ = s.store.AddMembership(ctx, boss.ID, corp.ID, true, nil)
 	bossTok, _ := exchange(t, s.ts, `{"username":"boss-`+s.run+`","password":"boss-pw"}`, http.StatusOK)
 	adminInv, _ := s.invite(t, bossTok, `{"admin":true}`)
@@ -353,6 +381,9 @@ func TestSponsoredAgentPermissionMatrix(t *testing.T) {
 	}{
 		{"agent invitation", fixed("/api/v1/tenant/invitations"), func(actor) string { return `{"kind":"agent","name_prefix":"bot"}` },
 			[]string{"anaOrg", "boss"}},
+		{"seat with sponsor me", fixed("/api/v1/tenant/members"), func(a actor) string {
+			return `{"username":"sp-` + strings.ToLower(a.name) + `-` + s.run + `","kind":"agent","sponsor":"me"}`
+		}, []string{"anaOrg", "zedMap", "anaCorp", "boss"}},
 		{"agent enrollment token", fixed("/api/v1/tenant/enroll-tokens"), func(a actor) string { return `{"username":"` + a.agent + `"}` },
 			[]string{"anaOrg", "boss"}},
 		{"own api key", fixed("/api/v1/tenant/authenticators"), func(actor) string { return `{"kind":"api_key","label":"x"}` },
@@ -369,7 +400,7 @@ func TestSponsoredAgentPermissionMatrix(t *testing.T) {
 		{"member password", func(a actor) string { return "/api/v1/tenant/members/" + a.person + "/password" },
 			func(actor) string { return `{"password":"pw-new"}` }, []string{"boss"}},
 		{"member with a password", fixed("/api/v1/tenant/members"), func(a actor) string {
-			return `{"username":"nb-` + strings.ToLower(a.name) + `","password":"pw"}`
+			return `{"username":"nb-` + strings.ToLower(a.name) + `-` + s.run + `","password":"pw"}`
 		}, []string{"boss"}},
 	}
 
@@ -394,6 +425,38 @@ func TestSponsoredAgentPermissionMatrix(t *testing.T) {
 					t.Errorf("%s / %s: %d %v, want 403 identity_provider_session", a.name, rt.name, got, out)
 				}
 			}
+		}
+	}
+}
+
+// TestErrSponsorRefusedIs403: a seat that itself has a sponsor is refused
+// by the store. Each route that can meet that refusal answers 403.
+func TestErrSponsorRefusedIs403(t *testing.T) {
+	s := newSponsorRig(t, nil)
+	pat := s.person(t, "pat")
+	inv, _ := s.invite(t, s.anaTok, `{"admin":true}`)
+	s.mustDo(t, http.MethodPost, "/api/v1/account/invitations/redeem", pat, `{"token":"`+inv+`"}`, http.StatusOK)
+	_, out := s.acting(t, pat, s.slug)
+	patSeat, _ := claimsOf(t, out)["membership"].(string)
+	if patSeat == "" {
+		t.Fatal("pat has no seat")
+	}
+
+	bot, _ := s.mustDo(t, http.MethodPost, "/api/v1/tenant/members", s.anaTok, `{"username":"bot","kind":"agent"}`, http.StatusOK)["username"].(string)
+	if _, err := s.db.Exec(`UPDATE statefs_membership SET sponsor_id = $1 WHERE id = $2`, patSeat, s.anaMembership); err != nil {
+		t.Fatal(err)
+	}
+
+	routes := []struct{ name, path, body string }{
+		{"member", "/api/v1/tenant/members", `{"username":"next","kind":"agent","sponsor":"me"}`},
+		{"invitation", "/api/v1/tenant/invitations", `{"kind":"agent","name_prefix":"bot"}`},
+		{"enrollment token", "/api/v1/tenant/enroll-tokens", `{"username":"` + bot + `"}`},
+		{"key", "/api/v1/tenant/authenticators", `{"kind":"api_key","label":"x"}`},
+	}
+	for _, rt := range routes {
+		got, body := s.do(t, http.MethodPost, rt.path, s.anaTok, rt.body)
+		if got != http.StatusForbidden {
+			t.Errorf("%s: %d %v, want 403", rt.name, got, body)
 		}
 	}
 }
@@ -429,6 +492,8 @@ func TestSponsorIdleStopsTheAgentUntilTheSponsorSignsIn(t *testing.T) {
 		if got != http.StatusForbidden || code(out) != "sponsor_inactive" {
 			t.Fatalf("%s: ticket %d %v", when, got, out)
 		}
+
+		s.routes(t, when, ns, acting, false)
 	}
 	working := func(when string) {
 		t.Helper()
@@ -437,6 +502,7 @@ func TestSponsorIdleStopsTheAgentUntilTheSponsorSignsIn(t *testing.T) {
 		}
 
 		s.mustDo(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=write", acting, "", http.StatusOK)
+		s.routes(t, when, ns, acting, true)
 	}
 
 	s.idle(t, 47*time.Hour)
@@ -495,6 +561,8 @@ func TestSponsorGoesAgentsGo(t *testing.T) {
 			if got, out := s.do(t, http.MethodGet, "/auth/ticket?ns="+ns+"&verbs=write", acting, ""); got != http.StatusForbidden || code(out) != "seat_retired" {
 				t.Fatalf("the departed sponsor's agent got a ticket: %d %v", got, out)
 			}
+
+			s.routes(t, "the departed sponsor's agent", ns, acting, false)
 
 			k := newInvitedKey(t)
 			if got, _ := s.do(t, http.MethodPost, "/auth/enroll", "", redeemBody(inv, k, "x", k.proof(inv), "")); got != http.StatusUnauthorized {

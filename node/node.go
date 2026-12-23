@@ -290,6 +290,10 @@ type Node struct {
 	adopted     atomic.Int64
 	pendingGate atomic.Int64
 
+	// repairedFrom is the leader and term that repairMissingRows asked last.
+	// Only the follow loop reads and writes it.
+	repairedFrom string
+
 	events chan event
 	stop   context.CancelFunc
 	done   chan struct{}
