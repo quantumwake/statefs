@@ -17,7 +17,7 @@ export function directory(who, { admin = who === 'alice', caps = ['read', 'write
     calls.push([init.method || 'GET', u.pathname + u.search, body])
     const hit = routes[u.pathname + u.search] ?? routes[u.pathname]
     if (typeof hit === 'function') {
-      const out = hit({ url: u, body, init })
+      const out = await hit({ url: u, body, init }) // a route may answer later (a request that is still running)
       return out && out.status ? { ok: out.status < 400, status: out.status, json: async () => out.body } : ok(out ?? {})
     }
     if (hit && hit.status) return { ok: hit.status < 400, status: hit.status, json: async () => hit.body }

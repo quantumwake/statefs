@@ -317,6 +317,9 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
   const [form, setForm] = useState(NEW_SEAT)
   const [err, setErr] = useState('')
   const [made, setMade] = useState(null) // { name, kept }: a seat to say more about, see SeatMade
+  // One request at a time: Add is off while a request runs, so a double click
+  // sends one request, and no late answer leaves an error for the next open.
+  const [sending, setSending] = useState(false)
   const sponsoring = form.kind !== 'person' && form.sponsored
   const close = () => { setErr(''); setMade(null); setForm(NEW_SEAT); onClose() }
   const restricted = session.hasAccount()
@@ -325,6 +328,7 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
   const seat = async () => {
     if (!name) return setErr('a name is required')
     setErr('')
+    setSending(true)
     try {
       const out = await api.addMember({ username: name, kind: form.kind, password: form.kind === 'person' ? form.password : '', is_admin: form.kind === 'person' && form.is_admin, ...(sponsoring ? { sponsor: 'me' } : {}) })
       const seated = (out && out.username) || shown
@@ -334,6 +338,8 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
       close()
     } catch (e) {
       setErr(e.code === 'identity_exists' ? `${shown} already exists — pick another name${sponsoring && !restricted ? ', or turn off Sponsored by me to add the one that exists' : ''}.` : String(e.message || e))
+    } finally {
+      setSending(false)
     }
   }
   if (made) return <SeatMade open={open} made={made} onClose={close} />
@@ -354,7 +360,7 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
         )}
         {form.kind !== 'person' && <TerminalToggle size="small" label="Sponsored by me" description={sponsorWords(form.sponsored)} checked={form.sponsored} onChange={(v) => setForm({ ...form, sponsored: v })} />}
         {err && <div className="text-[13px] text-studio-danger" role="alert">{err}</div>}
-        <DialogActions onCancel={close} onOk={seat} ok="Add" />
+        <DialogActions onCancel={close} onOk={seat} ok="Add" disabled={sending} />
       </div>
     </TerminalDialog>
   )
