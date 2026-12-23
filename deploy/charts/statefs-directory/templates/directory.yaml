@@ -36,10 +36,15 @@ spec:
     metadata:
       labels:
         app: {{ include "statefs-directory.fullname" . }}
-      {{- if .Values.auth.oidc }}
+      {{- if or .Values.auth.oidc .Values.podAnnotations }}
       annotations:
+        {{- if .Values.auth.oidc }}
         # The file is read once at startup: a change rolls the pods.
         checksum/oidc: {{ toJson .Values.auth.oidc | sha256sum }}
+        {{- end }}
+        {{- range $k, $v := .Values.podAnnotations }}
+        {{ $k }}: {{ $v | quote }}
+        {{- end }}
       {{- end }}
     spec:
       {{- with .Values.imagePullSecrets }}

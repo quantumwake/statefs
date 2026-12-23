@@ -26,6 +26,14 @@
 
   A sponsor's seat is read under a lock when an agent is seated.
 
+- Home: the window "Add a member" has the choice **Sponsored by me** for
+  an agent or a service. It is on by default and sends `sponsor: "me"`.
+  After the seat is made, the window says the rule that the directory
+  answers: the seat ends when you leave, and, when `sponsor_signin` is
+  true, it stops while you do not sign in for 7 days (the default). A
+  directory that does not know the field seats with no sponsor, and the
+  window says so.
+
 ### Changed
 
 - A write share refuses an append only when the member is at its high mark.
@@ -36,6 +44,13 @@
 - The default cap on one tenant's live tails is the member-wide cap. A
   refused append does not seal again while a failed seal still holds that
   namespace.
+
+### Fixed
+
+- Home: "Add" in the window "Add a member" is off while its request runs.
+  Before, a double click sent two requests. The second was refused with
+  409, and the next open of the window showed that old error. No second
+  seat was made.
 
 ## v0.7.8 (2026-12-22)
 
