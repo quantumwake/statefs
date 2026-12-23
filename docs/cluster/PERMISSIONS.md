@@ -44,10 +44,7 @@ Two platform principals are not seats and are governed by their own controls:
 **How it is proven.** The permission matrix (§7) crosses each actor with each
 operation on a namespace of another organization (`xTenant`). Every seat's
 cell there is a refusal; the operator's and the applications' cells follow
-their own controls (above). One application control is under review: an
-application's route lookup (`GET /api/v1/cluster/route/{id}`) answers for any
-namespace, also one of an organization it did not create, which is wider
-than §5.3's confinement.
+their own controls (above).
 Team routes and every other route of the route inventory
 are being added to a generated cross-organization test: a caller of one
 organization uses the object ids and names of another, every answer must be
