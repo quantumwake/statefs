@@ -1,8 +1,27 @@
 # Changelog
 
-## Unreleased
+## v0.7.9 (2026-12-23)
+
+An administrator can sponsor an agent or a service, and an append keeps a large integer exact. There is no new table or column.
+
+### Changed
+
+- **An append keeps each integer that fits in 64 bits.** Before, the member
+  read each JSON number as a float64, so an integer above 2^53 was rounded
+  with no error: `9007199254740993` was stored as `9007199254740992`. The
+  commands `statefs local append` and `statefs load` read numbers in the
+  same way.
+- **A number that storage cannot keep is refused with 400 `bad_number`.**
+  Examples are `18446744073709551615` and `1e400`. Send such a value as a
+  string. The first was rounded before; the second was refused as
+  `bad_body`.
+- Rows that an earlier version stored keep their rounded value.
+
+  **Upgrade every member to v0.7.5 or later first.** An earlier member
+  rounds the exact integers that it receives from a newer one.
 
 ### Added
+
 
 - `POST /api/v1/tenant/members` takes `sponsor` set to `me` for an agent
   or a service. The sponsor is the caller. The answer names that sponsor.
@@ -25,6 +44,9 @@
   it.
 
   A sponsor's seat is read under a lock when an agent is seated.
+
+- statefs-directory chart: `podAnnotations` puts annotations on the
+  directory pod. It is empty by default.
 
 - Home: the window "Add a member" has the choice **Sponsored by me** for
   an agent or a service. It is on by default and sends `sponsor: "me"`.
