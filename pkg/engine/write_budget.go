@@ -194,11 +194,7 @@ func (b *writeBudget) tryAdmit(size int64, h writeHolder) error {
 	// A share refuses only when this append would pass the member's high
 	// mark. Below that mark the relief seals quiet segments, and the
 	// append is admitted.
-	if b.pastShareMark(size) && !shareFits(b.byIdentity, h.identity, b.identityShare, size) {
-		return errOverWriteShare
-	}
-
-	if b.pastShareMark(size) && b.tenantShareApplies(h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
+	if identity, tenant := b.shareRefuses(size, h); identity || tenant {
 		return errOverWriteShare
 	}
 
@@ -222,24 +218,26 @@ func (b *writeBudget) shareWouldRefuse(size int64, h writeHolder) bool {
 		return false
 	}
 
+	identity, tenant := b.shareRefuses(size, h)
+	return identity || tenant
+}
+
+// shareRefuses is the one share rule. tryAdmit, shareWouldRefuse and
+// noteShareRefusal call it. A share refuses only past the member high mark.
+// The tenant share also waits until tenantShareApplies says it applies.
+// The caller holds mu.
+func (b *writeBudget) shareRefuses(size int64, h writeHolder) (identity, tenant bool) {
 	if !b.pastShareMark(size) {
-		return false
+		return false, false
 	}
 
-	if !shareFits(b.byIdentity, h.identity, b.identityShare, size) {
-		return true
-	}
-
-	// A tenant the member total refused holds nothing, and still counts.
-	if !anotherTenantHolds(b.byTenant, h.tenant) && b.tenantShareApplies(h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
-		return true
-	}
-
-	return anotherTenantHolds(b.byTenant, h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size)
+	identity = !shareFits(b.byIdentity, h.identity, b.identityShare, size)
+	tenant = b.tenantShareApplies(h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size)
+	return identity, tenant
 }
 
 // anotherTenantHolds reports that a tenant other than this one holds
-// unsealed bytes. The tenant share applies only then.
+// unsealed bytes.
 func anotherTenantHolds(held map[string]int64, tenant string) bool {
 	for key, n := range held {
 		if key != tenant && n > 0 {
@@ -332,22 +330,12 @@ func (b *writeBudget) noteShareRefusal(size int64, h writeHolder) {
 		b.refusedShares = map[writeHolder]int64{}
 	}
 
-	if !b.pastShareMark(size) {
-		return
-	}
-
-	if !shareFits(b.byIdentity, h.identity, b.identityShare, size) {
+	identity, tenant := b.shareRefuses(size, h)
+	if identity {
 		share := writeHolder{identity: h.identity}
 		b.refusedShares[share] = max(b.refusedShares[share], size)
 	}
-
-	// A tenant the member total refused holds nothing, and still counts.
-	if !anotherTenantHolds(b.byTenant, h.tenant) && b.tenantShareApplies(h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
-		share := writeHolder{tenant: h.tenant}
-		b.refusedShares[share] = max(b.refusedShares[share], size)
-	}
-
-	if anotherTenantHolds(b.byTenant, h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size) {
+	if tenant {
 		share := writeHolder{tenant: h.tenant}
 		b.refusedShares[share] = max(b.refusedShares[share], size)
 	}

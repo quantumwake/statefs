@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/quantumwake/statefs/pkg/types"
 )
 
 // shareConfig bounds one identity or one tenant to 8 KiB of a 1 MiB budget.
@@ -21,8 +24,11 @@ func shareConfig(dir, full string) Config {
 }
 
 // fillShare writes small new namespaces until the share of ctx refuses one.
+// Another tenant fills the member to its high mark first. A share refuses
+// only then.
 func fillShare(t *testing.T, e *Engine, ctx context.Context, prefix string) int {
 	t.Helper()
+	fillToHighMark(t, e)
 	for i := range 1000 {
 		_, err := e.Append(ctx, fmt.Sprintf("%s-%d", prefix, i), makeRecs(0, 20))
 		if errors.Is(err, ErrOverWriteBudget) {
@@ -34,6 +40,55 @@ func fillShare(t *testing.T, e *Engine, ctx context.Context, prefix string) int 
 	}
 	t.Fatalf("%s: the share never refused", prefix)
 	return 0
+}
+
+// fillToHighMark writes one other tenant past the member high mark, and
+// leaves a quarter of the budget free. The first charge of that tenant may
+// pass its own share. A later call finds the member already there.
+func fillToHighMark(t *testing.T, e *Engine) {
+	t.Helper()
+	e.writeBudget.mu.Lock()
+	limit := e.writeBudget.limit
+	held := e.writeBudget.current + e.writeBudget.promised
+	mark := limit - limit/4
+	e.writeBudget.mu.Unlock()
+	if held > mark {
+		return
+	}
+
+	// One string field encodes as 14 bytes plus its text.
+	payload := mark - held + 1 - 14
+	if payload < 1 {
+		payload = 1
+	}
+	rec := []types.Record{{"p": strings.Repeat("x", int(payload))}}
+	size := walEncodedSize(rec)
+	if held+size > limit {
+		payload -= held + size - limit
+		if payload < 1 {
+			t.Fatal("the member has no room to reach its high mark")
+		}
+		rec = []types.Record{{"p": strings.Repeat("x", int(payload))}}
+		size = walEncodedSize(rec)
+	}
+	if held+size <= mark {
+		t.Fatalf("marker of %d bytes ends at %d, the high mark is %d", size, held+size, mark)
+	}
+
+	ctx := WithWriteHolder(context.Background(), "marker", "marker")
+	if _, err := e.Append(ctx, "marker-ns", rec); err != nil {
+		t.Fatalf("marker: %v", err)
+	}
+}
+
+// shareHeld reads the tight share for full, which is "identity" or "tenant".
+func shareHeld(e *Engine, full, identity, tenant string) int64 {
+	e.writeBudget.mu.Lock()
+	defer e.writeBudget.mu.Unlock()
+	if full == "tenant" {
+		return e.writeBudget.byTenant[tenant]
+	}
+	return e.writeBudget.byIdentity[identity]
 }
 
 // The relief of a refused share stops at half of that share. A small refusal
@@ -71,7 +126,11 @@ func TestTheShareReliefTargetIsHalf(t *testing.T) {
 func TestReliefFreesAFullShare(t *testing.T) {
 	for _, full := range []string{"identity", "tenant"} {
 		t.Run(full, func(t *testing.T) {
-			e, relief := openManual(t, shareConfig(t.TempDir(), full))
+			cfg := shareConfig(t.TempDir(), full)
+			// The check below wants the member under 1<<19. The high mark of
+			// the shareConfig budget sits above that.
+			cfg.WriteBudgetBytes = 1 << 18
+			e, relief := openManual(t, cfg)
 			alice := WithWriteHolder(context.Background(), "alice", "acme")
 			bob := WithWriteHolder(context.Background(), "bob", "other")
 			if _, err := e.Append(bob, "bob", makeRecs(0, 20)); err != nil {
@@ -111,6 +170,50 @@ func TestReliefFreesAFullShare(t *testing.T) {
 			relief.check(context.Background(), refusedAt.Add(3*reliefCheckInterval))
 			if len(relief.shares) != 0 {
 				t.Fatalf("the relief still works for %d shares after the target", len(relief.shares))
+			}
+		})
+	}
+}
+
+// A full share is not refused while the member is below its high mark.
+// The relief then seals the quiet segments of that share.
+func TestAFullShareBelowTheHighMarkSeals(t *testing.T) {
+	for _, full := range []string{"identity", "tenant"} {
+		t.Run(full, func(t *testing.T) {
+			e, relief := openManual(t, shareConfig(t.TempDir(), full))
+			alice := WithWriteHolder(context.Background(), "alice", "acme")
+			const share = 8 << 10
+			mark := int64(share - share/4)
+			var quiet int
+			for quiet < 1000 && shareHeld(e, full, "alice", "acme") < mark {
+				if _, err := e.Append(alice, fmt.Sprintf("quiet-%d", quiet), makeRecs(0, 20)); err != nil {
+					t.Fatalf("append %d: %v", quiet, err)
+				}
+				quiet++
+			}
+			if shareHeld(e, full, "alice", "acme") < mark {
+				t.Fatal("the share never reached its high mark")
+			}
+			if budgetHeld(e) > 1<<20-1<<20/4 {
+				t.Fatal("the member is already at its high mark")
+			}
+			if _, err := e.Append(alice, "live", makeRecs(0, 20)); err != nil {
+				t.Fatalf("refused below the member high mark: %v", err)
+			}
+			if got := e.WriteBudgetStats().RefusedTotal; got != 0 {
+				t.Fatalf("refused_total = %d, want 0", got)
+			}
+
+			ageSegments(e, time.Hour)
+			relief.check(context.Background(), time.Now())
+			sealed := 0
+			for i := range quiet {
+				if sealedRows(t, e, fmt.Sprintf("quiet-%d", i)) > 0 {
+					sealed++
+				}
+			}
+			if sealed == 0 {
+				t.Fatal("no quiet segment sealed")
 			}
 		})
 	}
@@ -269,6 +372,7 @@ func TestARefusalCountsOnce(t *testing.T) {
 			cfg := shareConfig(t.TempDir(), "identity")
 			cfg.FlushThreshold = tc.rowsOfABlock
 			e, _ := openManual(t, cfg)
+			fillToHighMark(t, e)
 			batch := makeRecs(0, 20)
 			size := walEncodedSize(batch)
 			var once sync.Once
@@ -295,5 +399,14 @@ func TestARefusalCountsOnce(t *testing.T) {
 				t.Errorf("refused shares = %v, want %d", got, tc.shares)
 			}
 		})
+	}
+}
+
+// A tenant that holds nothing is not another tenant. A zero entry stays out
+// of the tenant share.
+func TestAShareIgnoresATenantWithNoBytes(t *testing.T) {
+	held := map[string]int64{"other": 0, "acme": 10}
+	if anotherTenantHolds(held, "acme") {
+		t.Fatal("a tenant that holds nothing counts as another tenant")
 	}
 }
