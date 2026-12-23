@@ -44,7 +44,7 @@ ingress (the same paths the console and parley use):
       api key (the key names F's seat and exchanges, 200); an agent enrolls its own key,
       exchanges a signed assertion, creates a namespace and appends a row
   20  F leaves acme: F's agent no longer exchanges, its live token gets no
-      ticket, F's api key no longer exchanges (401), and F's invitation
+      ticket, F's api key is refused (403 no_tenant), and F's invitation
       no longer redeems
   21  more than one audience: the trust file is narrowed to [parley] (a
       parley device token, aud [parley, statefs] azp parley, is accepted;
@@ -675,14 +675,14 @@ class Drill:
         leave_status, _ = self.api("DELETE", f"/api/v1/account/tenants/{acme}", f)
         after_status, after = self.agent_exchange(agent_name, priv)
         tk_status, tk_out = self.api("GET", f"/auth/ticket?ns={ns}&verbs=write", agent_tok)
-        key_after, _ = self.api("POST", "/auth/token", body={"api_key": raw_key})
+        key_after, key_body = self.api("POST", "/auth/token", body={"api_key": raw_key})
         priv2, pub2 = self.new_agent_key()
         again_status, _ = self.enroll_agent(agent_inv, priv2, pub2)
         self.step(20, "F leaves acme: F's agent, F's api key and F's invitation stop",
                   leave_status == 204 and after_status == 401 and tk_status == 403 and tk_out.get("code") == "seat_retired"
-                  and bool(raw_key) and key_after == 401 and again_status == 401,
+                  and bool(raw_key) and key_after == 403 and (key_body or {}).get("code") == "no_tenant" and again_status == 401,
                   f"leave HTTP {leave_status}; agent exchange HTTP {after_status}; live token's ticket HTTP {tk_status} "
-                  f"{tk_out.get('code')}; api key exchange HTTP {key_after}; the invitation's second use HTTP {again_status}")
+                  f"{tk_out.get('code')}; api key exchange HTTP {key_after} {(key_body or {}).get('code')}; the invitation's second use HTTP {again_status}")
 
     def audiences(self, b_name, b_pw, acme):
         """Step 21: the directory accepts any REGISTERED audience, and a
