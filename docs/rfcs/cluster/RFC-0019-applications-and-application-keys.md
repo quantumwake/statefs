@@ -384,6 +384,13 @@ application can no longer mint it anything.
 `TestApplicationCannotMintOntoAnIdentitySeatedElsewhere`,
 `TestManageClusterSeatMayNameExistingIdentities`.)
 
+> **Replaced 2026-12-20.** A credential now signs in only to the tenant
+> where it was made. There is no tenant family: not between two operator
+> tenants, and not between two tenants of one application. Passwords record
+> their tenant too. The rule as built is
+> [PERMISSIONS.md §1b](../../cluster/PERMISSIONS.md#1b-a-credential-acts-in-the-tenant-where-it-was-made).
+> The text below is the decision of 2026-09-13.
+
 **D-A7 — a credential is bound to the plane it was minted on, AND to the
 tenant FAMILY it was minted in.** Every authenticator and enrollment
 token records `minted_in_tenant_id` (the tenant the mint happened in; an

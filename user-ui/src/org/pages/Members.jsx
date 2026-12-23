@@ -90,11 +90,10 @@ export default function Members({ ctx }) {
   if (readyNow) revealed.current = pick
   useReveal('member', linked ? keyOf(linked) : '', readyNow || (!!linked && revealed.current === pick))
 
-  const seated = (m) => !!m.id // a graph row: counts and the full view apply
-  const creds = (m) => (seated(m) ? g.authenticators.filter((a) => a.identity_id === m.identity_id).length : null)
-  const live = (m) => (seated(m) ? g.session_counts?.[m.id] || 0 : null)
+  const seated = (m) => !!m.id // a graph row: the full view applies
   const note = (m, depth) => [m.username === session.username() ? '(you)' : '', depth === 0 && onBehalfOf(m, all) ? '· ' + onBehalfOf(m, all) : ''].filter(Boolean).join(' ')
-  // What a sponsor sponsors comes first, so a narrow row never cuts it off.
+  // The e-mail comes first in the closed row: two people can have one name, and
+  // a narrow row must not cut off the one thing that tells them apart.
   // An administrator it sponsors is a row of its own (never in the group), so
   // the line says why the group holds fewer seats than the sponsor sponsors.
   const admins = useMemo(() => sponsored(all.filter((m) => m.is_admin)), [all])
@@ -102,9 +101,8 @@ export default function Members({ ctx }) {
     const n = counts[m.username]
     if (!n) return ''
     const a = admins[m.username] || 0
-    return `sponsors ${plural(n, 'seat', 'seats')}${a ? ` (${plural(a, 'administrator', 'administrators')} listed on ${a === 1 ? 'its' : 'their'} own)` : ''}`
+    return `sponsors ${plural(n, 'member', 'members')}${a ? ` (${plural(a, 'administrator', 'administrators')} listed on ${a === 1 ? 'its' : 'their'} own)` : ''}`
   }
-  const facts = (m) => (seated(m) ? `${plural(live(m), 'session', 'sessions')} · ${plural(creds(m), 'credential', 'credentials')}` : '')
 
   const rowOf = (m, depth) => {
     const { name, email, username } = personParts(m)
@@ -112,7 +110,7 @@ export default function Members({ ctx }) {
       id: rowId('member', keyOf(m)),
       leading: <PersonBadge glyph={initialsOf(name)} size={32} />,
       title: <>{name}{note(m, depth) && <span className="font-normal text-studio-faint"> {note(m, depth)}</span>}</>,
-      subtitle: [sponsors(m), email, username, facts(m)].filter(Boolean).join(' · '),
+      subtitle: [email || username, sponsors(m)].filter(Boolean).join(' · '),
       meta: <span className="flex items-center gap-3">{m.is_admin ? <Tag tone="info">Admin</Tag> : <Tag>Member</Tag>}<span className="max-sm:hidden">{KIND_WORD[m.kind] || m.kind}</span></span>,
       expanded: open.has(keyOf(m)),
       onClick: () => toggle(keyOf(m)),
@@ -128,7 +126,7 @@ export default function Members({ ctx }) {
     const who = personName(m)
     return (
       <ListGroup key={keyOf(m)} row={rowOf(m, node.depth)} count={node.children.length} open={groups.has(m.username)} onToggle={() => toggleGroup(m.username)}
-        noun="sponsored" toggleLabel={`${plural(node.children.length, 'seat', 'seats')} sponsored by ${who}`} label={`Sponsored by ${who}`}>
+        noun="sponsored" toggleLabel={`${plural(node.children.length, 'member', 'members')} sponsored by ${who}`} label={`Sponsored by ${who}`}>
         {node.children.map(draw)}
       </ListGroup>
     )
@@ -143,7 +141,7 @@ export default function Members({ ctx }) {
       actions={isAdmin && (
         <>
           <TerminalButton icon={<MailPlus className="h-4 w-4" />} onClick={() => openDialog('invite')}>Invite a person</TerminalButton>
-          <TerminalButton variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => openDialog('seat')}>Seat a member</TerminalButton>
+          <TerminalButton variant="secondary" icon={<UserPlus className="h-4 w-4" />} onClick={() => openDialog('seat')}>Add a member</TerminalButton>
         </>
       )}>
       <div className="flex flex-col gap-2" role="search" aria-label="Filter the members">

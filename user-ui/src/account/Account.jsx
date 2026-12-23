@@ -32,7 +32,7 @@ import { personParts } from '../lib/people'
 import * as sso from '../sso'
 import { candidates, redeemAndEnter, joinError, INVITE_ONLY } from '../auth/flow'
 import { parseInvite } from '../lib/invite'
-import { accountView, role, leavable, quotaLeft } from './view'
+import { accountView, role, leavable, hasLeft, leaveError, quotaLeft } from './view'
 import { Card } from '../auth/SignIn'
 import { Field, DialogActions, Section, Tag, Link, muted, errText } from '../ui/bits'
 
@@ -78,7 +78,7 @@ function CreateDialog({ open, account, onClose, onCreated }) {
   return (
     <TerminalDialog isOpen={open} onClose={close} title="Create an organization" width="min(92vw, 30rem)">
       <div className="grid gap-3 p-1">
-        <p className={muted}>You become its admin: invite people, seat services, share namespaces.</p>
+        <p className={muted}>You become its admin: invite people, add services, share namespaces.</p>
         <Field title="Name"><TerminalInput autoFocus placeholder="Acme Research" value={name} disabled={blocked} onChange={(e) => { setName(e.target.value); setErr('') }} onKeyDown={(e) => e.key === 'Enter' && create()} /></Field>
         <Field title="Short name (optional — used in links and the SDK)"><TerminalInput placeholder="generated from the name" value={slug} disabled={blocked} onChange={(e) => { setSlug(e.target.value.toLowerCase()); setErr('') }} onKeyDown={(e) => e.key === 'Enter' && create()} /></Field>
         {quotaWords(account) && <p className={muted}>{quotaWords(account)}</p>}
@@ -166,7 +166,7 @@ function InviteOnly({ who, onOutcome }) {
 }
 
 // LeaveDialog: pick one of the organizations the person holds a seat in,
-// and leave it. "The last admin" is refused by the server and said here.
+// and leave it. "The last administrator" is refused by the server and said here.
 function LeaveDialog({ open, orgs, onClose, onLeft }) {
   const [slug, setSlug] = useState('')
   const [err, setErr] = useState('')
@@ -176,8 +176,8 @@ function LeaveDialog({ open, orgs, onClose, onLeft }) {
   const leave = async () => {
     if (!chosen || busy) return
     setErr(''); setBusy(true)
-    try { await api.account.leave(chosen); close(); onLeft(chosen) } catch (e) {
-      setErr(e.code === 'last_admin' ? `You are the last admin of ${chosen} — make someone else an admin first.` : errText(e))
+    try { await api.account.leave(chosen).catch((e) => { if (!hasLeft(e)) throw e }); close(); onLeft(chosen) } catch (e) {
+      setErr(leaveError(e, chosen))
     } finally { setBusy(false) }
   }
   return (
@@ -207,7 +207,7 @@ function Choices({ onCreate, onJoin }) {
   return (
     <PanelGrid padding={0}>
       <ActionCard tone="card" span={6} icon={<Plus className="h-[18px] w-[18px]" />} title="Create an organization"
-        description="Start your own. You become its admin: invite people, seat services, share namespaces."
+        description="Start your own. You become its admin: invite people, add services, share namespaces."
         action="Create" onClick={onCreate} />
       <ActionCard tone="card" span={6} icon={<Link2 className="h-[18px] w-[18px]" />} title="Join an existing organization"
         description="Someone invited you? Paste the invitation link or the code they sent."

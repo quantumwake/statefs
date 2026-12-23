@@ -27,6 +27,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -63,7 +65,11 @@ type IdentityStore interface {
 	// §17, D-A12) — mirrors SetMembershipAdmin's shape; ok=false when
 	// there is no such seat.
 	SetMembershipActAs(ctx context.Context, tenantID, username string, allowed bool) (bool, error)
-	RemoveMembership(ctx context.Context, tenantID, username string) (bool, error)
+	// RemoveMembership unseats one member. allowEmpty, when the first value
+	// is true, lets the removal leave no administrator who can sign in.
+	// The application that created the tenant passes true. Every other
+	// caller omits it. DisableJWTMembership takes the same exception.
+	RemoveMembership(ctx context.Context, tenantID, username string, allowEmpty ...bool) (bool, error)
 	// RetireMembership ends one seat without removing it (RFC-0019 §6.3,
 	// Q6): authenticators are deleted, retired_at is stamped, and the
 	// tenants it created keep their link. Used to revoke an application.
@@ -75,10 +81,12 @@ type IdentityStore interface {
 	PurgeMembership(ctx context.Context, tenantID, username string) (bool, error)
 
 	AddAuthenticator(ctx context.Context, identityID, kind, alg, material, keyPrefix, label string, caps []string, mintedInTenantID, createdBy *string, expiresAt *time.Time) (postgres.Authenticator, error)
-	SetPassword(ctx context.Context, identityID, hash string, createdBy *string) error
+	// SetPassword stores the one password of an identity, set in tenantID.
+	// It signs in there and nowhere else (credentialhome.go).
+	SetPassword(ctx context.Context, identityID, hash, tenantID string, createdBy *string) error
 	ListAuthenticators(ctx context.Context, identityID string) ([]postgres.Authenticator, error)
 	DeleteAuthenticator(ctx context.Context, identityID, id string) (bool, error)
-	PasswordOf(ctx context.Context, username string) (hash string, id postgres.Identity, authenticatorID string, ok bool, err error)
+	PasswordOf(ctx context.Context, username string) (match postgres.PasswordMatch, ok bool, err error)
 	IdentityByAPIKeyHash(ctx context.Context, keyHash string) (postgres.KeyMatch, bool, error)
 	// JWTBindingsByMaterial, CreateJWTSeat, ActivateJWTSeat and
 	// DisableJWTMembership are the id_token exchange's store half
@@ -92,7 +100,7 @@ type IdentityStore interface {
 	JWTBindingsByMaterial(ctx context.Context, materials []string) ([]postgres.JWTBinding, error)
 	CreateJWTSeat(ctx context.Context, tenantID string, usernames []string, material, label string, caps []string) error
 	ActivateJWTSeat(ctx context.Context, authenticatorID, identityID, tenantID string) (bool, error)
-	DisableJWTMembership(ctx context.Context, tenantID, username string) (bool, error)
+	DisableJWTMembership(ctx context.Context, tenantID, username string, allowEmpty ...bool) (bool, error)
 	PublicKeysOf(ctx context.Context, username string) (postgres.Identity, []postgres.PublicKey, error)
 	TouchAuthenticator(ctx context.Context, id string)
 	// RememberAssertionNonce is the replay guard every signed-assertion
@@ -666,6 +674,19 @@ var (
 // nothing else — no kind, no tenant, no creator.
 var errIdentityAlreadyExists = errors.New("an identity with this username already exists")
 
+// errPasswordForExistingIdentity refuses a password in a request that seats
+// an identity that exists already (POST /api/v1/tenant/members, and the
+// first administrator of a new tenant). Such a request never changes a
+// password, and a password signs in only to the tenant where it was set
+// (credentialhome.go). So an answer of 200 would tell the caller that the
+// person can sign in here with it, and that is not true.
+//
+// It says that the username exists and nothing else, as identity_exists
+// does for the same caller: no kind, no tenant, and the same words whether
+// the identity has a seat here, elsewhere or nowhere.
+var errPasswordForExistingIdentity = errors.New("an identity with this username already exists, so the password was not set and nothing was changed; " +
+	"send the request again with no password, then the person signs in here through an identity provider, or the operator gives them a credential for this tenant")
+
 // writeStoreRefusal answers a store error at the status conflictStatus
 // maps it to, with the error's own text — unless that status is 500, in
 // which case the text is the store's (a driver message, a constraint
@@ -676,6 +697,11 @@ func (s *Server) writeStoreRefusal(w http.ResponseWriter, r *http.Request, err e
 	status := conflictStatus(err)
 	if status == http.StatusInternalServerError {
 		s.writeInternal(w, r, err)
+		return
+	}
+
+	if errors.Is(err, errPasswordForExistingIdentity) {
+		writeErrorCode(w, status, "existing_identity_password", err.Error())
 		return
 	}
 
@@ -717,7 +743,7 @@ func conflictStatus(err error) int {
 
 	// Finding 11: a create_only POST that collided
 	// with an existing identity is a caller fault, never a server one.
-	if errors.Is(err, errIdentityAlreadyExists) {
+	if errors.Is(err, errIdentityAlreadyExists) || errors.Is(err, errPasswordForExistingIdentity) {
 		return http.StatusConflict
 	}
 
@@ -978,7 +1004,7 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 	// D-A5: an application's tenant needs no password on its first admin.
 	// create_only is a members-route-only concern (finding 11): a fresh
 	// tenant's first admin either doesn't exist yet or is reused by design.
-	admin, err := s.ensureIdentity(r.Context(), req.Admin.Username, "person", req.Admin.Password, a, !isOperator, false)
+	admin, err := s.ensureIdentity(r.Context(), req.Admin.Username, "person", req.Admin.Password, t.ID, a, !isOperator, false)
 	if err == nil {
 		_, err = s.identity.AddMembership(r.Context(), admin.ID, t.ID, true, a.createdBy())
 	}
@@ -1008,15 +1034,15 @@ var errApplicationForeignIdentity = errors.New("an application may only act on i
 // review): the application did create the named identity, but an
 // operator has since seated it somewhere else. Creating an identity is
 // not perpetual ownership of it — once it holds a seat in a tenant this
-// application did not create, minting it a credential here would hand
-// the application a way into that other tenant (a credential attaches to
-// the IDENTITY, not the seat, so it exchanges into every seat the
-// identity holds). conflictStatus maps it to 403.
+// application did not create, it is no longer the application's to name.
+// conflictStatus maps it to 403.
 var errApplicationSharedIdentity = errors.New("an application may only act on identities seated solely in tenants it created")
 
 // ensureIdentity answers an existing identity by username (kind must
-// match) or creates it — with a password authenticator when given. An
-// existing identity's password is NEVER overwritten here.
+// match) or creates it — with a password authenticator when given, which
+// signs in to tenantID only (credentialhome.go). An existing identity's
+// password is NEVER overwritten here, and a password given for one is
+// refused (errPasswordForExistingIdentity).
 //
 //	passwordOptional lets a new person go without one (D-A5, RFC-0019
 //	                  §6.3): true only when the caller is a cluster seat
@@ -1043,7 +1069,7 @@ var errApplicationSharedIdentity = errors.New("an application may only act on id
 // that does not own the identity. Swapping the order means the 403 always
 // comes first, so a confined application never learns more about an
 // identity it may not touch than "no".
-func (s *Server) ensureIdentity(ctx context.Context, username, kind, password string, a actor, passwordOptional, createOnly bool) (postgres.Identity, error) {
+func (s *Server) ensureIdentity(ctx context.Context, username, kind, password, tenantID string, a actor, passwordOptional, createOnly bool) (postgres.Identity, error) {
 	id, ok, err := s.identity.IdentityByUsername(ctx, username)
 	if err != nil {
 		return postgres.Identity{}, err
@@ -1060,6 +1086,10 @@ func (s *Server) ensureIdentity(ctx context.Context, username, kind, password st
 
 		if id.Kind != kind {
 			return postgres.Identity{}, errIdentityKindMismatch
+		}
+
+		if password != "" {
+			return postgres.Identity{}, errPasswordForExistingIdentity
 		}
 
 		return id, nil
@@ -1083,7 +1113,7 @@ func (s *Server) ensureIdentity(ctx context.Context, username, kind, password st
 		return postgres.Identity{}, err
 	}
 
-	return id, s.identity.SetPassword(ctx, id.ID, hash, a.createdBy())
+	return id, s.identity.SetPassword(ctx, id.ID, hash, tenantID, a.createdBy())
 }
 
 // applicationMayNameIdentity is D-A6's whole rule (RFC-0019 §14
@@ -1096,16 +1126,13 @@ func (s *Server) ensureIdentity(ctx context.Context, username, kind, password st
 //  1. the application created it (statefs_identity.created_by), and
 //  2. every live seat it holds is in a tenant this application created.
 //
-// Rule 1 alone was the first pass's check, and it leaves a way through:
-// an operator who seats an application-created identity into a tenant of
-// their OWN hands that application a route into that tenant, because the
-// application may then mint the identity a manage credential — and a
-// credential attaches to the identity, not to the seat, so it exchanges
-// into every seat the identity holds. Rule 2 shuts that: creating an
-// identity is not perpetual ownership of it, and the moment it is shared
-// with a tenant outside the application's own the application loses the
-// right to mint onto it. The operator, who owns both tenants, can still
-// do anything here; only an application is narrowed.
+// Rule 1 alone was the first pass's check. Rule 2 completes it: creating
+// an identity is not perpetual ownership of it, and the moment it is
+// shared with a tenant outside the application's own the application loses
+// the right to mint onto it. (A credential acts only in the tenant where
+// it was made, credentialhome.go; this rule does not depend on that one.)
+// The operator, who owns both tenants, can still do anything here; only an
+// application is narrowed.
 //
 // R1 (RFC-0019 §14 review): a cluster seat holding manage — the RFC-0015
 // operator seat confinedTenant already admits everywhere — is not
@@ -1388,7 +1415,7 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 	// into) may go without a password — it signs in through whatever the
 	// application's own identity provider is. ensureIdentity itself
 	// enforces F1 when a is a cluster seat.
-	id, err := s.ensureIdentity(r.Context(), req.Username, req.Kind, req.Password, a, a.clusterSeated(), req.CreateOnly)
+	id, err := s.ensureIdentity(r.Context(), req.Username, req.Kind, req.Password, a.tenant.ID, a, a.clusterSeated(), req.CreateOnly)
 	if err != nil {
 		if errors.Is(err, errIdentityAlreadyExists) {
 			writeErrorCode(w, http.StatusConflict, "identity_exists", err.Error())
@@ -1649,8 +1676,13 @@ func (s *Server) removeOrdinaryMember(w http.ResponseWriter, r *http.Request, a 
 		return
 	}
 
-	removed, err := s.identity.RemoveMembership(r.Context(), a.tenant.ID, m.Username)
+	removed, err := s.identity.RemoveMembership(r.Context(), a.tenant.ID, m.Username, a.confinedApplication())
 	if err != nil {
+		if errors.Is(err, postgres.ErrLastAdmin) {
+			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot be removed or demoted")
+			return
+		}
+
 		s.writeInternal(w, r, err)
 		return
 	}
@@ -1674,8 +1706,13 @@ func (s *Server) removeOrdinaryMember(w http.ResponseWriter, r *http.Request, a 
 // rule (an issuer's scopes pattern, e.g. statefs:{tenant}:{seat}:active)
 // is how a seat stays off: the provider stops issuing it.
 func (s *Server) disableIdentityProviderMember(w http.ResponseWriter, r *http.Request, a actor, m postgres.Membership) {
-	disabled, err := s.identity.DisableJWTMembership(r.Context(), a.tenant.ID, m.Username)
+	disabled, err := s.identity.DisableJWTMembership(r.Context(), a.tenant.ID, m.Username, a.confinedApplication())
 	if err != nil {
+		if errors.Is(err, postgres.ErrLastAdmin) {
+			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot be removed or demoted")
+			return
+		}
+
 		s.writeInternal(w, r, err)
 		return
 	}
@@ -1715,16 +1752,14 @@ func (s *Server) revokeApplication(w http.ResponseWriter, r *http.Request, a act
 
 // purgeApplication is the explicit half of F6: only ever a RETIRED seat.
 //
-// Round three review (finding 1): purging also drops the D-A7 fence.
+// Round three review (finding 1): purging also drops the link from the
+// tenants this application made to the application.
 // statefs_tenant.created_by_membership_id is ON DELETE SET NULL (schema.sql),
-// so purging a seat with tenants still linked to it moves every one of
-// those tenants into the operator family — sameTenantFamily(nil, nil) is
-// true — and RetireMembership never touched the credentials this
-// application already minted onto people IN those tenants (only the
-// application's OWN authenticators die at revoke), so those credentials
-// would start entering operator tenants. Refused (409,
-// tenants_still_linked) while any tenant still links here; the caller
-// deletes those tenants first.
+// so purging a seat with tenants still linked to it would turn every one of
+// them into an operator tenant, and the rules that read the link
+// (applicationTenant, D-A3, D-A6) would stop there without a word. Refused
+// (409, tenants_still_linked) while any tenant still links here; the
+// caller deletes those tenants first.
 //
 // The count is read fresh rather than pinned inside PurgeMembership's own
 // statement, which is safe because only a LIVE seat creates tenants and
@@ -1815,6 +1850,11 @@ func (s *Server) setMemberAdmin(w http.ResponseWriter, r *http.Request, a actor,
 	}
 
 	if _, err := s.identity.SetMembershipAdmin(r.Context(), a.tenant.ID, m.Username, isAdmin); err != nil {
+		if errors.Is(err, postgres.ErrLastAdmin) {
+			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot be removed or demoted")
+			return
+		}
+
 		s.writeInternal(w, r, err)
 		return
 	}
@@ -1866,24 +1906,26 @@ func (s *Server) setMemberActAs(w http.ResponseWriter, r *http.Request, a actor,
 }
 
 // credentialStopsAtTheTenantEdge (SR-41, security review 2026-09-25): an
-// admin's power over ANOTHER member's credential — a password reset, an
-// authenticator's revocation — ends at this tenant's edge. A password is
-// global (one row per identity) and a key works wherever the identity is
-// seated, so an admin who could reset them for an identity that also
-// holds a seat in another tenant would hold that tenant: seat the victim
-// here by username (SR-26), reset, sign in there as them, admin caps and
-// all. The rule: an admin may touch another member's credential only
-// while every live seat that identity holds is in the admin's own tenant.
+// admin's power over ANOTHER member's credential — a password reset, a
+// mint, an authenticator's revocation — ends at this tenant's edge. An
+// identity has one password, so a reset here would take away the password
+// it signs in with in another tenant. A key acts only in the tenant where
+// it was made (credentialhome.go), and the exchange holds that on its own;
+// the mint keeps this gate as well. The rule: an admin may touch another
+// member's credential only while every live seat that identity holds is in
+// the admin's own tenant.
 // The person (self) and the operator are untouched by it; an
 // authenticator this tenant minted itself is this tenant's to revoke
 // regardless (handleAuthenticatorDelete). Answers the refusal text, or
 // "" when the actor may proceed.
 func (s *Server) credentialStopsAtTheTenantEdge(ctx context.Context, a actor, m postgres.Membership) (string, error) {
 	// The operator, the RFC-0015 operator seat (a cluster seat holding
-	// manage; a confined application is already fenced to the identities
-	// it created by applicationMayNameIdentity), and the person acting on
-	// their own credential are outside this rule.
-	if a.operator || (a.clusterSeated() && !a.confinedApplication()) || m.IdentityID == a.IdentityID {
+	// manage), and the person acting on their own credential are outside
+	// this rule. So is an application: memberOf already refused every
+	// identity with a seat in a tenant the application did not create
+	// (applicationMayNameIdentity), so each other tenant here is its own
+	// too, and an agent it seated in two of them needs a key from each.
+	if a.operator || a.clusterSeated() || m.IdentityID == a.IdentityID {
 		return "", nil
 	}
 
@@ -1952,8 +1994,8 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SR-41: a password is global, so an admin resets only a member
-	// seated nowhere else.
+	// SR-41: an identity has one password, so an admin resets only a
+	// member seated nowhere else.
 	if refusal, err := s.credentialStopsAtTheTenantEdge(r.Context(), a, m); err != nil {
 		s.writeInternal(w, r, err)
 		return
@@ -1976,13 +2018,15 @@ func (s *Server) handlePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.identity.SetPassword(r.Context(), m.IdentityID, hash, a.createdBy()); err != nil {
+	if err := s.identity.SetPassword(r.Context(), m.IdentityID, hash, a.tenant.ID, a.createdBy()); err != nil {
 		s.writeInternal(w, r, err)
 		return
 	}
 
+	// tenant says where the new password signs in: this tenant, and no
+	// other one the member has a seat in (credentialhome.go).
 	s.logChange(r, "password set", seatChanger(a), "username", m.Username)
-	writeJSON(w, http.StatusOK, map[string]any{"username": m.Username})
+	writeJSON(w, http.StatusOK, map[string]any{"username": m.Username, "tenant": a.tenant.Slug})
 }
 
 // ── authenticators ──────────────────────────────────────────────────────
@@ -2095,9 +2139,8 @@ func (s *Server) handleAuthenticators(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SR-41, the third door: a key an admin mints for a member is a
-	// credential of the IDENTITY, so an admin mints for another member
-	// only while that member is seated nowhere else.
+	// SR-41, the third door: an admin mints for another member only while
+	// that member is seated nowhere else.
 	if refusal, err := s.credentialStopsAtTheTenantEdge(r.Context(), a, m); err != nil {
 		s.writeInternal(w, r, err)
 		return
@@ -2203,8 +2246,8 @@ func liveMember(w http.ResponseWriter, m postgres.Membership) bool {
 }
 
 // mintedInTenant answers the tenant a mint happened in (RFC-0019 review
-// F2) — read back at /auth/token to refuse a credential minted elsewhere
-// from ever exchanging into _cluster. It is always the acting seat's own
+// F2), which is the only tenant the credential acts in
+// (credentialhome.go). It is always the acting seat's own
 // tenant: an operator confined to ?tenant=X, a tenant admin's own seat, or
 // a cluster seat's confined tenant are all, uniformly, "the tenant this
 // mint happened in".
@@ -2334,10 +2377,9 @@ func (s *Server) handleAuthenticatorDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// SR-41: a key works wherever the identity is seated, so an admin
-	// revokes another member's only when that member is seated nowhere
-	// else — except a key THIS tenant minted, which is this tenant's to
-	// take back whatever else the identity holds.
+	// SR-41: an admin revokes another member's credential only when that
+	// member is seated nowhere else — except one THIS tenant minted, which
+	// is this tenant's to take back whatever else the identity holds.
 	if refusal, err := s.credentialStopsAtTheTenantEdge(r.Context(), a, m); err != nil {
 		s.writeInternal(w, r, err)
 		return
@@ -2708,8 +2750,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The redeemed authenticator copies the token's own minted-in tenant
-	// (F2); R2's family data is recomputed fresh from THAT authenticator at
-	// its own next exchange, so it is not needed here.
+	// (F2), so the key acts where the token was minted (credentialhome.go).
 	identityID, bound, mintedInTenantID, ok, err := s.identity.ConsumeEnrollmentToken(r.Context(), tokenHash)
 	if err != nil {
 		s.writeInternal(w, r, err)
@@ -3312,8 +3353,8 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 // tokenExchangeRequest is POST /auth/token's body. ActAs/Admin/Caps
 // (RFC-0019 amendment §17, D-A12) mean something only together with
 // ActAs; an ordinary exchange that never sets it behaves exactly as
-// before — Tenant keeps its ordinary meaning (which of the caller's own
-// memberships to pick) unless ActAs is set, in which case it names the
+// before — Tenant keeps its ordinary meaning (which of the credential's own
+// tenants to pick) unless ActAs is set, in which case it names the
 // TARGET tenant instead, since an application's own seat needs no
 // disambiguation (it is _cluster, always).
 type tokenExchangeRequest struct {
@@ -3335,12 +3376,16 @@ type tokenExchangeRequest struct {
 //	{"username": …, "password": …}              person login
 //	{"assertion": "<signed>"}                   registered keypair
 //	{"id_token": "<jwt>"}                       an id_token from a trusted OIDC issuer (idtoken.go)
-//	+ optional "tenant": <slug>                 required when in >1 tenant
-//	                                            (an id_token: one its claims map to)
+//	+ optional "tenant": <slug>                 required for an id_token with
+//	                                            more than one tenant; a password
+//	                                            or a key acts only in the tenant
+//	                                            where it was made (credentialhome.go)
 //	+ optional "act_as": <username>, "admin", "caps"   RFC-0019 §17 (D-A12)
 //
-// Answers {token, expires_in, tenant, memberships}; a caller in several
-// tenants without a choice gets 400 + the list. act_as leaves this
+// Answers {token, expires_in, tenant, memberships}, where memberships is
+// the tenants THIS credential may act in. A tenant that is not one of them
+// gets 400 + that list, and the answer is the same whether or not the
+// identity has a seat there. act_as leaves this
 // function entirely to exchangeActAs once the presented credential has
 // resolved to an identity — see its doc for the refusal order.
 func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
@@ -3373,11 +3418,11 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 	var id postgres.Identity
 	var caps []string
 	var credID, kind string
-	// mintedInTenantSlug and mintedInTenantCreatedByMembershipID are R2's
-	// family data (RFC-0019 §14 review): "" and nil for a password, which
-	// carries no mint tenant by construction.
-	var mintedInTenantSlug string
-	var mintedInTenantCreatedByMembershipID *string
+	// homeTenantID is the one tenant a password or a key acts in; "" when
+	// it is not known (credentialhome.go). An id_token has none: binding
+	// is the tenant its binding was made in, nil for an account's.
+	var homeTenantID string
+	var binding *string
 	// tokenTenants is an id_token's mapped tenants: the hard bound on the
 	// seat the exchange may pick (nil for every other kind).
 	var tokenTenants []string
@@ -3396,15 +3441,13 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 		var m postgres.KeyMatch
 		m, ok, err = s.identity.IdentityByAPIKeyHash(r.Context(), auth.HashKey(req.APIKey))
 		id, caps, credID, kind = m.Identity, m.Caps, m.AuthenticatorID, KindAPIKey
-		mintedInTenantSlug = m.MintedInTenantSlug
-		mintedInTenantCreatedByMembershipID = mintFamily(m.MintedInTenantCreatedByMembershipID, m.MintedInTenantSelfService, m.MintedInTenantID)
+		homeTenantID = m.HomeTenantID
 		sponsorSeat, credExpires = orEmpty(m.SponsorID), m.ExpiresAt
 	case req.Assertion != "":
 		var k postgres.PublicKey
 		id, k, ok, err = s.verifyAssertion(r.Context(), req.Assertion)
 		caps, credID, kind = k.Caps, k.ID, KindPublicKey
-		mintedInTenantSlug = k.MintedInTenantSlug
-		mintedInTenantCreatedByMembershipID = mintFamily(k.MintedInTenantCreatedByMembershipID, k.MintedInTenantSelfService, k.MintedInTenantID)
+		homeTenantID = k.HomeTenantID
 		sponsorSeat, credExpires = orEmpty(k.SponsorID), k.ExpiresAt
 	case req.IDToken != "":
 		// act_as needs the application's own signed assertion; an id_token
@@ -3434,8 +3477,7 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 		}
 
 		id, caps, credID, kind = m.Identity, m.Caps, m.AuthenticatorID, KindJWTClaims
-		mintedInTenantSlug = m.MintedInTenantSlug
-		mintedInTenantCreatedByMembershipID = mintFamily(m.MintedInTenantCreatedByMembershipID, m.MintedInTenantSelfService, m.MintedInTenantID)
+		binding = m.MintedInTenantID
 		tokenTenants, req.Tenant = m.tenants, m.seat.Tenant
 		viaAccount = m.account
 		// The acting token never outlives the id_token it came from
@@ -3444,7 +3486,9 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 			ttl = m.ttl
 		}
 	case req.Username != "" && req.Password != "":
-		id, credID, ok, err = s.verifyPassword(r.Context(), req.Username, req.Password)
+		var p postgres.PasswordMatch
+		p, ok, err = s.verifyPassword(r.Context(), req.Username, req.Password)
+		id, credID, homeTenantID = p.Identity, p.AuthenticatorID, p.HomeTenantID
 		caps, kind = auth.AllCaps, KindPassword
 	default:
 		writeError(w, http.StatusBadRequest, "no authenticator presented")
@@ -3467,6 +3511,21 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 		return
 	}
 
+	// A password or a key acts only in the tenant where it was made. From
+	// here on, the identity's seats in other tenants do not exist for this
+	// exchange: they are not picked, not listed, and not told apart from no
+	// seat (credentialhome.go).
+	if kind != KindJWTClaims {
+		held := len(memberships)
+		memberships = seatsAtHome(memberships, homeTenantID)
+		if len(memberships) == 0 {
+			s.log.Warn("sign-in refused: the credential's own tenant is not one its identity is seated in",
+				"username", id.Username, "kind", kind, "authenticator", credID, "home", homeTenantID, "seats", held)
+			refuseNoSeat(w)
+			return
+		}
+	}
+
 	// A sponsored credential (RFC-0034) never acts for anyone else.
 	if sponsorSeat != "" && req.ActAs != "" {
 		writeError(w, http.StatusBadRequest, "act_as requires the application's own signed assertion")
@@ -3484,28 +3543,15 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 
 	m, ok := pickMembership(memberships, req.Tenant)
 	if !ok {
-		slugs := make([]string, 0, len(memberships))
-		for _, mm := range memberships {
-			slugs = append(slugs, mm.TenantSlug)
-		}
-
-		if len(slugs) == 0 {
-			writeError(w, http.StatusForbidden, "identity belongs to no tenant")
-			return
-		}
-
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "choose a tenant", "memberships": slugs})
+		refuseOtherTenant(w, memberships)
 		return
 	}
 
 	// The hard bound: an id_token acts only in a tenant its
-	// own mapping produced, whatever else its identity is seated in.
-	if kind == KindJWTClaims && !withinTokenTenants(tokenTenants, m.TenantSlug) {
+	// own mapping produced, whatever else its identity is seated in, and
+	// only where its binding acts.
+	if kind == KindJWTClaims && (!withinTokenTenants(tokenTenants, m.TenantSlug) || !bindingActsIn(binding, m)) {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
-		return
-	}
-
-	if !clusterCredentialBound(w, m, kind, mintedInTenantSlug, mintedInTenantCreatedByMembershipID) {
 		return
 	}
 
@@ -3583,11 +3629,6 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 		s.recordSignIn(r.Context(), id.ID)
 	}
 
-	slugs := make([]string, 0, len(memberships))
-	for _, mm := range memberships {
-		slugs = append(slugs, mm.TenantSlug)
-	}
-
 	// jti and the authenticator id make this line the head of the audit
 	// chain (RFC-0019 §8): every later line that carries jti resolves,
 	// through statefs_token_issue, to the exact key that acted.
@@ -3595,7 +3636,7 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 		"jti", jti, "authenticator", credID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token": token, "expires_in": int(ttl.Seconds()), "tenant": m.TenantSlug,
-		"memberships": slugs, "claims": acting.Claims(),
+		"memberships": seatSlugs(memberships), "claims": acting.Claims(),
 	})
 }
 
@@ -3830,123 +3871,6 @@ func exchangeCaps(kind string, m postgres.Membership, caps []string) []string {
 	return auth.DefaultCaps
 }
 
-// clusterCredentialBound is F2's exchange gate (RFC-0019 review), applied
-// after pickMembership because it is the PICKED seat, not the asked-for
-// tenant, that decides. It is the HTTP skin over credentialEntersSeat:
-// the whole rule lives there as a pure predicate, and the one refusal
-// this function can write reads exactly like a bad credential — every
-// branch of the rule refuses with the same 401 and the same wording on
-// purpose, so the answer never tells a caller WHICH way its credential
-// was out of bounds. Needs no store call: every input is already on the
-// rows the exchange read.
-func clusterCredentialBound(w http.ResponseWriter, m postgres.Membership, kind, mintedInTenantSlug string, mintedInTenantCreatedByMembershipID *string) bool {
-	if credentialEntersSeat(kind, m.TenantSlug, tenantFamily(m.TenantCreatedByMembershipID, m.TenantSelfService, m.TenantID), mintedInTenantSlug, mintedInTenantCreatedByMembershipID) {
-		return true
-	}
-
-	writeError(w, http.StatusUnauthorized, "invalid credentials")
-	return false
-}
-
-// credentialEntersSeat is F2's rule plus R2's widening (RFC-0019 §14
-// review) as ONE pure predicate over the five values that decide it: the
-// credential's kind, the picked seat's tenant (slug and creator), and the
-// tenant the credential was minted in (slug and creator). Pure so the
-// whole truth table can be asserted directly — TestCredentialEntersSeat
-// walks every row — rather than only through an exchange that has to
-// stage a database to reach each one. It binds a credential in both
-// directions:
-//
-//   - INTO _cluster — clusterSeatAcceptsCredential;
-//   - OUT OF _cluster — tenantSeatAcceptsCredential, which since R2
-//     additionally keeps a credential inside the tenant FAMILY it was
-//     minted in.
-//
-// Tenant-to-tenant is UNCHANGED when both tenants share a family (both
-// operator-created, or created by the same seat): a key minted in one
-// ordinary tenant still enters every other tenant seat its identity
-// holds there, which the identity smoke's "one identity in two tenants"
-// oracle relies on.
-func credentialEntersSeat(kind, seatSlug string, seatCreatedByMembershipID *string, mintedInTenantSlug string, mintedInTenantCreatedByMembershipID *string) bool {
-	if seatSlug == postgres.ClusterTenantSlug {
-		return clusterSeatAcceptsCredential(kind, mintedInTenantSlug)
-	}
-
-	return tenantSeatAcceptsCredential(seatCreatedByMembershipID, mintedInTenantSlug, mintedInTenantCreatedByMembershipID)
-}
-
-// clusterSeatAcceptsCredential is F2 inbound: a credential enters the
-// cluster plane only if it was minted THROUGH ?tenant=_cluster. An
-// unstamped credential (a legacy pre-column row: mintedInTenantSlug "")
-// or a stamp naming any other tenant is refused, so a key minted in an
-// ordinary tenant can never reach the cluster plane by merely asking for
-// tenant: _cluster — the release review's exact chain was a non-admin
-// _cluster person who is admin elsewhere, minting themselves a manage key
-// there and exchanging it here.
-//
-// A PASSWORD is exempt because it carries no mint tenant by
-// construction; exchangeCaps narrows it to read instead, unless the seat
-// is is_admin.
-func clusterSeatAcceptsCredential(kind, mintedInTenantSlug string) bool {
-	if kind == KindPassword {
-		return true
-	}
-
-	return mintedInTenantSlug == postgres.ClusterTenantSlug
-}
-
-// tenantSeatAcceptsCredential is F2 outbound, the symmetric half, widened
-// by R2 (RFC-0019 §14 review) to close the residual leak D-A6 left open:
-// a credential minted through ?tenant=_cluster is a CLUSTER credential
-// and nothing else — it never enters an ordinary tenant seat the same
-// identity happens to hold (F2, unchanged). And now, a credential minted
-// in a tenant an APPLICATION created may enter only tenant seats whose
-// tenant that SAME application created — the two tenants' creators must
-// be the same non-nil seat, or both nil (both operator-created). Without
-// this an application could mint a credential onto its own person while
-// that person is seated only in the application's own tenants (allowed,
-// D-A6's naming rule is satisfied), then the operator could later seat
-// that SAME person into an operator tenant, and the credential — attached
-// to the identity, not the seat it was minted for — would follow them in.
-//
-// An unstamped credential (mintedInTenantSlug ""; a password, or a row
-// minted before the column existed) keeps its old reach — the migration
-// cannot invent a provenance it never recorded, and refusing it here
-// would lock every pre-existing key out of its own tenant. Every input
-// already came off the membership and credential rows the exchange read
-// (Membership.TenantCreatedByMembershipID; the credential's own
-// MintedInTenantSlug/MintedInTenantCreatedByMembershipID).
-func tenantSeatAcceptsCredential(seatCreatedByMembershipID *string, mintedInTenantSlug string, mintedInTenantCreatedByMembershipID *string) bool {
-	if mintedInTenantSlug == "" {
-		return true
-	}
-
-	if mintedInTenantSlug == postgres.ClusterTenantSlug {
-		return false
-	}
-
-	return sameTenantFamily(mintedInTenantCreatedByMembershipID, seatCreatedByMembershipID)
-}
-
-// sameTenantFamily answers whether two tenants share a creator (R2,
-// RFC-0019 §14 review): both operator-created (both nil), or both
-// created by the same cluster seat.
-//
-// SR-41 (security review 2026-09-25) leaves this rule as it is, on
-// purpose: an admin can no longer mint, reset or revoke a credential for
-// a member seated elsewhere (credentialStopsAtTheTenantEdge), which is
-// what the takeover needed. Whether a key minted in one operator tenant
-// should keep entering another the identity is seated in (pinned by
-// TestOperatorMintedKeyStillEntersASecondOperatorTenant and its
-// siblings) is a design ruling, tracked on the SR-41 row.
-func sameTenantFamily(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-
-	return *a == *b
-}
-
 // applicationTenant answers whether a tenant was created by an
 // APPLICATION (RFC-0019 D-A3): its created_by_membership_id names the
 // application's _cluster seat. Operator tenants, self-service tenants
@@ -3993,11 +3917,11 @@ func pickMembership(ms []postgres.Membership, slug string) (postgres.Membership,
 }
 
 // verifyPassword checks a person's password authenticator; answers the
-// password row id for the session log.
-func (s *Server) verifyPassword(ctx context.Context, username, password string) (postgres.Identity, string, bool, error) {
-	hash, id, credID, ok, err := s.identity.PasswordOf(ctx, username)
+// password row: whose it is, its id for the session log, and its home.
+func (s *Server) verifyPassword(ctx context.Context, username, password string) (postgres.PasswordMatch, bool, error) {
+	p, ok, err := s.identity.PasswordOf(ctx, username)
 	if err != nil {
-		return postgres.Identity{}, "", false, err
+		return postgres.PasswordMatch{}, false, err
 	}
 
 	if !ok {
@@ -4006,24 +3930,39 @@ func (s *Server) verifyPassword(ctx context.Context, username, password string) 
 		// answering at once told a caller which usernames exist by the
 		// response time alone. The result is discarded; the refusal is
 		// the same "invalid credentials" either way.
-		s.passwordMatches(unknownUserHash, password)
-		return postgres.Identity{}, "", false, nil
+		s.passwordMatches(unknownUserHash(), password)
+		return postgres.PasswordMatch{}, false, nil
 	}
 
-	return id, credID, s.passwordMatches(hash, password), nil
+	return p, s.passwordMatches(p.Hash, password), nil
 }
 
-// unknownUserHash is a bcrypt hash of nothing anyone presents, made once
-// at startup at the same cost as a stored one, so the unknown-username
-// path spends what a real compare spends.
-var unknownUserHash = func() string {
-	h, err := auth.HashPassword("statefs-unknown-user-" + fmt.Sprint(time.Now().UnixNano()))
-	if err != nil {
-		panic(err) // bcrypt with the default cost cannot fail on a short input
-	}
+// unknownUserHash is a bcrypt hash that no caller presents.
+// The process makes it once, through HashPassword, so an unknown
+// username spends the same compare as a wrong password.
+// Production makes it at startup, at the default cost.
+// A test makes it on first use, after the test sets the minimum cost.
+var (
+	unknownOnce sync.Once
+	unknownHash string
+)
 
-	return h
-}()
+func init() {
+	if !testing.Testing() {
+		unknownUserHash()
+	}
+}
+
+func unknownUserHash() string {
+	unknownOnce.Do(func() {
+		h, err := auth.HashPassword("statefs-unknown-user-" + fmt.Sprint(time.Now().UnixNano()))
+		if err != nil {
+			panic(err) // a short input cannot fail bcrypt
+		}
+		unknownHash = h
+	})
+	return unknownHash
+}
 
 // passwordMatches is auth.CheckPassword behind a seam, so a test can count
 // compares without waiting on bcrypt.
@@ -4126,6 +4065,29 @@ func (s *Server) namespaceNeedsGrant(ctx context.Context, ns string, owner *stri
 	return cluster.NeedsGrant(nil, createdBy != nil, membershipID), nil
 }
 
+// seatAccess answers what a seat may do on a namespace of its own tenant,
+// live or in the trash: write, read, or "". The caps of the key do not
+// count here. The ticket and the route answer both read it.
+//
+// Sponsorship comes before the grant (handoff §2): the seat that stands
+// behind an invited principal reaches what that principal owns without a
+// grant per namespace — read always, write when the invitation gave the
+// sponsor `own`. It has nothing to say about an application-created
+// namespace, which has no owner to sponsor; sponsorAccess simply answers
+// nothing there. The grant can give more than a sponsorship that only
+// reads, never less. cluster.SeatAccess is the one rule; the access views
+// (access.go) apply it too.
+func (s *Server) seatAccess(r *http.Request, id auth.Identity, ns string, owner *string) (string, error) {
+	gated, err := s.namespaceNeedsGrant(r.Context(), ns, owner, id.MembershipID)
+	if err != nil {
+		return "", err
+	}
+
+	return cluster.SeatAccess(gated, id.IsAdmin,
+		func() string { return cluster.SponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner)) },
+		func() (string, error) { return s.identity.GrantFor(r.Context(), id.MembershipID, ns) })
+}
+
 func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 	if s.identity == nil || s.ticketSigner == nil {
 		writeError(w, http.StatusNotFound, "ticket minting not enabled")
@@ -4138,21 +4100,8 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// RFC-0031 phase 2: a sponsored agent's ticket is re-checked against
-	// its sponsor, and its own seat, every time (sponsors.go).
-	if id.SponsorSignIn && s.refuseInactiveSponsor(w, r, id.MembershipID) {
-		return
-	}
-
-	// RFC-0034: a token from a sponsored credential is re-checked against
-	// the seat that minted that credential, every time (sponsors.go).
-	if id.SponsorSeat != "" && s.refuseSponsoredCredential(w, r, id.SponsorSeat, id.TenantID) {
-		return
-	}
-
-	// ... and against the credential itself: revoked or past its hard
-	// expiry, the token mints no ticket.
-	if id.SponsoredCredential != "" && s.refuseEndedCredential(w, r, id.SponsoredCredential) {
+	// A sponsored seat or credential is re-checked every time (sponsors.go).
+	if s.writeDenial(w, r, s.sessionDenial(r.Context(), id)) {
 		return
 	}
 
@@ -4274,41 +4223,23 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Who must hold a grant to open this namespace: see
-	// namespaceNeedsGrant, which the meta route reads the same way.
-	gated, err := s.namespaceNeedsGrant(r.Context(), ns, owner, id.MembershipID)
+	// What the seat may do here: seatAccess, which the route answer
+	// (server.go mayMintTicket) reads the same way.
+	access, err := s.seatAccess(r, id, ns, owner)
 	if err != nil {
 		s.writeInternal(w, r, err)
 		return
 	}
 
-	if gated && !id.IsAdmin {
-		// Sponsorship first (handoff §2): the seat that stands behind an
-		// invited principal reaches what that principal owns without a
-		// grant per namespace — read always, write when the invitation
-		// gave the sponsor `own`. It has nothing to say about an
-		// application-created namespace, which has no owner to sponsor;
-		// sponsorAccess simply answers nothing there. The grant can give
-		// more than a sponsorship that only reads, never less. seatAccess
-		// is the one rule; the access views (access.go) apply it too.
-		access, err := cluster.SeatAccess(gated, id.IsAdmin,
-			func() string { return cluster.SponsorGrant(s.sponsorAccess(r, actor{Identity: id}, owner)) },
-			func() (string, error) { return s.identity.GrantFor(r.Context(), id.MembershipID, ns) })
-		if err != nil {
-			s.writeInternal(w, r, err)
+	refusal := "namespace is owned by another member"
+	if owner == nil {
+		refusal = "this namespace is shared by grant"
+	}
+
+	for _, verb := range verbs {
+		if !cluster.AccessCovers(access, verb) {
+			writeError(w, http.StatusForbidden, refusal+" (no grant covers "+verb+")")
 			return
-		}
-
-		refusal := "namespace is owned by another member"
-		if owner == nil {
-			refusal = "this namespace is shared by grant"
-		}
-
-		for _, verb := range verbs {
-			if access == "" || (verb == ticket.VerbWrite && access != ticket.VerbWrite) {
-				writeError(w, http.StatusForbidden, refusal+" (no grant covers "+verb+")")
-				return
-			}
 		}
 	}
 

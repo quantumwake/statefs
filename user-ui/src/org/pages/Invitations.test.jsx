@@ -6,6 +6,7 @@ import { signOut } from '../../api'
 import { clear } from '../../lib/cache'
 import { login, wrap, revealed } from '../../test/directory'
 import Invitations from './Invitations'
+import { accept } from '../../test/confirm'
 
 const ahead = (d) => new Date(Date.now() + d * 86400e3).toISOString()
 const INV = [
@@ -49,7 +50,7 @@ describe('an invitation opens under its row', () => {
     expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull() // used: no uses left
     fireEvent.click(screen.getByRole('button', { name: /dana@example.com/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }))
-    fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+    accept()
     await waitFor(() => expect(calls).toContainEqual(['DELETE', '/api/v1/tenant/person-invitations/i1', undefined]))
   })
 

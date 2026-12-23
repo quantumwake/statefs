@@ -36,6 +36,8 @@
 // sessions node `s:<membership id>`. Positions are not set here: the
 // canvas lays the graph out (IdentityGraph.jsx). Sizes are, so a layout
 // can run before the browser has measured anything.
+import { liveTeam } from '../lib/seated'
+import { seated } from '../lib/seated'
 import { grantedTotal, holdsAnything, ownershipWords } from './ownership'
 
 export const ORG_ID = 't'
@@ -103,7 +105,7 @@ export function buildIdentity({ g, teams, open } = {}) {
 
   out.nodes.push({
     id: ORG_ID, type: 'org', position: at, ...SIZE,
-    data: { label: g?.tenant?.slug || 'organization', members: members.length, namespaces: g?.namespace_count || 0, admin: !!viewer.is_admin },
+    data: { label: g?.tenant?.slug || 'organization', members: seated(members).length, namespaces: g?.namespace_count || 0, admin: !!viewer.is_admin },
   })
 
   const framed = new Set([...homes.values()].map((names) => names[0]))
@@ -111,7 +113,7 @@ export function buildIdentity({ g, teams, open } = {}) {
     if (!framed.has(t.name)) continue
     out.nodes.push({
       id: teamId(t.name), type: 'frame', position: at,
-      data: { kind: 'team', label: t.name, seats: (t.seats || []).length, grants: (t.grants || []).length },
+      data: { kind: 'team', label: t.name, seats: liveTeam(t, g?.members).seats.length, grants: (t.grants || []).length },
     })
     edge(`seat:${t.name}`, ORG_ID, teamId(t.name), 'seat')
     const counts = accessCounts(t.grants)

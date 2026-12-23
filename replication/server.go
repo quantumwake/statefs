@@ -156,6 +156,9 @@ type FeedServer struct {
 	opts   ServerOptions
 	log    *slog.Logger
 
+	// subscribes writes the line of each new stream (follow_log.go).
+	subscribes *followLog
+
 	// term is the current leadership generation (fencing token).
 	term atomic.Uint64
 
@@ -205,6 +208,7 @@ func NewFeedServer(
 		engine:          engine,
 		opts:            opts.withDefaults(),
 		log:             logger,
+		subscribes:      newFollowLog(logger, "feed: followers subscribe again after a wait for room in their write budget"),
 		boards:          make(map[string]*coord.Board),
 		signals:         make(map[string]chan struct{}),
 		loggedOversized: make(map[oversizedRow]time.Time),
@@ -439,7 +443,7 @@ func (s *FeedServer) Subscribe(req *replicafeedpb.SubscribeRequest, stream repli
 	floor, _ := s.board(ns).Report(coord.Member(req.Member), req.From)
 	s.signalMarks(ns)
 	s.engine.SetReplicationFloor(ns, floor)
-	s.log.Info("feed: subscribe", "namespace", ns, "member", req.Member, "from", req.From)
+	s.subscribes.add("feed: subscribe", heardWaited(ctx), "namespace", ns, "member", req.Member, "from", req.From)
 
 	s.streams.Add(1)
 	defer s.streams.Add(-1)

@@ -50,9 +50,10 @@ function subscribe(fn) {
   return () => { listeners.delete(fn); window.removeEventListener('popstate', fn) }
 }
 
-// navigate(path, {replace}) moves without a reload.
+// navigate(path, {replace}) moves without a reload. The address is then `path`
+// and nothing else: a query string (a filter, a view) does not stay.
 export function navigate(path, { replace = false } = {}) {
-  if (path === window.location.pathname + window.location.hash) return
+  if (path === window.location.pathname + window.location.search + window.location.hash) return
   if (replace) window.history.replaceState(null, '', path)
   else window.history.pushState(null, '', path)
   notify()

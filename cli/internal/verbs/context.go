@@ -299,6 +299,7 @@ func NewLoginCmd() *cobra.Command {
 		caps      string
 		name      string
 		directory string
+		plain     bool
 		pf        passphraseFlags
 		of        oidcFlags
 	)
@@ -317,6 +318,7 @@ func NewLoginCmd() *cobra.Command {
 				directory = Conn.Directory
 			}
 
+			named := directory // by --directory, before any default
 			if directory == "" {
 				directory = DefaultDirectory()
 			}
@@ -366,13 +368,21 @@ func NewLoginCmd() *cobra.Command {
 					return err
 				}
 
+				if err := sameAsNamed(named, dir); err != nil {
+					return err
+				}
+
+				if err := refuseClearText(dir, plain); err != nil {
+					return err
+				}
+
 				if strings.HasPrefix(token, invitationTokenPrefix) {
 					return loginInvitation(cmd, &cfg, dir, token, username, label, capList, tenant, name, pf)
 				}
 
-				return loginEnroll(cmd, &cfg, args[0], username, label, capList, tenant, name, pf)
+				return loginEnroll(cmd, &cfg, dir, token, username, label, capList, tenant, name, pf)
 			case identity != "":
-				return loginIdentity(cmd, &cfg, identity, directory, tenant, name)
+				return loginIdentity(cmd, &cfg, identity, named, tenant, name)
 			case directory == "" && (useKey || usePass):
 				return ErrNoDirectory
 			case useKey:
@@ -400,17 +410,13 @@ func NewLoginCmd() *cobra.Command {
 	cmd.Flags().StringVar(&of.flow, "flow", "", "sign-in: device (a code typed in any browser; the default) or pkce_loopback (this machine's browser)")
 	cmd.Flags().StringVar(&of.org, "org", "", "sign-in: the organization (tenant slug) to act in when the account holds several")
 	cmd.Flags().BoolVar(&of.noBrowser, "no-browser", false, "sign-in: print the link instead of opening a browser (flow pkce_loopback)")
+	cmd.Flags().BoolVar(&plain, allowHTTPFlag, false, allowHTTPHelp)
 	cmd.Flags().StringVar(&pf.file, "passphrase-file", "", "read the enrollment passphrase from a file (scripts; or set "+enrollPassphraseEnv+"). On a TTY you are prompted when the URL needs one")
 	return cmd
 }
 
 // loginEnroll: keygen + enroll from an enrollment URL, then a context.
-func loginEnroll(cmd *cobra.Command, cfg *contexts.Config, rawURL, username, label string, caps []string, tenant, name string, pf passphraseFlags) error {
-	directory, token, err := parseEnrollURL(rawURL)
-	if err != nil {
-		return err
-	}
-
+func loginEnroll(cmd *cobra.Command, cfg *contexts.Config, directory, token, username, label string, caps []string, tenant, name string, pf passphraseFlags) error {
 	Conn.Directory = directory
 	if username == "" {
 		return fmt.Errorf("--username is required: the identity the minted key will prove")
@@ -454,7 +460,7 @@ func loginEnroll(cmd *cobra.Command, cfg *contexts.Config, rawURL, username, lab
 		return err
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(), "enrolled %v · %v · caps %v\ncontext %s (current) → %s\nidentity %s\n", rec["username"], rec["label"], rec["caps"], name, directory, path)
+	fmt.Fprintf(cmd.OutOrStdout(), "enrolled %s · %s · caps %s\ncontext %s (current) → %s\nidentity %s\n", shown(rec["username"]), shown(rec["label"]), shown(rec["caps"]), name, directory, path)
 	return nil
 }
 
@@ -506,7 +512,7 @@ func redeemWithPassphrase(cmd *cobra.Command, req client.Redemption, pf passphra
 		return nil, err // we sent one and it was still refused
 	}
 
-	if req.Passphrase, err = promptSecret("passphrase for this enrollment URL: "); err != nil {
+	if req.Passphrase, err = askSecret("passphrase for the enrollment at " + Conn.Directory + ": "); err != nil {
 		return nil, err
 	}
 
@@ -549,6 +555,10 @@ func loginInvitation(cmd *cobra.Command, cfg *contexts.Config, directory, token,
 		return fmt.Errorf("redeemed, but the directory named no identity")
 	}
 
+	if shown(f.Username) != f.Username { // it names a file and a context
+		return fmt.Errorf("redeemed, but %q is not the name of an identity", f.Username)
+	}
+
 	inst := contexts.Installation(directory)
 	rel := contexts.IdentityPath(inst, f.Username)
 	path := contexts.Context{Identity: rel}.IdentityFile()
@@ -576,16 +586,22 @@ func loginInvitation(cmd *cobra.Command, cfg *contexts.Config, directory, token,
 
 	m, _ := out["membership"].(map[string]any)
 	a, _ := out["authenticator"].(map[string]any)
-	fmt.Fprintf(cmd.OutOrStdout(), "invited %v · %v · tenant %v · caps %v\ncontext %s (current) → %s\nidentity %s\n",
-		f.Username, id["kind"], m["tenant"], a["caps"], name, directory, path)
+	fmt.Fprintf(cmd.OutOrStdout(), "invited %s · %s · tenant %s · caps %s\ncontext %s (current) → %s\nidentity %s\n",
+		f.Username, shown(id["kind"]), shown(m["tenant"]), shown(a["caps"]), name, directory, path)
 	return nil
 }
 
-// loginIdentity registers an existing identity file as a context.
+// loginIdentity registers an existing identity file as a context. The key
+// is proved to the directory that its file records; a --directory with
+// another address is refused, and not ignored.
 func loginIdentity(cmd *cobra.Command, cfg *contexts.Config, path, directory, tenant, name string) error {
 	f, err := identityfile.Read(path)
 	if err != nil {
 		return err
+	}
+
+	if f.Directory != "" && directory != "" && !sameAddress(f.Directory, directory) {
+		return fmt.Errorf("%s is the key of %s, not of --directory %s: leave the flag out, or use a key of that directory; nothing was sent", path, client.Printable(f.Directory), client.Printable(directory))
 	}
 
 	if f.Directory != "" {
@@ -620,7 +636,7 @@ func loginIdentity(cmd *cobra.Command, cfg *contexts.Config, path, directory, te
 		return err
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(), "context %s (current) → %s as %s in %s\n", name, directory, f.Username, w.Tenant)
+	fmt.Fprintf(cmd.OutOrStdout(), "context %s (current) → %s as %s in %s\n", name, directory, f.Username, shown(w.Tenant))
 	return nil
 }
 
@@ -805,6 +821,9 @@ func NewLogoutCmd() *cobra.Command {
 
 // promptHidden reads a secret from the terminal without echo, or from
 // stdin when piped.
+// askSecret asks a person for a secret; a test puts its own in its place.
+var askSecret = promptSecret
+
 func promptSecret(prompt string) (string, error) {
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprint(os.Stderr, prompt)

@@ -65,10 +65,10 @@ func TestReview11PullForeignIdentity(t *testing.T) {
 
 	hash, _ := auth.HashPassword("pw")
 	vic, _ := r.store.CreateIdentity(ctx, "victim-"+r.run, "person", nil)
-	_ = r.store.SetPassword(ctx, vic.ID, hash, nil)
+	_ = r.store.SetPassword(ctx, vic.ID, hash, corp.ID, nil)
 	_, _ = r.store.AddMembership(ctx, vic.ID, corp.ID, false, nil)
 	boss, _ := r.store.CreateIdentity(ctx, "boss-"+r.run, "person", nil)
-	_ = r.store.SetPassword(ctx, boss.ID, hash, nil)
+	_ = r.store.SetPassword(ctx, boss.ID, hash, corp.ID, nil)
 	_, _ = r.store.AddMembership(ctx, boss.ID, corp.ID, true, nil)
 
 	eve := r.person(t, "eve")
@@ -125,7 +125,7 @@ func TestAuthenticatorListingStopsAtTheTenantEdge(t *testing.T) {
 	two, _ := r.store.CreateTenant(ctx, "two-"+r.run, "two", nil)
 	hash, _ := auth.HashPassword("pw")
 	admin, _ := r.store.CreateIdentity(ctx, "admin1-"+r.run, "person", nil)
-	_ = r.store.SetPassword(ctx, admin.ID, hash, nil)
+	_ = r.store.SetPassword(ctx, admin.ID, hash, one.ID, nil)
 	_, _ = r.store.AddMembership(ctx, admin.ID, one.ID, true, nil)
 	dual, _ := r.store.CreateIdentity(ctx, "dual-"+r.run, "service", nil)
 	_, _ = r.store.AddMembership(ctx, dual.ID, one.ID, false, nil)
@@ -260,11 +260,11 @@ func TestCredentialEdgeListingAndGraph(t *testing.T) {
 	two, _ := r.store.CreateTenant(ctx, "two-"+r.run, "two", nil)
 	hash, _ := auth.HashPassword("pw")
 	admin, _ := r.store.CreateIdentity(ctx, "admin1-"+r.run, "person", nil)
-	_ = r.store.SetPassword(ctx, admin.ID, hash, nil)
+	_ = r.store.SetPassword(ctx, admin.ID, hash, one.ID, nil)
 	_, _ = r.store.AddMembership(ctx, admin.ID, one.ID, true, nil)
 
 	solo, _ := r.store.CreateIdentity(ctx, "solo-"+r.run, "person", nil)
-	_ = r.store.SetPassword(ctx, solo.ID, hash, nil)
+	_ = r.store.SetPassword(ctx, solo.ID, hash, one.ID, nil)
 	_, _ = r.store.AddMembership(ctx, solo.ID, one.ID, false, nil)
 	_, _ = r.store.AddAuthenticator(ctx, solo.ID, api.KindAPIKey, "", "hash-legacy-"+r.run, "sk_leg", "legacy unstamped", auth.DefaultCaps, nil, nil, nil)
 

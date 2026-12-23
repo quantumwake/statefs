@@ -72,14 +72,11 @@ type Membership struct {
 
 	// TenantCreatedByMembershipID is the SEAT that created this
 	// membership's OWN tenant (RFC-0019 §14 review, R2) — nil when the
-	// tenant is operator-created. It is the family a credential minted
-	// through this seat belongs to: clusterCredentialBound reads it
-	// straight off the picked membership, no extra store call.
+	// tenant is operator-created.
 	TenantCreatedByMembershipID *string `json:"tenant_created_by_membership_id,omitempty"`
 
 	// TenantSelfService: this membership's tenant was created by an
-	// account through the account routes (RFC-0031). Such a tenant is a
-	// credential family of its own (api.tenantFamily); not on the wire.
+	// account through the account routes (RFC-0031). Not on the wire.
 	TenantSelfService bool `json:"-"`
 
 	// ActAs is the RFC-0019 amendment §17 grant (D-A12): whether THIS
@@ -136,10 +133,9 @@ type Authenticator struct {
 	DisabledAt *time.Time `json:"disabled_at,omitempty"`
 
 	// MintedInTenantID is the tenant this credential was minted THROUGH
-	// (RFC-0019 review F2): NULL for a password or a legacy pre-column
-	// token, the minting actor's own tenant otherwise. handleToken reads
-	// it to refuse a credential minted elsewhere from ever exchanging
-	// into _cluster.
+	// (RFC-0019 review F2): the minting actor's own tenant. NULL for a row
+	// that was made before the stamp existed. credentialhome.go says where
+	// such a row signs in.
 	MintedInTenantID *string `json:"minted_in_tenant_id,omitempty"`
 
 	// SponsorID (RFC-0034) is the seat that minted this credential from an
@@ -159,15 +155,9 @@ type PublicKey struct {
 	Expired          bool
 	MintedInTenantID *string // F2: the tenant this key was minted through
 
-	// MintedInTenantSlug and MintedInTenantCreatedByMembershipID are R2's
-	// family data (RFC-0019 §14 review): the slug of the tenant this key
-	// was minted through, and that tenant's own creator (nil = the
-	// operator made it). Both empty/nil on a NULL stamp (password-shaped
-	// row, or one minted before the column existed). Read once here so
-	// clusterCredentialBound's outbound check needs no extra store call.
-	MintedInTenantSlug                  string
-	MintedInTenantCreatedByMembershipID *string
-	MintedInTenantSelfService           bool // RFC-0031: minted in an account-created tenant
+	// HomeTenantID is the one tenant where this key signs in
+	// (credentialhome.go). "" = not known, so it signs in nowhere.
+	HomeTenantID string
 
 	// SponsorID: the RFC-0034 sponsor seat, nil for an ordinary key.
 	SponsorID *string
@@ -409,6 +399,12 @@ func (s *Store) DeleteTenant(ctx context.Context, slug string) (bool, error) {
 		return false, tenantNotEmpty(held, names)
 	}
 
+	// The cascade removes the members' seats, so their unstamped
+	// credentials are settled first (settleUnstamped).
+	if err := settleUnstamped(ctx, tx, tenantID, ""); err != nil {
+		return false, fmt.Errorf("delete tenant: %w", err)
+	}
+
 	if _, err := tx.ExecContext(ctx, `DELETE FROM statefs_tenant WHERE id = $1`, tenantID); err != nil {
 		var pqe *pq.Error
 		if errors.As(err, &pqe) && pqe.Code == "23503" {
@@ -553,15 +549,31 @@ func FullName(given, family, name string) string {
 	return name
 }
 
-// AddMembership seats an identity in a tenant.
+// AddMembership seats an identity in a tenant. The identity's password
+// keeps the tenant where it signs in (keepPasswordHome).
 func (s *Store) AddMembership(ctx context.Context, identityID, tenantID string, isAdmin bool, createdBy *string) (Membership, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Membership{}, fmt.Errorf("add membership: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	if err := keepPasswordHome(ctx, tx, identityID); err != nil {
+		return Membership{}, fmt.Errorf("add membership: %w", err)
+	}
+
 	var mid string
-	err := s.db.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`INSERT INTO statefs_membership (identity_id, tenant_id, is_admin, created_by)
 		 VALUES ($1, $2, $3, $4) RETURNING id`,
 		identityID, tenantID, isAdmin, createdBy).Scan(&mid)
 	if err != nil {
 		return Membership{}, conflictOr(err, "add membership")
+	}
+
+	if err := tx.Commit(); err != nil {
+		return Membership{}, conflictOr(err, "add membership: commit")
 	}
 
 	return s.MembershipByID(ctx, mid)
@@ -626,17 +638,81 @@ func (s *Store) memberships(ctx context.Context, q string, arg any) ([]Membershi
 }
 
 // SetMembershipAdmin flips a seat's admin flag (tenant-bounded).
+// Demoting returns ErrLastAdmin when the tenant had an administrator who
+// can sign in and the demotion leaves none. A seat that is not a live
+// administrator can still be set false. A promotion adds an administrator
+// and takes no tenant lock.
 func (s *Store) SetMembershipAdmin(ctx context.Context, tenantID, username string, isAdmin bool) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE statefs_membership m SET is_admin = $3 FROM statefs_identity i
-		  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2`,
-		tenantID, username, isAdmin)
+	if isAdmin {
+		res, err := s.db.ExecContext(ctx,
+			`UPDATE statefs_membership m SET is_admin = true FROM statefs_identity i
+			  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2`,
+			tenantID, username)
+		if err != nil {
+			return false, fmt.Errorf("set admin: %w", err)
+		}
+
+		n, _ := res.RowsAffected()
+		return n > 0, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("set admin: %w", err)
 	}
 
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	defer func() { _ = tx.Rollback() }()
+
+	// Same first lock as LeaveAccountTenant, so a leave and a demotion
+	// cannot both pass the count. FOR NO KEY UPDATE does not block an
+	// insert of a seat.
+	var locked string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR NO KEY UPDATE`, tenantID).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("set admin: tenant: %w", err)
+	}
+
+	var membershipID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT m.id FROM statefs_membership m
+		  JOIN statefs_identity i ON i.id = m.identity_id
+		  WHERE m.tenant_id = $1 AND i.username = $2
+		  FOR NO KEY UPDATE OF m`,
+		tenantID, username).Scan(&membershipID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	before, err := workingAdmins(ctx, tx, tenantID)
+	if err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE statefs_membership SET is_admin = false WHERE id = $1`, membershipID); err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	if err := keepAWorkingAdmin(ctx, tx, tenantID, before, false); err != nil {
+		if errors.Is(err, ErrLastAdmin) {
+			return false, ErrLastAdmin
+		}
+
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	return true, nil
 }
 
 // SetMembershipActAs flips a seat's act_as grant (RFC-0019 amendment §17,
@@ -666,17 +742,22 @@ func (s *Store) SetMembershipActAs(ctx context.Context, tenantID, username strin
 // in the SAME transaction, every statefs_authenticator and unused
 // statefs_enrollment_token this identity holds that was minted THROUGH
 // this tenant (minted_in_tenant_id = tenantID). Without this a credential
-// an application minted for the agent it just removed keeps D-A7 family
-// reach into every sibling tenant the application created — the same
-// defect §14.1 item 2 fixed for tenant deletion, one level down. The rule
+// an application minted for the agent it just removed would work again the
+// day somebody seats that agent here again. The rule
 // applies to the ROUTE, not the caller (§15.12 Q13): an ordinary tenant
 // admin removing a member gets the same tightening. Credentials minted
-// in another tenant, or never stamped (minted_in_tenant_id NULL), are
-// untouched.
+// in another tenant are untouched. A credential that was never stamped is
+// settled first (settleUnstamped). A password stays: the person who gets a
+// seat here again still signs in with it, here and nowhere else.
 //
 // RFC-0031 phase 2: what the seat sponsors
 // goes with it, in the same transaction (retireSponsoredBy).
-func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string) (bool, error) {
+//
+// allowEmpty, when true, is the application that created the tenant.
+// That caller may leave no administrator who can sign in. It can seat
+// another one afterwards. Every other caller omits it.
+func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string, allowEmpty ...bool) (bool, error) {
+	permit := len(allowEmpty) > 0 && allowEmpty[0]
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("remove membership: %w", err)
@@ -684,13 +765,29 @@ func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string)
 
 	defer func() { _ = tx.Rollback() }()
 
-	// The seat is read (and locked) first: what it sponsors has to be
+	// Same first lock as leave and demotion, so a removal cannot pass
+	// the count while one of those is between its count and its commit.
+	// FOR NO KEY UPDATE does not block an insert of a seat. The seat row
+	// itself stays FOR UPDATE: this transaction deletes it.
+	var locked string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM statefs_tenant WHERE id = $1 FOR NO KEY UPDATE`, tenantID).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("remove membership: tenant: %w", err)
+	}
+
+	// The seat is read (and locked) next: what it sponsors has to be
 	// retired while sponsor_id still names it, because deleting the row
 	// sets every sponsor_id that points at it to NULL.
 	var membershipID, identityID string
 	err = tx.QueryRowContext(ctx,
-		`SELECT m.id, m.identity_id FROM statefs_membership m JOIN statefs_identity i ON i.id = m.identity_id
-		  WHERE m.tenant_id = $1 AND i.username = $2 FOR UPDATE OF m`, tenantID, username).Scan(&membershipID, &identityID)
+		`SELECT m.id, m.identity_id
+		   FROM statefs_membership m JOIN statefs_identity i ON i.id = m.identity_id
+		  WHERE m.tenant_id = $1 AND i.username = $2 FOR UPDATE OF m`,
+		tenantID, username).Scan(&membershipID, &identityID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -699,7 +796,16 @@ func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string)
 		return false, fmt.Errorf("remove membership: %w", err)
 	}
 
+	before, err := workingAdmins(ctx, tx, tenantID)
+	if err != nil {
+		return false, fmt.Errorf("remove membership: %w", err)
+	}
+
 	if err := retireSponsoredBy(ctx, tx, membershipID, identityID, tenantID); err != nil {
+		return false, fmt.Errorf("remove membership: %w", err)
+	}
+
+	if err := settleUnstamped(ctx, tx, tenantID, identityID); err != nil {
 		return false, fmt.Errorf("remove membership: %w", err)
 	}
 
@@ -708,7 +814,7 @@ func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string)
 	}
 
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM statefs_authenticator WHERE identity_id = $1 AND minted_in_tenant_id = $2`,
+		`DELETE FROM statefs_authenticator WHERE identity_id = $1 AND minted_in_tenant_id = $2 AND kind <> 'password'`,
 		identityID, tenantID); err != nil {
 		return false, fmt.Errorf("remove membership: delete authenticators: %w", err)
 	}
@@ -717,6 +823,14 @@ func (s *Store) RemoveMembership(ctx context.Context, tenantID, username string)
 		`DELETE FROM statefs_enrollment_token WHERE identity_id = $1 AND minted_in_tenant_id = $2 AND used_at IS NULL`,
 		identityID, tenantID); err != nil {
 		return false, fmt.Errorf("remove membership: delete enrollment tokens: %w", err)
+	}
+
+	if err := keepAWorkingAdmin(ctx, tx, tenantID, before, permit); err != nil {
+		if errors.Is(err, ErrLastAdmin) {
+			return false, ErrLastAdmin
+		}
+
+		return false, fmt.Errorf("remove membership: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -792,9 +906,9 @@ func finishAuthenticator(a Authenticator, exp, used sql.NullTime, mintedIn sql.N
 
 // AddAuthenticator registers one way to prove an identity, with the
 // capabilities it may exercise. mintedInTenantID is the tenant the mint
-// happened in (RFC-0019 review F2) — NULL for a password or a legacy
-// pre-column enrollment — read back at exchange time to refuse a
-// credential minted elsewhere from ever entering _cluster.
+// happened in (RFC-0019 review F2): the credential signs in there and
+// nowhere else (credentialhome.go). NULL only when an enrollment token
+// from before the column existed is redeemed.
 func (s *Store) AddAuthenticator(ctx context.Context, identityID, kind, alg, material, keyPrefix, label string, caps []string, mintedInTenantID, createdBy *string, expiresAt *time.Time) (Authenticator, error) {
 	var id string
 	err := s.db.QueryRowContext(ctx,
@@ -814,13 +928,18 @@ func (s *Store) AddAuthenticator(ctx context.Context, identityID, kind, alg, mat
 }
 
 // SetPassword replaces (or creates) an identity's single password
-// authenticator.
-func (s *Store) SetPassword(ctx context.Context, identityID, hash string, createdBy *string) error {
+// authenticator. tenantID is the tenant where the password is set, and
+// createdBy who sets it (nil = the operator). The password signs in to
+// that tenant only, so a password set in another tenant moves there.
+func (s *Store) SetPassword(ctx context.Context, identityID, hash, tenantID string, createdBy *string) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO statefs_authenticator (identity_id, kind, material, caps, created_by)
-		 VALUES ($1, 'password', $2, 'read,write,manage', $3)
-		 ON CONFLICT (identity_id) WHERE kind = 'password' DO UPDATE SET material = $2`,
-		identityID, hash, createdBy)
+		`INSERT INTO statefs_authenticator (identity_id, kind, material, caps, created_by, minted_in_tenant_id, password_stamp)
+		 SELECT $1::uuid, 'password', a.material, 'read,write,manage', $3::uuid, $4::uuid, `+passwordStampSQL+`
+		   FROM (SELECT $2::text AS material) a
+		 ON CONFLICT (identity_id) WHERE kind = 'password' DO UPDATE
+		   SET material = excluded.material, created_by = excluded.created_by,
+		       minted_in_tenant_id = excluded.minted_in_tenant_id, password_stamp = excluded.password_stamp`,
+		identityID, hash, createdBy, tenantID)
 	if err != nil {
 		return fmt.Errorf("set password: %w", err)
 	}
@@ -875,23 +994,34 @@ func (s *Store) DeleteAuthenticator(ctx context.Context, identityID, id string) 
 	return n > 0, nil
 }
 
-// PasswordOf answers the login hash, identity, and password row id for a
-// username.
-func (s *Store) PasswordOf(ctx context.Context, username string) (hash string, id Identity, authenticatorID string, ok bool, err error) {
-	err = s.db.QueryRowContext(ctx,
-		`SELECT a.material, a.id, i.id, i.username, i.kind, i.created_by, i.created_at
+// PasswordMatch is a username's password row: the login hash, whose it
+// is, the row's id for the session log, and the tenant where it signs in.
+type PasswordMatch struct {
+	Hash            string
+	Identity        Identity
+	AuthenticatorID string
+	// HomeTenantID: see PublicKey's field of the same name.
+	HomeTenantID string
+}
+
+// PasswordOf answers the password row for a username; ok=false when the
+// username is unknown or has no password.
+func (s *Store) PasswordOf(ctx context.Context, username string) (PasswordMatch, bool, error) {
+	var m PasswordMatch
+	err := s.db.QueryRowContext(ctx,
+		`SELECT a.material, a.id, coalesce(`+credentialHomeSQL+`::text, ''), i.id, i.username, i.kind, i.created_by, i.created_at
 		   FROM statefs_authenticator a JOIN statefs_identity i ON i.id = a.identity_id
 		  WHERE i.username = $1 AND a.kind = 'password'`,
-		username).Scan(&hash, &authenticatorID, &id.ID, &id.Username, &id.Kind, &id.CreatedBy, &id.CreatedAt)
+		username).Scan(&m.Hash, &m.AuthenticatorID, &m.HomeTenantID, &m.Identity.ID, &m.Identity.Username, &m.Identity.Kind, &m.Identity.CreatedBy, &m.Identity.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", Identity{}, "", false, nil
+		return PasswordMatch{}, false, nil
 	}
 
 	if err != nil {
-		return "", Identity{}, "", false, fmt.Errorf("password lookup: %w", err)
+		return PasswordMatch{}, false, fmt.Errorf("password lookup: %w", err)
 	}
 
-	return hash, id, authenticatorID, true, nil
+	return m, true, nil
 }
 
 // KeyMatch is what a presented api key resolves to: the identity, the
@@ -902,12 +1032,9 @@ type KeyMatch struct {
 	AuthenticatorID  string
 	MintedInTenantID *string // F2: the tenant this key was minted through
 
-	// MintedInTenantSlug and MintedInTenantCreatedByMembershipID are R2's
-	// family data (RFC-0019 §14 review) — see PublicKey's fields of the
-	// same name.
-	MintedInTenantSlug                  string
-	MintedInTenantCreatedByMembershipID *string
-	MintedInTenantSelfService           bool // RFC-0031: minted in an account-created tenant
+	// HomeTenantID: see PublicKey's field of the same name. Always "" on a
+	// jwt_claims binding (JWTBinding), which has no home.
+	HomeTenantID string
 
 	// SponsorID: the RFC-0034 sponsor seat, nil for an ordinary key.
 	SponsorID *string
@@ -921,16 +1048,14 @@ func (s *Store) IdentityByAPIKeyHash(ctx context.Context, keyHash string) (KeyMa
 	var m KeyMatch
 	var caps string
 	var expires sql.NullTime
-	var mintedIn, mintedSlug, mintedCreatedBy sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`SELECT a.id, a.caps, a.expires_at, a.minted_in_tenant_id, i.id, i.username, i.kind, i.created_by, i.created_at,
-		        mt.slug, mt.created_by_membership_id, coalesce(mt.self_service, false), a.sponsor_id
+		        coalesce(`+credentialHomeSQL+`::text, ''), a.sponsor_id
 		   FROM statefs_authenticator a
 		   JOIN statefs_identity i ON i.id = a.identity_id
-		   LEFT JOIN statefs_tenant mt ON mt.id = a.minted_in_tenant_id
 		  WHERE a.kind = 'api_key' AND a.material = $1`,
-		keyHash).Scan(&m.AuthenticatorID, &caps, &expires, &mintedIn, &m.Identity.ID, &m.Identity.Username, &m.Identity.Kind, &m.Identity.CreatedBy, &m.Identity.CreatedAt,
-		&mintedSlug, &mintedCreatedBy, &m.MintedInTenantSelfService, &m.SponsorID)
+		keyHash).Scan(&m.AuthenticatorID, &caps, &expires, &m.MintedInTenantID, &m.Identity.ID, &m.Identity.Username, &m.Identity.Kind, &m.Identity.CreatedBy, &m.Identity.CreatedAt,
+		&m.HomeTenantID, &m.SponsorID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return KeyMatch{}, false, nil
 	}
@@ -949,15 +1074,6 @@ func (s *Store) IdentityByAPIKeyHash(ctx context.Context, keyHash string) (KeyMa
 	}
 
 	m.Caps = SplitCaps(caps)
-	if mintedIn.Valid {
-		m.MintedInTenantID = &mintedIn.String
-	}
-
-	m.MintedInTenantSlug = mintedSlug.String
-	if mintedCreatedBy.Valid {
-		m.MintedInTenantCreatedByMembershipID = &mintedCreatedBy.String
-	}
-
 	return m, true, nil
 }
 
@@ -971,9 +1087,8 @@ func (s *Store) PublicKeysOf(ctx context.Context, username string) (Identity, []
 
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT a.id, a.alg, a.material, a.caps, a.expires_at IS NOT NULL AND a.expires_at < now(), a.expires_at, a.minted_in_tenant_id,
-		        mt.slug, mt.created_by_membership_id, coalesce(mt.self_service, false), a.sponsor_id
+		        coalesce(`+credentialHomeSQL+`::text, ''), a.sponsor_id
 		   FROM statefs_authenticator a
-		   LEFT JOIN statefs_tenant mt ON mt.id = a.minted_in_tenant_id
 		  WHERE a.identity_id = $1 AND a.kind = 'public_key'`, id.ID)
 	if err != nil {
 		return Identity{}, nil, fmt.Errorf("public keys: %w", err)
@@ -984,21 +1099,11 @@ func (s *Store) PublicKeysOf(ctx context.Context, username string) (Identity, []
 	for rows.Next() {
 		var k PublicKey
 		var caps string
-		var mintedIn, mintedSlug, mintedCreatedBy sql.NullString
-		if err := rows.Scan(&k.ID, &k.Alg, &k.Material, &caps, &k.Expired, &k.ExpiresAt, &mintedIn, &mintedSlug, &mintedCreatedBy, &k.MintedInTenantSelfService, &k.SponsorID); err != nil {
+		if err := rows.Scan(&k.ID, &k.Alg, &k.Material, &caps, &k.Expired, &k.ExpiresAt, &k.MintedInTenantID, &k.HomeTenantID, &k.SponsorID); err != nil {
 			return Identity{}, nil, err
 		}
 
 		k.Caps = SplitCaps(caps)
-		if mintedIn.Valid {
-			k.MintedInTenantID = &mintedIn.String
-		}
-
-		k.MintedInTenantSlug = mintedSlug.String
-		if mintedCreatedBy.Valid {
-			k.MintedInTenantCreatedByMembershipID = &mintedCreatedBy.String
-		}
-
 		keys = append(keys, k)
 	}
 

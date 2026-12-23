@@ -34,6 +34,11 @@ type ticketCache struct {
 type cachedTicket struct {
 	raw string
 	exp time.Time
+	// kinds is the list of row kinds in the answer (RFC-0035): nil = no
+	// rules, empty = no kind is allowed. kindsKnown is false for a ticket
+	// that an earlier version of this client left on disk without them.
+	kinds      []string
+	kindsKnown bool
 }
 
 // signDataPlane attaches the ticket header set to a member request.
@@ -81,16 +86,25 @@ func mintingOff(body []byte) bool {
 // grant scan), fetching or refreshing (30s before expiry) through the
 // directory as needed. "" with a nil error = the deployment mints none.
 func (c *Client) grantTicket(ctx context.Context, namespace, verb string) (string, error) {
+	t, err := c.liveTicket(ctx, namespace, verb, false)
+	return t.raw, err
+}
+
+// liveTicket is grantTicket with the whole cached entry. With needKinds, a
+// held ticket whose kinds are not known is not used, and a new one is
+// fetched.
+func (c *Client) liveTicket(ctx context.Context, namespace, verb string, needKinds bool) (cachedTicket, error) {
+	var none cachedTicket
 	key := namespace + "|" + verb
 	c.tickets.mu.Lock()
 	if c.tickets.disabled {
 		c.tickets.mu.Unlock()
-		return "", nil
+		return none, nil
 	}
 
-	if t, ok := c.tickets.byNS[key]; ok && time.Now().Before(t.exp.Add(-30*time.Second)) {
+	if t, ok := c.tickets.byNS[key]; ok && time.Now().Before(t.exp.Add(-30*time.Second)) && (t.kindsKnown || !needKinds) {
 		c.tickets.mu.Unlock()
-		return t.raw, nil
+		return t, nil
 	}
 	c.tickets.mu.Unlock()
 
@@ -98,24 +112,24 @@ func (c *Client) grantTicket(ctx context.Context, namespace, verb string) (strin
 	// one: every CLI run is a new process, and minting is a round trip to
 	// the directory. The key carries the verb, so a read ticket is never
 	// presented for a write (cache.go).
-	if raw, exp, ok := c.cachedTicket(namespace, verb); ok {
-		c.rememberTicket(key, raw, exp)
-		return raw, nil
+	if t, ok := c.cachedTicket(namespace, verb); ok && (t.kindsKnown || !needKinds) {
+		c.rememberTicket(key, t)
+		return t, nil
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		c.Directory+"/auth/ticket?ns="+url.QueryEscape(namespace)+"&verbs="+verb, nil)
 	if err != nil {
-		return "", err
+		return none, err
 	}
 
 	if err := c.authorize(ctx, req); err != nil {
-		return "", err
+		return none, err
 	}
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return "", err
+		return none, err
 	}
 
 	defer resp.Body.Close()
@@ -127,42 +141,38 @@ func (c *Client) grantTicket(ctx context.Context, namespace, verb string) (strin
 			c.tickets.mu.Lock()
 			c.tickets.disabled = true
 			c.tickets.mu.Unlock()
-			return "", nil
+			return none, nil
 		}
 
 		// A directory that is older than tickets has no such route. This
 		// request goes out unsigned, as it must there. It is not remembered: a
 		// wrong turn in front of a directory can give the same answer.
 		if resp.StatusCode == http.StatusNotFound && strings.TrimSpace(string(msg)) == noRouteText {
-			return "", nil
+			return none, nil
 		}
 
-		return "", fmt.Errorf("ticket %s: HTTP %d: %s", namespace, resp.StatusCode, strings.TrimSpace(string(msg)))
+		return none, fmt.Errorf("ticket %s: HTTP %d: %s", namespace, resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 
 	var out struct {
-		Ticket string `json:"ticket"`
-		Exp    int64  `json:"exp"`
+		Ticket string   `json:"ticket"`
+		Exp    int64    `json:"exp"`
+		Kinds  []string `json:"kinds"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
+		return none, err
 	}
 
-	c.tickets.mu.Lock()
-	if c.tickets.byNS == nil {
-		c.tickets.byNS = map[string]cachedTicket{}
-	}
-
-	c.tickets.byNS[key] = cachedTicket{raw: out.Ticket, exp: time.Unix(out.Exp, 0)}
-	c.tickets.mu.Unlock()
+	t := cachedTicket{raw: out.Ticket, exp: time.Unix(out.Exp, 0), kinds: out.Kinds, kindsKnown: true}
+	c.rememberTicket(key, t)
 
 	// Kept for the NEXT process too, until 30s before it expires — the
 	// same margin the in-memory copy uses, so both agree on when a ticket
 	// is too old to present.
-	if held, err := json.Marshal(heldTicket{Ticket: out.Ticket, Exp: out.Exp}); err == nil {
+	if held, err := json.Marshal(heldTicket{Ticket: out.Ticket, Exp: out.Exp, Kinds: out.Kinds, KindsKnown: true}); err == nil {
 		c.cachePut(c.ticketKey(namespace, verb), held, time.Unix(out.Exp, 0))
 	}
-	return out.Ticket, nil
+	return t, nil
 }
 
 // heldTicket is what the cache holds: the ticket and when it dies. The
@@ -172,40 +182,43 @@ func (c *Client) grantTicket(ctx context.Context, namespace, verb string) (strin
 type heldTicket struct {
 	Ticket string `json:"ticket"`
 	Exp    int64  `json:"exp"`
+	// Kinds keeps "no rules" (null) apart from "no kind" ([]).
+	Kinds      []string `json:"kinds"`
+	KindsKnown bool     `json:"kinds_known,omitempty"`
 }
 
 // cachedTicket answers a ticket kept by an earlier process, if one is
 // still live with the same 30s margin the in-memory copy uses.
-func (c *Client) cachedTicket(namespace, verb string) (raw string, exp time.Time, ok bool) {
+func (c *Client) cachedTicket(namespace, verb string) (t cachedTicket, ok bool) {
 	b, ok := c.cacheGet(c.ticketKey(namespace, verb))
 	if !ok {
-		return "", time.Time{}, false
+		return cachedTicket{}, false
 	}
 
 	var held heldTicket
 	if err := json.Unmarshal(b, &held); err != nil || held.Ticket == "" || held.Exp == 0 {
 		c.cacheDrop(c.ticketKey(namespace, verb))
-		return "", time.Time{}, false
+		return cachedTicket{}, false
 	}
 
-	exp = time.Unix(held.Exp, 0)
+	exp := time.Unix(held.Exp, 0)
 	if !time.Now().Before(exp.Add(-30 * time.Second)) {
 		c.cacheDrop(c.ticketKey(namespace, verb))
-		return "", time.Time{}, false
+		return cachedTicket{}, false
 	}
 
-	return held.Ticket, exp, true
+	return cachedTicket{raw: held.Ticket, exp: exp, kinds: held.Kinds, kindsKnown: held.KindsKnown}, true
 }
 
 // rememberTicket puts a ticket in this process's own map.
-func (c *Client) rememberTicket(key, raw string, exp time.Time) {
+func (c *Client) rememberTicket(key string, t cachedTicket) {
 	c.tickets.mu.Lock()
 	defer c.tickets.mu.Unlock()
 	if c.tickets.byNS == nil {
 		c.tickets.byNS = map[string]cachedTicket{}
 	}
 
-	c.tickets.byNS[key] = cachedTicket{raw: raw, exp: exp}
+	c.tickets.byNS[key] = t
 }
 
 // getJSONData is the member data-plane GET: ticket-signed when the
@@ -280,6 +293,12 @@ func (c *Client) hasCustomerCredential() bool {
 // does the same until the entry expires, and revocation is never honoured
 // across processes at all.
 func (c *Client) dropTicket(namespace string) {
+	// The disk entry goes first: a reader that finds no ticket in memory
+	// reads the disk, and must not put the dropped ticket back.
+	for _, verb := range ticketVerbs {
+		c.cacheDrop(c.ticketKey(namespace, verb))
+	}
+
 	c.tickets.mu.Lock()
 	for k := range c.tickets.byNS {
 		if strings.HasPrefix(k, namespace+"|") {
@@ -287,10 +306,18 @@ func (c *Client) dropTicket(namespace string) {
 		}
 	}
 	c.tickets.mu.Unlock()
+}
 
-	for _, verb := range ticketVerbs {
-		c.cacheDrop(c.ticketKey(namespace, verb))
-	}
+// dropTicketVerb forgets one verb's ticket for namespace, in this process
+// and on disk: a member refused a row kind that the ticket did not allow
+// (RFC-0035), and a new ticket carries the kinds as they are now.
+func (c *Client) dropTicketVerb(namespace, verb string) {
+	// The disk entry goes first, as in dropTicket.
+	c.cacheDrop(c.ticketKey(namespace, verb))
+
+	c.tickets.mu.Lock()
+	delete(c.tickets.byNS, namespace+"|"+verb)
+	c.tickets.mu.Unlock()
 }
 
 // ticketVerbs is every verb a ticket is minted for. A revocation drops

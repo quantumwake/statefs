@@ -1,4 +1,4 @@
-// Seat a member: an agent or a service is sponsored by the person who seats it.
+// Add a member: an agent or a service is sponsored by the person who seats it.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react'
 import { signOut } from '../../api'
@@ -16,7 +16,7 @@ const show = async (answer) => {
 const kind = (value) => fireEvent.change(screen.getByRole('combobox'), { target: { value } })
 const name = (value) => fireEvent.change(screen.getByPlaceholderText('bob'), { target: { value } })
 const toggle = () => screen.queryByRole('switch', { name: /Sponsored by me/ }) || screen.queryByRole('checkbox', { name: /Sponsored by me/ })
-const seat = () => fireEvent.click(screen.getByRole('button', { name: 'Seat' }))
+const seat = () => fireEvent.click(screen.getByRole('button', { name: 'Add' }))
 
 beforeEach(() => signOut())
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
@@ -30,7 +30,7 @@ describe('Sponsored by me', () => {
     seat()
     await waitFor(() => expect(d.onClose).toHaveBeenCalled())
     expect(d.sent()).toEqual([{ username: 'scout', kind: k, password: '', is_admin: false, sponsor: 'me' }])
-    expect(d.log).toHaveBeenCalledWith('scout seated, sponsored by you')
+    expect(d.log).toHaveBeenCalledWith('scout added, sponsored by you')
     expect(d.onDone).toHaveBeenCalledTimes(1)
   })
 
@@ -42,7 +42,7 @@ describe('Sponsored by me', () => {
     seat()
     await waitFor(() => expect(d.onClose).toHaveBeenCalled())
     expect(d.sent()[0]).not.toHaveProperty('sponsor')
-    expect(d.log).toHaveBeenCalledWith('scout seated')
+    expect(d.log).toHaveBeenCalledWith('scout added')
   })
 
   it('a person has no such choice, also after a look at another kind', async () => {
@@ -61,8 +61,8 @@ describe('Sponsored by me', () => {
     expect(screen.queryByText(/7 days/)).toBeNull()
     seat()
     expect((await screen.findByRole('alert')).textContent).toContain('It stops when you do not sign in for 7 days (the default), and works again when you sign in.')
-    expect(screen.getByText('Seated, sponsored by you')).toBeTruthy()
-    expect(d.log).toHaveBeenCalledWith('scout seated, sponsored by you')
+    expect(screen.getByText('Added, sponsored by you')).toBeTruthy()
+    expect(d.log).toHaveBeenCalledWith('scout added, sponsored by you')
     expect(d.onClose).not.toHaveBeenCalled()
     fireEvent.click(screen.getAllByRole('button', { name: /^Close/ }).at(-1))
     expect(d.onClose).toHaveBeenCalledTimes(1)
@@ -78,10 +78,10 @@ describe('Sponsored by me', () => {
   ])('a directory that %s: the dialog says that you do not sponsor the seat', async (_n, answer) => {
     const d = await show(answer)
     name('scout'); kind('agent'); seat()
-    expect((await screen.findByRole('alert')).textContent).toContain('scout is seated, but you do not sponsor it')
+    expect((await screen.findByRole('alert')).textContent).toContain('scout is added, but you do not sponsor it')
     expect(d.onClose).not.toHaveBeenCalled()
     expect(d.onDone).toHaveBeenCalledTimes(1) // the seat is there: the list is read again
-    expect(d.log).toHaveBeenCalledWith('scout seated with no sponsor')
+    expect(d.log).toHaveBeenCalledWith('scout added with no sponsor')
     fireEvent.click(screen.getAllByRole('button', { name: /^Close/ }).at(-1))
     expect(d.onClose).toHaveBeenCalled()
     await d.reopen()
@@ -91,7 +91,7 @@ describe('Sponsored by me', () => {
   it('a name that exists: another name, or without the sponsor', async () => {
     const d = await show({ status: 409, body: { error: 'exists', code: 'identity_exists' } })
     name('scout'); kind('service'); seat()
-    expect((await screen.findByRole('alert')).textContent).toBe('scout already exists — pick another name, or turn off Sponsored by me to seat the one that exists.')
+    expect((await screen.findByRole('alert')).textContent).toBe('scout already exists — pick another name, or turn off Sponsored by me to add the one that exists.')
     expect(d.onDone).not.toHaveBeenCalled()
     fireEvent.click(toggle()); seat()
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('scout already exists — pick another name.'))

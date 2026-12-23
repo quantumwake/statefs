@@ -36,7 +36,7 @@ export default function Invitations({ ctx }) {
 
   return (
     <Page title="Invitations"
-      description="A link seats whoever opens it and signs in — or only the email it names. The link is shown once, when it is made; here you see what is still usable and revoke what is not wanted."
+      description="A link adds whoever opens it and signs in as a member — or only the person with the email it names. The link is shown once, when it is made; here you see what is still usable and revoke what is not wanted."
       actions={<TerminalButton icon={<MailPlus className="h-4 w-4" />} onClick={() => openDialog('invite')}>Invite a person</TerminalButton>}>
       {res.error ? <Empty title="Invitations are for admins">{res.error.status === 403 ? 'Only an admin (with the manage capability) sees invitations.' : errText(res.error)}</Empty> : !res.loading && list.length === 0 ? (
         <Empty title="No invitations yet" action={<TerminalButton size="small" icon={<MailPlus className="h-4 w-4" />} onClick={() => openDialog('invite')}>Invite a person</TerminalButton>}>
@@ -68,8 +68,8 @@ export default function Invitations({ ctx }) {
           })}
         </ListRows>
       )}
-      <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke invitation"
-        content={`Revoke the invitation${revoke?.email ? ' for ' + revoke.email : ''}? The link stops working at once; anyone it already seated stays.`}
+      <TerminalDialogConfirmation isOpen={!!revoke} onClose={() => setRevoke(null)} title="Revoke invitation" acceptLabel="Revoke" acceptVariant="danger"
+        content={`Revoke the invitation${revoke?.email ? ' for ' + revoke.email : ''}? The link stops working at once; anyone it already added stays.`}
         onCancel={() => setRevoke(null)} onAccept={() => doRevoke(revoke)} />
     </Page>
   )

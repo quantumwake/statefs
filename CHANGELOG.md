@@ -1,9 +1,559 @@
 # Changelog
 
-## Unreleased
+## v0.7.8 (2026-12-22)
+
+Client release: the Python client offers what the Go client offers, and both clients support allowed kinds (RFC-0035). The server and the consoles do not change.
+
+### Allowed kinds in the Go and Python clients
+
+The clients now support the allowed kinds of RFC-0035.
+
+| Task | Go | Python |
+|---|---|---|
+| What this account may write | `WriteKinds` | `write_kinds` |
+| Read the rules of a namespace | `AllowedKinds`, `NamespaceMeta.AllowedKinds` | `allowed_kinds` |
+| Set or remove the rules | `SetAllowedKinds`, `ClearAllowedKinds` | `set_allowed_kinds`, `clear_allowed_kinds` |
+| Give kinds with a direct grant | `GrantNamespaceWith` | `grant_namespace(..., kinds=)` |
+| A refused append | `*KindNotAllowedError`, `IsKindNotAllowed` | `KindNotAllowedError` |
+
+- Both refusal errors give the position of the row and its kind.
+- After a `kind_not_allowed` refusal, both clients drop the write ticket of
+  the namespace. The append is not sent again; the next append and
+  `WriteKinds`/`write_kinds` get a new ticket with the rules as they are
+  now. Before a refusal, the answer can be as old as the ticket.
+- Go: `SetAllowedKinds` refuses a nil list with `ErrKindListMissing` and
+  sends nothing (the directory refuses a missing list too). Python's
+  `set_allowed_kinds` raises `TypeError` for None.
+- Go: `GrantNamespaceWith` sends `[]` for a pointer to a nil slice.
+- Go (behaviour change): `SetTeamGrant` with a pointer to a nil slice
+  sends `[]`, which removes the grant's kinds (it needs the permission to
+  set kinds). Before, it sent `null`, which the directory reads as no
+  field: the grant kept its kinds.
+- Both clients: dropping a ticket removes the disk entry before the
+  in-memory one, and `write_kinds` reads a ticket and its kinds in one
+  step, so a concurrent drop can never be read as "no rules".
+- Python (behaviour change): `grant_namespace`, `set_team_grant` and
+  `set_allowed_kinds` refuse one string as `kinds`, with `TypeError`.
+  Before, `set_team_grant(..., kinds="post.x")` sent the letters of the
+  string as a list of one-letter kinds. A string was always a bug.
+
+### Python client
+
+- The Python client offers each method of the Go client: grants, teams,
+  tenants, accounts and organizations, invitations, enrollment, `whoami`,
+  groups, index management, `resolve` and the live tail (`events`).
+  `clients/python/PARITY.md` lists them. A test fails when the Go client
+  gets a method that the table does not have.
+- Replica reads: `head`, `scan`, `read_df` and `events` take
+  `read_mode=` and `at_least=`. `Target`, `Replica`, `ReadMode` and
+  `client.target(ns)` give the choice of member, as Go's
+  `Target.ReadURLFor` does.
+- `Client(in_cluster=True)` uses the members' in-cluster URLs.
+  `Client(id_token_source=fn)` takes the identity provider token from a
+  function.
+- Sign-in helpers: `pick_provider`, `same_issuer`, `account_orgs`,
+  `pick_org`, `parse_invitation`, `choose_tenants` and `printable`.
+- `PARITY.md` also lists the Go package's other names (helpers, types,
+  errors). The test fails when the Go package gets a name the table does
+  not have.
+- A directory or query call that gets `401` now exchanges the credential
+  again and retries once, as the Go client does.
+- New exceptions, all of them `StatefsError`: `ConflictError` (HTTP 409),
+  `UnauthenticatedError` (HTTP 401, an `AuthError`), `NotServableError`
+  (HTTP 507), `ExportCutError`, `PassphraseRequiredError` (an
+  `AuthError`), `EventsUnsupportedError` and `NoProvidersRouteError` (both
+  `NotFoundError`), `NoProviderError`, `NoAccountsError` and
+  `DirectoryError`. An error from an HTTP answer has `status` and `body`.
+  Its message now starts with `HTTP <status>:` for every status (a 404
+  and a 423 had the server's words only), and shows those words through
+  `printable`.
+- `delete_namespace` also drops the cached tickets of the namespace.
+- `tenant_members()` lists the seats of the acting tenant
+  (`GET /api/v1/tenant/members`). `access_seat()` yields every namespace a
+  seat reaches, with its owner, page after page
+  (`GET /api/v1/tenant/access/seat`), and stops with an error after
+  `max_pages` pages. Neither is in the Go client.
+- `Client(user_agent=...)` sends that `User-Agent` on every call. The
+  default does not change. A `426 client_too_old` answer raises the new
+  `ClientTooOldError`, which carries `min_version` and the `upgrade`
+  commands.
+- Python client: a refusal reads at most the 8 KiB of its body that the error keeps, also on a streamed answer.
+- Fix: an in-cluster `append` that gets a 307 waits before it asks the
+  directory for the leader again (0.3 s, 0.6 s, ...), as for a 503.
+- Fix: `namespace`, `set_durability`, `cordon`, `restore_namespace`,
+  `route` and `set_indexes` escape the namespace in the path, as the
+  other methods do. A name that is empty, `.` or `..` is refused before
+  any request.
+- Fix: the over-budget and passphrase refusals, a refused providers list,
+  `DirectoryError` and a live-tail error frame show the server's words
+  through `printable`.
+- Fix: `repr(Credentials(...))` shows each secret field only as `<set>`,
+  and `repr(IdentityFile(...))` leaves out the private key.
+- Fix: with urllib3 1.x, a `query_rows` or `export` answer cut short of
+  its `Content-Length` was taken as complete. It is now an error under
+  urllib3 1.x and 2.x.
+- Fix: the ticket request URL-encodes the namespace.
+
+The package version does not change, and nothing is published.
+
+## v0.7.7 (2026-12-22)
+
+### Security
+
+- An enrollment sends no credential of the caller. This is the rule for
+  `statefs enroll` and `statefs login <enrollment URL>`, for the Go client
+  (`Client.Redeem`, `Client.Enroll`) and for the Python client
+  (`Client.redeem`). An enrollment does not follow a redirect. Of a
+  session that you give the Python client, an enrollment uses only the
+  connection settings: adapters, proxies and TLS.
+- A token exchange follows no redirect, also when a program gives the Go
+  client an HTTP client that follows them. The error names the address.
+- A key file that names a directory stays with it. `statefs enroll` with an
+  enrollment of another directory is refused, and nothing is sent. Use
+  `statefs login <enrollment URL> --username <name>`: it makes a separate
+  key. With a bare token, make a second key file: `statefs keygen --out
+  <file>`, then `statefs enroll --identity <file>`. `statefs login --identity <file> --directory <url>` is refused when
+  the file names another directory.
+- **`statefs enroll` and `statefs login <enrollment URL>` need `https://`.**
+  `http://` is accepted for this machine, and on a private network with
+  `--allow-http`. A script that enrolls over `http://` on a private network
+  must add `--allow-http`.
+- `statefs` shows the host of an enrollment URL in ASCII (`xn--…`), and
+  names it when it asks for the passphrase. Control characters in the words
+  of a directory are shown as escapes.
 
 ### Added
 
+- **The directory refuses a parley that is older than its floor.** With
+  `minClientVersions` (`MIN_CLIENT_VERSIONS`) set to `parley=<version>`, a
+  request with `User-Agent: parley/<v>` below it answers `426
+  client_too_old`. The body names the two versions and the commands that
+  upgrade parley, also as plain text in `message`. The version route, the
+  health routes, other clients, and a version that is not a semantic
+  version are not refused. With no parley floor, nothing changes.
+  Production sets none.
+
+  **It stops parley 0.10.0 and later only.** An earlier parley names
+  itself on almost no call, so a floor cannot stop it. It sees the floor
+  only as a warning at the start of a session.
+
+### Changed
+
+Home, access of a member:
+
+- **A row of a member's namespace has one button: Change access.** Before,
+  a row had up to four buttons, and three of them ended the access in
+  different ways (for one member, for a team, or for many namespaces). Now
+  the row says the access and its reason, for example "can write · through
+  the team “reviewers”". The window has two parts: only for this member and
+  only here (same as the team, read, read and write, no access), and the
+  team that gives the access (take the member out of the team, or stop
+  sharing the namespace with the team). Each choice says who it changes, and
+  "After you save" says the result before the save. The rules, the
+  confirmations and the requests to the directory do not change.
+- The administrator sees all choices. The owner of a namespace sees the
+  choices that the owner can make, and the reason for the others. Any other
+  member sees no button.
+- Members, Namespaces, Grants and Teams: one filled button for each open
+  row; the removal is last, in the danger colour. A list of more than 8 rows
+  has a search field and a limited height.
+- **Add a sign-in key** is one button, with "Make a key now" and "Make a
+  one-time link for another machine".
+
+Home and the operator console, enrollment:
+
+- Where a console shows an enrollment link, it shows one line:
+  `statefs login '<link>' --username <name>`. It works on a machine that has
+  never used `statefs`, with each released `statefs`. Under it, the console
+  says that the computer then uses that member for `statefs`, and that
+  `statefs context use` goes back to another sign-in.
+
+Home, sessions:
+
+- **The count of live sessions counts members.** Before, it counted the
+  tokens of the last 15 minutes, and one person can hold many. Now it counts
+  the members that signed in during the last 15 minutes.
+
+### Fixed
+
+CLI and clients, enrollment:
+
+- `statefs enroll <enrollment URL>` works on a machine that has never used
+  `statefs`:
+  - The directory comes from the URL. Before, the command stopped with "no
+    directory named". A `--directory` with another address is refused, and
+    nothing is sent.
+  - The current context does not change.
+  - The next command finds the directory that the key enrolled with, when
+    the shell and the build name none. `DIRECTORY_URL`, `STATEFS_DOMAIN`
+    and the default of the build come before it.
+
+  With an older `statefs`, use `statefs login <enrollment URL> --username
+  <name>`: one line that makes the key and enrolls it.
+- `statefs login <enrollment URL>` refuses a `--directory` with another
+  address, as `statefs enroll` does.
+- With `STATEFS_HOME`, `statefs keygen` and `statefs enroll` use the key file
+  in that folder, as the other commands do.
+
+Engine, indexes:
+
+- A seal that commits while a namespace's indexes open now reaches them.
+  Before, a seal that committed after the open read the sealed rows, and
+  before the open finished, was lost to the indexes. A vector index then
+  had no sidecar for that block, and its mark stayed behind the sealed
+  rows while it reported `ready`, until the next seal or a restart. Both
+  opens had the gap: a declaration (`SetIndexes`) and the first use after
+  a restart or an idle close.
+
+  **Cost:** such a seal now waits for the open to finish: one index store
+  open, a backfill of at most `IndexSyncBuildRows` rows, and the catch-up
+  (about 0.9 s at a 17,000-row backlog in a test). With the default serial
+  sealer (`SealWorkers` 1), other namespaces seal inline during that time.
+
+- A namespace delete now waits for an index open that a read started on
+  that namespace. Before, the delete could remove the index directory
+  while the open used it. The open could then keep an index store for a
+  namespace that no longer existed, or lose files under it.
+
+- A declaration that drops or replaces indexes now also waits for an
+  index open that a read started. Before, the same overlap as for a
+  delete was possible.
+
+
+## v0.7.6 (2026-12-21)
+
+Two things need your attention before you update: where a password or a key signs
+in (Security), and the order of the update for the members. Read "Upgrade and
+rollback" below.
+
+### Security
+
+- **A password, an API key or a public key signs in only to the tenant
+  where it was made.** The kind of the tenant and the maker of the
+  credential do not matter. An identity provider sign-in opens each tenant
+  where the account has a seat, and `act_as` does not change. The rule is
+  in `docs/cluster/PERMISSIONS.md` §1b.
+
+  **Before you upgrade,** follow `docs/cluster/UPGRADE-CREDENTIAL-HOME.md`.
+  Its check, `docs/cluster/credential-home-check.sql`, reads only. It
+  counts, and can name, each person or agent whose sign-in stops, each
+  tenant whose last administrator needs a new way in, and the operator's
+  staff with a seat in a tenant. These sign-ins stop:
+
+  - a password in each tenant but the one where it was set. A password from
+    before this release does not record its tenant. It continues when the
+    identity has one seat, and signs in nowhere when there is a second
+    seat, live or retired;
+  - a key in each tenant but the one where it was minted, also between two
+    tenants that the operator made, or that one application made;
+  - a key from before its tenant was recorded, when the data does not say
+    where it was made. It signs in nowhere.
+
+  **What to do:** a person with seats in two tenants needs a credential
+  from each. The operator makes one with `?tenant=<slug>`, or the person
+  signs in through an identity provider. An application makes a key in each
+  of its tenants, or uses `act_as`.
+
+  Answers that change on `POST /auth/token`: a tenant that the credential
+  does not sign in to gets `400 choose a tenant`, the same answer as a
+  tenant with no seat (before: `401`). A credential that signs in nowhere
+  gets `403` with the code `no_tenant`. `memberships` lists only the
+  tenants that the credential signs in to, and a password or a key no longer
+  needs `tenant`. `POST /api/v1/tenant/members/{name}/password` also answers
+  `tenant`, where the new password signs in.
+
+- **A password for an identity that exists is refused.**
+  `POST /api/v1/tenant/members`, and `POST /api/v1/cluster/tenants` for its
+  first administrator, never changed the password of an identity that
+  exists, and they ignored the one in the request. Now they answer `409`
+  with the code `existing_identity_password` and change nothing. Send the
+  request with no password. Then the person signs in through an identity
+  provider, or the operator gives them a credential for that tenant.
+
+  The schema gets one column, `statefs_authenticator.password_stamp`. The
+  change is additive, no row is changed at boot, and an older directory can
+  run beside it. The rule holds when every directory pod runs this release.
+
+### Added
+
+Sign-in, consoles and charts:
+
+- home: the **Namespaces** page shows the deleted namespaces, with the days
+  that are left and **Restore**. The delete windows of home and of the
+  operator console say for how long a namespace can be restored.
+- home: an **Organization** page: the name, how people join, how long deleted
+  namespaces are kept, who sets each value, and **Leave**.
+- statefs-group chart: `podAnnotations`, annotations of the member pods.
+  Empty by default, and the rendered StatefulSet is unchanged. With
+  `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, the cluster
+  autoscaler does not remove a node that holds a member.
+- statefs-directory chart: `strategy`. Empty by default, and the rendered
+  Deployment is unchanged. `Recreate` stops every old directory pod before
+  the first new one starts. `RollingUpdate` names today's behavior.
+
+Members:
+
+- `GET /status` on a member answers `write_budget`: `limit_bytes`,
+  `held_bytes` (unsealed bytes now), `refused_total`, `pressure_seals` and
+  `applies_waiting` (how many namespaces of a follower wait for room). A
+  member also logs `write budget under pressure` when it finds 3/4 of the
+  budget held or a write refused, at most once a minute.
+- A member looks for rows that its blocks do not have, have two times, or
+  have at another position. It does this for each namespace when it starts,
+  and for one namespace after a bootstrap or a cut. It logs the
+  namespace and the rows one time. `GET /status` answers `row_faults`: how many
+  namespaces have each fault. A member that gets the lead with missing rows,
+  or with rows at another position, logs one error for each of the two
+  faults, with the names of the first namespaces. The other namespaces go on.
+  See [the guide for missing rows](docs/guides/missing-rows.md).
+- A follower that lacks rows below its head asks its leader for the blocks
+  with these rows. It asks one time for each leader and term. If the request
+  fails, it asks again the next time that it connects to its leader.
+- `GET /status` answers `damaged_wal_files`: how many WAL files the member
+  could not read. Above zero, an operator must act. See
+  [the repair guide](docs/guides/damaged-wal-file.md).
+
+### Changed
+
+- A namespace with a WAL file that cannot be read, and that can hold rows,
+  refuses new rows until an operator moves the file away. The append answers
+  500 with the code `wal_damaged`, and the log names the file. The file stays
+  on disk. Reads of the other rows and the other namespaces go on. Before,
+  the member passed over the file, and new rows could get the positions of
+  the rows in it. If the file is good and only its reading failed (a file
+  permission, for example), a restart has each row again. On the primary no
+  restart is necessary after the repair. A follower with rows behind the file
+  needs one: it then gets the lost rows from its leader.
+- When a damaged record stands before complete rows in a WAL file, the member
+  logs an error and keeps a copy of the whole file (`<file>.kept-1`) before
+  it cuts the file at the damage. Before, there was no message and no copy.
+  The guide says how to read these rows and append them again.
+- Compaction merges only blocks that follow each other, and only blocks with
+  one row for each position. It logs each block that it passes over, one
+  time.
+
+### Fixed
+
+Sign-in, access and consoles:
+
+- `GET /api/v1/cluster/route/{id}` answers a seat only where that seat
+  could mint a ticket with the same key, for read or for write:
+  - A key with `read` needs access: owner, administrator, sponsor, a
+    direct or team grant, or an operator-created pin.
+  - A key with `write` and no `read` needs write access: owner,
+    administrator, sponsor with `own`, a write grant, or an
+    operator-created pin. In the trash it gets no route.
+  - A session that the ticket route refuses for its sponsor or its
+    credential gets no route.
+  - A pin with no tenant routes for no seat.
+
+  An application routes only the namespaces of the tenants it created.
+  Every other caller gets the same 404 as for a name that does not exist.
+  The answers of `GET /auth/ticket` do not change.
+
+- A leave, a demotion, a removal, or the disable of an identity-provider
+  seat no longer takes the last administrator who can sign in from a
+  tenant. Each counts those administrators after the tenant lock and again
+  before the commit. The expiry of an agent's seat is not counted. The answer is 409 `last_admin` when the first count
+  was not zero and the second is zero. An agent or a service counts when
+  it can still sign in after the change, including one with no sponsor.
+  A seat with `sponsor_signin` whose sponsor is gone does not count. The
+  count is of seats, not of credentials: a seat still counts when that
+  person's password was made for another tenant. A demotion does not
+  retire the seats that person sponsors. A tenant that already has no
+  such administrator can still be cleaned up. The application that
+  created the tenant does not get this 409: it cannot delete the tenant,
+  and it can seat another administrator. The operator does get it, and
+  can seat another administrator first or delete the tenant.
+
+- home: a request, and an action of many steps, stays in the organization
+  where it started, also when the person changes to another one. An action
+  that stops says which of its steps ran.
+
+Write budget:
+
+- A member no longer stays in a state where it refuses every write with
+  503 `over_write_budget` until a restart. Unsealed rows of quiet namespaces
+  count against the write budget, and small ones were never sealed. Now the
+  member seals small segments early, the largest first. When 3/4 of the
+  budget is held, it takes quiet segments, if they alone can bring the use to
+  1/2. When a write was refused, it takes each segment that was open then,
+  until 1/2 is held and the refused write fits. A client can still get this
+  503 while that runs. Below 3/4 nothing changes. This makes small Parquet
+  blocks. By default, compaction merges the blocks of a namespace when it has
+  five, or when one is older than an hour.
+- A follower keeps its unsealed rows inside its write budget. Before, the
+  rows that it copied had no limit. When its budget is full, the feed of a
+  namespace waits while the member seals, and then goes on at the same row.
+  No row is skipped, and the follower stays a member of its group. While it
+  waits it is behind, and the primary keeps the WAL files that it still needs
+  on disk. An append with durability `sync` can time out if it needs that
+  follower. A namespace that goes on after a wait is a DEBUG line on both
+  members, and one INFO line counts them, at most each 30 seconds.
+
+Rows and positions:
+
+- A follower keeps the rows that it has only in its WAL when it copies blocks
+  from its leader. Before, a bootstrap could remove such rows, and the
+  follower then answered other rows at their positions, with the right number
+  of rows. Now a row leaves the WAL only when a block of the same member has
+  its position. A bootstrap also adds no position two times.
+- The start of a member removes a WAL file only when blocks have each of its
+  rows. It seals the other rows.
+- A row that was refused never takes the position of an acknowledged row. A
+  WAL file takes no more rows after a failed write or sync. The member seals
+  the acknowledged rows from memory, and accepts the next append of that
+  namespace when that block is committed. Until then appends to the namespace
+  answer 500, as the failed one did. The member logs one error for the file,
+  with its path. A follower that still needs rows of that file gets the block.
+- A request that ends during a seal makes no second block with the same rows.
+  Before, a query could count these rows two times.
+- A seal stops when a WAL file returns fewer rows than it took. Only
+  `MemtableMode: "wal-floor"` seals from a file.
+
+Files after a stop or a power loss:
+
+- A namespace no longer refuses every append with `file exists` after a
+  member stopped while it made a WAL file, or after a failed seal. A WAL file
+  gets its name only when its header is complete and durable, and it never
+  replaces a file that has the name. The start of a member removes
+  incomplete files that an older version left. It removes such a file only
+  when it finds no complete row in it.
+- A WAL file that a member can read to its end but cannot open for writes
+  does not stop its namespace, and its rows can be read. The rows seal from
+  memory, and the next row goes into a new file. Before, the member passed
+  over the file and did not have its rows.
+- The start of a member writes the rows of each WAL file again before it goes
+  on in that file. The operating system can call bytes written that a failed
+  sync never put on the disk.
+- A sealed block keeps its name after a power loss. Each new block file, and
+  each block that a bootstrap installs, has a durable name before the
+  manifest names it. This costs one directory sync for each block.
+
+### Known limits
+
+- After a damaged or cut WAL file, the primary can report fewer rows of that
+  namespace than before. The directory uses this number for an automatic
+  promotion. Before a promotion, find the member with the most rows of the
+  namespace, and compare the other namespaces.
+- A follower that connects compares only the number of rows with its primary.
+  If it was not connected while the primary was repaired, it can keep other
+  rows at the same positions, and no log line says so. Compare the rows, not
+  only the heads.
+- A member does not repair blocks of an older version that have rows two
+  times or at another position. It reports them in `row_faults`. For the
+  first, a read by position is right and a query counts the rows two times.
+  For the second, a read can answer other rows.
+- A follower that copies blocks from a leader with rows at another position
+  gets that block too. It then answers the same other rows, also at positions
+  where its own rows were right. Give the lead to a member without this fault
+  before another member copies blocks.
+- A follower gets missing rows only from blocks of its leader. If the leader
+  has them only in its WAL, the gap stays until the leader seals them and the
+  follower asks again.
+
+v0.7.5 has the first two limits too. The two guides have the checks and the
+steps.
+
+### Upgrade and rollback
+
+The format of the WAL files, the blocks and the manifest does not change.
+
+**The directory first.** Follow `docs/cluster/UPGRADE-CREDENTIAL-HOME.md`: run
+its check, then stop every old directory pod before the first new one starts
+(statefs-directory chart: `strategy: Recreate`). The directory is away for a
+short time. The query service and the consoles need no special order.
+
+**Then the members,** as follows.
+
+Before you update a member from v0.7.5:
+
+1. Check that each follower is connected and has the same number of rows as
+   the leader. Do not start the update while a follower is behind.
+2. Look in the log of each member, from its last start on, for
+   `wal recovery: skipping unreadable wal` and for
+   `leaving wal`. v0.7.5 passed over a WAL file there. After the update, the
+   member can refuse new rows for this namespace. Read sections 3 and 4 of
+   [the repair guide](docs/guides/damaged-wal-file.md) before the update, and
+   copy the file to a place outside the member.
+3. Look for `below the leader's retained WAL — bootstrapping from blocks`. A
+   member with this line copied blocks from its leader, and v0.7.5 does not
+   check them. Do not make this member the leader before its update and the
+   check of `row_faults`. Do not start this member again with v0.7.5: update
+   it directly. A start of v0.7.5 removes a WAL file when the first row of the
+   file is in front of the end of the blocks, and the file can have rows that
+   no block of the member has. The start of this release keeps the file and
+   seals these rows.
+
+The update:
+
+1. Update the followers first, one at a time.
+2. After each one, read `row_faults` and `damaged_wal_files` in its
+   `GET /status`. A follower with missing rows gets them from its leader; a
+   leader of v0.7.5 can give them. Wait until `namespaces_missing_rows` and
+   `damaged_wal_files` are `0`. If a number stays above `0`, use the guide.
+   Write down `namespaces_displaced_rows` of each follower. It does not go
+   down by itself.
+3. Update the leader last. It tries to hand the lead to a follower before it
+   stops, so do step 2 for each follower first. In a group with more than one
+   follower, first make a follower with `0` in `namespaces_missing_rows` and
+   `namespaces_displaced_rows` the leader with a switchover, if there is one.
+   A rolling update does not wait for these numbers: update the followers by
+   hand first, or hold the rollout before the leader.
+4. Read `role`, `row_faults` and `damaged_wal_files` in `GET /status` of each
+   member again.
+5. If the leader has missing or displaced rows and a follower has `0` for
+   both, make that follower the leader with a switchover, immediately. A
+   member with missing rows then repairs itself when it follows. A member with
+   displaced rows does not: keep it a follower.
+
+The order for two members, when one of them has displaced rows
+(`namespaces_displaced_rows` above `0`, and an error with `displaced_in` in
+its log):
+
+- **The follower has them.** Update the follower first, then the leader. The
+  stop of the leader gives the lead to the follower, and a read there can
+  answer other rows. When the other member runs again, has the same number of
+  rows, and has `0` in step 4, give the lead back to it (step 5). Do not
+  leave the group between these steps.
+- **The leader has them.** The order is the same. v0.7.5 does not report this
+  fault, so you see it in step 4. The stop of the leader gave the lead to the
+  right member already. Leave it there.
+- **Both have them.** The log lines name the namespaces. See "Displaced rows"
+  in [the guide](docs/guides/missing-rows.md) before you choose the leader.
+
+Rollback:
+
+- A member can go back to v0.7.5 after a planned stop. Before that, this
+  release must have started on it one time, and you must have read
+  `row_faults` and `damaged_wal_files`. Both `namespaces_missing_rows` and
+  `damaged_wal_files` must be `0`: v0.7.5 does not refuse new rows for a
+  namespace with a damaged file, and its start can remove a WAL file with rows
+  that no block has.
+- v0.7.5 has no `row_faults`, and the faults in the list above come back.
+
+## v0.7.5 (2026-12-20)
+
+### Added
+
+- home: the **Grants** page is a sortable table: Member, Namespace, Access
+  and Source. Source says if a grant is direct, comes from a team, or
+  replaces a team's grant. Filters (source, access, member, namespace,
+  text) and the sort are in the address. After a change, the row keeps its
+  place and shows the result under it. A `none` on a seat that keeps
+  access by another route (administrator, owner, sponsor) says so.
+- home: the grant window offers **No access** (a direct grant of
+  `none`). A row of the Grants page, a namespace's **Shared with** list
+  and a member's **Granted** list take access away in four ways: no
+  access here, revoke the direct grant, remove a team's grant, remove
+  the seat from a team. Each confirmation says what the seat has after
+  the change. A key without `read` is offered no removal.
+- home and ops: the members list puts each sponsored seat under its
+  sponsor. People come first. A seat with administrator rights is always a
+  top-level row. home filters by kind, role, sponsor and text, in the
+  address; ops filters by kind and shows a sponsor column.
+- Both consoles use terminal-ux-components 0.22. The operator console
+  uses terminal-ux-dashboard-components 0.1.38.
 - statefs-group chart: `networkPolicy.enabled` (default `false`) renders
   one NetworkPolicy per group. It limits who can reach each member port:
   the replica feed only from members of the group, the groups listed in
@@ -22,6 +572,17 @@
 - An administrator key with `manage` and no `read` may now use the team
   routes (403 → 200).
 - A direct grant of `none` logs `grant kinds cleared`.
+- home: a plugin's link that is removed, or a plugin that is disconnected,
+  takes a grant back only on the channel whose ID the plugin gives. Before,
+  home could look the channel up by its name, among 50 matches: a renamed
+  channel, or two channels with one name, could cost the grant on the wrong
+  channel, or leave the plugin's access with no message. Now home says
+  which channels the plugin can still reach, and names a channel in the
+  trash.
+  Home reads the plugin's links again before it takes access back, so a
+  link made in another tab keeps its grant.
+- home: the overview asks the directory for channels. Before, it filtered
+  five shared namespaces in the browser, so an older channel was missing.
 - The Go and the Python client: one namespace that is gone no longer turns
   the tickets off for the others. The clients read each 404 of
   `GET /auth/ticket` as "this deployment gives no tickets", and then sent
@@ -93,7 +654,9 @@
     yet in the stats feed) counts the seals; `mixed_columns` in the
     compaction stats counts the merges.
 - An embedder's int8, int16 and unsigned values are stored exactly; they
-  were stored as `0`. A uint64 above the int64 range is refused.
+  were stored as `0`. A uint64 above the int64 range is refused. An
+  embedder's `json.Number` is stored as its int64 or float64 (before, as
+  a string); a number outside both ranges is refused.
 - The query service reads a column whose blocks and WAL tail differ in
   type by the same rule, so it answers what the member's read answers;
   the text of a number in a string column is the seal's text (`7`, not
@@ -101,26 +664,69 @@
   keeps its type. A column named `position`, `file_row_number` or
   `__statefs_position` works in a filtered query. The plan reads block
   footers; it opens a block's column only when the column mixes kinds.
+- The member's schema route answers `json` for a JSON column. For a
+  namespace with no sealed block it answers the type a seal would give
+  each column, from every sampled row; before, the type of the first
+  value.
 - Embedders only: a float32 in a string column is the text of its float64
   (`0.10000000149011612`); a nested number in a JSON column reads back as
   a `json.Number`; in SQL a vector in a JSON column is the string
   `"vector:<base64>"`.
 - `statefs export --format parquet` types each column from every page; it
   reads the range twice to do so.
-- **Rollout and rollback (step 1 of 2 of exact integers):**
-  1. Upgrade the query service first, before any member, and never roll
-     it back alone. A v0.7.4 query service fails every query that touches
-     a column with a VARCHAR block beside a JSON block.
-  2. Then the replicas, and the leader last. A v0.7.4 member that takes a
-     block sealed or merged by this release (a bootstrap, a namespace
-     move) misreads a JSON column as text, and its compaction then stores
-     every value of that column as `0`.
-  3. Do not roll a member back to v0.7.4 once a seal or a compaction has
-     made a JSON column (the warning in the log; `MixedColumns` for a
-     seal, `mixed_columns` for a merge). If a rollback is needed anyway,
-     stop compaction on every member first.
-  4. The append route still decodes as before. Deploy this release to
-     every member before step 2.
+
+### Upgrade and rollback
+
+No schema change. This release is step 1 of 2 of exact integers.
+
+- Upgrade the query service first, before any member. A v0.7.4 query
+  service fails every query that reads a column with a VARCHAR block
+  beside a JSON block.
+- Then upgrade the members: the replicas, and the leader last. A member
+  that gets SIGTERM while it leads tries to hand the lead to a replica
+  before it stops, so a rolling update of a group of two members does
+  this by itself. In a larger group, move the lead to a member that is
+  not yet upgraded before you restart the leader.
+- A v0.7.4 member must not hold a block that this release sealed or
+  merged. It reads a JSON column as text (`10.0`, `true`), and its
+  compaction then changes the stored values for good:
+  - A JSON column merged with a block that holds the column as a number
+    or a bool: every value of the JSON block becomes `0` (or `false`).
+  - A JSON column merged with JSON or string blocks only: every value
+    stays as its JSON text, and the column is a string column from then
+    on.
+  - A string column that this release sealed with numbers in it (`10`
+    beside `"x"`), merged with a block that holds the column as a
+    number: every value of that block becomes `0`, the numbers too.
+    v0.7.4 by itself kept those numbers.
+
+  A member takes such a block when it bootstraps from an upgraded
+  leader, or when a namespace moves to it.
+- Do not move a namespace between groups until every group runs this
+  release.
+- The append route still decodes as before. Deploy this release to every
+  member before step 2.
+
+Rollback:
+
+- The directory and the consoles can go back to v0.7.4.
+- Do not roll a member or the query service back to v0.7.4 once a member
+  has sealed or merged a column that mixes kinds: a JSON column, or a
+  string column that holds values that are not strings. The warning in
+  the log says so. `MixedColumns` counts the seals and `mixed_columns`
+  the merges, but both start at 0 when the process starts, and a block
+  that came by bootstrap is not counted. If you are not sure, take it
+  that the member holds such a column.
+- A v0.7.4 query service fails on a column with a VARCHAR block beside a
+  JSON block for as long as those blocks exist. A rollback of the
+  members does not remove them.
+- If a member must go back anyway: turn compaction off on every member
+  in the same change (`COMPACTION_INTERVAL=0`; chart value
+  `compaction.interval: "0"`), and do not call `POST /admin/compact`.
+  Then no stored value changes. The v0.7.4 member answers a JSON column
+  as text and seals new rows by its old rule, and the S3 offload stops
+  with compaction. An upgrade to this release reads every block
+  correctly again. A merge that v0.7.4 has made cannot be undone.
 
 ## v0.7.4 (2026-12-19)
 

@@ -24,9 +24,10 @@ import {
   AppShell, useAppShell, TopMenu, SideMenu, ThemeSwitch, CommandSearch, StatusDot,
   TerminalErrorBoundary, studio,
 } from '@quantumwake/terminal-ux-components'
-import { api, session } from '../api'
+import { api, session, sessionRound } from '../api'
 import { useResource, invalidate, patch } from '../lib/cache'
 import { OpenNonce } from '../lib/openRows'
+import { RECORDS } from './inspect/inspect'
 import { WithProperties } from './Properties'
 import { navigate, orgPath } from '../lib/router'
 import { visibleSections, sectionOf, describe, upcoming } from './sections'
@@ -49,6 +50,7 @@ import Grants from './pages/Grants'
 import Teams from './pages/Teams'
 import Namespaces from './pages/Namespaces'
 import Sessions from './pages/Sessions'
+import Organization from './pages/Organization'
 
 // The heavy pages load on first visit: the overview's charts, the query
 // workspace and the identity graph's canvas.
@@ -57,7 +59,7 @@ const Query = lazy(() => import('./pages/Query'))
 const Graph = lazy(() => import('./pages/Graph'))
 
 // ITEM_SECTION: the page whose row opens each kind of thing.
-const NO_FOCUS = { namespaces: '', graph: '', sessions: '' }
+const NO_FOCUS = { graph: '', sessions: '' }
 const ITEM_SECTION = { team: 'teams', member: 'members', person: 'members', credential: 'credentials', session: 'sessions', namespace: 'namespaces' }
 
 export const EMPTY = { tenant: {}, members: [], authenticators: [], grants: [], namespace_count: 0, owned_counts: {}, granted_counts: {}, session_counts: {}, page_cap: 1000 }
@@ -117,8 +119,13 @@ function Connection({ state, version }) {
   )
 }
 
-export default function OrgShell({ config: runtime, route, activity, onSwitch, onAccount, onSignOut }) {
-  const { log } = activity
+export default function OrgShell({ config: runtime, route, activity, onSwitch, onAccount, onSignOut, onLeft }) {
+  // The activity belongs to one organization. An action that ends after the
+  // person left it has nothing to say in the next one's log. The round tells,
+  // not the mount: the session moves before this shell goes.
+  const [round] = useState(sessionRound)
+  const write = activity.log
+  const log = useCallback((m) => { if (round === sessionRound()) write(m) }, [write, round])
   const tenant = session.tenant()
   const isAdmin = session.isAdmin()
   // The teams of the seat, or of all seats for an administrator. A directory
@@ -147,7 +154,9 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // nsTick re-reads the namespace list after any change (a create, a
   // conversion, a delete): the list is server-paged, not cached.
   const [nsTick, setNsTick] = useState(0)
-  const refresh = useCallback(() => { invalidate(''); setNsTick((t) => t + 1) }, [])
+  // `records: false`: a change of access does not change the record of any
+  // namespace, so a page with 250 of them does not read them all again.
+  const refresh = useCallback((what) => { invalidate('', what?.records === false ? RECORDS : ''); setNsTick((t) => t + 1) }, [])
 
   // The organization's people: every member sees the member list (a non-admin gets names, emails, kinds and roles,
   // never others' keys or sessions). An admin's graph already carries
@@ -166,7 +175,6 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   const go = useCallback((id) => { setFocus(NO_FOCUS); navigate(orgPath(tenant, id)) }, [tenant])
   // A team opens in its row on the Teams page (the link form /o/<org>/teams/<name>).
   const openTeam = useCallback((name) => { setFocus(NO_FOCUS); setOpenN((n) => n + 1); navigate(orgPath(tenant, 'teams', name)) }, [tenant])
-  const showNamespaces = useCallback((team) => { setFocus({ ...NO_FOCUS, namespaces: team }); navigate(orgPath(tenant, 'namespaces')) }, [tenant])
   const showGraph = useCallback((team) => { setFocus({ ...NO_FOCUS, graph: team }); navigate(orgPath(tenant, 'graph')) }, [tenant])
   const clearFocus = useCallback(() => setFocus(NO_FOCUS), [])
   // openItem: a thing of a list opens in its row, on its page (the link form
@@ -195,7 +203,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
   // A rename keeps the page that a team limits: the focus moves from the old name to the stored one.
   const followRename = useCallback((from, to) => {
     if (!from || from === to) return
-    setFocus((f) => ({ ...f, namespaces: f.namespaces === from ? to : f.namespaces, graph: f.graph === from ? to : f.graph }))
+    setFocus((f) => ({ ...f, graph: f.graph === from ? to : f.graph }))
     setRenamed((r) => ({ from, to, n: (r?.n || 0) + 1 }))
   }, [])
   // A saved team opens in its row, under the name the directory stored. After a rename the
@@ -234,7 +242,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
 
   // ctx: what every page may use — the graph, selection, dialogs, the log.
   const ctx = {
-    g, gi, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, teams, focus, clearFocus, openTeam, queryNamespace, showNamespaces, showGraph, renamed, routeTeam: route.section === 'teams' ? route.id : '', routeId: route.section === section.id ? route.id : '', teamsError: teamsRes.error?.status === 404 ? null : teamsRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
+    g, gi, people, nsTick, loaded: !!graphRes.data, error: graphRes.error, teams, focus, clearFocus, openTeam, queryNamespace, showGraph, renamed, routeTeam: route.section === 'teams' ? route.id : '', routeId: route.section === section.id ? route.id : '', teamsError: teamsRes.error?.status === 404 ? null : teamsRes.error, log, select, sel, refresh, go, enrollment, grantsTick,
     openDialog: (kind, extra = {}) => setDialog({ kind, ...extra }), credential, grant, changeGrant, share,
     activity,
   }
@@ -251,6 +259,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
     query: () => <Query ns={ns} nsMeta={nsMeta} onSelect={setQueryNs} log={log} />,
     sessions: () => <Sessions ctx={ctx} />,
     plugins: () => <Plugins ctx={ctx} config={config} />,
+    organization: () => <Organization ctx={ctx} onLeft={onLeft} />,
     graph: () => <Graph ctx={ctx} sel={sel} open={open} setOpen={setOpen} />,
   }
 
@@ -329,7 +338,7 @@ export default function OrgShell({ config: runtime, route, activity, onSwitch, o
       <SeatMemberDialog open={dialog?.kind === 'seat'} onClose={close} onDone={refresh} log={log} />
       <InviteDialog open={dialog?.kind === 'invite'} onClose={close} onDone={() => invalidate('person-invitations')} log={log} />
       <NewNamespaceDialog open={dialog?.kind === 'namespace'} onClose={close} members={people} onDone={(id) => { refresh(); setGrantsTick((t) => t + 1); select({ type: 'namespace', id }) }} log={log} />
-      <GrantDialog target={dialog?.kind === 'grant' ? dialog : null} members={people} onClose={close} onDone={() => { refresh(); setGrantsTick((t) => t + 1) }} log={log} />
+      <GrantDialog target={dialog?.kind === 'grant' ? dialog : null} members={people} onClose={close} onDone={(what) => { refresh(what); setGrantsTick((t) => t + 1) }} log={log} />
       <TeamDialog target={dialog?.kind === 'team' ? dialog : null} onClose={close} onDone={(name) => teamSaved(dialog.team, name)} log={log} />
       <TeamSeatDialog target={dialog?.kind === 'teamSeat' ? dialog : null} team={(teams || []).find((t) => t.name === dialog?.team)} people={people} onClose={close} onDone={() => setGrantsTick((t) => t + 1)} log={log} />
       <TeamGrantDialog target={dialog?.kind === 'teamGrant' ? dialog : null} team={(teams || []).find((t) => t.name === dialog?.team)} onClose={close} onDone={() => setGrantsTick((t) => t + 1)} log={log} />

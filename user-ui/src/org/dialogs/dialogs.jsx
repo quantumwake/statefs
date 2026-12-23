@@ -3,11 +3,13 @@
 // its dialog, via the library's TerminalSecretReveal.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { TerminalButton, TerminalInput, TerminalSelect, TerminalToggle, TerminalTagField, TerminalDialog, TerminalSecretReveal, ActionCard, TerminalCheckbox, Notice, usePagedList } from '@quantumwake/terminal-ux-components'
-import { MessagesSquare, ScrollText, Database, KeyRound, FileKey, Lock, Fingerprint } from 'lucide-react'
+import { MessagesSquare, ScrollText, Database, KeyRound, Link2, Lock } from 'lucide-react'
 import { api, session } from '../../api'
-import { Field, DialogActions, CapsPicker, muted, fmtDay } from '../../ui/bits'
+import { Field, DialogActions, CapsPicker, Link, muted, fmtDay } from '../../ui/bits'
 import { RefusalNotice } from './RefusalNotice'
 import * as Kinds from '../../lib/allowedKinds'
+import { nameFor } from '../../lib/people'
+import { endIfMoved, inOneOrg } from '../../lib/oneOrg'
 import { groupParams } from '../../lib/groups'
 import { Buttons, DialogBody, Facts, Problem, Result, RulesEditor, draftResult } from '../../kinds/RulesEditor'
 import { expiryWords, providerSession } from '../../lib/credentials'
@@ -84,32 +86,34 @@ export function NewNamespaceDialog({ open, onClose, onDone, members, log }) {
   }
   const pickPurpose = (p) => { setPurpose(p); setDraft(p ? Kinds.draftOf(null, p === KIND_CHANNEL) : null); setErr('') }
 
-  const finish = async (namespace) => {
+  // Each step takes the client of the whole action (`a`, lib/oneOrg.js): a
+  // switch of the organization in between stops the rest.
+  const finish = async (a, namespace) => {
     log(`created ${KIND_LABELS[purpose].toLowerCase()} ${name}${rules ? ' with limits' : ''}`)
-    await grantEveryone(namespace, members, form.everyone, log)
+    await grantEveryone(a, namespace, members, form.everyone, log)
     reset(); onClose(); onDone(namespace)
   }
 
-  const limit = async (namespace) => {
-    try { await api.setAllowedKinds(namespace, rules) } catch (e) { return setMade({ namespace, error: Kinds.limitErrorWords(e, place) }) }
-    await finish(namespace)
+  const limit = async (a, namespace) => {
+    try { await a.setAllowedKinds(namespace, rules) } catch (e) { return setMade({ namespace, error: Kinds.limitErrorWords(e, place) }) }
+    await finish(a, namespace)
   }
 
   const run = async (step) => {
     setErr(''); setBusy(true)
-    try { await step() } catch (e) { setErr(String(e.message || e)) } finally { setBusy(false) }
+    try { await inOneOrg(`Creating ${name}`, step, { nameOf: (x) => (x === made?.namespace ? name : nameFor(members, x)) }) } catch (e) { setErr(String(e.message || e)) } finally { setBusy(false) }
   }
 
-  const create = () => run(async () => {
-    const out = await api.createNamespace(name, scopeFor(purpose, form))
-    await (rules ? limit(out.namespace) : finish(out.namespace))
+  const create = () => run(async (a) => {
+    const out = await a.createNamespace(name, scopeFor(purpose, form))
+    await (rules ? limit(a, out.namespace) : finish(a, out.namespace))
   })
 
   const chosen = PURPOSES.find((p) => p.id === purpose)
   if (made) {
     return (
       <TerminalDialog isOpen={open} onClose={close} title={`The ${place} has no limits yet`} width="34rem">
-        <Unlimited name={name} place={place} error={made.error} shared={form.everyone !== 'none'} busy={busy} onClose={close} onRetry={() => run(() => limit(made.namespace))} />
+        <Unlimited name={name} place={place} error={made.error} shared={form.everyone !== 'none'} busy={busy} onClose={close} onRetry={() => run((a) => limit(a, made.namespace))} />
       </TerminalDialog>
     )
   }
@@ -202,12 +206,12 @@ function PurposePicker({ onPick }) {
 
 // grantEveryone grants every current member (but the caller, who owns it)
 // the chosen access, one grant each; a refusal is logged and the rest go on.
-async function grantEveryone(namespace, members, choice, log) {
+async function grantEveryone(a, namespace, members, choice, log) {
   const grants = everyoneGrants(members, session.username(), choice)
   if (grants.length === 0) return
   let failed = 0
   for (const g of grants) {
-    try { await api.addGrant(g.username, namespace, g.access) } catch { failed += 1 }
+    try { await a.addGrant(g.username, namespace, g.access) } catch (e) { endIfMoved(e); failed += 1 }
   }
   log(`shared with ${grants.length - failed} of ${grants.length} members (${grants[0].access})`)
 }
@@ -298,11 +302,11 @@ const sponsorWords = (on) => (on
 // SeatMade: what the person must know about the seat that was just made.
 function SeatMade({ open, made, onClose }) {
   return (
-    <TerminalDialog isOpen={open} onClose={onClose} title={made.kept ? 'Seated, sponsored by you' : 'Seated with no sponsor'} width="30rem">
+    <TerminalDialog isOpen={open} onClose={onClose} title={made.kept ? 'Added, sponsored by you' : 'Added with no sponsor'} width="30rem">
       <div className="grid gap-3">
         <p role="alert" className="m-0 text-[13px] text-studio-text"><code>{made.name}</code>{made.kept
-          ? ' is seated. It ends when you leave this organization. It stops when you do not sign in for 7 days (the default), and works again when you sign in.'
-          : ' is seated, but you do not sponsor it: this directory does not know that choice yet. The seat stays when you leave. If you do not want that, remove it on the Members page.'}</p>
+          ? ' is added. It ends when you leave this organization. It stops when you do not sign in for 7 days (the default), and works again when you sign in.'
+          : ' is added, but you do not sponsor it: this directory does not know that choice yet. The seat stays when you leave. If you do not want that, remove it on the Members page.'}</p>
         <div className="flex justify-end"><TerminalButton size="small" onClick={onClose}>Close</TerminalButton></div>
       </div>
     </TerminalDialog>
@@ -325,22 +329,22 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
       const out = await api.addMember({ username: name, kind: form.kind, password: form.kind === 'person' ? form.password : '', is_admin: form.kind === 'person' && form.is_admin, ...(sponsoring ? { sponsor: 'me' } : {}) })
       const seated = (out && out.username) || shown
       const kept = sponsoring && out?.member?.sponsor === session.username()
-      log(`${seated} seated${sponsoring ? (kept ? ', sponsored by you' : ' with no sponsor') : ''}`); onDone()
+      log(`${seated} added${sponsoring ? (kept ? ', sponsored by you' : ' with no sponsor') : ''}`); onDone()
       if (sponsoring && (!kept || out.member.sponsor_signin)) return setMade({ name: seated, kept })
       close()
     } catch (e) {
-      setErr(e.code === 'identity_exists' ? `${shown} already exists — pick another name${sponsoring && !restricted ? ', or turn off Sponsored by me to seat the one that exists' : ''}.` : String(e.message || e))
+      setErr(e.code === 'identity_exists' ? `${shown} already exists — pick another name${sponsoring && !restricted ? ', or turn off Sponsored by me to add the one that exists' : ''}.` : String(e.message || e))
     }
   }
   if (made) return <SeatMade open={open} made={made} onClose={close} />
   return (
-    <TerminalDialog isOpen={open} onClose={close} title="Seat a member" width="30rem">
+    <TerminalDialog isOpen={open} onClose={close} title="Add a member" width="30rem">
       <div className="grid gap-3">
         <p className={muted}>{restricted
           ? <>A new identity is made for this organization only, named <code>{session.tenant()}.&lt;name&gt;</code>. An account that exists elsewhere is never pulled in — invite a person who already has one.</>
-          : <>An existing account joins this organization (its password is untouched); a new one is created. In an organization made from an account, the name becomes <code>&lt;organization&gt;.&lt;name&gt;</code> and is always new.</>}</p>
+          : <>A new account is created. For one that exists, leave the password empty: a password or a key from another organization does not sign in here. In an organization made from an account, the name becomes <code>&lt;organization&gt;.&lt;name&gt;</code> and is always new.</>}</p>
         <Field title={restricted ? 'Name' : 'Username'}><TerminalInput placeholder="bob" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} /></Field>
-        {restricted && name && <p className={muted}>seated as <code className="text-studio-text">{shown}</code></p>}
+        {restricted && name && <p className={muted}>added as <code className="text-studio-text">{shown}</code></p>}
         <Field title="Kind"><TerminalSelect value={form.kind} options={[{ value: 'person', label: 'person — signs in' }, { value: 'service', label: 'service — keys only' }, { value: 'agent', label: 'agent — keys only, acts for someone' }]} onChange={(v) => setForm({ ...form, kind: v })} /></Field>
         {form.kind === 'person' && (
           <>
@@ -350,15 +354,17 @@ export function SeatMemberDialog({ open, onClose, onDone, log }) {
         )}
         {form.kind !== 'person' && <TerminalToggle size="small" label="Sponsored by me" description={sponsorWords(form.sponsored)} checked={form.sponsored} onChange={(v) => setForm({ ...form, sponsored: v })} />}
         {err && <div className="text-[13px] text-studio-danger" role="alert">{err}</div>}
-        <DialogActions onCancel={close} onOk={seat} ok="Seat" />
+        <DialogActions onCancel={close} onOk={seat} ok="Add" />
       </div>
     </TerminalDialog>
   )
 }
 
-// CredentialDialog: one member's credential actions — issue an api key,
-// register a public key, set a password, mint an enrollment token. Opened
-// from the member node's `+` (a menu) or the inspector's buttons (direct).
+// CredentialDialog: "Add a sign-in key", the one place to give a member a way to
+// sign in: make a key now, or make a one-time link so that another machine makes
+// its own key (a machine member only). A person who has a public key registers it
+// behind the link, and a person's password is changed here too. Opened from the
+// member's row and from the graph.
 // Secrets appear ONCE, inside the dialog, via TerminalSecretReveal. A
 // refusal stays in the dialog with its reason and the supported path
 // (RefusalNotice), never a bare status in the log.
@@ -401,7 +407,7 @@ export function CredentialDialog({ target, onClose, onDone, log }) {
 
   const savePassword = () => act(async () => { await api.resetPassword(username, pw); onClose() }, 'password updated')
 
-  const titles = { menu: `Credentials · ${username}`, key: 'Issue an API key', pubkey: 'Register a public key', password: `Password · ${username}`, enroll: 'Enrollment token' }
+  const titles = { menu: `Add a sign-in key · ${username}`, key: 'Make a key now', pubkey: 'Add a public key', password: `Password · ${username}`, enroll: 'Enrollment token' }
   return (
     <TerminalDialog isOpen onClose={secret || registered ? finish : onClose} title={titles[which]} width="30rem">
       <div className="grid gap-3">
@@ -414,13 +420,12 @@ export function CredentialDialog({ target, onClose, onDone, log }) {
           </>
         ) : which === 'menu' ? (
           <>
-            <p className={muted}>How <b className="text-studio-text">{username}</b> proves itself. Keys carry capabilities that only narrow what the seat allows.</p>
             <div className="grid gap-2">
-              <ActionCard tone="card" icon={<KeyRound className="h-[18px] w-[18px]" />} title="Issue an API key" description="For notebooks and pipelines. Shown once." action="Issue" onClick={() => open('key')} />
-              <ActionCard tone="card" icon={<FileKey className="h-[18px] w-[18px]" />} title="Register a public key" description={<>From <code>statefs keygen</code>. The private key stays on its machine.</>} action="Register" onClick={() => open('pubkey')} />
+              <ActionCard tone="card" icon={<KeyRound className="h-[18px] w-[18px]" />} title="Make a key now" description={`You copy it one time and put it where ${kind === 'person' ? 'your tools run' : `${username} runs`}.`} action="Make" onClick={() => open('key')} />
+              {kind !== 'person' && session.isAdmin() && <ActionCard tone="card" icon={<Link2 className="h-[18px] w-[18px]" />} title="Make a one-time link for another machine" description="That machine makes its own key. The link works once, for 15 minutes." action="Make" onClick={() => { onClose(); target.onEnroll && target.onEnroll() }} />}
               {kind === 'person' && <ActionCard tone="card" icon={<Lock className="h-[18px] w-[18px]" />} title={self ? 'Change password' : 'Reset password'} description="For signing in to this console." action={self ? 'Change' : 'Reset'} onClick={() => open('password')} />}
-              {kind !== 'person' && session.isAdmin() && <ActionCard tone="card" icon={<Fingerprint className="h-[18px] w-[18px]" />} title="Make an enrollment URL" description="The host generates its own key pair and registers the public half." action="Open" onClick={() => { onClose(); target.onEnroll && target.onEnroll() }} />}
             </div>
+            <p className="m-0 text-[13px]"><Link onClick={() => open('pubkey')}>I already have a public key</Link></p>
           </>
         ) : which === 'key' ? (
           <>

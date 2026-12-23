@@ -36,7 +36,7 @@ function useSettled(value, ms = 200) {
 export function Steps({ items, step, onStep, order = true }) {
   return (
     <div className="grid flex-none gap-2">
-      {order && <p className="m-0 text-xs text-studio-faint">Namespace, then the seat, then the access.</p>}
+      {order && <p className="m-0 text-xs text-studio-faint">Namespace, then the member, then the access.</p>}
       <ol aria-label="Steps" className="m-0 flex list-none flex-col gap-1 p-0 sm:flex-row sm:items-stretch">
         {items.map((s, i) => {
           const on = s.id === step
@@ -190,17 +190,17 @@ function PersonChoice({ m, note, now, on, onSet }) {
   )
 }
 
-const ACCESS = [['read', 'Read', 'Open it, search it and query it.'], ['write', 'Read and write', 'Also add to it: posts, rows, files.']]
+export const ACCESS = [['read', 'Read', 'Open it, search it and query it.'], ['write', 'Read and write', 'Also add to it: posts, rows, files.']]
 // NONE: a direct grant that takes the seat out of its teams' access. The
 // window offers it only when it means something (GrantDialog.jsx, offersNone).
-const NONE = ['none', 'No access (overrides team grants)', "Takes this seat out of what its teams give here. Revoke the grant to give the teams' access back."]
+const NONE = ['none', 'No access (overrides team grants)', "Takes this member out of what the teams give here. Revoke the grant to give the teams' access back."]
 
 // AccessChoice: the library has no radio button, so this is the browser's
 // own, in the colour of the theme (as kinds/RulesEditor.jsx).
-export function AccessChoice({ value, onChange, noneOffered = false }) {
-  const choices = noneOffered ? [...ACCESS, NONE] : ACCESS
+// `choices` ([id, name, what]) replaces them, for the window "Change access".
+export function AccessChoice({ value, onChange, noneOffered = false, choices = noneOffered ? [...ACCESS, NONE] : ACCESS }) {
   return (
-    <div role="radiogroup" aria-label="Access" className={`grid flex-none gap-2 ${noneOffered ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+    <div role="radiogroup" aria-label="Access" className={`grid flex-none gap-2 ${choices.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
       {choices.map(([id, name, what]) => (
         <label key={id} className={`flex cursor-pointer items-start gap-3 px-3 py-2.5 ${value === id ? 'bg-studio-selected' : 'bg-studio-card hover:bg-studio-selected'}`}>
           <input type="radio" name="grant-access" value={id} checked={value === id} onChange={() => onChange(id)} aria-label={name} className="mt-0.5 h-4 w-4 flex-none cursor-pointer" style={{ accentColor: 'var(--studio-accent)' }} />
@@ -229,3 +229,16 @@ export function ChangeList({ rows }) {
   )
 }
 
+// TeamAction: a change to a team in a window: its name, who it changes, and the
+// button that asks.
+export function TeamAction({ name, what, ok, label, onClick }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 border-b border-studio-rule px-3 py-2.5 last:border-b-0">
+      <div className="min-w-0 flex-1 break-words max-sm:basis-full">
+        <div className="text-sm text-studio-text">{name}</div>
+        <div className="text-[13px] text-studio-faint">{what}</div>
+      </div>
+      <TerminalButton size="small" variant="ghost" aria-label={label} onClick={onClick}>{ok}</TerminalButton>
+    </div>
+  )
+}

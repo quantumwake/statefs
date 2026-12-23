@@ -3,6 +3,10 @@ import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { SideMenu } from '@quantumwake/terminal-ux-components'
 import { upcoming, sectionOf, visibleSections, describe as describeSection } from './sections'
 
+it('the side menu counts the members that signed in, not their tokens', () => {
+  expect(describeSection('sessions', { members: [], session_counts: { a: 17, b: 1, c: 0 } })).toBe('2 in the last 15 minutes')
+})
+
 describe('upcoming: the "Clusters" entry', () => {
   afterEach(cleanup)
 
@@ -37,6 +41,12 @@ describe('upcoming: the "Clusters" entry', () => {
 })
 
 describe('describe: the side menu counts', () => {
+  it('does not count a retired seat', () => {
+    const left = { username: 'old', retired_at: '2026-12-01T00:00:00Z' }
+    expect(describeSection('members', { members: [], people: [{ username: 'alice' }, left] })).toBe('1 member')
+    expect(describeSection('members', { members: [{ username: 'alice' }, { username: 'bob' }, left] })).toBe('2 members')
+  })
+
   it('counts members from the people list, not the graph seats a member sees', () => {
     // A non-admin's graph carries only their own seat; the people list carries everyone.
     const g = { members: [{ username: 'me' }], people: [{ username: 'me' }, { username: 'ada' }, { username: 'bob' }] }

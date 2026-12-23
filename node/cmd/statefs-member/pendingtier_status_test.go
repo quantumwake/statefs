@@ -49,4 +49,12 @@ func TestStatusJSONReportsPendingTierDeletes(t *testing.T) {
 	if got, ok := out["pending_tier_deletes"].(float64); !ok || got != 1 {
 		t.Fatalf("pending_tier_deletes = %v, want 1", out["pending_tier_deletes"])
 	}
+
+	// The counts of namespaces whose blocks lack rows, or have them two times.
+	faults, _ := out["row_faults"].(map[string]any)
+	for _, name := range []string{"namespaces_missing_rows", "namespaces_doubled_rows", "namespaces_displaced_rows"} {
+		if got, ok := faults[name].(float64); !ok || got != 0 {
+			t.Fatalf("row_faults = %v, want %s 0", out["row_faults"], name)
+		}
+	}
 }

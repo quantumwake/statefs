@@ -39,6 +39,12 @@ secrets:
 # API; one (advisory-lock elected) runs the background sweeps.
 replicas: 2
 
+# How a new image replaces the running directory pods. Empty leaves the
+# field off the Deployment, which is what this chart renders today:
+# Kubernetes then rolls the pods. Recreate stops every old pod before
+# the first new one starts. RollingUpdate names today's behavior.
+strategy: ""
+
 image:
   repository: statefs-directory
   tag: dev
@@ -63,7 +69,8 @@ registerToken: ""          # ignored with secrets.create/existingSecret (key reg
 # Per-client version floor GET /api/v1/version serves under "min_clients":
 # comma-separated name=version pairs. "" = no floors (the route still
 # answers, with min_clients: {}). Raising a floor needs no code change: change this value
-# and roll the directory.
+# and roll the directory. A parley below its floor is refused with 426
+# client_too_old and the upgrade commands (docs/cluster/ARCHITECTURE.md §7a).
 #
 # Set it in a VALUES FILE, as one quoted string:
 #

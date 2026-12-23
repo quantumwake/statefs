@@ -73,6 +73,8 @@ type fakeIdentity struct {
 	// A route test uses it for the store-failure answer.
 	teamGrantErr error
 
+	// passwordErr, when set, is the error both password store methods return.
+	passwordErr error
 	// teamErr, when set, is the error every team store method returns
 	// before it reads a row. A route test uses it for the 500 answer.
 	teamErr error
@@ -98,7 +100,10 @@ type fakeIdentity struct {
 	upsertGrantErr error
 	ownerErr       error
 	creatorErr     error
-	accessErr      error // SeatAccess and NamespaceAccess (access_fake_test.go)
+	// tenantsCreatedErr makes TenantsCreatedBy fail (the route's
+	// application check refuses then).
+	tenantsCreatedErr error
+	accessErr         error // SeatAccess and NamespaceAccess (access_fake_test.go)
 	// identityErr and membershipErr fail the lookup of one named seat
 	// (by username, by identity id), so a handler's store error answer
 	// can be reached without failing the rest of the request.
@@ -400,6 +405,10 @@ func (f *fakeIdentity) ListTenants(context.Context) ([]postgres.Tenant, error) {
 }
 
 func (f *fakeIdentity) TenantsCreatedBy(_ context.Context, membershipID string) ([]postgres.Tenant, error) {
+	if f.tenantsCreatedErr != nil {
+		return nil, f.tenantsCreatedErr
+	}
+
 	var out []postgres.Tenant
 	for _, t := range f.tenants {
 		if t.CreatedByMembershipID != nil && *t.CreatedByMembershipID == membershipID {
@@ -438,6 +447,12 @@ func (f *fakeIdentity) DeleteTenant(_ context.Context, slug string) (bool, error
 		}
 	}
 
+	for _, m := range f.memberships {
+		if m.TenantID == t.ID {
+			f.settleUnstamped(m.IdentityID)
+		}
+	}
+
 	delete(f.tenants, slug)
 	for id, m := range f.memberships {
 		if m.TenantID == t.ID {
@@ -465,7 +480,7 @@ func (f *fakeIdentity) CreateIdentity(_ context.Context, username, kind string, 
 		return postgres.Identity{}, postgres.ErrConflict
 	}
 
-	id := postgres.Identity{ID: f.id("i"), Username: username, Kind: kind, CreatedBy: createdBy}
+	id := postgres.Identity{ID: f.id("i"), Username: username, Kind: kind, CreatedBy: createdBy, CreatedAt: time.Now()}
 	f.identities[username] = id
 	return id, nil
 }
@@ -499,19 +514,6 @@ func (f *fakeIdentity) tenantByID(id string) postgres.Tenant {
 	return postgres.Tenant{}
 }
 
-// mintedInTenantDetails mirrors the store's LEFT JOIN on
-// minted_in_tenant_id (R2, RFC-0019 §14 review): the slug and creator of
-// the tenant a credential was minted through. A NULL stamp answers both
-// empty, exactly like the real join.
-func (f *fakeIdentity) mintedInTenantDetails(mintedInTenantID *string) (string, *string) {
-	if mintedInTenantID == nil {
-		return "", nil
-	}
-
-	t := f.tenantByID(*mintedInTenantID)
-	return t.Slug, t.CreatedByMembershipID
-}
-
 func (f *fakeIdentity) AddMembership(_ context.Context, identityID, tenantID string, isAdmin bool, createdBy *string) (postgres.Membership, error) {
 	for _, m := range f.memberships {
 		if m.IdentityID == identityID && m.TenantID == tenantID {
@@ -519,10 +521,11 @@ func (f *fakeIdentity) AddMembership(_ context.Context, identityID, tenantID str
 		}
 	}
 
+	f.keepPasswordHome(identityID)
 	i, _ := f.identityByID(identityID)
 	t := f.tenantByID(tenantID)
 	m := postgres.Membership{ID: f.id("m"), IdentityID: identityID, Username: i.Username, Kind: i.Kind,
-		TenantID: tenantID, TenantSlug: t.Slug, IsAdmin: isAdmin, CreatedBy: createdBy,
+		TenantID: tenantID, TenantSlug: t.Slug, IsAdmin: isAdmin, CreatedBy: createdBy, CreatedAt: time.Now(),
 		TenantCreatedByMembershipID: t.CreatedByMembershipID}
 	f.memberships[m.ID] = m
 	return m, nil
@@ -768,12 +771,13 @@ func (f *fakeIdentity) SetMembershipActAs(_ context.Context, tenantID, username 
 // enrollment token this identity holds that was minted THROUGH this
 // tenant — credentials minted elsewhere, and the identity row itself,
 // survive.
-func (f *fakeIdentity) RemoveMembership(_ context.Context, tenantID, username string) (bool, error) {
+func (f *fakeIdentity) RemoveMembership(_ context.Context, tenantID, username string, _ ...bool) (bool, error) {
 	for id, m := range f.memberships {
 		if m.TenantID != tenantID || m.Username != username {
 			continue
 		}
 
+		f.settleUnstamped(m.IdentityID)
 		delete(f.memberships, id)
 		for k := range f.grants {
 			if strings.HasPrefix(k, id+"|") {
@@ -782,7 +786,7 @@ func (f *fakeIdentity) RemoveMembership(_ context.Context, tenantID, username st
 		}
 
 		for aid, a := range f.auths {
-			if a.IdentityID == m.IdentityID && a.MintedInTenantID != nil && *a.MintedInTenantID == tenantID {
+			if a.IdentityID == m.IdentityID && a.Kind != "password" && a.MintedInTenantID != nil && *a.MintedInTenantID == tenantID {
 				delete(f.auths, aid)
 			}
 		}
@@ -808,21 +812,25 @@ func (f *fakeIdentity) AddAuthenticator(_ context.Context, identityID, kind, alg
 
 	i, _ := f.identityByID(identityID)
 	a := postgres.Authenticator{ID: f.id("a"), IdentityID: identityID, Username: i.Username, Kind: kind, Alg: alg,
-		Caps: caps, KeyPrefix: keyPrefix, Label: label, CreatedBy: createdBy, ExpiresAt: expiresAt, MintedInTenantID: mintedInTenantID}
+		Caps: caps, KeyPrefix: keyPrefix, Label: label, CreatedBy: createdBy, CreatedAt: time.Now(), ExpiresAt: expiresAt, MintedInTenantID: mintedInTenantID}
 	f.auths[a.ID] = fakeAuth{Authenticator: a, material: material}
 	return a, nil
 }
 
-func (f *fakeIdentity) SetPassword(_ context.Context, identityID, hash string, createdBy *string) error {
+func (f *fakeIdentity) SetPassword(_ context.Context, identityID, hash, tenantID string, createdBy *string) error {
+	if f.passwordErr != nil {
+		return f.passwordErr
+	}
+
 	for id, a := range f.auths {
 		if a.IdentityID == identityID && a.Kind == "password" {
-			a.material = hash
+			a.material, a.MintedInTenantID, a.CreatedBy = hash, &tenantID, createdBy
 			f.auths[id] = a
 			return nil
 		}
 	}
 
-	_, err := f.AddAuthenticator(context.Background(), identityID, "password", "", hash, "", "", auth.AllCaps, nil, createdBy, nil)
+	_, err := f.AddAuthenticator(context.Background(), identityID, "password", "", hash, "", "", auth.AllCaps, &tenantID, createdBy, nil)
 	return err
 }
 
@@ -859,28 +867,31 @@ func (f *fakeIdentity) DeleteAuthenticator(_ context.Context, identityID, id str
 	return true, nil
 }
 
-func (f *fakeIdentity) PasswordOf(_ context.Context, username string) (string, postgres.Identity, string, bool, error) {
+func (f *fakeIdentity) PasswordOf(_ context.Context, username string) (postgres.PasswordMatch, bool, error) {
+	if f.passwordErr != nil {
+		return postgres.PasswordMatch{}, false, f.passwordErr
+	}
+
 	i, ok := f.identities[username]
 	if !ok {
-		return "", postgres.Identity{}, "", false, nil
+		return postgres.PasswordMatch{}, false, nil
 	}
 
 	for _, a := range f.auths {
 		if a.IdentityID == i.ID && a.Kind == "password" {
-			return a.material, i, a.ID, true, nil
+			return postgres.PasswordMatch{Hash: a.material, Identity: i, AuthenticatorID: a.ID, HomeTenantID: f.homeOf(a.Authenticator)}, true, nil
 		}
 	}
 
-	return "", postgres.Identity{}, "", false, nil
+	return postgres.PasswordMatch{}, false, nil
 }
 
 func (f *fakeIdentity) IdentityByAPIKeyHash(_ context.Context, hash string) (postgres.KeyMatch, bool, error) {
 	for _, a := range f.auths {
 		if a.Kind == "api_key" && a.material == hash {
 			i, ok := f.identityByID(a.IdentityID)
-			slug, createdBy := f.mintedInTenantDetails(a.MintedInTenantID)
 			return postgres.KeyMatch{Identity: i, Caps: a.Caps, AuthenticatorID: a.ID, MintedInTenantID: a.MintedInTenantID,
-				MintedInTenantSlug: slug, MintedInTenantCreatedByMembershipID: createdBy}, ok, nil
+				HomeTenantID: f.homeOf(a.Authenticator)}, ok, nil
 		}
 	}
 
@@ -1007,7 +1018,6 @@ func (f *fakeIdentity) PublicKeysOf(_ context.Context, username string) (postgre
 	var keys []postgres.PublicKey
 	for _, a := range f.auths {
 		if a.IdentityID == i.ID && a.Kind == "public_key" {
-			slug, createdBy := f.mintedInTenantDetails(a.MintedInTenantID)
 			// Mirrors the real store's `expires_at IS NOT NULL AND
 			// expires_at < now()` (postgres/identity.go) — without this the
 			// fake answered every key live regardless of ExpiresAt, and a
@@ -1015,7 +1025,7 @@ func (f *fakeIdentity) PublicKeysOf(_ context.Context, username string) (postgre
 			// it would pass for the wrong reason.
 			expired := a.ExpiresAt != nil && a.ExpiresAt.Before(time.Now())
 			keys = append(keys, postgres.PublicKey{ID: a.ID, Alg: a.Alg, Material: a.material, Caps: a.Caps, Expired: expired, MintedInTenantID: a.MintedInTenantID,
-				MintedInTenantSlug: slug, MintedInTenantCreatedByMembershipID: createdBy})
+				HomeTenantID: f.homeOf(a.Authenticator)})
 		}
 	}
 
@@ -2343,21 +2353,21 @@ func TestIdentityV2Lifecycle(t *testing.T) {
 	exchange(t, ts, `{"assertion":"`+assertion.Sign(svcPriv, "pipeline", time.Now())+`"}`, http.StatusOK)
 
 	// Multi-tenant identity: other's admin seats bob too (existing
-	// identity joins — password untouched); bob must now choose.
+	// identity joins — password untouched). bob's password was set in
+	// acme: it still signs in there with no choice to make, and in other
+	// bob needs a credential made in other.
 	malloryTok, _ := exchange(t, ts, `{"username":"mallory","password":"pw"}`, http.StatusOK)
 	if resp = call(t, ts, http.MethodPost, "/api/v1/tenant/members", malloryTok, `{"username":"bob"}`); resp.StatusCode != http.StatusOK {
 		t.Fatalf("cross-tenant seat: %d", resp.StatusCode)
 	}
 
-	_, out = exchange(t, ts, `{"username":"bob","password":"hunter2"}`, http.StatusBadRequest)
-	if ms, _ := out["memberships"].([]any); len(ms) != 2 {
-		t.Fatalf("expected a 2-tenant choice, got %v", out)
+	_, out = exchange(t, ts, `{"username":"bob","password":"hunter2"}`, http.StatusOK)
+	if ms, _ := out["memberships"].([]any); out["tenant"] != "acme" || len(ms) != 1 || ms[0] != "acme" {
+		t.Fatalf("expected acme alone, got %v", out)
 	}
 
-	bobOther, out := exchange(t, ts, `{"username":"bob","password":"hunter2","tenant":"other"}`, http.StatusOK)
-	if out["tenant"] != "other" {
-		t.Fatalf("tenant choice ignored: %v", out)
-	}
+	exchange(t, ts, `{"username":"bob","password":"hunter2","tenant":"other"}`, http.StatusBadRequest)
+	bobOther := keypairToken(t, ts, "", "other", "bob", nil)
 
 	bob, _ = exchange(t, ts, `{"username":"bob","password":"hunter2","tenant":"acme"}`, http.StatusOK)
 

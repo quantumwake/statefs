@@ -240,9 +240,9 @@ func TestChangeLogEdges(t *testing.T) {
 
 	// A password set logs no hash.
 	must(call(t, ts, http.MethodPost, "/api/v1/tenant/members/bob/password", alice, `{"password":"n-Secret-7"}`), "password")
-	hash, _, _, _, _ := ids.PasswordOf(context.Background(), "bob")
-	if hash == "" || strings.Contains(logs.text(), hash) {
-		t.Fatalf("the log holds the password hash (hash %d bytes)", len(hash))
+	row, _, _ := ids.PasswordOf(context.Background(), "bob")
+	if row.Hash == "" || strings.Contains(logs.text(), row.Hash) {
+		t.Fatalf("the log holds the password hash (hash %d bytes)", len(row.Hash))
 	}
 
 	// A removal that removes nothing is not logged.

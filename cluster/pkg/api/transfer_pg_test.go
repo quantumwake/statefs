@@ -801,7 +801,7 @@ func TestTransferResumesAfterADirectoryRestart(t *testing.T) {
 	block := make(chan struct{})
 	r.fake.BlockImport = block
 	a := r.srv.NewTransferWorker()
-	a.Lease = 300 * time.Millisecond
+	a.Lease = time.Hour // the test ends it below, so no step depends on speed
 	a.PollEvery = 5 * time.Millisecond
 	ctx, stop := context.WithCancel(context.Background())
 	finished := make(chan struct{})
@@ -826,7 +826,7 @@ func TestTransferResumesAfterADirectoryRestart(t *testing.T) {
 
 	r.fake.BlockImport = nil
 	r.fake.ImportFn = r.importAndReport
-	time.Sleep(350 * time.Millisecond) // the lease ends
+	r.sqlExec(`UPDATE statefs_cluster_namespace_transfer SET lease_until = now() - interval '1 second' WHERE id = $1`, tr.ID) // the lease ends
 	done := r.drive(b, tr.ID)
 	if done.State != cluster.TransferDone {
 		t.Fatalf("state = %s (%s)", done.State, done.Error)
@@ -845,7 +845,7 @@ func TestTransferResumesAfterADirectoryRestart(t *testing.T) {
 
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
-	for i := 0; i < 400; i++ {
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); {
 		if ok() {
 			return
 		}

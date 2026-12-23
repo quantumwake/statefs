@@ -20,7 +20,7 @@ export const ROUTES = {
   admin: { label: 'administrator', tone: 'accent-bright' },
   sponsor: { label: 'sponsor', tone: 'electric' },
   operator_pin: { label: 'open to the organization', tone: 'text-muted' },
-  direct: { label: 'direct grant', tone: 'info-bright' },
+  direct: { label: 'set for this member', tone: 'info-bright' },
   team: { label: 'team', tone: 'warning-bright' },
   join: { label: 'joined', tone: 'text-label' },
 }
@@ -56,7 +56,7 @@ export function routeLabel(r) {
 export function replacedNote(item, r) {
   if (!r.replaced) return ''
   const direct = (item.routes || []).some((x) => x.type === 'direct' && !x.replaced)
-  return r.type !== 'direct' && direct ? '(replaced by the direct grant)' : '(replaced)'
+  return r.type !== 'direct' && direct ? '(replaced by what is set for this member)' : '(replaced)'
 }
 
 // NONE_WORDS: a direct grant of access none. It takes the seat out of what
@@ -127,7 +127,7 @@ export function seatGraph(username, items = [], more = false) {
 // namespaceGraph: view C.
 export function namespaceGraph(namespace, items = [], label = '', more = false) {
   const target = `n:${namespace}`
-  const nodes = [{ id: target, type: 'namespace', position: at, ...NODE.namespace, data: { label: label || namespace, root: true, sub: `${count(items.length, 'seat', more)} reach it` } }]
+  const nodes = [{ id: target, type: 'namespace', position: at, ...NODE.namespace, data: { label: label || namespace, root: true, sub: `${count(items.length, 'member', more)} can open it` } }]
   const edges = []
   const routes = new Set()
   for (const it of items) {
@@ -155,7 +155,7 @@ export function teamGraph(team, { seatKind = () => '', nsName = (id) => id, nsKi
   const seats = team?.seats || []
   const grants = team?.grants || []
   const root = `t:${team?.name}`
-  const nodes = [{ id: root, type: 'route', position: at, ...NODE.route, data: { route: 'team', label: `team ${team?.name}`, root: true, sub: `${count(seats.length, 'seat')} · ${count(grants.length, 'namespace')}` } }]
+  const nodes = [{ id: root, type: 'route', position: at, ...NODE.route, data: { route: 'team', label: `team ${team?.name}`, root: true, sub: `${count(seats.length, 'member')} · ${count(grants.length, 'namespace')}` } }]
   const edges = []
   for (const u of seats) {
     nodes.push({ id: `s:${u}`, type: 'seat', position: at, ...NODE.seat, data: { label: u, kind: seatKind(u), sub: '' } })

@@ -47,3 +47,4 @@ The kind demo turns the live tail on. The Helm chart turns it off until you set 
 
 - [python/follow](../../python/follow): the same follower in Python, with a cursor that survives a restart.
 - The client API: the package documentation in [client.go](../../../client/client.go), [events.go](../../../client/events.go) and [index.go](../../../client/index.go).
+- Allowed kinds ([RFC-0035](../../../docs/rfcs/cluster/RFC-0035-allowed-kinds.md)): `WriteKinds` says what this account may write in a namespace. An `Append` of another kind returns a `*KindNotAllowedError` with the row and the kind. The calls are in [allowedkinds.go](../../../client/allowedkinds.go).

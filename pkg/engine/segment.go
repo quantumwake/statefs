@@ -2,7 +2,9 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quantumwake/statefs/pkg/types"
@@ -44,7 +46,13 @@ type segment struct {
 	walMu     sync.Mutex
 	w         *wal.Writer
 	walClosed bool
-	rowStart  int64 // global row index of this segment's first row
+	// walFailed is set by the first write, sync or close of w that failed, and
+	// never cleared: the file is not a source of truth from then on
+	// (wal_failed.go). Atomic, because each append asks it with no lock.
+	// failReport logs that failure once.
+	walFailed  atomic.Bool
+	failReport sync.Once
+	rowStart   int64 // global row index of this segment's first row
 
 	state segState // ACTIVE while writable, SEALING once frozen; read/written under the ns write lock
 
@@ -148,8 +156,22 @@ func (s *segment) appendWAL(records []types.Record) (int64, error) {
 		return 0, errSegmentRetired
 	}
 
-	return s.w.Append(records)
+	n, err := s.w.Append(records)
+	return n, s.noteWAL(err)
 }
+
+// noteWAL marks the segment when err is a failure of its WAL file, and
+// answers err. The caller holds walMu.
+func (s *segment) noteWAL(err error) error {
+	if err != nil {
+		s.walFailed.Store(true)
+	}
+
+	return err
+}
+
+// failed reports whether the segment's WAL file failed (wal_failed.go).
+func (s *segment) failed() bool { return s.walFailed.Load() }
 
 // flush pushes buffered WAL bytes to the OS without an fsync (WALSync=off/rotate,
 // or the between-tick path of WALSync=interval). A retired segment has nothing
@@ -161,7 +183,7 @@ func (s *segment) flush() error {
 		return nil
 	}
 
-	return s.w.Flush()
+	return s.noteWAL(s.w.Flush())
 }
 
 // sync fsyncs the WAL and records the sync time (for the interval policy). The
@@ -175,7 +197,7 @@ func (s *segment) sync() error {
 	}
 
 	if err := s.w.Sync(); err != nil {
-		return err
+		return s.noteWAL(err)
 	}
 
 	s.lastSync = time.Now()
@@ -209,7 +231,7 @@ func (s *segment) closeWAL() error {
 	}
 
 	s.walClosed = true
-	return s.w.Close()
+	return s.noteWAL(s.w.Close())
 }
 
 // errSegmentRetired is an append on a segment whose WAL is closed. It cannot
@@ -228,6 +250,13 @@ func (s *segment) append(records []types.Record, payloadBytes int64) {
 	s.mu.Unlock()
 }
 
+// dropLast cuts the last n rows off a segment that recovery just built (one
+// batch, nothing reads it yet).
+func (s *segment) dropLast(n int) {
+	s.rowCount -= n
+	s.batches[0] = s.batches[0][:s.rowCount:s.rowCount]
+}
+
 // reserveWriteBudget adds n to this segment's cumulative write-budget
 // reservation (write_budget.go) — called once per accepted append,
 // alongside memBytes. See the writeBudgetBytes field comment for why it is
@@ -238,9 +267,9 @@ func (s *segment) reserveWriteBudget(n int64) {
 	s.mu.Unlock()
 }
 
-// releaseWriteBudget undoes a reserveWriteBudget call whose WAL write then
-// failed — the rows never became durable, so the reservation must not
-// outlive the failed attempt. appendWALLocked is the only caller.
+// releaseWriteBudget undoes a reserveWriteBudget call whose WAL write or sync
+// then failed — the rows were refused, so the reservation must not outlive
+// the failed attempt. appendWALLocked is the only caller.
 func (s *segment) releaseWriteBudget(n int64) {
 	s.mu.Lock()
 	s.writeBudgetBytes -= n
@@ -254,7 +283,7 @@ func (s *segment) releaseWriteBudget(n int64) {
 // releasing the same segment twice would not merely floor at zero, it would
 // subtract a live namespace's reservation and silently widen the budget for
 // every writer on the member. The seal path (retireHead) and the drop paths
-// (DeleteNamespace, TruncateToFork, adoptInstalledCoverage, a rotated-away
+// (DeleteNamespace, TruncateToFork, dropCoveredTail, a rotated-away
 // empty active) can genuinely race: the async sealer holds only sealMu, never
 // the per-namespace write lock the drop paths hold (wal_view.go's sealMu
 // comment). Pinned by TestWriteBudgetDeleteRacingSealReleasesOnce.
@@ -348,6 +377,11 @@ func (s *segment) snapshotRecords() ([]types.Record, int64, int, error) {
 	defer s.mu.RUnlock() // held through the pread so closeReader waits (no use-after-close)
 	if s.evicted {
 		recs, err := s.reader.ReadAt(0, int64(s.rowCount))
+		if err == nil && len(recs) != s.rowCount {
+			// A short answer would seal a block that claims rows it does not
+			// hold, and the WAL file with them would then go.
+			err = fmt.Errorf("wal file %s answers %d rows of %d", s.path(), len(recs), s.rowCount)
+		}
 		return recs, s.rowStart, s.rowCount, err
 	}
 	out := make([]types.Record, 0, s.rowCount)

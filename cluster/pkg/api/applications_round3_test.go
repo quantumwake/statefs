@@ -80,15 +80,8 @@ func TestPurgeRefusedWhileATenantStillLinks(t *testing.T) {
 // tenant's deletion — it dies with it (CASCADE), never falls back to the
 // legacy (NULL-stamped) reading that would let it keep exchanging.
 //
-// The identity is seated in a SECOND tenant on purpose. With only the
-// doomed seat, the exchange would answer 401 after the delete whatever
-// the credential did (no membership left to pick), and the test would
-// pass against the ON DELETE SET NULL it is meant to refute. With the
-// second seat, the pre-fix stamp goes dangling, reads back as "" — a
-// legacy, unconfined mint — and tenantSeatAcceptsCredential lets the key
-// into the surviving operator tenant, exactly as
-// TestOperatorMintedKeyStillEntersASecondOperatorTenant shows a LIVE
-// tenant's key doing. 401 here is the whole claim.
+// The identity is seated in a SECOND tenant on purpose: with a live seat
+// left, 401 can only mean that the key itself is gone.
 func TestTenantDeleteRevokesKeysMintedInIt(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 	opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"doomed-r3","display_name":"D","admin":{"username":"doomed-admin-r3","password":"pw"}}`)
@@ -101,8 +94,7 @@ func TestTenantDeleteRevokesKeysMintedInIt(t *testing.T) {
 
 	// SR-41: the key is minted while the service is seated only here (an
 	// admin mints for a member seated nowhere else); the second seat comes
-	// after, so the key crosses by the family rule, which is this test's
-	// subject.
+	// after. The key never acts there.
 	resp := call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators", admin, `{"username":"doomed-svc-r3","kind":"api_key","label":"k"}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("issue key through the doomed tenant: %d %s", resp.StatusCode, bodyOf(t, resp))
@@ -117,8 +109,8 @@ func TestTenantDeleteRevokesKeysMintedInIt(t *testing.T) {
 	}
 	decode(t, resp, &issued)
 
-	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"survivor-r3"}`, issued.Key)); resp.StatusCode != http.StatusOK {
-		t.Fatalf("the key must reach the sibling operator tenant while both live: %d, want 200 %s", resp.StatusCode, bodyOf(t, resp))
+	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"doomed-r3"}`, issued.Key)); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the key signs in where it was made: %d, want 200 %s", resp.StatusCode, bodyOf(t, resp))
 	}
 
 	if resp := opCall(t, ts, http.MethodDelete, "/api/v1/cluster/tenants/doomed-r3", ""); resp.StatusCode != http.StatusOK {
@@ -127,6 +119,47 @@ func TestTenantDeleteRevokesKeysMintedInIt(t *testing.T) {
 
 	if resp := call(t, ts, http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"api_key":%q,"tenant":"survivor-r3"}`, issued.Key)); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("key minted in a deleted tenant still exchanged: %d, want 401", resp.StatusCode)
+	}
+}
+
+// TestApplicationMakesAKeyInEachOfItsTenants: an agent the application
+// seated in two of its own tenants needs a key from each. The application
+// may make both, each acts in its own tenant, and the moment the agent has a
+// seat in a tenant of somebody else the application may make no more.
+func TestApplicationMakesAKeyInEachOfItsTenants(t *testing.T) {
+	ts, _, _ := identityHarness(t)
+	priv, _ := seatApplication(t, ts, "two-app", []string{"tenant.create", "member.create", "enroll.mint"})
+	_, tok, _ := exchangeApplication(t, ts, "two-app", priv, http.StatusOK)
+	keys := map[string]invitedKey{}
+	mint := func(tenant string) int {
+		t.Helper()
+		k := newInvitedKey(t)
+		keys[tenant] = k
+		resp := call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators?tenant="+tenant, tok,
+			fmt.Sprintf(`{"username":"two-agent","kind":"public_key","public_key":%q}`, k.b64))
+		return resp.StatusCode
+	}
+
+	for _, tenant := range []string{"two-one", "two-two"} {
+		wantStatus(t, call(t, ts, http.MethodPost, "/api/v1/cluster/tenants", tok,
+			fmt.Sprintf(`{"slug":%q,"admin":{"username":"two-admin","password":""}}`, tenant)), http.StatusOK, "create "+tenant)
+		wantStatus(t, call(t, ts, http.MethodPost, "/api/v1/tenant/members?tenant="+tenant, tok,
+			`{"username":"two-agent","kind":"agent"}`), http.StatusOK, "seat in "+tenant)
+		if got := mint(tenant); got != http.StatusOK {
+			t.Fatalf("mint in %s: %d, want 200", tenant, got)
+		}
+	}
+
+	for tenant, other := range map[string]string{"two-one": "two-two", "two-two": "two-one"} {
+		present := keys[tenant].of("two-agent")
+		exchange(t, ts, present(tenant), http.StatusOK)
+		exchange(t, ts, present(other), http.StatusBadRequest)
+	}
+
+	wantStatus(t, opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"two-foreign","admin":{"username":"two-boss","password":"b"}}`), http.StatusOK, "a tenant of the operator")
+	wantStatus(t, opCall(t, ts, http.MethodPost, "/api/v1/tenant/members?tenant=two-foreign", `{"username":"two-agent","kind":"agent"}`), http.StatusOK, "a seat there")
+	if got := mint("two-two"); got != http.StatusForbidden {
+		t.Fatalf("mint for an agent with a seat in the operator's tenant: %d, want 403", got)
 	}
 }
 

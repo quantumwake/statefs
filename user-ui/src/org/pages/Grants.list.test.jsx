@@ -4,8 +4,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, within, waitFor, act } from '@testing-library/react'
 import { ThemeProvider, defaultTheme } from '@quantumwake/terminal-ux-components'
 import { api, signOut } from '../../api'
+import { changeButton, noAccess, openChange, revoke, saveChoice } from '../../test/changeAccess'
 import { clear } from '../../lib/cache'
 import Grants from './Grants'
+import { accept as confirmIt } from '../../test/confirm'
 
 const NAMES = { 'n-orders': 'orders', 'n-alpha': 'alpha', 'n-zeta': 'zeta' }
 const row = (username, namespace, source, access, more = {}) => ({ membership_id: 'm-' + username, username, namespace, source, access, kinds: [], ...more })
@@ -269,7 +271,7 @@ describe('the sort', () => {
 })
 
 describe('an action never moves a row', () => {
-  const accept = async () => fireEvent.click(await screen.findByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+  const accept = () => waitFor(() => confirmIt())
   const open = (name) => { const b = screen.getByRole('button', { name }); if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b); return document.getElementById(b.getAttribute('aria-controls')) }
 
   it('a row that changes keeps its index, is marked, and shows the result line', async () => {
@@ -277,30 +279,53 @@ describe('an action never moves a row', () => {
     show(); await ready()
     const before = order()
     expect(before.indexOf('ana on orders')).toBe(4)
-    fireEvent.click(within(open('ana on orders')).getByRole('button', { name: 'No access for ana here' }))
+    await noAccess(open('ana on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('ana on orders')).getByText('No access')).toBeTruthy())
     // sorted fresh, a none would come first; held, it stays at index 4
     expect(order()).toEqual(before)
     expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy()
     const details = open('ana on orders')
-    expect(details.querySelector('[data-result]').textContent).toContain('ana now has a direct no-access grant here.')
+    await waitFor(() => expect(details.querySelector('[data-result]').textContent).toContain('Saved only for ana.')) // the line comes after the list
     // the address does not change
     expect(search()).toBe('?sort=access')
+  })
+
+  it('Read from the window: the directory gets it, the row stays, is marked, and says the result', async () => {
+    const ctx = show(); await ready()
+    const before = order()
+    await saveChoice(await openChange(open('ana on orders')), 'Read')
+    await waitFor(() => expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy(), { timeout: 4000 })
+    expect(within(rowEl('ana on orders')).getByText('Read')).toBeTruthy()
+    expect(order()).toEqual(before)
+    expect(global.fetch.mock.calls.filter(([, i]) => i?.method === 'POST' && i.body?.includes('orders')).map(([, i]) => JSON.parse(i.body))).toEqual([{ username: 'ana', namespace: 'n-orders', access: 'read' }])
+    await waitFor(() => expect(open('ana on orders').querySelector('[data-result]')?.textContent).toContain('Saved only for ana.'), { timeout: 4000 })
+    expect(ctx.log).toHaveBeenCalledWith('ana can read orders')
+  })
+
+  it('a save that the directory refuses: the window stays with the reason, and nothing says it worked', async () => {
+    const ctx = show(); await ready()
+    const real = global.fetch
+    global.fetch = vi.fn(async (url, init = {}) => (init.method === 'POST' ? { ok: false, status: 403, json: async () => ({ error: 'an administrator changes this' }) } : real(url, init)))
+    const win = await openChange(open('ana on orders'))
+    await saveChoice(win, 'Read')
+    expect((await win.findByRole('alert')).textContent).toContain('an administrator changes this')
+    expect(ctx.log).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-result]')).toBeNull()
   })
 
   it('a row that is gone stays where it was, as Removed, with the result line and no actions', async () => {
     show(); await ready()
     const before = order()
     const at = before.indexOf('eve on orders')
-    fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('eve on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy())
     expect(order()).toEqual(before)
     expect(order().indexOf('eve on orders')).toBe(at)
     const details = open('eve on orders')
-    expect(details.querySelector('[data-result]').textContent).toContain('eve no longer has a direct grant here.')
-    expect(within(details).queryByRole('button', { name: 'Revoke' })).toBeNull()
+    await waitFor(() => expect(details.querySelector('[data-result]').textContent).toContain('Nothing is set for eve here now.')) // the line comes after the list
+    expect(changeButton(details)).toBeNull()
     expect(details.textContent).toContain('This grant is removed.')
   })
 
@@ -309,7 +334,7 @@ describe('an action never moves a row', () => {
     chip('Access', 'Write')
     const before = order()
     expect(before).toEqual(['ana on orders', 'dee on alpha', 'eve on orders'])
-    fireEvent.click(within(open('ana on orders')).getByRole('button', { name: 'No access for ana here' }))
+    await noAccess(open('ana on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy())
     expect(order()).toEqual(before)
@@ -319,7 +344,7 @@ describe('an action never moves a row', () => {
 
   it('a sort after an action puts the rows in the new order; a reload starts fresh', async () => {
     show(); await ready()
-    fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('eve on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy())
     sortBy('Namespace')
@@ -393,19 +418,19 @@ describe('the last used column', () => {
 const SLOW = { timeout: 4000 }
 
 describe('the review of the rework (F1–F4, F8)', () => {
-  const accept = async () => fireEvent.click(await screen.findByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+  const accept = () => waitFor(() => confirmIt())
   const open = (name) => { const b = screen.getByRole('button', { name }); if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b); return document.getElementById(b.getAttribute('aria-controls')) }
   const line = (name) => open(name).querySelector('[data-result]')?.textContent || ''
   const notice = () => screen.queryAllByRole('status').map((s) => s.textContent).join(' ')
 
   it('F1: a result line goes when another action starts in the row, and does not come back with the new answer', async () => {
     const ctx = show(); await ready()
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
-    expect(notice()).toContain('cy no longer has a direct grant here.')
-    // Change in the same row: the dialog is the shell's; the line goes at once
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Change' }))
+    await waitFor(() => expect(line('cy on orders')).toContain('Nothing is set for cy here now.'), SLOW)
+    expect(notice()).toContain('Nothing is set for cy here now.')
+    // The types of posts in the same row: the dialog is the shell's; the line goes at once
+    fireEvent.click((await openChange(open('cy on orders'))).getByRole('button', { name: 'Types of posts and limits' }))
     expect(ctx.changeGrant).toHaveBeenCalled()
     expect(line('cy on orders')).toBe('')
     // the dialog gives cy write: a new answer; the old line stays gone
@@ -413,28 +438,28 @@ describe('the review of the rework (F1–F4, F8)', () => {
     ctx.reread(1)
     await waitFor(() => expect(within(rowEl('cy on orders')).getByText('Write')).toBeTruthy(), SLOW)
     expect(line('cy on orders')).toBe('')
-    expect(notice()).not.toContain('no longer has a direct grant')
+    expect(notice()).not.toContain('Nothing is set for')
   })
 
   it('F1: a result line goes when a later answer changes the row (granted again from the Grant access dialog)', async () => {
     const ctx = show(); await ready()
-    fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('eve on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy(), SLOW)
-    expect(line('eve on orders')).toContain('eve no longer has a direct grant here.')
+    await waitFor(() => expect(line('eve on orders')).toContain('Nothing is set for eve here now.'), SLOW) // the line comes after the list
     // the same grant again: only the Removed mark tells the rows apart (N22)
     G = [...G, row('eve', 'n-orders', 'direct', 'write')]
     ctx.reread(1)
     await waitFor(() => expect(within(rowEl('eve on orders')).queryByText('Removed')).toBeNull(), SLOW)
     expect(line('eve on orders')).toBe('')
-    expect(notice()).not.toContain('eve no longer has')
+    expect(notice()).not.toContain('Nothing is set for eve')
   })
 
   it('F1: a sort ends the hold, and the line with it', async () => {
     show(); await ready()
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
+    await waitFor(() => expect(line('cy on orders')).toContain('Nothing is set for cy here now.'), SLOW)
     sortBy('Namespace')
     expect(line('cy on orders')).toBe('')
     sortBy('Namespace')
@@ -468,7 +493,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
   it('F4: a changed row that the filters no longer match says why it stays', async () => {
     show(); await ready()
     chip('Access', 'Write')
-    fireEvent.click(within(open('ana on orders')).getByRole('button', { name: 'No access for ana here' }))
+    await noAccess(open('ana on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('ana on orders')).getByText('Changed')).toBeTruthy(), SLOW)
     expect(open('ana on orders').textContent).toContain('This row no longer matches the filters.')
@@ -488,7 +513,7 @@ describe('the review of the rework (F1–F4, F8)', () => {
 })
 
 describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
-  const accept = async () => fireEvent.click(await screen.findByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
+  const accept = () => waitFor(() => confirmIt())
   const open = (name) => { const b = screen.getByRole('button', { name }); if (b.getAttribute('aria-expanded') !== 'true') fireEvent.click(b); return document.getElementById(b.getAttribute('aria-controls')) }
   const line = (name) => open(name).querySelector('[data-result]')?.textContent || ''
   const notice = () => screen.queryAllByRole('status').map((s) => s.textContent).join(' ')
@@ -502,23 +527,23 @@ describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
 
   it('N3, N21: a new action in a row clears the line at once, and its own line then shows', async () => {
     show(); await ready()
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'No access for cy here' }))
+    await waitFor(() => expect(line('cy on orders')).toContain('Nothing is set for cy here now.'), SLOW)
+    await noAccess(open('cy on orders'))
     expect(line('cy on orders')).toBe('')
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy now has a direct no-access grant here.'), SLOW)
+    await waitFor(() => expect(line('cy on orders')).toContain('Saved only for cy.'), SLOW)
   })
 
   it('gen: a line of an earlier hold does not come back in a new hold', async () => {
     show(); await ready()
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(line('cy on orders')).toContain('cy no longer has a direct grant here.'), SLOW)
+    await waitFor(() => expect(line('cy on orders')).toContain('Nothing is set for cy here now.'), SLOW)
     sortBy('Namespace')
     // a new hold: an action in another row
-    fireEvent.click(within(open('eve on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('eve on orders'))
     await accept()
     await waitFor(() => expect(within(rowEl('eve on orders')).getByText('Removed')).toBeTruthy(), SLOW)
     expect(line('cy on orders')).toBe('')
@@ -526,14 +551,14 @@ describe('the re-check of #72 (N1–N7, the surviving mutants)', () => {
 
   it('N7: a failed action after a success shows in the page notice', async () => {
     show(); await ready()
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'Revoke' }))
+    await revoke(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(notice()).toContain('cy no longer has a direct grant here.'), SLOW)
+    await waitFor(() => expect(notice()).toContain('Nothing is set for cy here now.'), SLOW)
     const was = global.fetch
     global.fetch = vi.fn(async (url, init = {}) => (init.method === 'POST' && String(url).includes('/api/v1/tenant/grants') ? { ok: false, status: 500, json: async () => ({ error: 'boom' }) } : was(url, init)))
-    fireEvent.click(within(open('cy on orders')).getByRole('button', { name: 'No access for cy here' }))
+    await noAccess(open('cy on orders'))
     await accept()
-    await waitFor(() => expect(notice()).toContain('failed'), SLOW)
+    await waitFor(() => expect(notice()).toContain('Not changed: '), SLOW)
   })
 
   it('N4: a new grant that the filters hide is named in a note', async () => {

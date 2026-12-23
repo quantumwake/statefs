@@ -7,13 +7,13 @@ import { api } from '../api'
 
 export const wrap = (el) => <ThemeProvider theme={defaultTheme}>{el}</ThemeProvider>
 
-export function directory(who, { admin = who === 'alice', routes = {} } = {}) {
+export function directory(who, { admin = who === 'alice', caps = ['read', 'write', 'own', 'manage'], routes = {} } = {}) {
   const calls = []
   global.fetch = vi.fn(async (url, init = {}) => {
     const u = new URL(url, 'http://x')
     const body = init.body ? JSON.parse(init.body) : undefined
     const ok = (out) => ({ ok: true, status: 200, json: async () => out })
-    if (u.pathname === '/auth/token') return ok({ token: 't', tenant: 'acme', claims: { sub: who, tenant: 'acme', membership: 'm-' + who, is_admin: admin, caps: ['read', 'write', 'own', 'manage'] } })
+    if (u.pathname === '/auth/token') return ok({ token: 't', tenant: 'acme', claims: { sub: who, tenant: 'acme', membership: 'm-' + who, is_admin: admin, caps } })
     calls.push([init.method || 'GET', u.pathname + u.search, body])
     const hit = routes[u.pathname + u.search] ?? routes[u.pathname]
     if (typeof hit === 'function') {

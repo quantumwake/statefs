@@ -48,3 +48,10 @@ export function useReveal(kind, linked, ready = true) {
     document.getElementById(rowId(kind, linked))?.scrollIntoView?.({ block: 'start' })
   }, [kind, linked, ready, nonce])
 }
+
+// focusRow: a button inside a row that a window takes away leaves keyboard focus
+// on the page. It goes to the row that held the button.
+export function focusRow(kind, id) {
+  const row = document.getElementById(rowId(kind, id))
+  ;(row?.querySelector('button[aria-expanded]') || row)?.focus()
+}
