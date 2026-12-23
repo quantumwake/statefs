@@ -91,9 +91,9 @@ const (
 	// A quarter of the member-wide cap: enough for a busy seat's own
 	// conversations, far short of the whole member.
 	defaultEventsMaxPerIdentity = 64
-	// The member-wide cap. One tenant is not refused while the member has
-	// a free slot.
-	defaultEventsMaxPerTenant = defaultEventsMaxStreams
+	// Three quarters of the member-wide cap, taken from that cap. The
+	// remaining quarter stays free for other tenants.
+	defaultEventsMaxPerTenant = defaultEventsMaxStreams - defaultEventsMaxStreams/4
 	defaultEventsWriteTimeout = 10 * time.Second
 	defaultEventsHeartbeat    = 15 * time.Second
 	defaultEventsBatch        = 256

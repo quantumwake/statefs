@@ -347,3 +347,36 @@ func TestARefusedTenantKeepsTheShare(t *testing.T) {
 		t.Fatalf("tryAdmit after the total refusal = %v", err)
 	}
 }
+
+// The relief hold ends. After it, a lone tenant is not on the tenant share.
+func TestTheReliefHoldEnds(t *testing.T) {
+	b := newWriteBudgetWithShares(100, 100, 50)
+	full := writeHolder{identity: "alice", tenant: "acme"}
+	if err := b.tryAdmit(100, full); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.tryAdmit(1, writeHolder{identity: "bob", tenant: "other"}); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("a full member = %v", err)
+	}
+	b.release(reservationOf(40, full))
+	b.mu.Lock()
+	b.refusedUntil["other"] = time.Now().Add(-time.Second)
+	applies := b.tenantShareApplies("acme")
+	b.mu.Unlock()
+	if applies {
+		t.Fatal("the relief hold did not end")
+	}
+}
+
+// The identity share still refuses past the high mark when the tenant share
+// is the whole budget.
+func TestTheIdentityShareRefusesPastTheHighMark(t *testing.T) {
+	b := newWriteBudgetWithShares(800, 400, 800)
+	alice := writeHolder{identity: "alice", tenant: "acme"}
+	if err := b.tryAdmit(500, alice); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.tryAdmit(150, alice); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("past the identity share = %v", err)
+	}
+}

@@ -115,7 +115,7 @@
 //	               minutes-long stream barely registers on — this bounds what
 //	               it HOLDS, so one identity cannot starve other tenants
 //	MEMBER_EVENTS_MAX_PER_TENANT  live tails one tenant may hold at once
-//	               (default the member-wide cap; 0 = unbounded)
+//	               (default three quarters of the member-wide cap; 0 = unbounded)
 //	MEMBER_EVENTS_WRITE_TIMEOUT  a reader slower than this is dropped (default 10s)
 //	MEMBER_EVENTS_HEARTBEAT  idle `head` event cadence (default 15s)
 //	MEMBER_EVENTS_MAX_LIFE  the longest a stream may live where there is no

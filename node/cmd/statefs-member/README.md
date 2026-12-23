@@ -79,7 +79,7 @@ Limits and admission (over a limit the member answers 413, or 429 with `Retry-Af
 | `MEMBER_EVENTS_MAX_STREAMS` | `256` | live tails member-wide; `0` leaves the route unregistered (404) |
 | `MEMBER_EVENTS_MAX_PER_NAMESPACE` | `32` | live tails per namespace; `0` = no cap |
 | `MEMBER_EVENTS_MAX_PER_IDENTITY` | `64` | live tails one ticket subject may hold; `0` = unbounded |
-| `MEMBER_EVENTS_MAX_PER_TENANT` | the member-wide cap | live tails one tenant may hold; `0` = unbounded |
+| `MEMBER_EVENTS_MAX_PER_TENANT` | three quarters of the member-wide cap | live tails one tenant may hold; `0` = unbounded |
 | `BLOCK_LOAD_IDENTITY_SHARE_BYTES` | one eighth of `BLOCK_LOAD_BUDGET_BYTES` | tail bytes one identity may hold; `0` is not accepted |
 | `BLOCK_LOAD_TENANT_SHARE_BYTES` | one quarter of `BLOCK_LOAD_BUDGET_BYTES` | tail bytes one tenant may hold; `0` is not accepted |
 | `WRITE_IDENTITY_SHARE_BYTES` | two segment maxima plus one append | unsealed bytes one identity may hold; `0` is not accepted |

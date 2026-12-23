@@ -41,9 +41,9 @@
   admitted. One tenant alone may use the write budget. A tenant the member
   total refused counts as another tenant for the relief hold, so the tenant
   that filled the member does not take the freed room straight back.
-- The default cap on one tenant's live tails is the member-wide cap. A
-  refused append does not seal again while a failed seal still holds that
-  namespace.
+- The default cap on one tenant's live tails is three quarters of the
+  member-wide cap. A refused append does not seal again while a failed
+  seal still holds that namespace.
 
 ### Fixed
 
