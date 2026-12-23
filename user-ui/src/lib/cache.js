@@ -87,10 +87,11 @@ export async function load(key, fetcher) {
   }
 }
 
-// invalidate re-reads every cached key that starts with prefix.
-export function invalidate(prefix = '') {
+// invalidate re-reads every cached key that starts with prefix, but not the
+// keys that start with `except` (when it is given).
+export function invalidate(prefix = '', except = '') {
   for (const [key, fetcher] of [...fetchers]) {
-    if (key.startsWith(prefix)) load(key, fetcher)
+    if (key.startsWith(prefix) && !(except && key.startsWith(except))) load(key, fetcher)
   }
 }
 

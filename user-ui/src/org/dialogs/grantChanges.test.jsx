@@ -145,7 +145,7 @@ describe('the window is closed while a save runs, then opened for another target
     f.show({ kind: 'grant', username: 'bob', namespace: 'n-b', label: 'beta' })
     await screen.findByText('What can bob do in beta?')
     await act(async () => { free(); await new Promise((r) => setTimeout(r, 50)) })
-    expect(steps()[1]).toBe('Seat, bob')
+    expect(steps()[1]).toBe('Member, bob')
     expect(f.onClose).not.toHaveBeenCalled()
     expect(saved).toEqual([]) // dave was next: the window was closed before
     expect(log).toHaveBeenCalledWith('The window was closed. Not saved for dave')

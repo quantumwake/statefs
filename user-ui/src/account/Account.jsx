@@ -78,7 +78,7 @@ function CreateDialog({ open, account, onClose, onCreated }) {
   return (
     <TerminalDialog isOpen={open} onClose={close} title="Create an organization" width="min(92vw, 30rem)">
       <div className="grid gap-3 p-1">
-        <p className={muted}>You become its admin: invite people, seat services, share namespaces.</p>
+        <p className={muted}>You become its admin: invite people, add services, share namespaces.</p>
         <Field title="Name"><TerminalInput autoFocus placeholder="Acme Research" value={name} disabled={blocked} onChange={(e) => { setName(e.target.value); setErr('') }} onKeyDown={(e) => e.key === 'Enter' && create()} /></Field>
         <Field title="Short name (optional — used in links and the SDK)"><TerminalInput placeholder="generated from the name" value={slug} disabled={blocked} onChange={(e) => { setSlug(e.target.value.toLowerCase()); setErr('') }} onKeyDown={(e) => e.key === 'Enter' && create()} /></Field>
         {quotaWords(account) && <p className={muted}>{quotaWords(account)}</p>}
@@ -207,7 +207,7 @@ function Choices({ onCreate, onJoin }) {
   return (
     <PanelGrid padding={0}>
       <ActionCard tone="card" span={6} icon={<Plus className="h-[18px] w-[18px]" />} title="Create an organization"
-        description="Start your own. You become its admin: invite people, seat services, share namespaces."
+        description="Start your own. You become its admin: invite people, add services, share namespaces."
         action="Create" onClick={onCreate} />
       <ActionCard tone="card" span={6} icon={<Link2 className="h-[18px] w-[18px]" />} title="Join an existing organization"
         description="Someone invited you? Paste the invitation link or the code they sent."

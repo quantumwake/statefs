@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from statefs_client import Client, StatefsError, TooLargeError
+from statefs_client import Client, ExportCutError, StatefsError, TooLargeError
 
 PARQUET = b"PAR1" + b"x" * 5000 + b"PAR1"
 
@@ -47,9 +47,13 @@ class QueryStub(BaseHTTPRequestHandler):
             lines = b'{"i":0,"e":"login"}\n{"i":1,"e":"click"}\n'
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
-            self.send_header("Content-Length", str(len(lines)))
+            # A cut answer: promise more lines than are sent, then close.
+            self.send_header("Content-Length", str(len(lines) + (100 if "cut" in sql else 0)))
             self.end_headers()
             self.wfile.write(lines)
+            self.wfile.flush()
+            if "cut" in sql:
+                self.close_connection = True
             return
 
         if self.path == "/api/v1/query/export":
@@ -97,6 +101,13 @@ def test_query_rows_refusal(client):
         list(client.query_rows("ns-1", "SELECT huge FROM rows"))
 
 
+def test_query_rows_cut_is_an_error(client):
+    """Every whole line arrived, but not the whole answer: under urllib3
+    1.x as under 2.x this must not read as the complete result."""
+    with pytest.raises(StatefsError, match="cut"):
+        list(client.query_rows("ns-1", "SELECT cut FROM rows"))
+
+
 def test_export_writes_the_file(client, tmp_path):
     seen = []
     out = str(tmp_path / "out.parquet")
@@ -110,7 +121,7 @@ def test_export_writes_the_file(client, tmp_path):
 @pytest.mark.parametrize("sql", ["SELECT cut FROM rows", "SELECT nofooter FROM rows"])
 def test_export_cut_leaves_no_file(client, tmp_path, sql):
     out = str(tmp_path / "out.parquet")
-    with pytest.raises(StatefsError):
+    with pytest.raises(ExportCutError):
         client.export("ns-1", sql, out)
 
     assert not os.path.exists(out)

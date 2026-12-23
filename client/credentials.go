@@ -157,7 +157,7 @@ func (c *Client) exchange(ctx context.Context) (string, time.Time, error) {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.sendProof(req)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -176,7 +176,7 @@ func (c *Client) exchange(ctx context.Context) (string, time.Time, error) {
 			return c.Credentials.APIKey, time.Time{}, nil
 		}
 
-		return "", time.Time{}, fmt.Errorf("token exchange: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return "", time.Time{}, fmt.Errorf("token exchange: HTTP %d: %s", resp.StatusCode, Printable(strings.TrimSpace(string(msg))))
 	}
 
 	var out struct {
@@ -254,7 +254,7 @@ func (c *Client) Whoami(ctx context.Context) (Whoami, error) {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.HTTP.Do(req)
+	resp, err := c.sendProof(req)
 	if err != nil {
 		return Whoami{}, err
 	}
@@ -262,7 +262,7 @@ func (c *Client) Whoami(ctx context.Context) (Whoami, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return Whoami{}, fmt.Errorf("token exchange: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+		return Whoami{}, fmt.Errorf("token exchange: HTTP %d: %s", resp.StatusCode, Printable(strings.TrimSpace(string(msg))))
 	}
 
 	var out Whoami

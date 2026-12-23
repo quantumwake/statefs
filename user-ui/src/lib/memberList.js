@@ -23,7 +23,7 @@ export const KINDS = ['person', 'agent', 'service', 'application']
 export const KIND_PLURAL = { person: 'People', agent: 'Agents', service: 'Services', application: 'Applications' }
 const ROLES = ['admin', 'member']
 const SORTS = ['name', 'kind', 'seated', 'sponsored']
-export const SORT_WORD = { name: 'Name', kind: 'Kind', seated: 'Seated', sponsored: 'Seats sponsored' }
+export const SORT_WORD = { name: 'Name', kind: 'Kind', seated: 'Added', sponsored: 'Members sponsored' }
 
 export const NO_FILTERS = { kind: '', sponsor: '', role: '', q: '' }
 

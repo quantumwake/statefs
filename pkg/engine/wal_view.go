@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -135,6 +136,13 @@ type nsHandle struct {
 	// namespace and stops a hot namespace from monopolizing the worker pool.
 	sealQueued atomic.Bool
 
+	// reliefHold is the UnixNano time before which the write-budget relief
+	// leaves this namespace alone (budget_relief.go), because a seal of its
+	// FIFO head failed or its active segment could not be rotated. 0 = no
+	// failure. A head that seals clears it. The age sweep does not look at
+	// it: it retries each pending head on each sweep.
+	reliefHold atomic.Int64
+
 	// WAL retention slot (seam 2a.2, see replica_retention.go). floorSet marks a
 	// registered replication slot: retireHead then RETAINS sealed segments' WAL
 	// files (in retained, FIFO by rowStart) instead of deleting them, until the
@@ -203,6 +211,9 @@ func (e *Engine) drainSeals(ctx context.Context, namespace string, h *nsHandle) 
 	attempts := 0
 	for {
 		progressed, err := e.sealHead(ctx, namespace, h)
+		if errors.Is(err, ErrWALDamaged) {
+			return // it waits for an operator; recovery logged it
+		}
 		if err != nil {
 			attempts++
 			if attempts >= maxSealAttempts {
@@ -230,11 +241,21 @@ func (e *Engine) sealHead(ctx context.Context, namespace string, h *nsHandle) (b
 	h.sealMu.Lock()
 	defer h.sealMu.Unlock()
 
+	// A seal can run on the request of a client. When the client leaves during
+	// the commit, SQLite answers an error for a block that is in the manifest,
+	// and the next try would insert the same rows again.
+	ctx = context.WithoutCancel(ctx)
+
 	v := h.view.Load()
 	if v == nil || len(v.pending) == 0 {
 		return false, nil
 	}
 	head := v.pending[0]
+	if err := e.behindDamage(namespace, head); err != nil {
+		h.holdRelief()
+		return false, err
+	}
+
 	if e.beforeSeal != nil {
 		e.beforeSeal() // test seam: hold the head in the SEALING state
 	}
@@ -242,9 +263,11 @@ func (e *Engine) sealHead(ctx context.Context, namespace string, h *nsHandle) (b
 		if e.metrics != nil {
 			e.metrics.SealFails.Add(1)
 		}
+		h.holdRelief()
 		return false, err
 	}
 	e.retireHead(namespace, h, head)
+	h.reliefHold.Store(0)
 	if e.metrics != nil {
 		e.metrics.Seals.Add(1)
 	}
@@ -282,6 +305,26 @@ func (e *Engine) sealSegmentToBlock(ctx context.Context, namespace string, seg *
 		}
 	}
 
+	// Only the rows that no block has: an installed block of the leader, or a
+	// try that committed and still answered an error, can hold some already.
+	unsealed, err := e.rowsInNoBlock(ctx, namespace, rowStart, rowStart+int64(rowCount))
+	if err != nil {
+		return fmt.Errorf("seal: %w", err)
+	}
+
+	for _, r := range unsealed {
+		if err := e.sealRows(ctx, namespace, r.Start, records[r.Start-rowStart:r.End-rowStart]); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// sealRows writes records, which start at position rowStart, as one block and
+// commits it.
+func (e *Engine) sealRows(ctx context.Context, namespace string, rowStart int64, records []types.Record) error {
+	rowCount := len(records)
 	blockID := uuid.New().String()
 	path := blockPath(namespace, blockID)
 	written, err := e.streamSealBlock(ctx, namespace, path, records)
@@ -431,11 +474,20 @@ func (e *Engine) retireHead(namespace string, h *nsHandle, head *segment) {
 	// replication floor already covers is deleted, never retained.
 	rows := head.rows() // stable: the segment is frozen
 	retain := h.retainDecision(head.startRow() + int64(rows) - 1)
+	walPath := head.path()
 	if retain {
-		walPath := head.path()
 		if err := head.closeWAL(); err != nil {
 			e.logger.Warn("wal: close on seal failed", "namespace", namespace, "error", err)
 		}
+	}
+	// A file whose write, sync or close failed is not kept: a follower that
+	// needs its rows gets the block instead (wal_failed.go).
+	if head.failed() {
+		retain = false
+		e.logger.Info("wal: sealed the rows of a failed wal file from memory",
+			"namespace", namespace, "path", walPath, "row_start", head.startRow(), "rows", rows)
+	}
+	if retain {
 		h.appendRetained(&retainedSeg{path: walPath, rowStart: head.startRow(), rowCount: rows})
 	}
 
@@ -450,7 +502,6 @@ func (e *Engine) retireHead(namespace string, h *nsHandle, head *segment) {
 	if retain {
 		return
 	}
-	walPath := head.path()
 	if err := head.closeWAL(); err != nil {
 		e.logger.Warn("wal: close on seal failed", "namespace", namespace, "error", err)
 	}

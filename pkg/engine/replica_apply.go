@@ -102,6 +102,10 @@ func (e *Engine) AppendAtSince(
 		return nil, ErrNamespaceDeleted
 	}
 
+	if err := e.WALDamage(namespace); err != nil {
+		return nil, err
+	}
+
 	h, _ := e.nsHandleFor(namespace, true)
 	active, err := e.ensureActive(ctx, namespace, h)
 	if err != nil {

@@ -30,7 +30,7 @@ describe('a direct none', () => {
   })
 
   it('the team route it hides says it is replaced by the direct grant', () => {
-    expect(replacedNote(kay[0], kay[0].routes[1])).toBe('(replaced by the direct grant)')
+    expect(replacedNote(kay[0], kay[0].routes[1])).toBe('(replaced by what is set for this member)')
   })
 
   it('marks the none edge on the route to the namespace and on the seat to the route, and the team edge as replaced', () => {
@@ -94,7 +94,7 @@ describe('view A: one seat', () => {
 
   it('gives a route type it does not know its own card, never the direct grant\'s', () => {
     const g = seatGraph('x', [{ namespace: 'n', effective: { access: 'write' }, routes: [{ type: 'direct', access: 'read' }, { type: 'break_glass', access: 'write' }] }])
-    expect(g.nodes.filter((n) => n.type === 'route').map((n) => n.data.label)).toEqual(['direct grant', 'other route (break_glass)'])
+    expect(g.nodes.filter((n) => n.type === 'route').map((n) => n.data.label)).toEqual(['set for this member', 'other route (break_glass)'])
     const ids = g.edges.map((e) => e.id)
     expect(new Set(ids).size).toBe(ids.length)
   })
@@ -112,7 +112,7 @@ describe('view A: one seat', () => {
     expect(seatGraph('fay', []).nodes).toEqual([expect.objectContaining({ id: 's:fay', data: expect.objectContaining({ sub: '0 namespaces' }) })])
     expect(seatGraph('x', [ana[1]]).nodes[0].data.sub).toBe('1 namespace')
     expect(seatGraph('x', [ana[1]], true).nodes[0].data.sub).toBe('1+ namespaces')
-    expect(namespaceGraph('orders', [], '', true).nodes[0].data.sub).toBe('0+ seats reach it')
+    expect(namespaceGraph('orders', [], '', true).nodes[0].data.sub).toBe('0+ members can open it')
   })
 })
 
@@ -140,12 +140,12 @@ describe('view C: one namespace', () => {
 
   it('titles the namespace and counts the seats', () => {
     const root = namespaceGraph('orders', orders, 'Orders').nodes[0]
-    expect(root.data).toMatchObject({ label: 'Orders', root: true, sub: '5 seats reach it' })
+    expect(root.data).toMatchObject({ label: 'Orders', root: true, sub: '5 members can open it' })
   })
 })
 
 it('names the direct grant only when one replaced the route', () => {
-  expect(replacedNote(dee[0], dee[0].routes[1])).toBe('(replaced by the direct grant)')
+  expect(replacedNote(dee[0], dee[0].routes[1])).toBe('(replaced by what is set for this member)')
   expect(replacedNote(dee[0], dee[0].routes[0])).toBe('')
   const other = { routes: [{ type: 'sponsor', via: 'x', access: 'read', replaced: true }, { type: 'owner', access: 'write' }] }
   expect(replacedNote(other, other.routes[0])).toBe('(replaced)')

@@ -615,8 +615,8 @@ Make the key:
 
 1. Sign in at `https://home.<instance>.<parent domain>` through the provider.
 2. Open the organization that your account made.
-3. Open Credentials. Select **Add a credential for me**.
-4. Choose an API key. Copy it. The console shows it one time.
+3. Open Credentials. Select **Add a sign-in key for me**.
+4. Choose **Make a key now**. Copy the key. The console shows it one time.
 5. On the computer of the job, log in with the key. The CLI asks for it:
 
    ```bash

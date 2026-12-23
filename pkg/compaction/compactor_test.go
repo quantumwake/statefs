@@ -479,18 +479,29 @@ func TestCompact_AgeDisabledWhenZero(t *testing.T) {
 // planMerge: respects MaxRowsPerFile
 // ---------------------------------------------------------------------------
 
+// inRow gives the blocks positions, one after the other.
+func inRow(blocks ...*types.Block) []*types.Block {
+	next := int64(0)
+	for _, b := range blocks {
+		b.RowStart, b.RowEnd = next, next+int64(b.RowCount)-1
+		next = b.RowEnd + 1
+	}
+
+	return blocks
+}
+
 func TestPlanMerge_SplitsIntoBatches(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.MaxRowsPerFile = 5
 
 	c := &Compactor{config: cfg}
 
-	blocks := []*types.Block{
-		{ID: "1", RowCount: 2},
-		{ID: "2", RowCount: 2},
-		{ID: "3", RowCount: 2},
-		{ID: "4", RowCount: 2},
-	}
+	blocks := inRow(
+		&types.Block{ID: "1", RowCount: 2},
+		&types.Block{ID: "2", RowCount: 2},
+		&types.Block{ID: "3", RowCount: 2},
+		&types.Block{ID: "4", RowCount: 2},
+	)
 
 	batches := c.planMerge(context.Background(), blocks)
 	// 2+2=4 fits in 5, next 2+2=4 fits in 5 → 2 batches.
@@ -510,12 +521,12 @@ func TestPlanMerge_SkipsMaxSizeBlocks(t *testing.T) {
 
 	c := &Compactor{config: cfg}
 
-	blocks := []*types.Block{
-		{ID: "1", RowCount: 3},
-		{ID: "2", RowCount: 10}, // at max — triggers flush, then skipped
-		{ID: "3", RowCount: 3},
-		{ID: "4", RowCount: 3},
-	}
+	blocks := inRow(
+		&types.Block{ID: "1", RowCount: 3},
+		&types.Block{ID: "2", RowCount: 10}, // at max — triggers flush, then skipped
+		&types.Block{ID: "3", RowCount: 3},
+		&types.Block{ID: "4", RowCount: 3},
+	)
 
 	batches := c.planMerge(context.Background(), blocks)
 	// Block 1 (3 rows) starts current. Block 2 (10 rows) triggers flush of current=[1]
@@ -535,10 +546,10 @@ func TestPlanMerge_SingleBlockNotBatched(t *testing.T) {
 
 	c := &Compactor{config: cfg}
 
-	blocks := []*types.Block{
-		{ID: "1", RowCount: 4},
-		{ID: "2", RowCount: 4},
-	}
+	blocks := inRow(
+		&types.Block{ID: "1", RowCount: 4},
+		&types.Block{ID: "2", RowCount: 4},
+	)
 
 	batches := c.planMerge(context.Background(), blocks)
 	// 4 fits, then 4+4=8 > 5 → first batch has only 1 block → skipped (len > 1 required).
@@ -1052,6 +1063,7 @@ func TestPlanMerge_CapsBlocksPerBatch(t *testing.T) {
 	for i := range blocks {
 		blocks[i] = &types.Block{ID: fmt.Sprintf("b%d", i), RowCount: 1}
 	}
+	inRow(blocks...)
 
 	batches := c.planMerge(context.Background(), blocks)
 	if len(batches) != 3 { // 100 + 100 + 50

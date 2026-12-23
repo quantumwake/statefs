@@ -262,7 +262,7 @@ export function PeoplePanel({ d, url, log }) {
         )}
         <ErrorLine error={err} />
       </div>
-      <TerminalDialogConfirmation isOpen={!!removing} onClose={() => setRemoving(null)} title="Remove a connection"
+      <TerminalDialogConfirmation isOpen={!!removing} onClose={() => setRemoving(null)} title="Remove a connection" acceptLabel="Remove" acceptVariant="danger"
         content={removing ? `Remove the connection of ${removing.name} (${removing.slack_user}) to ${removing.member || 'their member'}? They can no longer talk to agents until they connect again.` : ''}
         onCancel={() => setRemoving(null)} onAccept={() => remove(removing)} />
     </ContentPanel>

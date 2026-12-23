@@ -1,6 +1,6 @@
 # RFC-0035 — Allowed kinds: limit what an account may write
 
-- **Decision:** Draft 2026-12-15. The ticket, the member, the directory and the two consoles are built, not released.
+- **Decision:** Draft 2026-12-15. The ticket, the member, the directory and the two consoles are released in v0.7.2.
 - **Series:** cluster
 - **Parent:** [RFC-0011](RFC-0011-identity-model.md) (identities, grants, tickets)
 - **Related:** [PERMISSIONS.md](../../cluster/PERMISSIONS.md), [Namespace kinds](../../developers/namespace-kinds.md)

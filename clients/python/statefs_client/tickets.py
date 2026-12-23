@@ -23,7 +23,7 @@ import hmac
 import json
 import secrets
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 TICKET_HEADER = "X-Statefs-Ticket"
 TS_HEADER = "X-Statefs-TS"
@@ -83,7 +83,9 @@ class TicketCache:
 
     def __init__(self) -> None:
         self.disabled = False  # directory answered "minting not enabled"
-        self._by_ns: Dict[str, Tuple[str, int]] = {}  # ns -> (raw, exp unix)
+        # ns -> (raw, exp unix, kinds). kinds is the answer's list of row
+        # kinds (RFC-0035): None = no rules, [] = no kind is allowed.
+        self._by_ns: Dict[str, Tuple[str, int, Optional[List[str]]]] = {}
 
     def get(self, ns: str) -> Optional[str]:
         """A still-live cached ticket, or None."""
@@ -93,8 +95,18 @@ class TicketCache:
 
         return None
 
-    def put(self, ns: str, raw: str, exp: int) -> None:
-        self._by_ns[ns] = (raw, exp)
+    def entry(self, ns: str) -> Optional[Tuple[str, int, Optional[List[str]]]]:
+        """The whole cached entry (ticket, expiry, kinds) in one read, or
+        None when there is none."""
+        return self._by_ns.get(ns)
+
+    def kinds(self, ns: str) -> Optional[List[str]]:
+        """The kinds that came with the cached ticket."""
+        entry = self._by_ns.get(ns)
+        return entry[2] if entry else None
+
+    def put(self, ns: str, raw: str, exp: int, kinds: Optional[List[str]] = None) -> None:
+        self._by_ns[ns] = (raw, exp, kinds)
 
     def drop(self, ns: str) -> None:
         """Forget a refused ticket (revoked / expired mid-TTL)."""

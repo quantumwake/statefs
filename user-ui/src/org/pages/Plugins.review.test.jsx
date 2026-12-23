@@ -8,6 +8,7 @@ import { api, signOut } from '../../api'
 import { clear } from '../../lib/cache'
 import * as P from '../../lib/plugins'
 import { CHAT, HOSTED, HOSTED_ID_FIELD } from '../../test/pluginFixtures'
+import { accept } from '../../test/confirm'
 
 const CHAT_URL = 'https://chat-gw.example.com'
 const SLACK_URL = 'https://slack-gw.example.com'
@@ -206,12 +207,12 @@ describe('Plugins page: review fixes', () => {
       fireEvent.click(await screen.findByRole('button', { name: /^Open\b/ }))
       fireEvent.click(await screen.findByRole('button', { name: 'Add to Slack' }))
       expect(await screen.findByText('Use the existing member acme.slack-bridge-acme for Slack?')).toBeTruthy()
-      fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
       expect((await screen.findByRole('alert')).textContent).toMatch(/not used/)
       expect(calls.some((c) => c.key === 'POST /api/v1/tenant/enroll-tokens')).toBe(false)
       fireEvent.click(screen.getByRole('button', { name: 'Add to Slack' }))
       await screen.findByText('Use the existing member acme.slack-bridge-acme for Slack?')
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+      accept()
       await waitFor(() => expect(to).toHaveBeenCalled())
       expect(calls.find((c) => c.key === 'POST /api/v1/tenant/enroll-tokens').body).toMatchObject({ username: 'acme.slack-bridge-acme' })
     })
@@ -353,7 +354,6 @@ describe('Plugins page: a link whose channel ID the plugin does not give', () =>
     await screen.findByText('support → #support')
     return calls
   }
-  const accept = () => fireEvent.click(screen.getByRole('button', { name: /^(Accept|OK|Yes|Confirm)/i }))
   const kept = async (calls) => {
     await waitFor(() => expect(screen.queryByText('support → #support')).toBeNull())
     expect(screen.getByText(/still has write access to: support \(ns-2\)/)).toBeTruthy() // the words stay after the new read

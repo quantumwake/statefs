@@ -9,6 +9,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -199,37 +200,50 @@ func TestDeleteNamespaceKeepsTheOneWriterLock(test *testing.T) {
 	}
 }
 
-// TestAdoptInstalledCoverageWaitsOutAnInFlightSeal: the bootstrap adopt path
-// (a lagging joiner whose installed blocks passed its own tail) waits for a
+// installOver installs one block of a leader that holds the rows from 0 to past
+// the engine's own tail.
+func installOver(engine *Engine, namespace string) error {
+	total, _ := engine.loadView(namespace).totalRows()
+	rows := make([]types.Record, total+1000)
+	for i := range rows {
+		rows[i] = types.Record{"name": fmt.Sprintf("leader-%d", i)}
+	}
+
+	data, err := engine.writer.WriteBlock(rows)
+	if err != nil {
+		return err
+	}
+
+	return engine.InstallBlock(context.Background(), &types.Block{
+		ID: "leader-block", Namespace: namespace, RowStart: 0, RowEnd: int64(len(rows)) - 1, RowCount: len(rows),
+	}, data)
+}
+
+// TestInstallWaitsOutAnInFlightSeal: an install that covers the tail (a
+// lagging joiner whose installed blocks passed its own tail) waits for a
 // seal in flight rather than dropping the view under it.
-func TestAdoptInstalledCoverageWaitsOutAnInFlightSeal(test *testing.T) {
+func TestInstallWaitsOutAnInFlightSeal(test *testing.T) {
 	engine := newIndexedEngine(test, test.TempDir())
 	held, release := holdOneSeal(test, engine)
 
 	fiveRowsThreePerSegment(test, engine)
 	awaitSealInFlight(test, held)
 
-	total, ok := engine.loadView("people").totalRows()
-	if !ok {
-		test.Fatal("no live view")
-	}
-
-	mustBlockThenFinish(test, "adopt", release, func() error {
-		engine.adoptInstalledCoverage(total+1000, "people")
-		return nil
+	mustBlockThenFinish(test, "install", release, func() error {
+		return installOver(engine, "people")
 	})
 
 	if _, live := engine.segments.Load("people"); live {
-		test.Fatal("the live handle survived the adopt")
+		test.Fatal("the live handle survived the install")
 	}
 }
 
-// TestAdoptInstalledCoverageLeavesNothingForASealQueuedOnTheOldHandle: a
-// seal queued before the adopt, running after it on the old handle, must
+// TestInstallLeavesNothingForASealQueuedOnTheOldHandle: a
+// seal queued before the install, running after it on the old handle, must
 // find nothing. Before the fix the old view was left intact, so the queued
 // seal committed a block of rows the installed coverage already held — a
 // duplicate block that compaction later merged into wrong reads.
-func TestAdoptInstalledCoverageLeavesNothingForASealQueuedOnTheOldHandle(test *testing.T) {
+func TestInstallLeavesNothingForASealQueuedOnTheOldHandle(test *testing.T) {
 	engine := newIndexedEngine(test, test.TempDir())
 	ctx := context.Background()
 
@@ -245,12 +259,9 @@ func TestAdoptInstalledCoverageLeavesNothingForASealQueuedOnTheOldHandle(test *t
 
 	fiveRowsThreePerSegment(test, engine)
 	old := oldHandle(test, engine, "people")
-	total, ok := engine.loadView("people").totalRows()
-	if !ok {
-		test.Fatal("no live view")
+	if err := installOver(engine, "people"); err != nil {
+		test.Fatal(err)
 	}
-
-	engine.adoptInstalledCoverage(total+1000, "people")
 
 	failSeals.Store(false)
 	progressed, err := engine.sealHead(ctx, "people", old)
@@ -259,7 +270,7 @@ func TestAdoptInstalledCoverageLeavesNothingForASealQueuedOnTheOldHandle(test *t
 	}
 
 	if progressed {
-		test.Fatal("a seal on the old handle sealed a segment the adopt had dropped")
+		test.Fatal("a seal on the old handle sealed a segment the install had dropped")
 	}
 
 	blocks, err := engine.manifest.ListBlocks(ctx, "people")
@@ -267,7 +278,7 @@ func TestAdoptInstalledCoverageLeavesNothingForASealQueuedOnTheOldHandle(test *t
 		test.Fatal(err)
 	}
 
-	if len(blocks) != 0 {
-		test.Fatalf("%d block(s) sealed from a dropped tail; a duplicate of the installed coverage", len(blocks))
+	if len(blocks) != 1 {
+		test.Fatalf("%d blocks, want the installed one; the others were sealed from a dropped tail", len(blocks))
 	}
 }

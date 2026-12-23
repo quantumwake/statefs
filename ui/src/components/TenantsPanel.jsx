@@ -8,6 +8,7 @@ import { sponsorOf, parentOf } from '../lib/sponsors'
 import { Building2, User, Cog, Bot, AppWindow, KeyRound, Fingerprint, Lock, Plus, Trash2, Search, SquarePen } from 'lucide-react'
 import { api } from '../api'
 import { useOpenRows, useReveal, rowId } from '../lib/openRows'
+import { shellWord } from '../lib/shellWord'
 
 // TenantsPanel — the OPERATOR console's identity surface (RFC-0011 §6a):
 // provision tenants with their first admin, and reach directly into any
@@ -310,6 +311,22 @@ export function CredentialDialog({
 
 // ── the inspector: one member ───────────────────────────────────────────
 
+// LoginLine: the one command that uses an enrollment URL. It makes the key on
+// that machine and enrolls it, and works with every version of statefs in use
+// (`statefs enroll` before v0.7.7 fails on a new machine). It also changes who
+// the statefs command is there, so it says that, and the way back. A bare token
+// gives no line: the command needs the URL. Both words go through shellWord, so
+// a link or a name with a quote or a space still gives one line the shell reads.
+export function LoginLine({ url, name }) {
+  if (!url?.includes('://')) return null
+  return (
+    <div className="grid gap-1.5">
+      <code className="select-all break-all border border-midnight-border px-2.5 py-2 font-mono text-[11px] text-midnight-text-primary">{`statefs login ${shellWord(url)} --username ${shellWord(name)}`}</code>
+      <p className={muted}>That machine then uses {name} for the <code>statefs</code> command. To go back to another sign-in there: <code>statefs context use</code>.</p>
+    </div>
+  )
+}
+
 // MemberInspector shows one seat's credentials and lets an operator add or
 // revoke them. It serves both a tenant member and a cluster-seat caller
 // (an application): `capHelp`/`defaultCaps` swap the capability vocabulary,
@@ -378,8 +395,9 @@ export function MemberInspector({
         ) : enroll ? (
           <div className="grid gap-2 px-3 pb-2">
             <TerminalSecretReveal value={enroll.value} label={`enrollment URL — single use, 15 minutes · ${enroll.caps.join(' · ')}`}
-              note={<>On the host: <code>statefs keygen --username {member.username}</code> then <code>statefs enroll &lt;this URL&gt;</code>. The URL names this installation and carries the token; the private key never leaves that machine.</>}
+              note="Run the line below on the machine of this member. It makes a key there and enrolls it; the private key never leaves that machine."
               onDone={enroll.passphrase ? undefined : () => setEnroll(null)} />
+            <LoginLine url={enroll.value} name={member.username} />
             {enroll.passphrase && <TerminalSecretReveal value={enroll.passphrase} label="passphrase" onDone={() => setEnroll(null)} />}
           </div>
         ) : null },
