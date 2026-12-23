@@ -89,6 +89,31 @@ func wantFields(t *testing.T, line map[string]any, want map[string]string) {
 	}
 }
 
+func TestChangeLogNamesTheSponsor(t *testing.T) {
+	logs := &logBuffer{}
+	ts, _, _, _ := identityHarnessLogging(t, "", slog.New(slog.NewJSONHandler(logs, nil)))
+	resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"acme","admin":{"username":"alice","password":"admin-Secret-1"}}`)
+	if resp.StatusCode/100 != 2 {
+		t.Fatalf("tenant: %d %s", resp.StatusCode, bodyOf(t, resp))
+	}
+
+	alice, _ := exchange(t, ts, `{"username":"alice","password":"admin-Secret-1"}`, http.StatusOK)
+	resp = call(t, ts, http.MethodPost, "/api/v1/tenant/members", alice, `{"username":"scout","kind":"agent","sponsor":"me"}`)
+	var out map[string]any
+	decode(t, resp, &out)
+	if resp.StatusCode/100 != 2 {
+		t.Fatalf("member: %d %v", resp.StatusCode, out)
+	}
+
+	member, _ := out["member"].(map[string]any)
+	if member["is_admin"] == true || member["sponsor"] != "alice" {
+		t.Fatalf("answer: %v", member)
+	}
+
+	line := logs.one(t, "member added")
+	wantFields(t, line, map[string]string{"username": "scout", "sponsor": "alice"})
+}
+
 func TestChangeLogNamesTheCaller(t *testing.T) {
 	logs := &logBuffer{}
 	ts, ids, _, _ := identityHarnessLogging(t, "", slog.New(slog.NewJSONHandler(logs, nil)))

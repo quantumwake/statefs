@@ -84,8 +84,8 @@ apply as they do to a member.`,
 			Short: "Append records from stdin (a JSON array of objects)",
 			Args:  cobra.ExactArgs(1),
 			RunE: withEngine(func(ctx context.Context, e *engine.Engine, cmd *cobra.Command, args []string) error {
-				var records []types.Record
-				if err := json.NewDecoder(cmd.InOrStdin()).Decode(&records); err != nil {
+				records, err := decodeRecords(cmd.InOrStdin())
+				if err != nil {
 					return fmt.Errorf("parse json: %w", err)
 				}
 
@@ -197,4 +197,26 @@ func intArg(args []string, i int, def int64) (int64, error) {
 	}
 
 	return v, nil
+}
+
+// decodeRecords reads a JSON array of records with every number exact
+// (types.DecodeRecord): an integer beyond 2^53 is stored as the int64 it
+// is, not rounded to a float64.
+func decodeRecords(in io.Reader) ([]types.Record, error) {
+	var raw []json.RawMessage
+	if err := json.NewDecoder(in).Decode(&raw); err != nil {
+		return nil, err
+	}
+
+	records := make([]types.Record, len(raw))
+	for i, element := range raw {
+		record, err := types.DecodeRecord(element)
+		if err != nil {
+			return nil, fmt.Errorf("record %d: %w", i, err)
+		}
+
+		records[i] = record
+	}
+
+	return records, nil
 }

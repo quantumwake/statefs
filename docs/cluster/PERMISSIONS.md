@@ -9,6 +9,48 @@ Companion to [RFC-0011](../rfcs/cluster/RFC-0011-identity-model.md)
 (operators). Vocabulary: IDENTITY, MEMBERSHIP (a seat), AUTHENTICATOR
 (a credential), GRANT, acting token, ticket.
 
+## The invariant: organization isolation
+
+**A credential acts only inside an organization where its identity holds a
+live seat, and inside that organization only with what was granted to that
+seat.** Every rule in this document must keep this. No feature may change it.
+
+In detail:
+
+- **No crossing.** A caller of organization B can read, write, list, search,
+  count or change nothing of organization A. It also cannot learn that an
+  object of A exists: an object of another organization answers exactly as
+  an object that does not exist (404, the same text, no timing difference).
+- **The organization comes from the verified credential**, never from the
+  request. A `?tenant=`, a header, a path segment, an object id or a name
+  cannot move a caller into another organization.
+- **A seat has only its grants.** Inside its organization a seat reaches what
+  it owns, what it is granted (directly or through a team), and what the
+  organization opens to all its seats (§1a, §5.8). A credential can only
+  narrow that.
+- **A person in several organizations** holds one seat in each. A token
+  minted for one organization acts in that one only.
+- **Data plane too.** A ticket names one namespace, one organization and one
+  pin life. A member refuses a ticket for any other namespace.
+
+**Not seats: the operator and applications.** The invariant is about seats.
+Two platform principals are not seats and are governed by their own controls:
+
+- the **operator** holds the cluster credential and runs the installation.
+  Its reach is broad by design (§5.6);
+- an **application** acts on behalf of, or as, the seats of the organizations
+  it created, within its application access controls (its scopes, §5.3).
+
+**How it is proven.** The permission matrix (§7) crosses each actor with each
+operation on a namespace of another organization (`xTenant`). Every seat's
+cell there is a refusal; the operator's and the applications' cells follow
+their own controls (above).
+Team routes and every other route of the route inventory
+are being added to a generated cross-organization test: a caller of one
+organization uses the object ids and names of another, every answer must be
+a refusal, no text of the other organization may appear in any answer, and a
+new route with no case fails the test.
+
 ## 0. The model in one picture (2026-09-07)
 
 A credential is not an identity. A credential authenticates an identity.
@@ -199,7 +241,7 @@ Enforcement points, as built (after 2026-09-07):
 | `GET /api/v1/tenant/grants?namespace=&username=` | admin ∧ `manage`: all; else grants on namespaces I own — the filters narrow that view after the wall, never widen it | `grantsOnMine`, `filterGrants` |
 | `GET /api/v1/tenant/access/seat?username=&cursor=&limit=` | cap `read` ∧ ((admin ∧ `manage`) ∨ the seat itself). Anything else, an unknown name, a seat of another tenant and a retired seat: 404 `no such seat`. The operator names `username` (400 without). The trash is not listed. Read only | `handleSeatAccess`, `liveSeatNamed`, `AccessFact.Access` |
 | `GET /api/v1/tenant/access/namespace?namespace=&username=&cursor=&limit=` | cap `read` ∧ ((admin ∧ `manage`) ∨ the owner of the namespace). Anything else, another tenant's namespace and the trash: 404. `username` keeps one seat (the grant window); the readers are the same. Read only | `handleNamespaceAccess`, `AccessFact.Access` |
-| `/api/v1/tenant/members`, `authenticators` (others'), `enroll-tokens` | admin seat + cap `manage`; a member may manage **their own** authenticators. `DELETE …/members/{name}` additionally takes, in the same transaction, every credential minted for that identity THROUGH this tenant (`minted_in_tenant_id`) — its grants already cascade. The rule is the route's, not the caller's (RFC-0019 §15.12 Q13), so an ordinary tenant admin's removal sweeps exactly as an application's does; the identity row, its seats elsewhere, credentials minted elsewhere, and its password (which still signs in here only, §1b) survive. Leave (`DELETE /api/v1/account/tenants/{slug}`), a demotion (`PATCH` `is_admin: false`), a removal, and the disable of an identity-provider seat answer 409 `last_admin` when the tenant had an administrator who can sign in and the change would leave none. An agent or a service counts when it can still sign in after the change. A seat with `sponsor_signin` whose sponsor is gone does not. A tenant that already has none can still be cleaned up. The operator gets this 409 and can seat another administrator first, or delete the tenant. The application that created the tenant does not get it on the removal or the disable. The count is of seats, not of credentials. A seat still counts when that person's password was made for another tenant. The cluster token is then the way back in | `tenantActor`, `selfOrAdmin`, `RemoveMembership`, `SetMembershipAdmin`, `DisableJWTMembership`, `LeaveAccountTenant` |
+| `/api/v1/tenant/members`, `authenticators` (others'), `enroll-tokens` | admin seat + cap `manage`; a member may manage **their own** authenticators. `DELETE …/members/{name}` additionally takes, in the same transaction, every credential minted for that identity THROUGH this tenant (`minted_in_tenant_id`) — its grants already cascade. The rule is the route's, not the caller's (RFC-0019 §15.12 Q13), so an ordinary tenant admin's removal sweeps exactly as an application's does; the identity row, its seats elsewhere, credentials minted elsewhere, and its password (which still signs in here only, §1b) survive. Leave (`DELETE /api/v1/account/tenants/{slug}`), a demotion (`PATCH` `is_admin: false`), a removal, and the disable of an identity-provider seat answer 409 `last_admin` when the tenant had an administrator who can sign in and the change would leave none. An agent or a service counts when it can still sign in after the change. A seat with `sponsor_signin` whose sponsor is gone does not. A tenant that already has none can still be cleaned up. The operator gets this 409 and can seat another administrator first, or delete the tenant. The application that created the tenant does not get it on the removal or the disable. The count is of seats, not of credentials. A seat still counts when that person's password was made for another tenant. The cluster token is then the way back in. `POST` with `sponsor` set to `me` seats an agent or a service whose sponsor is the caller. Any other value is 400. A person cannot be sponsored. `is_admin` with `sponsor` is 400. The operator, an application and a cluster seat are 400. A retired seat is 403. A name that exists is 409 `identity_exists`. The answer names `sponsor`. `sponsor_signin` is true when the caller signed in through an identity provider or with a sponsored credential. A password session leaves it false. A seat that has a sponsor cannot sponsor another seat. `PATCH` `is_admin: true` on a sponsored seat is 400. The seat ends when the sponsor leaves, and so does every seat that sponsor stands behind. The check [sponsor-seat-check.sql](sponsor-seat-check.sql) reads only: live seats whose sponsor is retired, or whose sponsor itself has a sponsor, and live seats that have a sponsor and are administrators | `tenantActor`, `selfOrAdmin`, `RemoveMembership`, `SetMembershipAdmin`, `DisableJWTMembership`, `LeaveAccountTenant`, `AddSponsoredMembership` |
 | `POST/GET /api/v1/tenant/invitations`, `DELETE …/{id}` | admin seat ∧ cap `manage`; the policy's `caps` ⊆ the minter's own; `kind` ∈ {service, agent} (never person); revoke is tenant-bounded in the statement, so another tenant's id is 404 | `invitations.go` `handleInvitations`, `handleInvitationDelete`, `withinCaps` |
 | `POST …/enroll-tokens`, `POST …/invitations` with `passphrase` / `generate_passphrase` | the passphrase changes what the TOKEN demands, never who may mint it — same seat ∧ cap. Stored as argon2id; a generated phrase is answered once, a typed one never echoed; the URL carries only a non-secret `?p=1` | `resolvePassphrase`, `protectedURL`; `auth/passphrase.go` |
 | `POST /auth/enroll`, either token kind — the **passphrase gate** | a protected token refuses without the phrase (`401 passphrase_required`, a question: **not counted**) and with a wrong one (`401`, counted). Neither spends the token; the fifth wrong phrase destroys it — burnt for `en_`, **revoked** for a reusable invitation | `checkTokenPassphrase`; store `EnrollmentTokenGate`, `FailEnrollmentToken`, `FailInvitation` |
@@ -464,7 +506,7 @@ owner's peer.
 | minting an invitation | admin seat ∧ `manage`, exactly like `enroll-tokens`. The policy's `caps` are ⊆ the minter's (`withinCaps`), so a `[manage]`-only admin key still cannot hand out `read`. |
 | what a redemption creates | a `service`/`agent` IDENTITY (never a person), a **plain member seat** in the minting tenant (never admin), and one `public_key` AUTHENTICATOR whose caps are the policy's or a subset. Redemption widens nothing. |
 | `sponsor_id` on a seat | the seat that stands behind an invited principal. A sponsor may `read` any namespace owned by a seat it sponsors, and with `sponsor_access: own` (the default) act as its owner — still bounded by its own credential's `own` cap. |
-| depth | one level: minting an invitation needs admin ∧ `manage`, which an invited agent never holds, so sponsorship chains cannot form. It is not symmetric — an agent gets nothing on its sponsor's namespaces. |
+| depth | a seat that has a sponsor cannot sponsor another seat. The end of a sponsor retires every seat it stands behind. A sponsored seat is not an administrator. It is not symmetric — an agent gets nothing on its sponsor's namespaces. |
 | ephemerality | an ephemeral identity lapses `ephemeral_seconds` after its **last** exchange; the sweeper deletes its authenticators and stamps `retired_at` on its seats. Nothing it owned is deleted, and retirement takes effect within one sweep interval, not instantly. |
 | the passphrase (§1a) | optional on both token kinds, and recommended: the console pre-checks it. It is a second secret carried by a second channel, not a permission — it gates REDEMPTION of a token, never what the resulting credential may do. Missing or wrong is 401 without spending the token; five wrong tries destroy it. |
 

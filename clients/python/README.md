@@ -298,6 +298,9 @@ the `code`.
 - **413** `append_too_large` / `append_too_many_rows` — split the batch
   and retry the halves; a single record over the byte cap can never be
   written, so truncate it or fail the write.
+- **400** `bad_number` — a number that neither int64 nor float64 holds
+  unchanged (`18446744073709551615`, `1e400`). Do not retry; send the
+  value as a string.
 - **400** `bad_body`, `too_many_positions` — do not retry. `rows()`
   already batches at 256 positions, so the latter only bites a
   hand-written caller.

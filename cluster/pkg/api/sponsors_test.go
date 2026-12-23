@@ -381,6 +381,9 @@ func TestSponsoredAgentPermissionMatrix(t *testing.T) {
 	}{
 		{"agent invitation", fixed("/api/v1/tenant/invitations"), func(actor) string { return `{"kind":"agent","name_prefix":"bot"}` },
 			[]string{"anaOrg", "boss"}},
+		{"seat with sponsor me", fixed("/api/v1/tenant/members"), func(a actor) string {
+			return `{"username":"sp-` + strings.ToLower(a.name) + `-` + s.run + `","kind":"agent","sponsor":"me"}`
+		}, []string{"anaOrg", "zedMap", "anaCorp", "boss"}},
 		{"agent enrollment token", fixed("/api/v1/tenant/enroll-tokens"), func(a actor) string { return `{"username":"` + a.agent + `"}` },
 			[]string{"anaOrg", "boss"}},
 		{"own api key", fixed("/api/v1/tenant/authenticators"), func(actor) string { return `{"kind":"api_key","label":"x"}` },
@@ -422,6 +425,38 @@ func TestSponsoredAgentPermissionMatrix(t *testing.T) {
 					t.Errorf("%s / %s: %d %v, want 403 identity_provider_session", a.name, rt.name, got, out)
 				}
 			}
+		}
+	}
+}
+
+// TestErrSponsorRefusedIs403: a seat that itself has a sponsor is refused
+// by the store. Each route that can meet that refusal answers 403.
+func TestErrSponsorRefusedIs403(t *testing.T) {
+	s := newSponsorRig(t, nil)
+	pat := s.person(t, "pat")
+	inv, _ := s.invite(t, s.anaTok, `{"admin":true}`)
+	s.mustDo(t, http.MethodPost, "/api/v1/account/invitations/redeem", pat, `{"token":"`+inv+`"}`, http.StatusOK)
+	_, out := s.acting(t, pat, s.slug)
+	patSeat, _ := claimsOf(t, out)["membership"].(string)
+	if patSeat == "" {
+		t.Fatal("pat has no seat")
+	}
+
+	bot, _ := s.mustDo(t, http.MethodPost, "/api/v1/tenant/members", s.anaTok, `{"username":"bot","kind":"agent"}`, http.StatusOK)["username"].(string)
+	if _, err := s.db.Exec(`UPDATE statefs_membership SET sponsor_id = $1 WHERE id = $2`, patSeat, s.anaMembership); err != nil {
+		t.Fatal(err)
+	}
+
+	routes := []struct{ name, path, body string }{
+		{"member", "/api/v1/tenant/members", `{"username":"next","kind":"agent","sponsor":"me"}`},
+		{"invitation", "/api/v1/tenant/invitations", `{"kind":"agent","name_prefix":"bot"}`},
+		{"enrollment token", "/api/v1/tenant/enroll-tokens", `{"username":"` + bot + `"}`},
+		{"key", "/api/v1/tenant/authenticators", `{"kind":"api_key","label":"x"}`},
+	}
+	for _, rt := range routes {
+		got, body := s.do(t, http.MethodPost, rt.path, s.anaTok, rt.body)
+		if got != http.StatusForbidden {
+			t.Errorf("%s: %d %v, want 403", rt.name, got, body)
 		}
 	}
 }

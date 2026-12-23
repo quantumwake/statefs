@@ -302,8 +302,9 @@ func TestSponsoredEnrollmentToken(t *testing.T) {
 		t.Fatalf("a retired sponsor's token redeemed: ok=%v err=%v", ok, err)
 	}
 
-	if _, _, _, ok, _ := s.ConsumeEnrollmentToken(ctx, g.sponsoredTokenHash); ok {
-		t.Fatal("the refused token was not burnt")
+	var used bool
+	if err := s.db.QueryRowContext(ctx, `SELECT used_at IS NOT NULL FROM statefs_enrollment_token WHERE token_hash = $1`, g.sponsoredTokenHash).Scan(&used); err != nil || !used {
+		t.Fatalf("a refused enrollment token is not used up: used %v err %v", used, err)
 	}
 }
 

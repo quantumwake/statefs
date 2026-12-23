@@ -1403,8 +1403,43 @@ func (s *Store) ConsumeEnrollmentToken(ctx context.Context, tokenHash string) (i
 	defer func() { _ = tx.Rollback() }()
 
 	var rawCaps string
-	var mintedIn, sponsorID sql.NullString
+	var mintedIn, sponsorID, createdBy sql.NullString
 	var sponsored bool
+	// Read the sponsor before the token row is locked. The seat lock is
+	// taken before that row.
+	err = tx.QueryRowContext(ctx,
+		`SELECT identity_id, caps, minted_in_tenant_id, sponsor_id, sponsor_signin, created_by
+		   FROM statefs_enrollment_token
+		  WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()`, tokenHash).
+		Scan(&identityID, &rawCaps, &mintedIn, &sponsorID, &sponsored, &createdBy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, nil, false, nil
+	}
+
+	if err != nil {
+		return "", nil, nil, false, fmt.Errorf("consume enrollment token: %w", err)
+	}
+
+	if sponsored && mintedIn.Valid && sponsorID.Valid {
+		caller := ""
+		if createdBy.Valid {
+			caller = createdBy.String
+		}
+
+		live, err := lockSponsorSeat(ctx, tx, mintedIn.String, caller, sponsorID.String)
+		if err != nil {
+			return "", nil, nil, false, fmt.Errorf("consume enrollment token: sponsor: %w", err)
+		}
+
+		if !live {
+			if err := burnEnrollmentToken(ctx, tx, tokenHash); err != nil {
+				return "", nil, nil, false, err
+			}
+
+			return "", nil, nil, false, commitBurn(tx)
+		}
+	}
+
 	err = tx.QueryRowContext(ctx,
 		`UPDATE statefs_enrollment_token SET used_at = now()
 		  WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
@@ -1445,6 +1480,19 @@ func (s *Store) ConsumeEnrollmentToken(ctx context.Context, tokenHash string) (i
 	}
 
 	return identityID, SplitCaps(rawCaps), mintedInTenantID, true, nil
+}
+
+// burnEnrollmentToken marks a token used. Zero rows is not an error:
+// a leave may already have deleted it.
+func burnEnrollmentToken(ctx context.Context, tx *sql.Tx, tokenHash string) error {
+	_, err := tx.ExecContext(ctx,
+		`UPDATE statefs_enrollment_token SET used_at = now()
+		  WHERE token_hash = $1 AND used_at IS NULL`, tokenHash)
+	if err != nil {
+		return fmt.Errorf("consume enrollment token: %w", err)
+	}
+
+	return nil
 }
 
 // commitBurn commits a redemption's transaction that only burnt the token

@@ -514,6 +514,37 @@ func (f *fakeIdentity) tenantByID(id string) postgres.Tenant {
 	return postgres.Tenant{}
 }
 
+func (f *fakeIdentity) AddSponsoredMembership(ctx context.Context, identityID, tenantID string, isAdmin bool, createdBy *string, sponsorID string, sponsorSignIn bool) (postgres.Membership, error) {
+	if sponsorID == "" {
+		return postgres.Membership{}, postgres.ErrSponsorRefused
+	}
+
+	i, ok := f.identityByID(identityID)
+	if !ok {
+		return postgres.Membership{}, postgres.ErrSponsorRefused
+	}
+
+	if i.Kind != "agent" && i.Kind != "service" {
+		return postgres.Membership{}, postgres.ErrSponsoredKind
+	}
+
+	sponsor, ok := f.memberships[sponsorID]
+	if !ok || sponsor.TenantID != tenantID || sponsor.RetiredAt != nil {
+		return postgres.Membership{}, postgres.ErrSponsorRefused
+	}
+
+	m, err := f.AddMembership(ctx, identityID, tenantID, isAdmin, createdBy)
+	if err != nil {
+		return postgres.Membership{}, err
+	}
+
+	m.SponsorID = &sponsorID
+	m.SponsorUsername = sponsor.Username
+	m.SponsorSignIn = sponsorSignIn
+	f.memberships[m.ID] = m
+	return m, nil
+}
+
 func (f *fakeIdentity) AddMembership(_ context.Context, identityID, tenantID string, isAdmin bool, createdBy *string) (postgres.Membership, error) {
 	for _, m := range f.memberships {
 		if m.IdentityID == identityID && m.TenantID == tenantID {

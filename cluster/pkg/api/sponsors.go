@@ -29,8 +29,9 @@
 //     the sponsor's issuer's sponsor_max_idle (default 7 days). Nothing
 //     is revoked: the next sign-in of the sponsor brings the agent back.
 //
-// Seats made any other way (by the operator, by a password or key
-// session) never carry sponsor_signin, so they are unaffected.
+// A password session has no via, so a seat it sponsors has no
+// sponsor_signin. A session that names how it signed in sets the rule.
+// The operator, an application and a cluster seat cannot sponsor.
 //
 // RFC-0034 opens a second door of the same shape, for credentials:
 //
