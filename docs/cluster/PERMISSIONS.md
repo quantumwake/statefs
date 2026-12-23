@@ -9,6 +9,48 @@ Companion to [RFC-0011](../rfcs/cluster/RFC-0011-identity-model.md)
 (operators). Vocabulary: IDENTITY, MEMBERSHIP (a seat), AUTHENTICATOR
 (a credential), GRANT, acting token, ticket.
 
+## The invariant: organization isolation
+
+**A credential acts only inside an organization where its identity holds a
+live seat, and inside that organization only with what was granted to that
+seat.** Every rule in this document must keep this. No feature may change it.
+
+In detail:
+
+- **No crossing.** A caller of organization B can read, write, list, search,
+  count or change nothing of organization A. It also cannot learn that an
+  object of A exists: an object of another organization answers exactly as
+  an object that does not exist (404, the same text, no timing difference).
+- **The organization comes from the verified credential**, never from the
+  request. A `?tenant=`, a header, a path segment, an object id or a name
+  cannot move a caller into another organization.
+- **A seat has only its grants.** Inside its organization a seat reaches what
+  it owns, what it is granted (directly or through a team), and what the
+  organization opens to all its seats (§1a, §5.8). A credential can only
+  narrow that.
+- **A person in several organizations** holds one seat in each. A token
+  minted for one organization acts in that one only.
+- **Data plane too.** A ticket names one namespace, one organization and one
+  pin life. A member refuses a ticket for any other namespace.
+
+**Not seats: the operator and applications.** The invariant is about seats.
+Two platform principals are not seats and are governed by their own controls:
+
+- the **operator** holds the cluster credential and runs the installation.
+  Its reach is broad by design (§5.6);
+- an **application** acts on behalf of, or as, the seats of the organizations
+  it created, within its application access controls (its scopes, §5.3).
+
+**How it is proven.** The permission matrix (§7) crosses each actor with each
+operation on a namespace of another organization (`xTenant`). Every seat's
+cell there is a refusal; the operator's and the applications' cells follow
+their own controls (above).
+Team routes and every other route of the route inventory
+are being added to a generated cross-organization test: a caller of one
+organization uses the object ids and names of another, every answer must be
+a refusal, no text of the other organization may appear in any answer, and a
+new route with no case fails the test.
+
 ## 0. The model in one picture (2026-09-07)
 
 A credential is not an identity. A credential authenticates an identity.
