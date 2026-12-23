@@ -108,3 +108,30 @@ describe('Sponsored by me', () => {
     expect(screen.getByText(/^The seat ends when you leave/)).toBeTruthy()
   })
 })
+
+describe('Add, clicked twice', () => {
+  it('sends one request, and the next open shows no old error', async () => {
+    let n = 0
+    const d = await show(({ body }) => (n++ === 0 ? { username: body.username, member: { username: body.username } } : { status: 409, body: { error: 'exists', code: 'identity_exists' } }))
+    name('scout'); kind('service'); fireEvent.click(toggle())
+    seat(); seat()
+    await waitFor(() => expect(d.onClose).toHaveBeenCalled())
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+    expect(d.sent()).toHaveLength(1)
+    expect(d.onDone).toHaveBeenCalledTimes(1)
+    await d.reopen()
+    await screen.findByPlaceholderText('bob')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('Add is off while the request runs, and on again after an error', async () => {
+    let answer
+    await show(() => new Promise((r) => { answer = r }))
+    name('scout'); kind('agent')
+    seat()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add' }).disabled).toBe(true))
+    await act(async () => { answer({ status: 500, body: { error: 'the directory failed' } }) })
+    await screen.findByRole('alert')
+    expect(screen.getByRole('button', { name: 'Add' }).disabled).toBe(false)
+  })
+})
