@@ -12,7 +12,8 @@
 // The rules are those of budget_relief.go: only segments that were open when
 // the append was refused, over as many rounds as it takes, with no second
 // refusal. A share also has a high mark. At three quarters of the share the
-// relief seals quiet segments down to one half, with no refusal.
+// relief seals quiet segments down to one half, with no refusal, and only
+// when those segments can bring the share to its target.
 package engine
 
 import (
@@ -176,8 +177,20 @@ func (s *shareRelief) add(pick pressureSeal) {
 }
 
 // choose answers the candidates that free what the share needs, those that
-// hold the most of it first, and at most limit of them.
+// hold the most of it first, and at most limit of them. With no refusal,
+// quiet segments that cannot bring the share to its target are left open.
 func (s *shareRelief) choose(limit int) []pressureSeal {
+	if s.refusedAt.IsZero() {
+		var quiet int64
+		for _, pick := range s.candidates {
+			quiet += pick.bytes
+		}
+		if quiet < s.need {
+			s.candidates = nil
+			return nil
+		}
+	}
+
 	sort.Slice(s.candidates, func(i, j int) bool {
 		if s.candidates[i].bytes != s.candidates[j].bytes {
 			return s.candidates[i].bytes > s.candidates[j].bytes

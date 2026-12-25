@@ -91,8 +91,8 @@ const (
 	// A quarter of the member-wide cap: enough for a busy seat's own
 	// conversations, far short of the whole member.
 	defaultEventsMaxPerIdentity = 64
-	// Three quarters of the member-wide cap, taken from that cap. The
-	// remaining quarter stays free for other tenants.
+	// Three quarters of the standard member cap. eventsTailCaps replaces
+	// this from the configured member cap when the tenant env is unset.
 	defaultEventsMaxPerTenant = defaultEventsMaxStreams - defaultEventsMaxStreams/4
 	defaultEventsWriteTimeout = 10 * time.Second
 	defaultEventsHeartbeat    = 15 * time.Second

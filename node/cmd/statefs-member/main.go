@@ -115,7 +115,7 @@
 //	               minutes-long stream barely registers on — this bounds what
 //	               it HOLDS, so one identity cannot starve other tenants
 //	MEMBER_EVENTS_MAX_PER_TENANT  live tails one tenant may hold at once
-//	               (default three quarters of the member-wide cap; 0 = unbounded)
+//	               (default three quarters of the configured member-wide cap; 0 = unbounded)
 //	MEMBER_EVENTS_WRITE_TIMEOUT  a reader slower than this is dropped (default 10s)
 //	MEMBER_EVENTS_HEARTBEAT  idle `head` event cadence (default 15s)
 //	MEMBER_EVENTS_MAX_LIFE  the longest a stream may live where there is no
@@ -449,11 +449,7 @@ func main() {
 		AppendMaxRows:     envInt(logger, "APPEND_MAX_ROWS", appendMaxRowsDefault),
 		AppendMaxRowBytes: envInt64(logger, "APPEND_MAX_ROW_BYTES", appendMaxRowBytesDefault),
 	}
-	events := defaultEventsCaps()
-	events.MaxStreams = envInt(logger, "MEMBER_EVENTS_MAX_STREAMS", events.MaxStreams)
-	events.MaxPerNamespace = envInt(logger, "MEMBER_EVENTS_MAX_PER_NAMESPACE", events.MaxPerNamespace)
-	events.MaxPerIdentity = envInt(logger, "MEMBER_EVENTS_MAX_PER_IDENTITY", events.MaxPerIdentity)
-	events.MaxPerTenant = envInt(logger, "MEMBER_EVENTS_MAX_PER_TENANT", events.MaxPerTenant)
+	events := eventsTailCaps(logger)
 	events.WriteTimeout = envDurationOr(logger, "MEMBER_EVENTS_WRITE_TIMEOUT", events.WriteTimeout)
 	events.Heartbeat = envDurationOr(logger, "MEMBER_EVENTS_HEARTBEAT", events.Heartbeat)
 	events.MaxLife = envDurationOr(logger, "MEMBER_EVENTS_MAX_LIFE", events.MaxLife)
@@ -1040,6 +1036,35 @@ func envOr(key, def string) string {
 	}
 
 	return def
+}
+
+// eventsTailCaps reads the live-tail count caps. The tenant default is
+// three quarters of the member cap just read. An explicit
+// MEMBER_EVENTS_MAX_PER_TENANT wins, including 0.
+func eventsTailCaps(logger *slog.Logger) eventsCaps {
+	events := defaultEventsCaps()
+	events.MaxStreams = envInt(logger, "MEMBER_EVENTS_MAX_STREAMS", events.MaxStreams)
+	events.MaxPerNamespace = envInt(logger, "MEMBER_EVENTS_MAX_PER_NAMESPACE", events.MaxPerNamespace)
+	events.MaxPerIdentity = envInt(logger, "MEMBER_EVENTS_MAX_PER_IDENTITY", events.MaxPerIdentity)
+	fallback := tenantCapDefault(events.MaxStreams)
+	if os.Getenv("MEMBER_EVENTS_MAX_PER_TENANT") == "" {
+		events.MaxPerTenant = fallback
+	} else {
+		events.MaxPerTenant = envInt(logger, "MEMBER_EVENTS_MAX_PER_TENANT", fallback)
+	}
+
+	return events
+}
+
+// tenantCapDefault is three quarters of the member cap. A member cap of
+// 0 stays 0: the route is off, and a fraction of that cap is not a number
+// of tails.
+func tenantCapDefault(member int) int {
+	if member <= 0 {
+		return 0
+	}
+
+	return member - member/4
 }
 
 // envInt64 reads key as a NON-NEGATIVE base-10 int64 — the shape every

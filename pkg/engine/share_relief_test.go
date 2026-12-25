@@ -410,3 +410,63 @@ func TestAShareIgnoresATenantWithNoBytes(t *testing.T) {
 		t.Fatal("a tenant that holds nothing counts as another tenant")
 	}
 }
+
+// Quiet segments that cannot bring a high share down to its target stay
+// open. The member relief has the same rule.
+func TestQuietReliefLeavesSegmentsThatCannotReachTheTarget(t *testing.T) {
+	e, relief := openManual(t, shareConfig(t.TempDir(), "identity"))
+	alice := WithWriteHolder(context.Background(), "alice", "acme")
+	const share = int64(8 << 10)
+	mark := share - share/4
+	for i := 0; shareHeld(e, "identity", "alice", "acme") < mark; i++ {
+		if _, err := e.Append(alice, fmt.Sprintf("busy-%d", i), makeRecs(0, 20)); err != nil {
+			t.Fatalf("busy append %d: %v", i, err)
+		}
+		if i > 1000 {
+			t.Fatal("the share never reached its high mark")
+		}
+	}
+
+	const quiet = 5
+	for i := 0; i < quiet; i++ {
+		if _, err := e.Append(alice, fmt.Sprintf("quiet-%d", i), makeRecs(0, 1)); err != nil {
+			t.Fatalf("quiet append %d: %v", i, err)
+		}
+	}
+	e.segments.Range(func(k, v any) bool {
+		name, ok := k.(string)
+		if !ok || !strings.HasPrefix(name, "quiet-") {
+			return true
+		}
+		if active := v.(*nsHandle).view.Load().activeOrNil(); active != nil {
+			active.openedAt = active.openedAt.Add(-time.Hour)
+		}
+		return true
+	})
+
+	relief.check(context.Background(), time.Now())
+	for i := 0; i < quiet; i++ {
+		if rows := sealedRows(t, e, fmt.Sprintf("quiet-%d", i)); rows != 0 {
+			t.Fatalf("quiet-%d sealed %d rows", i, rows)
+		}
+	}
+}
+
+// A failed seal holds the namespace. The next share refusal does not try
+// that seal again while the hold lasts.
+func TestSealForShareObeysTheHold(t *testing.T) {
+	e, _ := openManual(t, shareConfig(t.TempDir(), "identity"))
+	alice := WithWriteHolder(context.Background(), "alice", "acme")
+	if _, err := e.Append(alice, "ns", makeRecs(0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	h, ok := e.nsHandleFor("ns", false)
+	if !ok {
+		t.Fatal("the namespace has no tail")
+	}
+	h.holdRelief()
+	_, err := e.sealForShare(context.Background(), "ns", h, 1, writeHolder{identity: "alice", tenant: "acme"})
+	if !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("seal during the hold = %v", err)
+	}
+}

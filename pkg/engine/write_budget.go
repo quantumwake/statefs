@@ -272,16 +272,18 @@ func (b *writeBudget) pastShareMark(size int64) bool {
 // refused is still inside the relief hold. One tenant alone, with no such
 // refusal, may use the whole write budget. The caller holds mu.
 func (b *writeBudget) tenantShareApplies(tenant string) bool {
-	if anotherTenantHolds(b.byTenant, tenant) {
-		return true
-	}
-
 	now := time.Now()
 	for key, until := range b.refusedUntil {
 		if !until.After(now) {
 			delete(b.refusedUntil, key)
-			continue
 		}
+	}
+
+	if anotherTenantHolds(b.byTenant, tenant) {
+		return true
+	}
+
+	for key := range b.refusedUntil {
 		if key != tenant {
 			return true
 		}

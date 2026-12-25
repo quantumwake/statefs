@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"io"
+	"log/slog"
 	"testing"
 )
 
@@ -65,5 +67,38 @@ func TestOneTenantAtItsCapLeavesATailForAnother(t *testing.T) {
 	}
 	if _, refusal := slots.acquire("b-0", "other-who", "other"); refusal != "" {
 		t.Fatalf("the other tenant: %s", refusal)
+	}
+}
+
+// The tenant default follows the member cap that was configured. 100 and
+// 1000 are not the standard cap. An explicit tenant cap wins. A member
+// cap of 0 does not invent a tenant cap.
+func TestTheTenantCapFollowsTheMemberCap(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, member := range []int{100, 1000} {
+		t.Run(fmt.Sprintf("member-%d", member), func(t *testing.T) {
+			t.Setenv("MEMBER_EVENTS_MAX_STREAMS", fmt.Sprintf("%d", member))
+			t.Setenv("MEMBER_EVENTS_MAX_PER_TENANT", "")
+			caps := eventsTailCaps(logger)
+			want := member - member/4
+			if caps.MaxStreams != member {
+				t.Fatalf("member cap %d", caps.MaxStreams)
+			}
+			if caps.MaxPerTenant != want {
+				t.Fatalf("tenant cap %d, want three quarters of %d", caps.MaxPerTenant, member)
+			}
+		})
+	}
+
+	t.Setenv("MEMBER_EVENTS_MAX_STREAMS", "0")
+	t.Setenv("MEMBER_EVENTS_MAX_PER_TENANT", "")
+	if got := eventsTailCaps(logger).MaxPerTenant; got != 0 {
+		t.Fatalf("member 0: tenant cap %d", got)
+	}
+
+	t.Setenv("MEMBER_EVENTS_MAX_STREAMS", "100")
+	t.Setenv("MEMBER_EVENTS_MAX_PER_TENANT", "40")
+	if got := eventsTailCaps(logger).MaxPerTenant; got != 40 {
+		t.Fatalf("explicit tenant cap %d, want 40", got)
 	}
 }

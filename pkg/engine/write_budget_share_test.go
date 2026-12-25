@@ -380,3 +380,52 @@ func TestTheIdentityShareRefusesPastTheHighMark(t *testing.T) {
 		t.Fatalf("past the identity share = %v", err)
 	}
 }
+
+// A tenant the member total refused does not count as another tenant
+// for itself.
+func TestARefusedTenantDoesNotBindItself(t *testing.T) {
+	b := newWriteBudgetWithShares(100, 100, 50)
+	other := writeHolder{identity: "bob", tenant: "other"}
+	if err := b.tryAdmit(100, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.tryAdmit(1, writeHolder{identity: "alice", tenant: "acme"}); !errors.Is(err, ErrOverWriteBudget) {
+		t.Fatalf("a full member = %v", err)
+	}
+	b.release(reservationOf(100, other))
+	b.mu.Lock()
+	applies := b.tenantShareApplies("acme")
+	b.mu.Unlock()
+	if applies {
+		t.Fatal("a refused tenant binds itself")
+	}
+}
+
+// Old relief holds are removed while another tenant still holds bytes.
+func TestOldRefusalsLeaveWhileAnotherTenantHolds(t *testing.T) {
+	b := newWriteBudgetWithShares(1000, 1000, 500)
+	if err := b.tryAdmit(100, writeHolder{identity: "a", tenant: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.tryAdmit(10, writeHolder{identity: "b", tenant: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	if b.refusedUntil == nil {
+		b.refusedUntil = map[string]time.Time{}
+	}
+	for i := 0; i < 20; i++ {
+		b.refusedUntil[fmt.Sprintf("old-%d", i)] = time.Now().Add(-time.Second)
+	}
+	b.refusedUntil["live"] = time.Now().Add(time.Hour)
+	applies := b.tenantShareApplies("acme")
+	left := len(b.refusedUntil)
+	_, live := b.refusedUntil["live"]
+	b.mu.Unlock()
+	if !applies {
+		t.Fatal("a tenant that still holds does not keep the share")
+	}
+	if !live || left != 1 {
+		t.Fatalf("refusedUntil holds %d entries", left)
+	}
+}
