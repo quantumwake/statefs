@@ -85,6 +85,17 @@ func (e *RefusedError) Error() string {
 	return fmt.Sprintf("upstream: the member refused the tail: HTTP %d %s", e.Status, e.Code)
 }
 
+// eventsCapRefusal is a live-read count cap. The member names the cap.
+// The proxy rotates on each of them, the same as events_cap.
+func eventsCapRefusal(code string) bool {
+	switch code {
+	case "events_cap", "events_cap_identity", "events_cap_tenant":
+		return true
+	default:
+		return false
+	}
+}
+
 // Config is the manager's shape. MaxUpstreams 0 keeps the manager off.
 type Config struct {
 	MaxUpstreams int // distinct (namespace, member) upstreams at once; 0 = off (PROXY_UPSTREAM_MAX)
@@ -411,7 +422,7 @@ func (u *upstream) run(ctx context.Context, src Source, from int64) {
 		case ctx.Err() != nil:
 			err = nil // forgotten: the last viewer left
 		case err == nil:
-		case errors.As(err, &refused) && refused.Code == "events_cap":
+		case errors.As(err, &refused) && eventsCapRefusal(refused.Code):
 			capped[cred.Subject] = true
 		default:
 			goto ended

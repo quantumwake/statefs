@@ -35,6 +35,7 @@ type fakeMember struct {
 	// moved once it has shipped that many rows.
 	honourExp     bool
 	refuseSubject string
+	refuseCode    string
 	movedHead     *int64
 	// raws records the raw ticket of each tail; refuseRaw is the member
 	// refusing one ticket with 401 (it no longer verifies there).
@@ -87,7 +88,12 @@ func (f *fakeMember) Tail(ctx context.Context, _, _ string, from int64, cred Cre
 		return from, &RefusedError{Status: 401}
 	}
 	if f.refuseSubject != "" && cred.Subject == f.refuseSubject {
-		return from, &RefusedError{Status: 503, Code: "events_cap"}
+		code := f.refuseCode
+		if code == "" {
+			code = "events_cap"
+		}
+
+		return from, &RefusedError{Status: 503, Code: code}
 	}
 	f.live.Add(1)
 	defer f.live.Add(-1)
@@ -604,6 +610,20 @@ func TestAnOrphanedTicketIsLetGoWithinTheWindow(t *testing.T) {
 	default:
 	}
 	b.Close()
+}
+
+func TestATenantCapRefusalRotatesToTheNextSubject(t *testing.T) {
+	m := &fakeMember{refuseSubject: "alice", refuseCode: "events_cap_tenant"}
+	mgr := New(Config{MaxUpstreams: 8, Rotation: 200 * time.Millisecond}, m)
+	a, _ := mgr.Attach(context.Background(), "http://member", "ns", 0, cred("alice", time.Hour))
+	b, _ := mgr.Attach(context.Background(), "http://member", "ns", 0, cred("bob", time.Hour))
+	defer a.Close()
+	defer b.Close()
+	waitFor(t, func() bool { return len(m.opened()) >= 2 }, "the tenant-cap refusal to rotate onto bob")
+	got := m.opened()
+	if got[0] != "alice" || got[1] != "bob" {
+		t.Fatalf("opens = %v, want alice then bob", got)
+	}
 }
 
 // §6.3.5 edge 1: the rotation prefers the subject fronting the fewest

@@ -104,10 +104,13 @@ func registerStateRoutes(mux *http.ServeMux, member *node.Node, eng *engine.Engi
 func appendHandler(member *node.Node, gate ticketGate, caps memberCaps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		namespace := r.PathValue("ns")
-		records, ok := prepareAppend(w, r, member, gate, caps, namespace)
+		records, payload, ok := prepareAppend(w, r, member, gate, caps, namespace)
 		if !ok {
 			return
 		}
+
+		identity, tenant := budgetIdentity(payload)
+		ctx := engine.WithWriteHolder(r.Context(), identity, tenant)
 
 		// Effective durability = max(namespace floor, per-call header).
 		wantSync := member.SyncFloor(namespace) || strings.EqualFold(r.Header.Get("X-Durability"), "sync")
@@ -117,7 +120,7 @@ func appendHandler(member *node.Node, gate ticketGate, caps memberCaps) http.Han
 			err    error
 		)
 		if wantSync {
-			result, err = member.AppendDurable(r.Context(), namespace, records)
+			result, err = member.AppendDurable(ctx, namespace, records)
 			if errors.Is(err, node.ErrDurabilityTimeout) {
 				// Honest: rows are leader-durable and replicating, but the
 				// quorum did not confirm in time. 202 tells the caller
@@ -128,7 +131,7 @@ func appendHandler(member *node.Node, gate ticketGate, caps memberCaps) http.Han
 				return
 			}
 		} else {
-			result, err = member.Append(r.Context(), namespace, records)
+			result, err = member.Append(ctx, namespace, records)
 		}
 		if err == nil {
 			writeJSON(w, http.StatusOK, result)
@@ -144,23 +147,23 @@ func appendHandler(member *node.Node, gate ticketGate, caps memberCaps) http.Han
 // cordon checked, the records decoded, held to the row caps and to the kinds that the ticket
 // allows (RFC-0035), and the writer stamp set from the verified ticket
 // (SR-45). It writes its own refusal; false means the handler is done.
-func prepareAppend(w http.ResponseWriter, r *http.Request, member *node.Node, gate ticketGate, caps memberCaps, namespace string) ([]types.Record, bool) {
+func prepareAppend(w http.ResponseWriter, r *http.Request, member *node.Node, gate ticketGate, caps memberCaps, namespace string) ([]types.Record, ticket.Payload, bool) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, caps.AppendMaxBytes))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			writeCapError(w, http.StatusRequestEntityTooLarge,
 				fmt.Sprintf("append body exceeds the %d-byte limit", caps.AppendMaxBytes), "append_too_large")
-			return nil, false
+			return nil, ticket.Payload{}, false
 		}
 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "body read failed"})
-		return nil, false
+		return nil, ticket.Payload{}, false
 	}
 
 	payload, ok := gate.allowWithTicket(w, r, namespace, ticket.VerbWrite, body)
 	if !ok {
-		return nil, false
+		return nil, ticket.Payload{}, false
 	}
 
 	// After the ticket, not before: a member of the group that a namespace
@@ -169,7 +172,7 @@ func prepareAppend(w http.ResponseWriter, r *http.Request, member *node.Node, ga
 	// a namespace is cordoned.
 	if member.Cordoned(namespace) {
 		writeJSON(w, http.StatusLocked, map[string]string{"error": "namespace is cordoned (writes frozen)"})
-		return nil, false
+		return nil, ticket.Payload{}, false
 	}
 
 	// Decode into []json.RawMessage first (RFC-0022 D-M9): this measures
@@ -185,14 +188,14 @@ func prepareAppend(w http.ResponseWriter, r *http.Request, member *node.Node, ga
 		// client branches on, and it is what tells a malformed body
 		// apart from a body that was merely too large (413 above).
 		writeCapError(w, http.StatusBadRequest, "body must be a JSON array of records", "bad_body")
-		return nil, false
+		return nil, ticket.Payload{}, false
 	}
 
 	if caps.AppendMaxRows > 0 && len(raw) > caps.AppendMaxRows {
 		writeCapError(w, http.StatusRequestEntityTooLarge,
 			fmt.Sprintf("append has %d records, more than the %d-row limit", len(raw), caps.AppendMaxRows),
 			"append_too_many_rows")
-		return nil, false
+		return nil, ticket.Payload{}, false
 	}
 
 	if caps.AppendMaxRowBytes > 0 {
@@ -201,7 +204,7 @@ func prepareAppend(w http.ResponseWriter, r *http.Request, member *node.Node, ga
 				writeCapError(w, http.StatusRequestEntityTooLarge,
 					fmt.Sprintf("record %d is %d bytes, more than the %d-byte row limit", i, len(r), caps.AppendMaxRowBytes),
 					"row_too_large")
-				return nil, false
+				return nil, ticket.Payload{}, false
 			}
 		}
 	}
@@ -214,26 +217,26 @@ func prepareAppend(w http.ResponseWriter, r *http.Request, member *node.Node, ga
 	if errors.Is(err, types.ErrNumberOutOfRange) {
 		writeCapError(w, http.StatusBadRequest,
 			fmt.Sprintf("record %d: %v; send it as a string", index, err), "bad_number")
-		return nil, false
+		return nil, ticket.Payload{}, false
 	}
 
 	if err != nil {
 		writeCapError(w, http.StatusBadRequest, "body must be a JSON array of records", "bad_body")
-		return nil, false
+		return nil, ticket.Payload{}, false
 	}
 
 	// The allowed kinds (RFC-0035, kinds.go): one refused row refuses the
 	// full append, so nothing reaches the engine.
 	if refusal := refuseKinds(records, payload); refusal != nil {
 		writeKindRefusal(w, refusal)
-		return nil, false
+		return nil, ticket.Payload{}, false
 	}
 
 	// The writer stamp (SR-45, stamp.go): the member, not the client,
 	// says who wrote each row.
 	stampWriter(records, payload)
 
-	return records, true
+	return records, payload, true
 }
 
 // writeAppendError answers an error from member.Append/AppendDurable: the

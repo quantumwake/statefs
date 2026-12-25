@@ -240,7 +240,7 @@ func TestAppendRefusesAnIntegerThatWouldChange(t *testing.T) {
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/state/refuse-ns", bytes.NewReader([]byte(body)))
 		w := httptest.NewRecorder()
-		if _, ok := prepareAppend(w, req, newCapsTestMember(t, eng), newTicketGate(nil, nil, admission{}), defaultTestCaps(), "refuse-ns"); ok {
+		if _, _, ok := prepareAppend(w, req, newCapsTestMember(t, eng), newTicketGate(nil, nil, admission{}), defaultTestCaps(), "refuse-ns"); ok {
 			t.Errorf("%s: accepted, want a refusal", body)
 			continue
 		}

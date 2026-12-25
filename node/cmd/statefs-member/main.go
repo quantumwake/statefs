@@ -114,6 +114,8 @@
 //	               fair-share ceiling bounds a caller's request RATE, which a
 //	               minutes-long stream barely registers on — this bounds what
 //	               it HOLDS, so one identity cannot starve other tenants
+//	MEMBER_EVENTS_MAX_PER_TENANT  live tails one tenant may hold at once
+//	               (default three quarters of the configured member-wide cap; 0 = unbounded)
 //	MEMBER_EVENTS_WRITE_TIMEOUT  a reader slower than this is dropped (default 10s)
 //	MEMBER_EVENTS_HEARTBEAT  idle `head` event cadence (default 15s)
 //	MEMBER_EVENTS_MAX_LIFE  the longest a stream may live where there is no
@@ -123,6 +125,19 @@
 //	               (default 64 KiB; 0 leaves the kernel's): bounds the kernel
 //	               memory a dead reader can hold, so the write deadline fires
 //	               once it is full on Linux too (RFC-0025 I-5)
+//	MEMBER_EVENTS_BATCH_BYTES  most bytes one tail batch may gather, apart
+//	               from READ_MAX_BYTES (default 1 MiB; 0 is not accepted).
+//	               A page still returns at least one row.
+//	BLOCK_LOAD_IDENTITY_SHARE_BYTES  most of the block-load budget one
+//	               identity may hold in tail batches (default one eighth; 0
+//	               is not accepted)
+//	BLOCK_LOAD_TENANT_SHARE_BYTES  the same for one tenant (default one quarter)
+//	WRITE_IDENTITY_SHARE_BYTES  most unsealed bytes one identity may hold
+//	               (default two segment maxima plus one append, clamped to
+//	               the write budget; 0 is not accepted)
+//	WRITE_TENANT_SHARE_BYTES  the same for one tenant (default one half).
+//	               The bound applies while another tenant holds unsealed
+//	               bytes. One tenant alone may use the whole write budget.
 //
 // The API mirrors the door's answers honestly. The data plane checks the
 // per-request ticket when the directory advertises a verify key:
@@ -251,6 +266,15 @@ func main() {
 		appendMaxBytes = appendMaxBytesDefault
 	}
 	engineConfig.WriteBudgetBytes = writeBudgetBytes(logger, cgroupLimitBytes, cgroupOK, appendMaxBytes)
+	engineConfig.BlockLoadIdentityShareBytes = shareBytes(logger, "BLOCK_LOAD_IDENTITY_SHARE_BYTES", engineConfig.BlockLoadBudgetBytes, 8)
+	engineConfig.BlockLoadTenantShareBytes = shareBytes(logger, "BLOCK_LOAD_TENANT_SHARE_BYTES", engineConfig.BlockLoadBudgetBytes, 4)
+	segmentMax := engineConfig.SegmentMaxBytes
+	if segmentMax <= 0 {
+		segmentMax = engine.DefaultConfig().SegmentMaxBytes
+	}
+	engineConfig.WriteIdentityShareBytes = shareBytesOr(logger, "WRITE_IDENTITY_SHARE_BYTES", engineConfig.WriteBudgetBytes,
+		writeIdentityShareDefault(engineConfig.WriteBudgetBytes, segmentMax, appendMaxBytes))
+	engineConfig.WriteTenantShareBytes = writeTenantShareBytes(logger, engineConfig)
 
 	// Members default to interval fsync: the engine default ("always")
 	// fsyncs EVERY append — leaders and every follower replica-apply —
@@ -425,20 +449,25 @@ func main() {
 		AppendMaxRows:     envInt(logger, "APPEND_MAX_ROWS", appendMaxRowsDefault),
 		AppendMaxRowBytes: envInt64(logger, "APPEND_MAX_ROW_BYTES", appendMaxRowBytesDefault),
 	}
-	events := defaultEventsCaps()
-	events.MaxStreams = envInt(logger, "MEMBER_EVENTS_MAX_STREAMS", events.MaxStreams)
-	events.MaxPerNamespace = envInt(logger, "MEMBER_EVENTS_MAX_PER_NAMESPACE", events.MaxPerNamespace)
-	events.MaxPerIdentity = envInt(logger, "MEMBER_EVENTS_MAX_PER_IDENTITY", events.MaxPerIdentity)
+	events := eventsTailCaps(logger)
 	events.WriteTimeout = envDurationOr(logger, "MEMBER_EVENTS_WRITE_TIMEOUT", events.WriteTimeout)
 	events.Heartbeat = envDurationOr(logger, "MEMBER_EVENTS_HEARTBEAT", events.Heartbeat)
 	events.MaxLife = envDurationOr(logger, "MEMBER_EVENTS_MAX_LIFE", events.MaxLife)
 	events.SendBuffer = envInt(logger, "MEMBER_EVENTS_SNDBUF", events.SendBuffer)
+	events.BatchBytes = eventsBatchBytes(logger, events.BatchBytes)
 	logger.Info("request caps in force",
 		"read_max_rows", caps.ReadMaxRows, "read_max_bytes", caps.ReadMaxBytes,
 		"events_max_streams", events.MaxStreams, "events_max_per_namespace", events.MaxPerNamespace,
+		"events_max_per_identity", events.MaxPerIdentity, "events_max_per_tenant", events.MaxPerTenant,
+		"events_batch_bytes", events.BatchBytes,
 		"append_max_bytes", caps.AppendMaxBytes, "append_max_rows", caps.AppendMaxRows,
 		"append_max_row_bytes", caps.AppendMaxRowBytes,
-		"write_budget_bytes", engineConfig.WriteBudgetBytes)
+		"block_load_budget_bytes", engineConfig.BlockLoadBudgetBytes,
+		"block_load_identity_share_bytes", engineConfig.BlockLoadIdentityShareBytes,
+		"block_load_tenant_share_bytes", engineConfig.BlockLoadTenantShareBytes,
+		"write_budget_bytes", engineConfig.WriteBudgetBytes,
+		"write_identity_share_bytes", engineConfig.WriteIdentityShareBytes,
+		"write_tenant_share_bytes", engineConfig.WriteTenantShareBytes)
 
 	// 3. The member's own API.
 	// Admission control: the member has a read and a
@@ -625,20 +654,21 @@ func apiHandler(member *node.Node, eng *engine.Engine, logger *slog.Logger, admi
 		st := member.Status()
 		sizes, _ := eng.NamespaceSizes(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{
-			"role":               st.Role.String(),
-			"door":               st.Door.String(),
-			"term":               st.Term,
-			"lease_remaining":    st.LeaseRemaining.Seconds(),
-			"in_flight":          st.InFlight,
-			"sizes":              sizes,
-			"compaction":         eng.CompactionStats(),
-			"write_budget":       eng.WriteBudgetStats(), // RFC-0022 D-M8: how full it is, and what was refused
-			"damaged_wal_files":  eng.DamagedWALFiles(),  // above zero: an operator must act (docs/guides/damaged-wal-file.md)
-			"row_faults":         eng.RowFaults(),        // any above zero: blocks with missing, doubled or displaced rows (the log has the names)
-			"settings_version":   st.SettingsVersion,
-			"rate_limited_total": adm.counter.total(),
-			"event_streams":      streams.open(), // RFC-0025 live tails open now (0 with the route disabled)
-			"settings_refused":   st.SettingsRefused,
+			"role":                  st.Role.String(),
+			"door":                  st.Door.String(),
+			"term":                  st.Term,
+			"lease_remaining":       st.LeaseRemaining.Seconds(),
+			"in_flight":             st.InFlight,
+			"sizes":                 sizes,
+			"compaction":            eng.CompactionStats(),
+			"write_budget":          eng.WriteBudgetStats(), // RFC-0022 D-M8: how full it is, and what was refused
+			"damaged_wal_files":     eng.DamagedWALFiles(),  // above zero: an operator must act (docs/guides/damaged-wal-file.md)
+			"row_faults":            eng.RowFaults(),        // any above zero: blocks with missing, doubled or displaced rows (the log has the names)
+			"settings_version":      st.SettingsVersion,
+			"rate_limited_total":    adm.counter.total(),
+			"event_streams":         streams.open(), // RFC-0025 live tails open now (0 with the route disabled)
+			"event_stream_refusals": streams.refusals(),
+			"settings_refused":      st.SettingsRefused,
 			// RFC-0029: the last settings answer's pending deletes. Held or
 			// refused above zero means an operator must look; the hold
 			// reason says why ("no key", "clock", "over cap").
@@ -1008,6 +1038,35 @@ func envOr(key, def string) string {
 	return def
 }
 
+// eventsTailCaps reads the live-tail count caps. The tenant default is
+// three quarters of the member cap just read. An explicit
+// MEMBER_EVENTS_MAX_PER_TENANT wins, including 0.
+func eventsTailCaps(logger *slog.Logger) eventsCaps {
+	events := defaultEventsCaps()
+	events.MaxStreams = envInt(logger, "MEMBER_EVENTS_MAX_STREAMS", events.MaxStreams)
+	events.MaxPerNamespace = envInt(logger, "MEMBER_EVENTS_MAX_PER_NAMESPACE", events.MaxPerNamespace)
+	events.MaxPerIdentity = envInt(logger, "MEMBER_EVENTS_MAX_PER_IDENTITY", events.MaxPerIdentity)
+	fallback := tenantCapDefault(events.MaxStreams)
+	if os.Getenv("MEMBER_EVENTS_MAX_PER_TENANT") == "" {
+		events.MaxPerTenant = fallback
+	} else {
+		events.MaxPerTenant = envInt(logger, "MEMBER_EVENTS_MAX_PER_TENANT", fallback)
+	}
+
+	return events
+}
+
+// tenantCapDefault is three quarters of the member cap. A member cap of
+// 0 stays 0: the route is off, and a fraction of that cap is not a number
+// of tails.
+func tenantCapDefault(member int) int {
+	if member <= 0 {
+		return 0
+	}
+
+	return member - member/4
+}
+
 // envInt64 reads key as a NON-NEGATIVE base-10 int64 — the shape every
 // request cap takes, where 0 means "disabled" and a negative is never
 // meaningful. An unset var takes def silently; a var the operator DID set
@@ -1172,6 +1231,88 @@ func writeBudgetBytes(logger *slog.Logger, cgroupLimitBytes int64, cgroupOK bool
 	}
 
 	return budget
+}
+
+// writeIdentityShareDefault is two segment maxima plus one append. A
+// segment maximum of 0 uses the engine default. The result is clamped
+// to the write budget.
+func writeIdentityShareDefault(budget, segmentMax, appendMax int64) int64 {
+	if segmentMax <= 0 {
+		segmentMax = engine.DefaultConfig().SegmentMaxBytes
+	}
+
+	n := 2*segmentMax + appendMax
+	if n < 1 {
+		n = budget
+	}
+
+	if budget > 0 && n > budget {
+		return budget
+	}
+
+	return n
+}
+
+// writeTenantShareBytes is half of the write budget when the env is unset.
+func writeTenantShareBytes(logger *slog.Logger, engineConfig engine.Config) int64 {
+	return shareBytes(logger, "WRITE_TENANT_SHARE_BYTES", engineConfig.WriteBudgetBytes, 2)
+}
+
+// shareBytes is limit/parts when the env is unset or 0. A positive value
+// is the share. A share above the budget is clamped to the budget.
+func shareBytes(logger *slog.Logger, key string, limit, parts int64) int64 {
+	fallback := limit / parts
+	if limit > 0 && fallback < 1 {
+		fallback = 1
+	}
+
+	return shareBytesOr(logger, key, limit, fallback)
+}
+
+// shareBytesOr is fallback when the env is unset or 0. A positive value
+// is the share. A share above the budget is clamped to the budget.
+func shareBytesOr(logger *slog.Logger, key string, limit, fallback int64) int64 {
+	if limit > 0 && fallback > limit {
+		fallback = limit
+	}
+
+	if limit > 0 && fallback < 1 {
+		fallback = 1
+	}
+
+	n := envInt64(logger, key, fallback)
+	if n == 0 {
+		if os.Getenv(key) == "0" {
+			logger.Warn("budget share of 0 is not accepted; using the default", "env", key, "bytes", fallback)
+		}
+
+		return fallback
+	}
+
+	if limit > 0 && n > limit {
+		logger.Warn("budget share is above the budget; clamping to the budget", "env", key, "set", n, "budget", limit)
+		return limit
+	}
+
+	if os.Getenv(key) != "" {
+		logger.Info("budget share set from the environment", "env", key, "bytes", n)
+	}
+
+	return n
+}
+
+// eventsBatchBytes is the tail batch cap. 0 is not accepted.
+func eventsBatchBytes(logger *slog.Logger, def int64) int64 {
+	n := envInt64(logger, "MEMBER_EVENTS_BATCH_BYTES", def)
+	if n == 0 {
+		if os.Getenv("MEMBER_EVENTS_BATCH_BYTES") == "0" {
+			logger.Warn("MEMBER_EVENTS_BATCH_BYTES=0 is not accepted; using the default", "bytes", def)
+		}
+
+		return def
+	}
+
+	return n
 }
 
 func hostname() string {

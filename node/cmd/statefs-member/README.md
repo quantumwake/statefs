@@ -79,6 +79,11 @@ Limits and admission (over a limit the member answers 413, or 429 with `Retry-Af
 | `MEMBER_EVENTS_MAX_STREAMS` | `256` | live tails member-wide; `0` leaves the route unregistered (404) |
 | `MEMBER_EVENTS_MAX_PER_NAMESPACE` | `32` | live tails per namespace; `0` = no cap |
 | `MEMBER_EVENTS_MAX_PER_IDENTITY` | `64` | live tails one ticket subject may hold; `0` = unbounded |
+| `MEMBER_EVENTS_MAX_PER_TENANT` | three quarters of the configured member-wide cap | live tails one tenant may hold; `0` = unbounded |
+| `BLOCK_LOAD_IDENTITY_SHARE_BYTES` | one eighth of `BLOCK_LOAD_BUDGET_BYTES` | tail bytes one identity may hold; `0` is not accepted |
+| `BLOCK_LOAD_TENANT_SHARE_BYTES` | one quarter of `BLOCK_LOAD_BUDGET_BYTES` | tail bytes one tenant may hold; `0` is not accepted |
+| `WRITE_IDENTITY_SHARE_BYTES` | two segment maxima plus one append | unsealed bytes one identity may hold; `0` is not accepted |
+| `WRITE_TENANT_SHARE_BYTES` | one half of `WRITE_BUDGET_BYTES` | unsealed bytes one tenant may hold while another tenant holds bytes. The first writer can keep up to three quarters of the write budget. One tenant alone may use the write budget. `0` is not accepted |
 | `MEMBER_EVENTS_WRITE_TIMEOUT` | `10s` | drop a slower reader |
 | `MEMBER_EVENTS_HEARTBEAT` | `15s` | idle `head` event cadence |
 | `MEMBER_EVENTS_MAX_LIFE` | `5m` | longest stream life when there is no ticket expiry to honour |
@@ -99,6 +104,20 @@ Admin routes (each needs `CLUSTER_TOKEN`; the directory calls them):
 | `POST /admin/compact` | | runs a compaction pass on every namespace now |
 | `POST /admin/compact/{ns}` | | runs a compaction pass on one namespace now |
 | `POST /admin/indexes/{ns}` | the index declarations | sets the namespace's indexes |
+
+## Shares and caps
+
+Each limit is one knob. An empty chart value keeps the default in the table above. `0` on a count cap means no cap. `0` on a byte share is not accepted.
+
+A live tail that is over a count cap is refused at open. The answer is 503, with `Retry-After: 5`. The code is `events_cap` for the member and for one namespace, `events_cap_identity` for one ticket subject, and `events_cap_tenant` for one tenant. The reader closes a tail and tries again, or polls. Another subject, or another tenant, still opens a tail.
+
+Tail bytes are a share of the block-load budget. One identity and one tenant each have a share. A new tail that is over its share is 503 `over_memory_budget`. A tail of another identity, or of another tenant, still opens.
+
+Unsealed write bytes are a share of the write budget. One identity and one tenant each have a share. The first writer can keep up to three quarters of the write budget. The tenant share applies while another tenant holds unsealed bytes. One tenant alone may use the write budget. An append that would put this namespace's writer over a share is not refused when this namespace's active segment holds at least 1 MiB, or at least the flush threshold (1,000 rows unless that setting is changed). The member seals that segment and then accepts the append. A smaller segment stays open, and the append is refused. The member does not seal another namespace on this path. A share refuses an append only when the member is at its high mark. Below that mark, quiet segments of a full share seal, and the append is admitted. An append that would put the member over its write budget is 503 `over_write_budget`.
+
+An open tail that cannot take its byte charge sends `head` and tries again. The `head` value is the namespace head. The tail stops when its ticket expires. A new tail that cannot take a charge is 503 `over_memory_budget`. The batch cap counts the marshalled body. A page still returns at least one row.
+
+`GET /status` reports `event_streams` for the member, and `event_stream_refusals` with one count each for `member`, `namespace`, `identity` and `tenant`.
 
 ## Examples
 

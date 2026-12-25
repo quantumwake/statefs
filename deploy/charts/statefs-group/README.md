@@ -100,7 +100,7 @@ helm template group-a deploy/charts/statefs-group -f my-values.yaml --show-only 
 | `engine.maxRowsPerFile` | `50000` | Rows per block before rotation. |
 | `idle.indexIdleClose` / `.feedIdleEvict` | `""` | Idle unload (RFC-0018 §12); `""` = the member's defaults. |
 | `admission.*` | `""` | Read/write ceilings, per-IP cap, trusted proxies, exempt identities. |
-| `limits.*` | `""` (`eventsMaxStreams: 0`) | Request caps and the live tail's stream count (RFC-0022, RFC-0025). |
+| `limits.*` | `""` (`eventsMaxStreams: 0`) | Request caps, the live-tail stream caps (member, identity, tenant), and the read and write budget shares. The member README says what each one does. |
 | `coverage.hostPath` | `""` | Test clusters only (`make coverage-integration`): a node folder mounted at `/coverage`, with `GOCOVERDIR` set, where a binary built with `go build -cover` writes its coverage counters on exit. |
 | `s3.enabled` | `false` | The S3 tier. |
 | `s3.bucket` / `.prefix` / `.endpoint` / `.region` / `.pathStyle` | `statefs` / `statefs/{group}/{instance}` / `""` / `us-east-1` / `true` | Where blocks offload. |

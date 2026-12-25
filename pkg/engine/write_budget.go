@@ -22,8 +22,11 @@
 package engine
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"sync"
+	"time"
 )
 
 // ErrOverWriteBudget is returned when a client append's WAL payload bytes
@@ -41,9 +44,13 @@ var ErrOverWriteBudget = errors.New("statefs: over the write memory budget")
 // method below is then a no-op, so appendWALLocked behaves exactly as it
 // did before the budget existed.
 type writeBudget struct {
-	mu      sync.Mutex
-	limit   int64
-	current int64
+	mu            sync.Mutex
+	limit         int64
+	current       int64
+	identityShare int64
+	tenantShare   int64
+	byIdentity    map[string]int64
+	byTenant      map[string]int64
 
 	promised int64         // room given to replica applies that have not written yet (apply_room.go)
 	waiting  []*roomWaiter // replica applies that wait for room, the first in first out
@@ -54,6 +61,60 @@ type writeBudget struct {
 	// append larger than the whole budget is not recorded: no seal can make
 	// room for it.
 	refusedBytes int64
+	// refusedShares is, for each share that refused an append since the last
+	// takeShares, the largest one it refused. A key names one share: its
+	// identity or its tenant, never both.
+	refusedShares map[writeHolder]int64
+	// refusedUntil names a tenant the member total refused, until this time.
+	// That tenant counts as another tenant, so the tenant that filled the
+	// member does not take the freed room back at once.
+	refusedUntil map[string]time.Time
+}
+
+// writeHolder is the identity and tenant a client append charges. Empty
+// strings are not counted against that share. A replica apply and a
+// recovered tail have no holder: they count on the member total only.
+type writeHolder struct {
+	identity string
+	tenant   string
+}
+
+type writeHolderKey struct{}
+
+// WithWriteHolder returns a context that charges a client append to the
+// write-budget shares. The member route sets it from the verified ticket.
+// An empty identity and an empty tenant charge the member total only.
+func WithWriteHolder(ctx context.Context, identity, tenant string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	return context.WithValue(ctx, writeHolderKey{}, writeHolder{identity: identity, tenant: tenant})
+}
+
+func writeHolderFrom(ctx context.Context) writeHolder {
+	if ctx == nil {
+		return writeHolder{}
+	}
+
+	h, _ := ctx.Value(writeHolderKey{}).(writeHolder)
+	return h
+}
+
+// writeReservation is what a segment hands back exactly once. byHolder is
+// the part of bytes that clients wrote, one total for each holder.
+type writeReservation struct {
+	bytes    int64
+	byHolder map[writeHolder]int64
+}
+
+func reservationOf(size int64, h writeHolder) writeReservation {
+	r := writeReservation{bytes: size}
+	if h != (writeHolder{}) {
+		r.byHolder = map[writeHolder]int64{h: size}
+	}
+
+	return r
 }
 
 // budgetUse is one look at the budget by the relief (budget_relief.go).
@@ -77,22 +138,47 @@ func (u budgetUse) lowMark() int64 { return u.limit / 2 }
 // newWriteBudget builds a budget of limitBytes, or answers nil (disabled)
 // when limitBytes <= 0. Config.Validate rejects a negative value before
 // this ever runs, so <= 0 here means exactly zero: "disabled".
+//
+// A zero share is one half of the limit. The member does not leave the
+// identity share at zero: it sets two segment maxima plus one append
+// before it builds the engine, so a writer can fill the next segment
+// while the previous one is still sealing. The tenant share stays one
+// half. It applies only while another tenant holds unsealed bytes. One
+// tenant alone may use the whole write budget.
 func newWriteBudget(limitBytes int64) *writeBudget {
+	return newWriteBudgetWithShares(limitBytes, 0, 0)
+}
+
+func newWriteBudgetWithShares(limitBytes, identityShare, tenantShare int64) *writeBudget {
 	if limitBytes <= 0 {
 		return nil
 	}
 
-	return &writeBudget{limit: limitBytes}
+	identityShare = shareOrDefault(identityShare, limitBytes, 2)
+	tenantShare = shareOrDefault(tenantShare, limitBytes, 2)
+	return &writeBudget{
+		limit:         limitBytes,
+		identityShare: identityShare,
+		tenantShare:   tenantShare,
+		byIdentity:    map[string]int64{},
+		byTenant:      map[string]int64{},
+	}
 }
 
+// errOverWriteShare is the refusal of a share while the member total has room.
+// The two are apart because tryAdmit counts a refusal of the total itself,
+// and the caller counts one of a share, after it tried to free the share.
+var errOverWriteShare = fmt.Errorf("%w: the caller's share of it is in use", ErrOverWriteBudget)
+
 // tryAdmit reserves size bytes for a CLIENT-driven append, refusing with
-// ErrOverWriteBudget if that would take the running total over the budget.
+// ErrOverWriteBudget if that would take the running total over the budget,
+// and with errOverWriteShare if only a share has no room.
 // A disabled budget always admits. size itself exceeding the whole budget
 // always refuses (current can only grow from zero, so current+size>limit
 // forever); main.go's writeBudgetBytes clamps the configured budget to at
 // least APPEND_MAX_BYTES precisely so this cannot arise from ordinary
 // traffic on a correctly configured member.
-func (b *writeBudget) tryAdmit(size int64) error {
+func (b *writeBudget) tryAdmit(size int64, h writeHolder) error {
 	if b == nil {
 		return nil
 	}
@@ -101,11 +187,180 @@ func (b *writeBudget) tryAdmit(size int64) error {
 	defer b.mu.Unlock()
 	if b.current+b.promised+size > b.limit {
 		b.noteRefusal(size)
+		b.noteRefusedTenant(h.tenant)
 		return ErrOverWriteBudget
 	}
 
+	// A share refuses only when this append would pass the member's high
+	// mark. Below that mark the relief seals quiet segments, and the
+	// append is admitted.
+	if identity, tenant := b.shareRefuses(size, h); identity || tenant {
+		return errOverWriteShare
+	}
+
 	b.current += size
+	addShare(b.byIdentity, h.identity, size)
+	addShare(b.byTenant, h.tenant, size)
 	return nil
+}
+
+// shareWouldRefuse reports that the identity share or the tenant share
+// would refuse this append, and the member total would not. A refusal of
+// the member total is not a share refusal.
+func (b *writeBudget) shareWouldRefuse(size int64, h writeHolder) bool {
+	if b == nil || size <= 0 {
+		return false
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.current+b.promised+size > b.limit {
+		return false
+	}
+
+	identity, tenant := b.shareRefuses(size, h)
+	return identity || tenant
+}
+
+// shareRefuses is the one share rule. tryAdmit, shareWouldRefuse and
+// noteShareRefusal call it. A share refuses only past the member high mark.
+// The tenant share also waits until tenantShareApplies says it applies.
+// The caller holds mu.
+func (b *writeBudget) shareRefuses(size int64, h writeHolder) (identity, tenant bool) {
+	if !b.pastShareMark(size) {
+		return false, false
+	}
+
+	identity = !shareFits(b.byIdentity, h.identity, b.identityShare, size)
+	tenant = b.tenantShareApplies(h.tenant) && !shareFits(b.byTenant, h.tenant, b.tenantShare, size)
+	return identity, tenant
+}
+
+// anotherTenantHolds reports that a tenant other than this one holds
+// unsealed bytes.
+func anotherTenantHolds(held map[string]int64, tenant string) bool {
+	for key, n := range held {
+		if key != tenant && n > 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
+// noteRefusedTenant remembers a tenant the member total refused, for the
+// relief hold. The caller holds mu.
+func (b *writeBudget) noteRefusedTenant(tenant string) {
+	if tenant == "" {
+		return
+	}
+
+	if b.refusedUntil == nil {
+		b.refusedUntil = map[string]time.Time{}
+	}
+	b.refusedUntil[tenant] = time.Now().Add(reliefMaxWait)
+}
+
+// pastShareMark reports that this append would pass the member's high mark.
+// A share refuses only then. The caller holds mu.
+func (b *writeBudget) pastShareMark(size int64) bool {
+	return b.current+b.promised+size > b.limit-b.limit/4
+}
+
+// tenantShareApplies is the one rule for a tenant share. It applies while
+// another tenant holds unsealed bytes, or while a tenant the member total
+// refused is still inside the relief hold. One tenant alone, with no such
+// refusal, may use the whole write budget. The caller holds mu.
+func (b *writeBudget) tenantShareApplies(tenant string) bool {
+	now := time.Now()
+	for key, until := range b.refusedUntil {
+		if !until.After(now) {
+			delete(b.refusedUntil, key)
+		}
+	}
+
+	if anotherTenantHolds(b.byTenant, tenant) {
+		return true
+	}
+
+	for key := range b.refusedUntil {
+		if key != tenant {
+			return true
+		}
+	}
+
+	return false
+}
+
+// highShares answers each share that holds its high mark or more, with the
+// share's limit. The relief seals those quiet segments with no refusal.
+func (b *writeBudget) highShares() map[writeHolder]int64 {
+	if b == nil {
+		return nil
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var high map[writeHolder]int64
+	note := func(share writeHolder, held, limit int64) {
+		if limit <= 0 || held < limit-limit/4 {
+			return
+		}
+		if high == nil {
+			high = map[writeHolder]int64{}
+		}
+		high[share] = limit
+	}
+	for id, held := range b.byIdentity {
+		note(writeHolder{identity: id}, held, b.identityShare)
+	}
+	for tenant, held := range b.byTenant {
+		note(writeHolder{tenant: tenant}, held, b.tenantShare)
+	}
+
+	return high
+}
+
+// noteShareRefusal records for the relief that a share refused an append and
+// that sealing the append's own namespace did not help. The client gets a
+// 503 for it, so it counts as a refusal.
+func (b *writeBudget) noteShareRefusal(size int64, h writeHolder) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refusedTotal++
+	if b.refusedShares == nil {
+		b.refusedShares = map[writeHolder]int64{}
+	}
+
+	identity, tenant := b.shareRefuses(size, h)
+	if identity {
+		share := writeHolder{identity: h.identity}
+		b.refusedShares[share] = max(b.refusedShares[share], size)
+	}
+	if tenant {
+		share := writeHolder{tenant: h.tenant}
+		b.refusedShares[share] = max(b.refusedShares[share], size)
+	}
+}
+
+// takeShares hands over the share refusals recorded since the last call.
+func (b *writeBudget) takeShares() map[writeHolder]int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	refused := b.refusedShares
+	b.refusedShares = nil
+	return refused
+}
+
+// shareUse answers what one share holds now, and its limit.
+func (b *writeBudget) shareUse(share writeHolder) (held, limit int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if share.identity != "" {
+		return b.byIdentity[share.identity], b.identityShare
+	}
+
+	return b.byTenant[share.tenant], b.tenantShare
 }
 
 // noteRefusal records a refused append for the relief. The caller holds mu.
@@ -165,15 +420,19 @@ func (b *writeBudget) admit(size int64) {
 // Floors at zero defensively; the real defence against double-release is
 // takeWriteBudget zeroing the segment, since flooring an ENGINE-WIDE counter
 // cannot undo eating another namespace's reservation.
-func (b *writeBudget) release(size int64) {
-	if b == nil || size <= 0 {
+func (b *writeBudget) release(r writeReservation) {
+	if b == nil || r.bytes <= 0 {
 		return
 	}
 
 	b.mu.Lock()
-	b.current -= size
+	b.current -= r.bytes
 	if b.current < 0 {
 		b.current = 0
+	}
+	for h, n := range r.byHolder {
+		subShare(b.byIdentity, h.identity, n)
+		subShare(b.byTenant, h.tenant, n)
 	}
 	b.giveRoom()
 	b.mu.Unlock()

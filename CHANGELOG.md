@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A write and a block load each have a share for one identity and a share
+  for one tenant. The settings are `BLOCK_LOAD_IDENTITY_SHARE_BYTES`,
+  `BLOCK_LOAD_TENANT_SHARE_BYTES`, `WRITE_IDENTITY_SHARE_BYTES`,
+  `WRITE_TENANT_SHARE_BYTES`, `MEMBER_EVENTS_MAX_PER_IDENTITY`, and
+  `MEMBER_EVENTS_MAX_PER_TENANT`. A live tail over a count cap is 503 with
+  `events_cap_identity` or `events_cap_tenant`. `MEMBER_EVENTS_BATCH_BYTES`
+  caps one tail batch, and a page still returns at least one row. An open
+  tail that cannot take its charge sends `head` and tries again.
+
+### Changed
+
+- A write share refuses an append only when the member is at its high mark.
+  The first writer can keep up to three quarters of the write budget.
+  Below that mark, quiet segments of a full share seal when they can bring
+  the share to its target, and the append is admitted. One tenant alone may
+  use the write budget. A tenant the member total refused counts as another
+  tenant for the relief hold, so the tenant that filled the member does not
+  take the freed room straight back.
+- The default cap on one tenant's live tails is three quarters of the
+  configured member-wide cap. A refused append does not seal again while a
+  failed seal still holds that namespace.
+
 ## v0.7.9 (2026-12-23)
 
 An administrator can sponsor an agent or a service, and an append keeps a large integer exact. There is no new table or column.

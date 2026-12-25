@@ -70,7 +70,7 @@ func TestPrepareAppendStampsTheVerifiedSubject(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	records, ok := prepareAppend(w, req, newCapsTestMember(t, newCapsTestEngine(t)), gate, defaultTestCaps(), "stamp-ns")
+	records, _, ok := prepareAppend(w, req, newCapsTestMember(t, newCapsTestEngine(t)), gate, defaultTestCaps(), "stamp-ns")
 	if !ok {
 		t.Fatalf("refused: %d %s", w.Code, w.Body.String())
 	}
@@ -88,7 +88,7 @@ func TestPrepareAppendWithTicketsOffStampsNothing(t *testing.T) {
 	body := []byte(`[{"text":"x","_by":"admin"}]`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/state/open-ns", bytes.NewReader(body))
 	w := httptest.NewRecorder()
-	records, ok := prepareAppend(w, req, newCapsTestMember(t, newCapsTestEngine(t)), newTicketGate(nil, nil, admission{}), defaultTestCaps(), "open-ns")
+	records, _, ok := prepareAppend(w, req, newCapsTestMember(t, newCapsTestEngine(t)), newTicketGate(nil, nil, admission{}), defaultTestCaps(), "open-ns")
 	if !ok {
 		t.Fatalf("refused: %d %s", w.Code, w.Body.String())
 	}

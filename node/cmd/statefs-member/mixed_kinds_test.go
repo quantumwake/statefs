@@ -38,7 +38,7 @@ func decodeThroughRoute(t *testing.T, eng *engine.Engine, ns, body string) []typ
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/state/"+ns, strings.NewReader(body))
 	w := httptest.NewRecorder()
-	records, ok := prepareAppend(w, req, newCapsTestMember(t, eng), newTicketGate(nil, nil, admission{}), defaultTestCaps(), ns)
+	records, _, ok := prepareAppend(w, req, newCapsTestMember(t, eng), newTicketGate(nil, nil, admission{}), defaultTestCaps(), ns)
 	if !ok {
 		t.Fatalf("prepareAppend refused: %d %s", w.Code, w.Body.String())
 	}

@@ -68,7 +68,7 @@ func BenchmarkPrepareAppendDecode(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				req := httptest.NewRequest(http.MethodPost, "/api/v1/state/bench-ns", bytes.NewReader(body))
 				w := httptest.NewRecorder()
-				if _, ok := prepareAppend(w, req, member, gate, caps, "bench-ns"); !ok {
+				if _, _, ok := prepareAppend(w, req, member, gate, caps, "bench-ns"); !ok {
 					b.Fatalf("refused: %d %s", w.Code, w.Body.String())
 				}
 			}

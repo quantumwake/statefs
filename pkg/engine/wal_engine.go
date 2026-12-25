@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -146,14 +147,36 @@ func (e *Engine) appendWALLocked(ctx context.Context, namespace string, h *nsHan
 	//     wal.EncodeRecord encoding), so the segment's cumulative
 	//     reservation always matches what gets released at retire.
 	size := walEncodedSize(records)
+	holder := writeHolder{}
 	if enforceWriteBudget {
-		if err := e.writeBudget.tryAdmit(size); err != nil {
-			return nil, err
+		holder = writeHolderFrom(ctx)
+		if err := e.writeBudget.tryAdmit(size, holder); err != nil {
+			// A share refusal seals this namespace's unsealed segments and
+			// tries once more. The member total does not take this path.
+			if !errors.Is(err, errOverWriteShare) {
+				return nil, err
+			}
+			// If that does not help, other namespaces hold the share, and the
+			// relief seals those (share_relief.go).
+			fresh, rerr := e.sealForShare(ctx, namespace, h, size, holder)
+			if rerr != nil || fresh == nil {
+				e.writeBudget.noteShareRefusal(size, holder)
+				return nil, err
+			}
+			active = fresh
+			err = e.writeBudget.tryAdmit(size, holder)
+			if errors.Is(err, errOverWriteShare) {
+				e.writeBudget.noteShareRefusal(size, holder)
+			}
+			if err != nil {
+				return nil, err // a refusal of the total is counted by now
+			}
 		}
 	} else {
+		// A replica apply is never refused and is not a client's share.
 		e.writeBudget.admit(size)
 	}
-	active.reserveWriteBudget(size)
+	active.reserveWriteBudget(size, holder)
 
 	// 1. Durably append to the WAL (group-commit: one buffered write + one fsync
 	//    for the whole batch).
@@ -162,8 +185,8 @@ func (e *Engine) appendWALLocked(ctx context.Context, namespace string, h *nsHan
 		// The rows are refused: give back the reservation above, so a run
 		// of failed appends cannot leak write budget, and take no more rows
 		// into this file, because the refused ones can be in it.
-		active.releaseWriteBudget(size)
-		e.writeBudget.release(size)
+		active.releaseWriteBudget(size, holder)
+		e.writeBudget.release(reservationOf(size, holder))
 		e.reportFailedWAL(namespace, active, err)
 		e.setFailedAside(ctx, namespace, h, active)
 		return nil, err
@@ -313,6 +336,77 @@ func (e *Engine) walSync(seg *segment) error {
 		}
 		return nil
 	}
+}
+
+// sealForShare seals this namespace until the identity share and the tenant
+// share can take size. It does not look at other namespaces. The caller
+// holds the namespace write lock. A nil active means the share still refuses.
+//
+// The active segment is rotated only when it is already large enough to be
+// a block: at least minSealBytes, or at least minSealRows (FlushThreshold,
+// 1,000 by default). A smaller segment stays open, so one append cannot
+// cut a one-row block. Pending segments are sealed first. This path does
+// not wait for SegmentMaxAge. The age sweep still does.
+func (e *Engine) sealForShare(ctx context.Context, namespace string, h *nsHandle, size int64, holder writeHolder) (*segment, error) {
+	// A failed seal holds this namespace for the relief hold. A refused
+	// append does not try that seal again until the hold ends.
+	if h.reliefHold.Load() > time.Now().UnixNano() {
+		return nil, ErrOverWriteBudget
+	}
+
+	for n := 0; n < 16; n++ {
+		if !e.writeBudget.shareWouldRefuse(size, holder) {
+			return e.activeSegment(h), nil
+		}
+
+		progressed, err := e.sealHead(ctx, namespace, h)
+		if err != nil {
+			e.logger.Warn("wal: share seal failed", "namespace", namespace, "error", err)
+			return nil, err
+		}
+
+		if !e.writeBudget.shareWouldRefuse(size, holder) {
+			return e.activeSegment(h), nil
+		}
+
+		if active := e.activeSegment(h); e.segmentWorthSealing(active) {
+			e.rotate(ctx, namespace, h, active)
+			continue
+		}
+
+		if !progressed {
+			return nil, ErrOverWriteBudget
+		}
+	}
+
+	if e.writeBudget.shareWouldRefuse(size, holder) {
+		return nil, ErrOverWriteBudget
+	}
+
+	return e.activeSegment(h), nil
+}
+
+// segmentWorthSealing reports that a share refusal may rotate this segment.
+// The floor matches the age sweep's size gates and not its age gate.
+func (e *Engine) segmentWorthSealing(seg *segment) bool {
+	if seg == nil || seg.rows() == 0 {
+		return false
+	}
+
+	return seg.rows() >= e.minSealRows() || seg.bytes() >= minSealBytes
+}
+
+func (e *Engine) activeSegment(h *nsHandle) *segment {
+	if h == nil {
+		return nil
+	}
+
+	v := h.view.Load()
+	if v == nil {
+		return nil
+	}
+
+	return v.active
 }
 
 // shouldRotate reports whether the active segment has reached a seal threshold.
