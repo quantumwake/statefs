@@ -452,6 +452,57 @@ func TestQuietReliefLeavesSegmentsThatCannotReachTheTarget(t *testing.T) {
 	}
 }
 
+// After a refusal, the relief seals quiet segments even when they cannot
+// bring the share to its target.
+func TestARefusalStillSealsSegmentsThatCannotReachTheTarget(t *testing.T) {
+	e, relief := openManual(t, shareConfig(t.TempDir(), "identity"))
+	fillToHighMark(t, e)
+	alice := WithWriteHolder(context.Background(), "alice", "acme")
+
+	const quiet = 5
+	for i := 0; i < quiet; i++ {
+		if _, err := e.Append(alice, fmt.Sprintf("quiet-%d", i), makeRecs(0, 1)); err != nil {
+			t.Fatalf("quiet append %d: %v", i, err)
+		}
+	}
+	refused := false
+	for i := 0; i < 1000; i++ {
+		_, err := e.Append(alice, fmt.Sprintf("busy-%d", i), makeRecs(0, 20))
+		if errors.Is(err, ErrOverWriteBudget) {
+			refused = true
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !refused {
+		t.Fatal("the share never refused")
+	}
+
+	e.segments.Range(func(k, v any) bool {
+		name, ok := k.(string)
+		if !ok || !strings.HasPrefix(name, "quiet-") {
+			return true
+		}
+		if active := v.(*nsHandle).view.Load().activeOrNil(); active != nil {
+			active.openedAt = active.openedAt.Add(-2 * reliefCheckInterval)
+		}
+		return true
+	})
+
+	relief.check(context.Background(), time.Now())
+	sealed := 0
+	for i := 0; i < quiet; i++ {
+		if sealedRows(t, e, fmt.Sprintf("quiet-%d", i)) > 0 {
+			sealed++
+		}
+	}
+	if sealed == 0 {
+		t.Fatal("a refusal left the quiet segments open")
+	}
+}
+
 // A failed seal holds the namespace. The next share refusal does not try
 // that seal again while the hold lasts.
 func TestSealForShareObeysTheHold(t *testing.T) {
