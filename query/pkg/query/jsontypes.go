@@ -106,11 +106,16 @@ type describer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// pinJSONStrings answers stmt with every read_json_auto('<path>') replaced
-// by read_json with explicit columns when a column needs it. A string-born
-// type is read as VARCHAR. A tail type that the sample did not choose
-// replaces the sample's type. A tail column the sample did not return is
-// added. A read that needs none of these is left as it is.
+// pinJSONStrings answers stmt with every read_json_auto('<path>') read
+// from the whole file. A sample of the first rows drops a later field, a
+// later fraction inside an object or a list, and a column that starts
+// after the sample. sample_size=-1 types every row.
+//
+// A string-born type is then read as VARCHAR. A tail type that the file's
+// own type did not choose replaces that type. A tail column the file did
+// not return is added under the spelling first written in the tail
+// (tailNames). Two keys that differ only by case keep the auto read, still
+// over the whole file: an explicit column list would null one of them.
 //
 // tailTypes names (folded as DuckDB folds, parquet.FoldName) the tail
 // columns to read as a given type whatever DuckDB detects (numeric.go): a
@@ -118,24 +123,24 @@ type describer interface {
 // type, or an all-null tail column read as its blocks' type.
 //
 // tailColumns names a type for each tail column that holds a value. A
-// column the sample did not return is appended. A column the sample did
-// return keeps the sample's type, unless tailTypes names it.
-func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes, tailColumns map[string]string) (string, error) {
+// column the file did not return is appended. A column the file did return
+// keeps the file's type, unless tailTypes names it.
+func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes, tailColumns, tailNames map[string]string) (string, error) {
 	var firstErr error
 	out := readJSONAuto.ReplaceAllStringFunc(stmt, func(call string) string {
 		if firstErr != nil {
 			return call
 		}
 		lit := readJSONAuto.FindStringSubmatch(call)[1]
-		columns, changed, err := jsonColumns(ctx, conn, lit, tailTypes, tailColumns)
+		columns, changed, err := jsonColumns(ctx, conn, lit, tailTypes, tailColumns, tailNames)
 		if err != nil {
 			firstErr = err
 			return call
 		}
 		if !changed {
-			return call
+			return fmt.Sprintf("read_json_auto('%s', sample_size=-1)", lit)
 		}
-		return fmt.Sprintf("read_json('%s', columns=%s)", lit, columns)
+		return fmt.Sprintf("read_json('%s', sample_size=-1, columns=%s)", lit, columns)
 	})
 	if firstErr != nil {
 		return "", firstErr
@@ -143,11 +148,11 @@ func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes,
 	return out, nil
 }
 
-// jsonColumns DESCRIBEs one file as read_json_auto reads it, and answers
-// the columns struct literal with each string-born type read as VARCHAR,
-// and whether any was.
-func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes, tailColumns map[string]string) (string, bool, error) {
-	rows, err := conn.QueryContext(ctx, "DESCRIBE SELECT * FROM read_json_auto('"+lit+"')")
+// jsonColumns DESCRIBEs one file from every row, and answers the columns
+// struct literal with each string-born type read as VARCHAR, and whether
+// the read must name its columns.
+func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes, tailColumns, tailNames map[string]string) (string, bool, error) {
+	rows, err := conn.QueryContext(ctx, "DESCRIBE SELECT * FROM read_json_auto('"+lit+"', sample_size=-1)")
 	if err != nil {
 		return "", false, fmt.Errorf("describe json: %w", err)
 	}
@@ -197,14 +202,14 @@ func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes, tai
 
 	// Two keys that differ only by case: the reader renamed the second
 	// (a_1), and no key of that name exists, so explicit columns would read
-	// it as NULL. Keep the read as it was: never worse than before.
+	// it as NULL. Keep the auto read. The caller still samples every row.
 	if renamed {
 		return "", false, nil
 	}
 
-	// The sample stops before the end of a long tail. A column that starts
-	// after that point is not in the DESCRIBE result. Append it, or the
-	// explicit column list would drop it.
+	// A column the file did not return. Append it under the spelling first
+	// written in the tail. The folded name is not a JSON key: NewText would
+	// be read as NULL.
 	extra := make([]string, 0, len(tailColumns))
 	for folded, typ := range tailColumns {
 		if typ == "" || seenFold[folded] {
@@ -214,7 +219,11 @@ func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes, tai
 	}
 	sort.Strings(extra)
 	for _, folded := range extra {
-		parts = append(parts, fmt.Sprintf("'%s': '%s'", escapeLit(folded), escapeLit(tailColumns[folded])))
+		name := folded
+		if written := tailNames[folded]; written != "" {
+			name = written
+		}
+		parts = append(parts, fmt.Sprintf("'%s': '%s'", escapeLit(name), escapeLit(tailColumns[folded])))
 		changed = true
 	}
 

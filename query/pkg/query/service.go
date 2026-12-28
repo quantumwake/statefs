@@ -567,6 +567,7 @@ func (s *Service) runLegacyScan(ctx context.Context, namespace, userSQL, bearer 
 		viewSQL:     viewSQL,
 		tailTypes:   casts.tailTypes,
 		tailColumns: casts.tailColumns,
+		tailNames:   casts.tailNames,
 		userSQL:     userSQL,
 		kind:        kind,
 		scanned:     scanned,
@@ -726,6 +727,7 @@ func (s *Service) runUnfilteredAccess(
 		viewSQL:     bindViewSQL(view, casts),
 		tailTypes:   casts.tailTypes,
 		tailColumns: casts.tailColumns,
+		tailNames:   casts.tailNames,
 		userSQL:     userSQL,
 		kind:        kind,
 		scanned:     view.AsOfHead,
@@ -783,6 +785,7 @@ func (s *Service) runFilteredAccess(
 		viewSQL:       filtered.viewSQL,
 		tailTypes:     casts.tailTypes,
 		tailColumns:   casts.tailColumns,
+		tailNames:     casts.tailNames,
 		userSQL:       userSQL,
 		kind:          kind,
 		scanned:       view.AsOfHead,
@@ -937,10 +940,11 @@ type execution struct {
 	preSQL []string
 
 	// tailTypes names (folded) the tail columns read as a given type
-	// (numeric.go). tailColumns names a type for a column the JSON sample
-	// did not return.
+	// (numeric.go). tailColumns names a type for a column the JSON reader
+	// did not return. tailNames is that column's first written spelling.
 	tailTypes   map[string]string
 	tailColumns map[string]string
+	tailNames   map[string]string
 
 	// viewSQL binds `rows`; userSQL is the caller's text. The gate may
 	// append the row cap to it (checkStatement) and never changes it
@@ -1224,7 +1228,7 @@ func lockDown(ctx context.Context, conn *sql.Conn, plan execution) error {
 
 	// A JSON string the reader would type as UUID, DATE, … is read as the
 	// string it is (jsontypes.go), so the tail unions with the blocks.
-	viewSQL, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailTypes, plan.tailColumns)
+	viewSQL, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
 	if err != nil {
 		return &callerError{public: "the query's data view could not be bound", cause: fmt.Errorf("type view json: %w", err)}
 	}

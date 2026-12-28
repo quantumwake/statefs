@@ -114,9 +114,12 @@ type castPlan struct {
 	// sample of the first rows from rounding a later fraction.
 	tailTypes map[string]string
 	// tailColumns names (folded) a type for every tail column that holds a
-	// value. pinJSONStrings uses it only for a column the JSON sample did
-	// not return. It does not replace a type the sample did return.
+	// value. pinJSONStrings uses it only for a column the JSON reader did
+	// not return. It does not replace a type the reader did return.
 	tailColumns map[string]string
+	// tailNames is the first spelling written for a folded tail column.
+	// A column the reader did not return is added under this spelling.
+	tailNames map[string]string
 	// rowNumbered names the block files that hold a column named
 	// file_row_number, which read_parquet's own file_row_number cannot be
 	// added beside (P2): a filtered view numbers their rows another way.
@@ -166,6 +169,10 @@ type sourceKind struct {
 	strings        bool
 	texts, objects bool
 	bools          bool
+	// written is the first spelling of this column in the tail. The map
+	// key is the folded name. The JSON reader looks up a key by its exact
+	// spelling, so a missed column is added under this name.
+	written string
 }
 
 // values reports whether the tail holds a value in the column.
@@ -174,7 +181,13 @@ func (k sourceKind) values() bool { return k.numbers || k.strings || k.bools }
 // planCasts answers the cast plan for a view's block files and tail (see
 // the file comment).
 func planCasts(ctx context.Context, files []string, tailFile string) (castPlan, error) {
-	plan := castPlan{files: map[string][]columnCast{}, tailTypes: map[string]string{}, tailColumns: map[string]string{}, rowNumbered: map[string]bool{}}
+	plan := castPlan{
+		files:       map[string][]columnCast{},
+		tailTypes:   map[string]string{},
+		tailColumns: map[string]string{},
+		tailNames:   map[string]string{},
+		rowNumbered: map[string]bool{},
+	}
 
 	keys := make([]fileKey, len(files))
 	columns := map[string]map[int][]types.ColumnInfo{} // folded name → file → columns
@@ -408,6 +421,10 @@ func numberTarget(ctx context.Context, blocks blockKinds, tail sourceKind, byFil
 // column the JSON sample missed can still be read. number is the number
 // type from numberTarget, or "" when the column is not numbers only.
 func (plan *castPlan) noteTail(folded string, tail sourceKind, number string) {
+	if tail.written != "" {
+		plan.tailNames[folded] = tail.written
+	}
+
 	typ := tailColumnType(tail, number)
 	if typ == "" {
 		return
@@ -536,6 +553,9 @@ func (s tailKindSet) observe(rec types.Record) {
 	for name, value := range rec {
 		folded := parquet.FoldName(name)
 		kind := s[folded]
+		if kind.written == "" {
+			kind.written = name
+		}
 		kind.observe(value)
 		s[folded] = kind
 	}
@@ -623,6 +643,9 @@ func tailKinds(tailFile string) (map[string]sourceKind, error) {
 		for name, value := range record {
 			folded := parquet.FoldName(name)
 			kind := kinds[folded]
+			if kind.written == "" {
+				kind.written = name
+			}
 			kind.add(value)
 			kinds[folded] = kind
 		}
