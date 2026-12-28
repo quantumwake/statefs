@@ -39,7 +39,7 @@ Environment only:
 
 Routes:
 
-- `POST /api/v1/query` with `{"namespace": "...", "sql": "...", "filter": {...}, "format": "json"}` answers `{"columns", "rows", "scanned", "elapsed"}`. Set `"format": "ndjson"`, or send `Accept: application/x-ndjson`, to get one JSON object per row instead. The NDJSON answer puts the other facts in headers: `Statefs-Rows`, `Statefs-Scanned`, `Statefs-Elapsed`, `Statefs-Truncated`, `Statefs-As-Of-Head` and `Statefs-As-Of-Term`.
+- `POST /api/v1/query` with `{"namespace": "...", "sql": "...", "filter": {...}, "format": "json"}` answers `{"columns", "rows", "scanned", "elapsed"}`. Set `"format": "ndjson"`, or send `Accept: application/x-ndjson`, to get one JSON object per row instead. The NDJSON answer puts the other facts in headers: `Statefs-Rows`, `Statefs-Scanned`, `Statefs-Elapsed`, `Statefs-Truncated`, `Statefs-As-Of-Head`, `Statefs-As-Of-Term` and `Statefs-Types-From-Sample`.
 - `POST /api/v1/query/export` with the same body answers the rows as one Parquet file (`application/vnd.apache.parquet`).
 - `GET /health`.
 
@@ -56,6 +56,10 @@ The size of a result is the primary limit. The row count is a second guard.
 
 A query that adds no `LIMIT` gets `LIMIT QUERY_MAX_ROWS`, and the answer then says `"truncated": true` when the result reached that limit. A query may write `LIMIT n` with `n` from 0 to `QUERY_MAX_ROWS`. Other `LIMIT` forms are refused.
 
+A tail with more columns than the type pass allows is typed from a sample of its first rows. The JSON answer then carries `"types_from_sample": true`. The NDJSON answer and the export set the response header `Statefs-Types-From-Sample: true`. A later column can then be absent from the answer.
+
+The type pass reads an object in full. Many keys of one kind stay in the answer. Many keys of mixed kinds can make the query fail with a clear error. A sample of those keys can return a wrong sum, so the service leaves that read whole.
+
 A result column cannot be a `UNION`, or a list, struct or map that holds a `HUGEINT`, `UHUGEINT`, `VARINT`, `BIT` or `TIME WITH TIME ZONE`. The service cannot carry these values through the file without a change, so it refuses them. Cast the column, for example to `VARCHAR` or `DOUBLE`. A column of one of those five types on its own is answered exactly.
 
 Each query runs with one DuckDB thread. A query that is not filtered through an index runs with `preserve_insertion_order` off, so that DuckDB does not hold the rows of a `LIMIT` before it writes them. Rows without `ORDER BY` come out in scan order. Use `ORDER BY` when the order matters.
@@ -70,6 +74,7 @@ A full sort of wide text (`ORDER BY` a long text column over the whole namespace
 - The file is Parquet with zstd compression, in row groups of 2048 rows.
 - The size limit is `QUERY_MAX_EXPORT_BYTES` or the free disk space above the cache's eviction watermark, whichever is smaller. When less than 256 MiB is free above the watermark, the export is refused with HTTP 507 before it starts.
 - The service sends the file while DuckDB writes it. When the export fails after the first bytes were sent, the service closes the connection. The client then has a file with no Parquet footer, which no reader accepts. A complete export ends with the trailer `Statefs-Export-Status: complete` and `Statefs-Export-Rows`. A proxy can drop trailers, so a client also checks that the file ends with `PAR1`.
+- When the tail types come from a sample, the response header is `Statefs-Types-From-Sample: true`. The service sets that header before the file bytes.
 - An export takes one of the `QUERY_MAX_CONCURRENT` slots.
 - `DESCRIBE`, `SHOW` and `SUMMARIZE` are refused. Send them to `/api/v1/query`.
 - Parquet stores `HUGEINT` and `UHUGEINT` as `DOUBLE`.

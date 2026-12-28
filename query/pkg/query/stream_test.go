@@ -56,7 +56,7 @@ func directAnswer(t *testing.T, svc *Service, plan execution) *QueryResult {
 	}
 
 	t.Cleanup(func() { conn.Close() })
-	if err := lockDown(ctx, conn, plan); err != nil {
+	if _, err := lockDown(ctx, conn, plan); err != nil {
 		t.Fatal(err)
 	}
 
@@ -96,10 +96,11 @@ func TestJSONAnswer_SameBytesAsEncoder(t *testing.T) {
 			{2.5, map[string]any{"z": 1, "a": []any{"<"}}, time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)},
 		},
 		Scanned: 120, Elapsed: "1ms",
-		AsOf:        &AsOf{Head: 120, Term: 3},
-		FilteredBy:  &FilteredBy{Index: "by_event", BuiltThrough: &built},
-		Truncated:   true,
-		ColumnsFrom: &ColumnsFrom{Blocks: 1, SealedBlocks: 2},
+		AsOf:            &AsOf{Head: 120, Term: 3},
+		FilteredBy:      &FilteredBy{Index: "by_event", BuiltThrough: &built},
+		Truncated:       true,
+		ColumnsFrom:     &ColumnsFrom{Blocks: 1, SealedBlocks: 2},
+		TypesFromSample: true,
 	}
 
 	var want bytes.Buffer

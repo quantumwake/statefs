@@ -324,6 +324,12 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 			plan.tailTypes[folded] = "VARCHAR"
 		}
 		plan.noteTail(folded, tail, "")
+		// A numbers-only tail has no type of its own here. A wide tail is
+		// one map, so a column the reader does not list is absent, and the
+		// number is lost. The block's type is the column's type.
+		if tail.values() && plan.tailColumns[folded] == "" {
+			plan.tailColumns[folded] = "VARCHAR"
+		}
 	case len(blocks.jsons) > 0 || numbers && bools:
 		// A mix with no string: JSON.
 		jsonCasts := append(append(append(append([]int{}, blocks.doubles...), blocks.bigints...), blocks.bools...), nulls...)
@@ -332,6 +338,9 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 			plan.tailTypes[folded] = "JSON"
 		}
 		plan.noteTail(folded, tail, "")
+		if tail.values() && plan.tailColumns[folded] == "" {
+			plan.tailColumns[folded] = "JSON"
+		}
 	case numbers:
 		return planNumbers(ctx, plan, folded, blocks, nulls, tail, byFile, files, keys)
 	case bools:

@@ -61,7 +61,7 @@ func TestLockDown_ResultFileOpensNothingElse(t *testing.T) {
 		resultFile: resultFile,
 		viewSQL:    "CREATE VIEW rows AS SELECT * FROM read_parquet([" + lit(mine) + "])",
 	}
-	if err := lockDown(ctx, conn, plan); err != nil {
+	if _, err := lockDown(ctx, conn, plan); err != nil {
 		t.Fatal(err)
 	}
 

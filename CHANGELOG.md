@@ -28,6 +28,9 @@
 
 ### Fixed
 
+- A number in a wide tail beside a text block stays in the answer. The
+  same holds beside a boolean block. A tail with more columns than the
+  type pass allows is typed from a sample, and the answer says so.
 - A query keeps a fraction that follows a long run of whole numbers in the
   unsealed tail, and it keeps a column that starts on those later rows. It
   keeps that column's own spelling. It also keeps a later field of an

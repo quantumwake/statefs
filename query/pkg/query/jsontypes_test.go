@@ -40,7 +40,7 @@ func viewOver(t *testing.T, blockSQL, tail string) (*sql.Conn, string) {
 		}
 		v.BlockFiles = []string{b}
 	}
-	stmt, err := pinJSONStrings(context.Background(), conn, bindViewSQL(v, castPlan{}), nil, nil, nil)
+	stmt, _, err := pinJSONStrings(context.Background(), conn, bindViewSQL(v, castPlan{}), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestPinJSONStrings_FilteredTailSource(t *testing.T) {
 	os.WriteFile(f, []byte(`{"to": "25fde3bf-8c08-4b6a-957b-23feaf07ee33"}`+"\n"), 0o644)
 	db, _ := sql.Open("duckdb", "")
 	defer db.Close()
-	stmt, err := pinJSONStrings(context.Background(), db, tailSourceSQL(f, 7, positionColumn), nil, nil, nil)
+	stmt, _, err := pinJSONStrings(context.Background(), db, tailSourceSQL(f, 7, positionColumn), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestJSONColumnsAddsAMissedColumnUnderItsWrittenName(t *testing.T) {
 	defer db.Close()
 
 	stmt := "SELECT * FROM read_json_auto('" + escapeLit(path) + "')"
-	out, err := pinJSONStrings(context.Background(), db, stmt, nil,
+	out, _, err := pinJSONStrings(context.Background(), db, stmt, nil,
 		map[string]string{"newtext": "VARCHAR"},
 		map[string]string{"newtext": "NewText"})
 	if err != nil {

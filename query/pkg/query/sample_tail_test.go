@@ -146,7 +146,7 @@ func readFractionSum(t *testing.T, preSQL []string, viewSQL string, plan castPla
 		}
 	}
 
-	pinned, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
+	pinned, _, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +441,7 @@ func queryTailText(t *testing.T, preSQL []string, viewSQL string, plan castPlan,
 		}
 	}
 
-	pinned, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
+	pinned, _, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,7 +479,7 @@ func assertSpellings(t *testing.T, name string, preSQL []string, viewSQL string,
 		}
 	}
 
-	pinned, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
+	pinned, _, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
 	if err != nil {
 		t.Fatal(err)
 	}

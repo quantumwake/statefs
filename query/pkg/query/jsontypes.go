@@ -132,14 +132,16 @@ type describer interface {
 // tailColumns names a type for each tail column that holds a value. A
 // column the file did not return is appended. A column the file did return
 // keeps the file's type, unless tailTypes names it.
-func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes, tailColumns, tailNames map[string]string) (string, error) {
+func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes, tailColumns, tailNames map[string]string) (string, bool, error) {
 	var firstErr error
+	sampled := false
 	out := readJSONAuto.ReplaceAllStringFunc(stmt, func(call string) string {
 		if firstErr != nil {
 			return call
 		}
 		lit := readJSONAuto.FindStringSubmatch(call)[1]
 		if len(tailColumns) > maxTypedJSONColumns {
+			sampled = true
 			queryLogger(ctx).Warn("query: the tail has more columns than the type pass allows, so its types come from a sample",
 				"columns", len(tailColumns), "limit", maxTypedJSONColumns)
 			return call
@@ -155,9 +157,9 @@ func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes,
 		return fmt.Sprintf("read_json('%s', sample_size=-1, columns=%s)", lit, columns)
 	})
 	if firstErr != nil {
-		return "", firstErr
+		return "", false, firstErr
 	}
-	return out, nil
+	return out, sampled, nil
 }
 
 // jsonColumns DESCRIBEs one file from every row, and answers the columns
