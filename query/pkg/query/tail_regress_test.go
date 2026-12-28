@@ -183,69 +183,71 @@ func TestWideTailKeepsANumberBesideABoolBlock(t *testing.T) {
 	}
 }
 
-// An object with more keys than the type pass allows keeps the sampled read.
-func TestNestedKeysKeepTheSampledRead(t *testing.T) {
-	obj := map[string]any{}
-	for i := 0; i < maxTypedJSONColumns+1; i++ {
-		obj[fmt.Sprintf("k%05d", i)] = 1
+// Many keys of one kind inside one object stay in the full read. A sample
+// of that object drops a late fraction and a late column.
+func TestSameKindNestedKeysKeepTheLateFraction(t *testing.T) {
+	const early = 21000
+	const late = 4
+	pad := strings.Repeat("p", 450)
+	records := make([]types.Record, 0, early+late)
+	for i := 0; i < early; i++ {
+		records = append(records, types.Record{
+			"score": int64(1),
+			"o":     map[string]any{fmt.Sprintf("k%d", i): int64(1)},
+			"pad":   pad,
+		})
 	}
 
-	view := tailView(t, []types.Record{{"o": obj}})
+	for i := 0; i < late; i++ {
+		records = append(records, types.Record{
+			"score": 0.5,
+			"note":  "x",
+			"pad":   pad,
+		})
+	}
+
+	view := tailView(t, records)
 	plan := mustPlan(t, view)
-	if plan.nestedKeys <= maxTypedJSONColumns {
-		t.Fatalf("nested keys %d", plan.nestedKeys)
-	}
-
-	db, err := sql.Open("duckdb", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
-	stmt := "SELECT * FROM read_json_auto('" + escapeLit(view.TailFile) + "')"
-	out, sampled, err := pinJSONStrings(context.Background(), db, stmt, plan.tailTypes, plan.tailColumns, plan.tailNames, plan.nestedKeys)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !sampled || out != stmt || strings.Contains(out, "sample_size") {
-		t.Fatalf("sampled %v sql %s", sampled, out)
-	}
-
-	small := tailView(t, []types.Record{{"o": map[string]any{"a": 1, "b": 2}}})
-	plan = mustPlan(t, small)
-	if plan.nestedKeys != 2 {
-		t.Fatalf("small nested %d", plan.nestedKeys)
-	}
-
-	stmt = "SELECT * FROM read_json_auto('" + escapeLit(small.TailFile) + "')"
-	out, sampled, err = pinJSONStrings(context.Background(), db, stmt, plan.tailTypes, plan.tailColumns, plan.tailNames, plan.nestedKeys)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if sampled || !strings.Contains(out, "sample_size=-1") {
-		t.Fatalf("small read %s sampled %v", out, sampled)
+	got := queryCells(t, nil, bindViewSQL(view, plan), plan,
+		"SELECT CAST(sum(score) AS VARCHAR), CAST(count(note) AS VARCHAR) FROM rows")
+	if len(got) != 1 || got[0][0] != "21002.0" || got[0][1] != "4" {
+		t.Fatalf("got %v", got)
 	}
 }
 
-// The sample sign is on the answer the service returns.
+// The sample sign is on the JSON answer, the NDJSON headers and the export.
 func TestSampledTypesAreSignedInTheAnswer(t *testing.T) {
-	obj := map[string]any{}
+	row := map[string]any{}
 	for i := 0; i < maxTypedJSONColumns+1; i++ {
-		obj[fmt.Sprintf("k%05d", i)] = 1
+		row[fmt.Sprintf("c%05d", i)] = 1
 	}
 
-	svc, token, _, done := legacyService(t, []map[string]any{{"o": obj}})
+	svc, token, _, done := legacyService(t, []map[string]any{row})
 	defer done()
+	svc.diskHeadroom = func() (uint64, error) { return 1 << 40, nil }
+
 	rec, out := do(t, svc, token, "ns", "SELECT CAST(count(*) AS VARCHAR) FROM rows")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("sample sign: %d %s", rec.Code, rec.Body.String())
 	}
 
 	got := resultTexts(out)
-	if !out.TypesFromSample || len(got) != 1 || got[0][0] != "1" {
-		t.Fatalf("sign %v rows %v", out.TypesFromSample, got)
+	if !out.TypesFromSample || len(got) != 1 || got[0][0] != "1" || !bytes.Contains(rec.Body.Bytes(), []byte(`"types_from_sample":true`)) {
+		t.Fatalf("sign %v rows %v body %s", out.TypesFromSample, got, rec.Body.String())
+	}
+
+	nd := doRequest(t, svc, token, "/api/v1/query", map[string]any{
+		"namespace": "ns", "sql": "SELECT CAST(count(*) AS VARCHAR) FROM rows", "format": "ndjson",
+	}, nil)
+	if nd.Code != http.StatusOK || nd.Header().Get("Statefs-Types-From-Sample") != "true" {
+		t.Fatalf("ndjson %d header %q body %s", nd.Code, nd.Header().Get("Statefs-Types-From-Sample"), nd.Body.String())
+	}
+
+	ex := doRequest(t, svc, token, "/api/v1/query/export", map[string]any{
+		"namespace": "ns", "sql": "SELECT CAST(count(*) AS VARCHAR) FROM rows",
+	}, nil)
+	if ex.Code != http.StatusOK || ex.Header().Get("Statefs-Types-From-Sample") != "true" {
+		t.Fatalf("export %d header %q body %.200q", ex.Code, ex.Header().Get("Statefs-Types-From-Sample"), ex.Body.String())
 	}
 }
 
@@ -285,7 +287,6 @@ func TestLockDownPassesTheTailTypePin(t *testing.T) {
 		tailTypes:   plan.tailTypes,
 		tailColumns: plan.tailColumns,
 		tailNames:   plan.tailNames,
-		nestedKeys:  plan.nestedKeys,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +355,7 @@ func TestWideTailKeepsTheSampledRead(t *testing.T) {
 	defer db.Close()
 
 	stmt := "SELECT * FROM read_json_auto('" + escapeLit(path) + "')"
-	out, sampled, err := pinJSONStrings(ctx, db, stmt, nil, columns, nil, 0)
+	out, sampled, err := pinJSONStrings(ctx, db, stmt, nil, columns, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +425,7 @@ func TestRewrittenReadKeepsALateNestedField(t *testing.T) {
 	}
 	defer conn.Close()
 
-	pinned, _, err := pinJSONStrings(context.Background(), conn, bindViewSQL(view, plan), plan.tailTypes, plan.tailColumns, plan.tailNames, plan.nestedKeys)
+	pinned, _, err := pinJSONStrings(context.Background(), conn, bindViewSQL(view, plan), plan.tailTypes, plan.tailColumns, plan.tailNames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +563,7 @@ func queryCells(t *testing.T, preSQL []string, viewSQL string, plan castPlan, qu
 		}
 	}
 
-	pinned, _, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames, plan.nestedKeys)
+	pinned, _, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -645,7 +646,7 @@ func emptyKeyExpr(t *testing.T, view *accesspkg.View, plan castPlan) string {
 	}
 	defer conn.Close()
 
-	pinned, _, err := pinJSONStrings(context.Background(), conn, bindViewSQL(view, plan), plan.tailTypes, plan.tailColumns, plan.tailNames, plan.nestedKeys)
+	pinned, _, err := pinJSONStrings(context.Background(), conn, bindViewSQL(view, plan), plan.tailTypes, plan.tailColumns, plan.tailNames)
 	if err != nil {
 		t.Fatal(err)
 	}

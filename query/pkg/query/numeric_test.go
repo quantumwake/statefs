@@ -103,7 +103,7 @@ func runView(t *testing.T, preSQL []string, viewSQL string, plan castPlan, probe
 		}
 	}
 
-	pinned, _, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames, plan.nestedKeys)
+	pinned, _, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,12 +448,8 @@ func TestTailKindsRecordedEqualTailKindsRead(t *testing.T) {
 	}
 
 	for name, kind := range recorded {
-		got := read[name]
-		if kind.seen != got.seen || kind.numbers != got.numbers || kind.realInts != got.realInts ||
-			kind.inexact != got.inexact || kind.fractional != got.fractional || kind.strings != got.strings ||
-			kind.texts != got.texts || kind.objects != got.objects || kind.bools != got.bools ||
-			kind.written != got.written || kind.nested != got.nested {
-			t.Errorf("%s: recorded %+v, read %+v", name, kind, got)
+		if read[name] != kind {
+			t.Errorf("%s: recorded %+v, read %+v", name, kind, read[name])
 		}
 	}
 

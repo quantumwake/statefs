@@ -281,6 +281,10 @@ func answerHeaders(h http.Header, result *QueryResult) {
 	if result.FilteredBy != nil {
 		h.Set("Statefs-Filtered-By", result.FilteredBy.Index)
 	}
+
+	if result.TypesFromSample {
+		h.Set("Statefs-Types-From-Sample", "true")
+	}
 }
 
 // elapsedNow answers the time since the query started, as the answer

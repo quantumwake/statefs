@@ -83,10 +83,11 @@ type exportStream struct {
 	// MaxExportBytes (the refusal then says so).
 	diskBound bool
 
-	asOf      *AsOf
-	held      []byte
-	sent      int64
-	committed bool
+	asOf            *AsOf
+	typesFromSample bool
+	held            []byte
+	sent            int64
+	committed       bool
 }
 
 func (s *Service) handleExport(w http.ResponseWriter, r *http.Request) {
@@ -391,6 +392,10 @@ func (e *exportStream) commit() {
 	if e.asOf != nil {
 		h.Set("Statefs-As-Of-Head", strconv.FormatInt(e.asOf.Head, 10))
 		h.Set("Statefs-As-Of-Term", strconv.FormatUint(e.asOf.Term, 10))
+	}
+
+	if e.typesFromSample {
+		h.Set("Statefs-Types-From-Sample", "true")
 	}
 
 	e.w.WriteHeader(http.StatusOK)

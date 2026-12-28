@@ -114,10 +114,6 @@ type castPlan struct {
 	// whole numbers is not pinned: the read samples every row, so a
 	// fraction becomes DOUBLE on its own and whole numbers stay BIGINT.
 	tailTypes map[string]string
-	// nestedKeys is the most different keys one tail column holds inside an
-	// object or a list. Past maxTypedJSONColumns the type pass keeps the
-	// sampled read: describing that value holds the only query slot.
-	nestedKeys int
 	// tailColumns names (folded) a type for every tail column that holds a
 	// value. pinJSONStrings uses it only for a column the JSON reader did
 	// not return. It does not replace a type the reader did return.
@@ -178,11 +174,6 @@ type sourceKind struct {
 	// key is the folded name. The JSON reader looks up a key by its exact
 	// spelling, so a missed column is added under this name.
 	written string
-	// nested is how many different keys this column holds inside an object
-	// or a list. nestedNames is that set. The type pass stops at
-	// maxTypedJSONColumns, so the set stops there too.
-	nested      int
-	nestedNames map[string]struct{}
 }
 
 // values reports whether the tail holds a value in the column.
@@ -242,12 +233,6 @@ func planCasts(ctx context.Context, files []string, tailFile string) (castPlan, 
 	plan.position = positionColumn
 	for columns[parquet.FoldName(plan.position)] != nil {
 		plan.position += "_"
-	}
-
-	for _, kind := range tail {
-		if kind.nested > plan.nestedKeys {
-			plan.nestedKeys = kind.nested
-		}
 	}
 
 	return plan, nil
@@ -613,58 +598,8 @@ func (k *sourceKind) observe(value any) {
 		k.bools = true
 	case string:
 		k.strings, k.texts = true, true
-	case map[string]any:
-		k.strings, k.objects = true, true
-		k.noteObject(v)
-	case types.Record:
-		k.strings, k.objects = true, true
-		k.noteObject(map[string]any(v))
-	case []any:
-		k.strings, k.objects = true, true
-		for _, item := range v {
-			k.walkNested(item)
-		}
 	default:
 		k.strings, k.objects = true, true // an object or an array
-	}
-}
-
-// noteObject counts the different keys inside one object. The count stops
-// just past the type-pass limit.
-func (k *sourceKind) noteObject(obj map[string]any) {
-	if k.nested > maxTypedJSONColumns {
-		return
-	}
-
-	if k.nestedNames == nil {
-		k.nestedNames = map[string]struct{}{}
-	}
-
-	for name, val := range obj {
-		if _, seen := k.nestedNames[name]; !seen {
-			if k.nested > maxTypedJSONColumns {
-				return
-			}
-
-			k.nestedNames[name] = struct{}{}
-			k.nested++
-		}
-
-		k.walkNested(val)
-	}
-}
-
-// walkNested counts keys inside a nested object or list. A scalar adds none.
-func (k *sourceKind) walkNested(value any) {
-	switch v := value.(type) {
-	case map[string]any:
-		k.noteObject(v)
-	case types.Record:
-		k.noteObject(map[string]any(v))
-	case []any:
-		for _, item := range v {
-			k.walkNested(item)
-		}
 	}
 }
 

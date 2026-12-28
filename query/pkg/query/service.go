@@ -238,9 +238,9 @@ type QueryResult struct {
 	// namespace is not all cached; a column that only the unread blocks
 	// carry is then missing from the list.
 	ColumnsFrom *ColumnsFrom `json:"columns_from,omitempty"`
-	// TypesFromSample is true when the tail has more keys than the type
+	// TypesFromSample is true when the tail has more columns than the type
 	// pass allows. The reader then types the tail from a sample, and a
-	// later value can be missing from the answer.
+	// later column can be missing from the answer.
 	TypesFromSample bool `json:"types_from_sample,omitempty"`
 
 	// Not on the wire: a COPYed result's rows wait in spill (stream.go)
@@ -572,7 +572,6 @@ func (s *Service) runLegacyScan(ctx context.Context, namespace, userSQL, bearer 
 		tailTypes:   casts.tailTypes,
 		tailColumns: casts.tailColumns,
 		tailNames:   casts.tailNames,
-		nestedKeys:  casts.nestedKeys,
 		userSQL:     userSQL,
 		kind:        kind,
 		scanned:     scanned,
@@ -733,7 +732,6 @@ func (s *Service) runUnfilteredAccess(
 		tailTypes:   casts.tailTypes,
 		tailColumns: casts.tailColumns,
 		tailNames:   casts.tailNames,
-		nestedKeys:  casts.nestedKeys,
 		userSQL:     userSQL,
 		kind:        kind,
 		scanned:     view.AsOfHead,
@@ -792,7 +790,6 @@ func (s *Service) runFilteredAccess(
 		tailTypes:     casts.tailTypes,
 		tailColumns:   casts.tailColumns,
 		tailNames:     casts.tailNames,
-		nestedKeys:    casts.nestedKeys,
 		userSQL:       userSQL,
 		kind:          kind,
 		scanned:       view.AsOfHead,
@@ -952,10 +949,6 @@ type execution struct {
 	tailTypes   map[string]string
 	tailColumns map[string]string
 	tailNames   map[string]string
-	// nestedKeys is the most different keys one tail value holds inside an
-	// object or a list. Past the type-pass limit, the tail is typed from a
-	// sample.
-	nestedKeys int
 
 	// viewSQL binds `rows`; userSQL is the caller's text. The gate may
 	// append the row cap to it (checkStatement) and never changes it
@@ -1055,6 +1048,10 @@ func (s *Service) executeLocked(ctx context.Context, plan execution) (*QueryResu
 	sampled, err := lockDown(ctx, conn, plan)
 	if err != nil {
 		return nil, err
+	}
+
+	if how.export != nil {
+		how.export.typesFromSample = sampled
 	}
 
 	// SEMANTIC GATE (single-namespace rule + row cap): parse the SQL with
@@ -1241,7 +1238,7 @@ func lockDown(ctx context.Context, conn *sql.Conn, plan execution) (bool, error)
 
 	// A JSON string the reader would type as UUID, DATE, … is read as the
 	// string it is (jsontypes.go), so the tail unions with the blocks.
-	viewSQL, sampled, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames, plan.nestedKeys)
+	viewSQL, sampled, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
 	if err != nil {
 		return false, &callerError{public: "the query's data view could not be bound", cause: fmt.Errorf("type view json: %w", err)}
 	}
