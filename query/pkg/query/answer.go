@@ -158,12 +158,13 @@ func writeAnswer(ctx context.Context, w http.ResponseWriter, format answerFormat
 // field order and with the same tags. writeJSONAnswer encodes it after the
 // last row; TestJSONAnswer_SameBytesAsEncoder keeps it in step.
 type answerTail struct {
-	Scanned     int64        `json:"scanned"`
-	Elapsed     string       `json:"elapsed"`
-	AsOf        *AsOf        `json:"as_of,omitempty"`
-	FilteredBy  *FilteredBy  `json:"filtered_by,omitempty"`
-	Truncated   bool         `json:"truncated,omitempty"`
-	ColumnsFrom *ColumnsFrom `json:"columns_from,omitempty"`
+	Scanned         int64        `json:"scanned"`
+	Elapsed         string       `json:"elapsed"`
+	AsOf            *AsOf        `json:"as_of,omitempty"`
+	FilteredBy      *FilteredBy  `json:"filtered_by,omitempty"`
+	Truncated       bool         `json:"truncated,omitempty"`
+	ColumnsFrom     *ColumnsFrom `json:"columns_from,omitempty"`
+	TypesFromSample bool         `json:"types_from_sample,omitempty"`
 }
 
 // writeJSONAnswer writes the JSON shape one row at a time: the bytes
@@ -199,6 +200,7 @@ func writeJSONAnswer(ctx context.Context, out *lazyAnswer, result *QueryResult) 
 	tail, err := json.Marshal(answerTail{
 		Scanned: result.Scanned, Elapsed: result.elapsedNow(), AsOf: result.AsOf,
 		FilteredBy: result.FilteredBy, Truncated: result.Truncated, ColumnsFrom: result.ColumnsFrom,
+		TypesFromSample: result.TypesFromSample,
 	})
 	if err != nil {
 		return err

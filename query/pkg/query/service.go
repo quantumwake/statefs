@@ -238,6 +238,10 @@ type QueryResult struct {
 	// namespace is not all cached; a column that only the unread blocks
 	// carry is then missing from the list.
 	ColumnsFrom *ColumnsFrom `json:"columns_from,omitempty"`
+	// TypesFromSample is true when the tail has more keys than the type
+	// pass allows. The reader then types the tail from a sample, and a
+	// later value can be missing from the answer.
+	TypesFromSample bool `json:"types_from_sample,omitempty"`
 
 	// Not on the wire: a COPYed result's rows wait in spill (stream.go)
 	// until the answer is written; rowCount is how many COPY wrote;
@@ -568,6 +572,7 @@ func (s *Service) runLegacyScan(ctx context.Context, namespace, userSQL, bearer 
 		tailTypes:   casts.tailTypes,
 		tailColumns: casts.tailColumns,
 		tailNames:   casts.tailNames,
+		nestedKeys:  casts.nestedKeys,
 		userSQL:     userSQL,
 		kind:        kind,
 		scanned:     scanned,
@@ -728,6 +733,7 @@ func (s *Service) runUnfilteredAccess(
 		tailTypes:   casts.tailTypes,
 		tailColumns: casts.tailColumns,
 		tailNames:   casts.tailNames,
+		nestedKeys:  casts.nestedKeys,
 		userSQL:     userSQL,
 		kind:        kind,
 		scanned:     view.AsOfHead,
@@ -786,6 +792,7 @@ func (s *Service) runFilteredAccess(
 		tailTypes:     casts.tailTypes,
 		tailColumns:   casts.tailColumns,
 		tailNames:     casts.tailNames,
+		nestedKeys:    casts.nestedKeys,
 		userSQL:       userSQL,
 		kind:          kind,
 		scanned:       view.AsOfHead,
@@ -945,6 +952,10 @@ type execution struct {
 	tailTypes   map[string]string
 	tailColumns map[string]string
 	tailNames   map[string]string
+	// nestedKeys is the most different keys one tail value holds inside an
+	// object or a list. Past the type-pass limit, the tail is typed from a
+	// sample.
+	nestedKeys int
 
 	// viewSQL binds `rows`; userSQL is the caller's text. The gate may
 	// append the row cap to it (checkStatement) and never changes it
@@ -1041,7 +1052,8 @@ func (s *Service) executeLocked(ctx context.Context, plan execution) (*QueryResu
 	}
 
 	defer conn.Close()
-	if err := lockDown(ctx, conn, plan); err != nil {
+	sampled, err := lockDown(ctx, conn, plan)
+	if err != nil {
 		return nil, err
 	}
 
@@ -1075,6 +1087,7 @@ func (s *Service) executeLocked(ctx context.Context, plan execution) (*QueryResu
 
 	handedOff = out.spill != nil
 	out.Scanned, out.AsOf, out.FilteredBy, out.ColumnsFrom = plan.scanned, plan.asOf, plan.filteredBy, plan.columnsFrom
+	out.TypesFromSample = sampled
 	out.Elapsed = time.Since(plan.started).Round(time.Millisecond).String()
 	out.started = plan.started
 	return out, nil
@@ -1182,7 +1195,7 @@ const duckDBThreads = 1
 // maxSpillSize is the most one query may write to its spill directory.
 const maxSpillSize = "1GiB"
 
-func lockDown(ctx context.Context, conn *sql.Conn, plan execution) error {
+func lockDown(ctx context.Context, conn *sql.Conn, plan execution) (bool, error) {
 	setup := []string{
 		"SET allowed_directories=[]",
 		fmt.Sprintf("SET allowed_paths=[%s]", quotedList(allowedPaths(plan))),
@@ -1212,7 +1225,7 @@ func lockDown(ctx context.Context, conn *sql.Conn, plan execution) error {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			// The failing statement carries the cache root and the caller
 			// can do nothing about it either way (S2).
-			return &callerError{public: "the query engine could not be configured", cause: fmt.Errorf("configure duckdb (%s): %w", stmt, err)}
+			return false, &callerError{public: "the query engine could not be configured", cause: fmt.Errorf("configure duckdb (%s): %w", stmt, err)}
 		}
 	}
 
@@ -1222,29 +1235,29 @@ func lockDown(ctx context.Context, conn *sql.Conn, plan execution) error {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			// DuckDB quotes the spilled posting list's path in its own
 			// message here (S2), so the caller gets the reason only.
-			return &callerError{public: "the query's filter positions could not be loaded", cause: fmt.Errorf("build postings: %w", err)}
+			return false, &callerError{public: "the query's filter positions could not be loaded", cause: fmt.Errorf("build postings: %w", err)}
 		}
 	}
 
 	// A JSON string the reader would type as UUID, DATE, … is read as the
 	// string it is (jsontypes.go), so the tail unions with the blocks.
-	viewSQL, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
+	viewSQL, sampled, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames, plan.nestedKeys)
 	if err != nil {
-		return &callerError{public: "the query's data view could not be bound", cause: fmt.Errorf("type view json: %w", err)}
+		return false, &callerError{public: "the query's data view could not be bound", cause: fmt.Errorf("type view json: %w", err)}
 	}
 
 	if _, err := conn.ExecContext(ctx, viewSQL); err != nil {
 		// DuckDB's own message quotes the full read_parquet/read_json_auto
 		// path (S2) — kept for the server log, dropped from the caller's
 		// answer.
-		return &callerError{public: "the query's data view could not be bound", cause: fmt.Errorf("register view: %w", err)}
+		return false, &callerError{public: "the query's data view could not be bound", cause: fmt.Errorf("register view: %w", err)}
 	}
 
 	if _, err := conn.ExecContext(ctx, "SET lock_configuration=true"); err != nil {
-		return fmt.Errorf("lock config: %w", err)
+		return false, fmt.Errorf("lock config: %w", err)
 	}
 
-	return nil
+	return sampled, nil
 }
 
 // errResultTooLarge is the sentinel under the MaxResultBytes refusal.

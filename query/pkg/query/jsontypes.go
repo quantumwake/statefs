@@ -32,9 +32,9 @@ import (
 // the caller's.
 var readJSONAuto = regexp.MustCompile(`read_json_auto\('((?:[^']|'')*)'\)`)
 
-// maxTypedJSONColumns is how many tail columns the type pass will list.
-// Past this, listing each column holds the only query slot, so the read
-// stays the sampled one and a log line says so.
+// maxTypedJSONColumns is how many tail columns, or how many keys inside one
+// nested value, the type pass will list. Past this, listing each one holds
+// the only query slot, so the read stays the sampled one and a log line says so.
 const maxTypedJSONColumns = 10000
 
 // stringBorn are the type names read_json_auto can only have guessed from
@@ -132,16 +132,18 @@ type describer interface {
 // tailColumns names a type for each tail column that holds a value. A
 // column the file did not return is appended. A column the file did return
 // keeps the file's type, unless tailTypes names it.
-func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes, tailColumns, tailNames map[string]string) (string, error) {
+func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes, tailColumns, tailNames map[string]string, nestedKeys int) (string, bool, error) {
 	var firstErr error
+	sampled := false
 	out := readJSONAuto.ReplaceAllStringFunc(stmt, func(call string) string {
 		if firstErr != nil {
 			return call
 		}
 		lit := readJSONAuto.FindStringSubmatch(call)[1]
-		if len(tailColumns) > maxTypedJSONColumns {
-			queryLogger(ctx).Warn("query: the tail has more columns than the type pass allows, so its types come from a sample",
-				"columns", len(tailColumns), "limit", maxTypedJSONColumns)
+		if len(tailColumns) > maxTypedJSONColumns || nestedKeys > maxTypedJSONColumns {
+			sampled = true
+			queryLogger(ctx).Warn("query: the tail has more keys than the type pass allows, so its types come from a sample",
+				"columns", len(tailColumns), "nested_keys", nestedKeys, "limit", maxTypedJSONColumns)
 			return call
 		}
 		columns, changed, err := jsonColumns(ctx, conn, lit, tailTypes, tailColumns, tailNames)
@@ -155,9 +157,9 @@ func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes,
 		return fmt.Sprintf("read_json('%s', sample_size=-1, columns=%s)", lit, columns)
 	})
 	if firstErr != nil {
-		return "", firstErr
+		return "", false, firstErr
 	}
-	return out, nil
+	return out, sampled, nil
 }
 
 // jsonColumns DESCRIBEs one file from every row, and answers the columns
