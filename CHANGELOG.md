@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.7.10 (2026-12-28)
+
+A query keeps a later fraction and a number in a wide tail, and a write and a block load each have a share for one identity and one tenant.
 
 ### Added
 
@@ -25,6 +27,37 @@
 - The default cap on one tenant's live tails is three quarters of the
   configured member-wide cap. A refused append does not seal again while a
   failed seal still holds that namespace.
+- An append that meets a share, or the member write budget, answers 503
+  `over_write_budget` with `Retry-After: 1`. `WRITE_IDENTITY_SHARE_BYTES`
+  raises the identity share. The default is two segment maxima plus one
+  append. `WRITE_TENANT_SHARE_BYTES` raises the tenant share. The default
+  is one half of the write budget. `WRITE_BUDGET_BYTES` raises the member
+  total.
+- A new live tail that meets a byte share answers 503 `over_memory_budget`.
+  `BLOCK_LOAD_IDENTITY_SHARE_BYTES` raises the identity share. The default
+  is one eighth of the block-load budget. `BLOCK_LOAD_TENANT_SHARE_BYTES`
+  raises the tenant share. The default is one quarter.
+  `MEMBER_EVENTS_MAX_PER_IDENTITY` raises the count cap for one seat. The
+  default is 64. `MEMBER_EVENTS_MAX_PER_TENANT` raises the count cap for
+  one tenant. The default is three quarters of the member-wide cap. A new
+  tail over a count cap answers 503 with `Retry-After: 5` and
+  `events_cap_identity` or `events_cap_tenant`. `MEMBER_EVENTS_BATCH_BYTES`
+  raises the cap on one tail batch. The default is 1 MiB. A value of 0 is
+  not accepted on a byte share or on the batch cap.
+- The members can start in any order. There is no step before the upgrade.
+  There is no new table or column. A follower still applies a row its
+  leader committed. Deploy v0.7.9 again to go back. The shares leave with
+  the process. Stored rows stay.
+- The identity share counts the unsealed bytes of one seat. Sealed rows
+  stay outside it. The largest namespace group has about 1.15 million
+  rows, and those rows are sealed. The Alethic engine writes for many
+  people through one seat for each organization, so those writes count as
+  one identity. A steady writer holds about one open segment, and that
+  segment seals. The default share is two segment maxima plus one append.
+  The seat reaches that share when two of its segments are still
+  unsealed, the member is at its high mark, and the open segment is too
+  small to seal. At a normal load the size of the namespace leaves that
+  seat inside the share.
 
 ### Fixed
 
