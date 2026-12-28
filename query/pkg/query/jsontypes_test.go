@@ -40,7 +40,7 @@ func viewOver(t *testing.T, blockSQL, tail string) (*sql.Conn, string) {
 		}
 		v.BlockFiles = []string{b}
 	}
-	stmt, err := pinJSONStrings(context.Background(), conn, bindViewSQL(v, castPlan{}), nil)
+	stmt, err := pinJSONStrings(context.Background(), conn, bindViewSQL(v, castPlan{}), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +102,8 @@ func TestPinJSONStrings_DateLikeStringsKeepTheirText(t *testing.T) {
 // A file with no string-born column is read exactly as before.
 func TestPinJSONStrings_NoChangeWhenNothingIsGuessed(t *testing.T) {
 	_, stmt := viewOver(t, "SELECT 0::BIGINT AS seq, 'a' AS s", `{"seq": 1, "s": "b"}`+"\n")
-	if !strings.Contains(stmt, "read_json_auto(") || strings.Contains(stmt, "columns=") {
-		t.Fatalf("rewrote a read that needed no change: %s", stmt)
+	if !strings.Contains(stmt, "read_json_auto(") || !strings.Contains(stmt, "sample_size=-1") || strings.Contains(stmt, "columns=") {
+		t.Fatalf("rewrote a read that needed no column list: %s", stmt)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestPinJSONStrings_FilteredTailSource(t *testing.T) {
 	os.WriteFile(f, []byte(`{"to": "25fde3bf-8c08-4b6a-957b-23feaf07ee33"}`+"\n"), 0o644)
 	db, _ := sql.Open("duckdb", "")
 	defer db.Close()
-	stmt, err := pinJSONStrings(context.Background(), db, tailSourceSQL(f, 7, positionColumn), nil)
+	stmt, err := pinJSONStrings(context.Background(), db, tailSourceSQL(f, 7, positionColumn), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,39 @@ func TestStringTyped(t *testing.T) {
 // columns would read the renamed one as NULL, so the read is left as it was.
 func TestPinJSONStrings_CaseDuplicateKeysKeepTheAutoRead(t *testing.T) {
 	_, stmt := viewOver(t, "", `{"d":"2026-12-13","A":1,"a":2}`+"\n")
-	if strings.Contains(stmt, "columns=") {
+	if !strings.Contains(stmt, "sample_size=-1") || strings.Contains(stmt, "columns=") {
 		t.Fatalf("rewrote a read with case-duplicate keys: %s", stmt)
+	}
+}
+
+// A column the reader did not return is added under the spelling first
+// written in the tail. The folded name is not the JSON key.
+func TestJSONColumnsAddsAMissedColumnUnderItsWrittenName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tail.jsonl")
+	if err := os.WriteFile(path, []byte("{\"a\":1}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	stmt := "SELECT * FROM read_json_auto('" + escapeLit(path) + "')"
+	out, err := pinJSONStrings(context.Background(), db, stmt, nil,
+		map[string]string{"newtext": "VARCHAR"},
+		map[string]string{"newtext": "NewText"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(out, "'NewText': 'VARCHAR'") || strings.Contains(out, "'newtext'") {
+		t.Fatalf("folded name in the column list: %s", out)
+	}
+
+	if !strings.Contains(out, "sample_size=-1") {
+		t.Fatalf("the read does not cover the whole file: %s", out)
 	}
 }

@@ -108,9 +108,19 @@ type castPlan struct {
 	// files names, per block file, the columns to read in another type.
 	files map[string][]columnCast
 	// tailTypes names (folded) the tail columns to read as a given type:
-	// JSON or VARCHAR for a mixed column, a number or BOOLEAN for a column
-	// whose tail rows hold only nulls (DuckDB would type those JSON).
+	// JSON or VARCHAR for a mixed column, a number for a column whose
+	// blocks have another type, or a number or BOOLEAN for a column whose
+	// tail rows hold only nulls (DuckDB would type those JSON). A tail of
+	// whole numbers is not pinned: the read samples every row, so a
+	// fraction becomes DOUBLE on its own and whole numbers stay BIGINT.
 	tailTypes map[string]string
+	// tailColumns names (folded) a type for every tail column that holds a
+	// value. pinJSONStrings uses it only for a column the JSON reader did
+	// not return. It does not replace a type the reader did return.
+	tailColumns map[string]string
+	// tailNames is the first spelling written for a folded tail column.
+	// A column the reader did not return is added under this spelling.
+	tailNames map[string]string
 	// rowNumbered names the block files that hold a column named
 	// file_row_number, which read_parquet's own file_row_number cannot be
 	// added beside (P2): a filtered view numbers their rows another way.
@@ -160,6 +170,10 @@ type sourceKind struct {
 	strings        bool
 	texts, objects bool
 	bools          bool
+	// written is the first spelling of this column in the tail. The map
+	// key is the folded name. The JSON reader looks up a key by its exact
+	// spelling, so a missed column is added under this name.
+	written string
 }
 
 // values reports whether the tail holds a value in the column.
@@ -168,7 +182,13 @@ func (k sourceKind) values() bool { return k.numbers || k.strings || k.bools }
 // planCasts answers the cast plan for a view's block files and tail (see
 // the file comment).
 func planCasts(ctx context.Context, files []string, tailFile string) (castPlan, error) {
-	plan := castPlan{files: map[string][]columnCast{}, tailTypes: map[string]string{}, rowNumbered: map[string]bool{}}
+	plan := castPlan{
+		files:       map[string][]columnCast{},
+		tailTypes:   map[string]string{},
+		tailColumns: map[string]string{},
+		tailNames:   map[string]string{},
+		rowNumbered: map[string]bool{},
+	}
 
 	keys := make([]fileKey, len(files))
 	columns := map[string]map[int][]types.ColumnInfo{} // folded name → file → columns
@@ -262,6 +282,7 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 		if tail.texts && tail.objects {
 			plan.tailTypes[folded] = "VARCHAR" // Q-D2: a string and an object in the tail
 		}
+		plan.noteTail(folded, tail, "")
 		return nil
 	}
 
@@ -293,13 +314,16 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 			// (DuckDB would type it JSON and parse every string, Q-D1).
 			if tail.seen && !tail.values() {
 				plan.tailTypes[folded] = "VARCHAR"
+				plan.tailColumns[folded] = "VARCHAR"
 			}
+			plan.noteTail(folded, tail, "")
 			return nil
 		}
 		addCasts(plan, nonString, byFile, files, "VARCHAR")
 		if tail.seen {
 			plan.tailTypes[folded] = "VARCHAR"
 		}
+		plan.noteTail(folded, tail, "")
 	case len(blocks.jsons) > 0 || numbers && bools:
 		// A mix with no string: JSON.
 		jsonCasts := append(append(append(append([]int{}, blocks.doubles...), blocks.bigints...), blocks.bools...), nulls...)
@@ -307,13 +331,16 @@ func planColumn(ctx context.Context, plan *castPlan, folded string, byFile map[i
 		if tail.values() {
 			plan.tailTypes[folded] = "JSON"
 		}
+		plan.noteTail(folded, tail, "")
 	case numbers:
 		return planNumbers(ctx, plan, folded, blocks, nulls, tail, byFile, files, keys)
 	case bools:
 		addCasts(plan, nulls, byFile, files, "BOOLEAN")
 		if tail.seen && !tail.values() {
 			plan.tailTypes[folded] = "BOOLEAN"
+			plan.tailColumns[folded] = "BOOLEAN"
 		}
+		plan.noteTail(folded, tail, "")
 	}
 
 	return nil
@@ -334,9 +361,26 @@ func planNumbers(ctx context.Context, plan *castPlan, folded string, blocks bloc
 	}
 
 	addCasts(plan, nulls, byFile, files, target)
+	// The read samples every row. A fraction is DOUBLE. Whole numbers are
+	// BIGINT. Pinning those whole numbers to DOUBLE breaks integer SQL
+	// (k & 1, a cast to text, a sum of large integers).
+	//
+	// Two tails still need a pin. An all-null tail would be read as JSON.
+	// A tail of whole numbers beside a DOUBLE block would be read as
+	// BIGINT, and the block's type is the column's type.
 	if tail.seen && !tail.values() {
 		plan.tailTypes[folded] = target
+		plan.tailColumns[folded] = target
+	} else if tail.numbers && !tail.fractional && len(blocks.doubles) > 0 && target == "DOUBLE" {
+		plan.tailTypes[folded] = target
 	}
+
+	number := target
+	if tail.numbers && !tail.fractional && len(blocks.doubles) == 0 {
+		number = "BIGINT"
+	}
+
+	plan.noteTail(folded, tail, number)
 
 	if target != "DOUBLE" || len(blocks.bigints) == 0 && !tail.inexact {
 		return nil
@@ -382,6 +426,46 @@ func numberTarget(ctx context.Context, blocks blockKinds, tail sourceKind, byFil
 	}
 
 	return "DOUBLE", nil
+}
+
+// noteTail records the type of a tail column that holds a value, so a
+// column the JSON sample missed can still be read. number is the number
+// type from numberTarget, or "" when the column is not numbers only.
+func (plan *castPlan) noteTail(folded string, tail sourceKind, number string) {
+	if tail.written != "" {
+		plan.tailNames[folded] = tail.written
+	}
+
+	typ := tailColumnType(tail, number)
+	if typ == "" {
+		return
+	}
+
+	plan.tailColumns[folded] = typ
+}
+
+// tailColumnType answers the type for a tail column the sample did not
+// return. An all-null column has no type here. The caller records that
+// pin itself.
+func tailColumnType(tail sourceKind, number string) string {
+	switch {
+	case !tail.values():
+		return ""
+	case tail.strings && (tail.numbers || tail.bools || tail.texts && tail.objects):
+		return "VARCHAR"
+	case tail.objects && !tail.texts:
+		return "JSON"
+	case tail.texts:
+		return "VARCHAR"
+	case tail.numbers && tail.bools:
+		return "JSON"
+	case tail.bools:
+		return "BOOLEAN"
+	case tail.numbers && number != "":
+		return number
+	default:
+		return ""
+	}
 }
 
 // addCasts casts the column in each of the files to to.
@@ -480,6 +564,9 @@ func (s tailKindSet) observe(rec types.Record) {
 	for name, value := range rec {
 		folded := parquet.FoldName(name)
 		kind := s[folded]
+		if kind.written == "" {
+			kind.written = name
+		}
 		kind.observe(value)
 		s[folded] = kind
 	}
@@ -567,6 +654,9 @@ func tailKinds(tailFile string) (map[string]sourceKind, error) {
 		for name, value := range record {
 			folded := parquet.FoldName(name)
 			kind := kinds[folded]
+			if kind.written == "" {
+				kind.written = name
+			}
 			kind.add(value)
 			kinds[folded] = kind
 		}

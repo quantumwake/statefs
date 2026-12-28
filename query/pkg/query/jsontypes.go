@@ -20,6 +20,7 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/quantumwake/statefs/pkg/parquet"
@@ -30,6 +31,11 @@ import (
 // the path escaped by escapeLit. It is applied only to that SQL, never to
 // the caller's.
 var readJSONAuto = regexp.MustCompile(`read_json_auto\('((?:[^']|'')*)'\)`)
+
+// maxTypedJSONColumns is how many tail columns the type pass will list.
+// Past this, listing each column holds the only query slot, so the read
+// stays the sampled one and a log line says so.
+const maxTypedJSONColumns = 10000
 
 // stringBorn are the type names read_json_auto can only have guessed from
 // a JSON string, longest first, so TIMESTAMP WITH TIME ZONE is matched
@@ -105,30 +111,48 @@ type describer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// pinJSONStrings answers stmt with every read_json_auto('<path>') whose
-// detected columns include a string-born type replaced by a read_json with
-// explicit columns. A read with no such column is left as it is.
+// pinJSONStrings answers stmt with every read_json_auto('<path>') read
+// from the whole file. A sample of the first rows drops a later field, a
+// later fraction inside an object or a list, and a column that starts
+// after the sample. sample_size=-1 types every row.
+//
+// A string-born type is then read as VARCHAR. A tail type that the file's
+// own type did not choose replaces that type. A tail column the file did
+// not return is added under the spelling first written in the tail
+// (tailNames). Two keys that differ only by case keep the auto read, still
+// over the whole file: an explicit column list would null one of them.
 //
 // tailTypes names (folded as DuckDB folds, parquet.FoldName) the tail
 // columns to read as a given type whatever DuckDB detects (numeric.go): a
-// mixed column read as JSON or VARCHAR, or an all-null tail column read as
-// its blocks' type.
-func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes map[string]string) (string, error) {
+// mixed column read as JSON or VARCHAR, a number whose blocks have another
+// type, or an all-null tail column read as its blocks' type. A tail of
+// whole numbers is not named here. The read samples every row, so a
+// fraction is DOUBLE and whole numbers stay BIGINT.
+//
+// tailColumns names a type for each tail column that holds a value. A
+// column the file did not return is appended. A column the file did return
+// keeps the file's type, unless tailTypes names it.
+func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes, tailColumns, tailNames map[string]string) (string, error) {
 	var firstErr error
 	out := readJSONAuto.ReplaceAllStringFunc(stmt, func(call string) string {
 		if firstErr != nil {
 			return call
 		}
 		lit := readJSONAuto.FindStringSubmatch(call)[1]
-		columns, changed, err := jsonColumns(ctx, conn, lit, tailTypes)
+		if len(tailColumns) > maxTypedJSONColumns {
+			queryLogger(ctx).Warn("query: the tail has more columns than the type pass allows, so its types come from a sample",
+				"columns", len(tailColumns), "limit", maxTypedJSONColumns)
+			return call
+		}
+		columns, changed, err := jsonColumns(ctx, conn, lit, tailTypes, tailColumns, tailNames)
 		if err != nil {
 			firstErr = err
 			return call
 		}
 		if !changed {
-			return call
+			return fmt.Sprintf("read_json_auto('%s', sample_size=-1)", lit)
 		}
-		return fmt.Sprintf("read_json('%s', columns=%s)", lit, columns)
+		return fmt.Sprintf("read_json('%s', sample_size=-1, columns=%s)", lit, columns)
 	})
 	if firstErr != nil {
 		return "", firstErr
@@ -136,11 +160,11 @@ func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes 
 	return out, nil
 }
 
-// jsonColumns DESCRIBEs one file as read_json_auto reads it, and answers
-// the columns struct literal with each string-born type read as VARCHAR,
-// and whether any was.
-func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes map[string]string) (string, bool, error) {
-	rows, err := conn.QueryContext(ctx, "DESCRIBE SELECT * FROM read_json_auto('"+lit+"')")
+// jsonColumns DESCRIBEs one file from every row, and answers the columns
+// struct literal with each string-born type read as VARCHAR, and whether
+// the read must name its columns.
+func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes, tailColumns, tailNames map[string]string) (string, bool, error) {
+	rows, err := conn.QueryContext(ctx, "DESCRIBE SELECT * FROM read_json_auto('"+lit+"', sample_size=-1)")
 	if err != nil {
 		return "", false, fmt.Errorf("describe json: %w", err)
 	}
@@ -153,6 +177,7 @@ func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes map[
 
 	var parts []string
 	var seen []string
+	seenFold := map[string]bool{}
 	changed, renamed := false, false
 	for rows.Next() {
 		vals := make([]sql.NullString, len(names))
@@ -172,8 +197,12 @@ func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes map[
 			}
 		}
 		seen = append(seen, name)
+		seenFold[parquet.FoldName(name)] = true
 		typ, pinned := stringTyped(typ)
-		if pin, ok := tailTypes[parquet.FoldName(name)]; ok {
+		// A pin that names the type the sample already chose does not by
+		// itself rewrite the read. A rewrite lists every column, and a
+		// column the sample typed as a struct must keep that read.
+		if pin, ok := tailTypes[parquet.FoldName(name)]; ok && pin != typ {
 			typ, pinned = pin, true
 		}
 		changed = changed || pinned
@@ -185,9 +214,34 @@ func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes map[
 
 	// Two keys that differ only by case: the reader renamed the second
 	// (a_1), and no key of that name exists, so explicit columns would read
-	// it as NULL. Keep the read as it was: never worse than before.
+	// it as NULL. Keep the auto read. The caller still samples every row.
 	if renamed {
 		return "", false, nil
+	}
+
+	// A column the file did not return. Append it under the spelling first
+	// written in the tail. The folded name is not a JSON key: NewText would
+	// be read as NULL.
+	extra := make([]string, 0, len(tailColumns))
+	for folded, typ := range tailColumns {
+		if typ == "" || seenFold[folded] {
+			continue
+		}
+		extra = append(extra, folded)
+	}
+	sort.Strings(extra)
+	for _, folded := range extra {
+		name := folded
+		if written := tailNames[folded]; written != "" {
+			name = written
+		}
+		// DuckDB names an empty key C0. Adding '' is not a column, and the
+		// read then fails to bind.
+		if !castableName(name) {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("'%s': '%s'", escapeLit(name), escapeLit(tailColumns[folded])))
+		changed = true
 	}
 
 	return "{" + strings.Join(parts, ", ") + "}", changed, nil

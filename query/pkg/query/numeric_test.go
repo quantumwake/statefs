@@ -82,7 +82,7 @@ func oldAndNewBlocks(t *testing.T, oldID float64) *accesspkg.View {
 // runView runs the view the way executeLocked does (pinJSONStrings, then
 // the view) and answers typeof(probe) of the first row and the rows of
 // SELECT columns FROM rows ORDER BY f, each cell as text.
-func runView(t *testing.T, preSQL []string, viewSQL string, tailTypes map[string]string, probe, columns string) (string, [][]string) {
+func runView(t *testing.T, preSQL []string, viewSQL string, plan castPlan, probe, columns string) (string, [][]string) {
 	t.Helper()
 
 	db, err := sql.Open("duckdb", "")
@@ -103,7 +103,7 @@ func runView(t *testing.T, preSQL []string, viewSQL string, tailTypes map[string
 		}
 	}
 
-	pinned, err := pinJSONStrings(context.Background(), conn, viewSQL, tailTypes)
+	pinned, err := pinJSONStrings(context.Background(), conn, viewSQL, plan.tailTypes, plan.tailColumns, plan.tailNames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func both(t *testing.T, view *accesspkg.View, probe, columns, wantType string, w
 		t.Fatal(err)
 	}
 
-	typ, got := runView(t, nil, bindViewSQL(view, plan), plan.tailTypes, probe, columns)
+	typ, got := runView(t, nil, bindViewSQL(view, plan), plan, probe, columns)
 	if typ != wantType || !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("unfiltered: %s %v, want %s %v", typ, got, wantType, want)
 	}
@@ -173,7 +173,7 @@ func both(t *testing.T, view *accesspkg.View, probe, columns, wantType string, w
 	}
 	defer filtered.cleanup()
 
-	typ, got = runView(t, filtered.preSQL, filtered.viewSQL, plan.tailTypes, probe, columns)
+	typ, got = runView(t, filtered.preSQL, filtered.viewSQL, plan, probe, columns)
 	if typ != wantType || !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("filtered: %s %v, want %s %v", typ, got, wantType, want)
 	}
@@ -190,7 +190,7 @@ func TestViewReadsOldDoubleAndNewIntegerBlocksAsBigint(t *testing.T) {
 		[][]string{{"5", "7"}, {"9007199254740993", "1234567890123456789"}})
 
 	// The same files without the plan: the defect, for the record.
-	typ, got := runView(t, nil, bindViewSQL(view, castPlan{}), nil, "id", "CAST(id AS VARCHAR)")
+	typ, got := runView(t, nil, bindViewSQL(view, castPlan{}), castPlan{}, "id", "CAST(id AS VARCHAR)")
 	if typ != "DOUBLE" || got[1][0] == "9007199254740993" {
 		t.Errorf("without casts: %s %v, want DOUBLE and a rounded value", typ, got)
 	}
@@ -257,7 +257,7 @@ func TestViewLeavesColumnsThatDifferOnlyInCase(t *testing.T) {
 		t.Fatalf("plan = %v, want no cast for a folded name with two columns", plan.files)
 	}
 
-	typ, got := runView(t, nil, bindViewSQL(view, plan), nil, "id", "CAST(id AS VARCHAR)")
+	typ, got := runView(t, nil, bindViewSQL(view, plan), castPlan{}, "id", "CAST(id AS VARCHAR)")
 	if typ == "" || len(got) != 2 {
 		t.Fatalf("%s %v, want the query to answer", typ, got)
 	}
@@ -288,7 +288,7 @@ func TestFilteredViewWithPositionAndFileRowNumberColumns(t *testing.T) {
 	}
 	defer filtered.cleanup()
 
-	_, got := runView(t, filtered.preSQL, filtered.viewSQL, nil, "position", "position")
+	_, got := runView(t, filtered.preSQL, filtered.viewSQL, castPlan{}, "position", "position")
 	if !slices.EqualFunc(got, [][]string{{"p1"}, {"p3"}}, slices.Equal) {
 		t.Errorf("positions 1 and 3 = %v, want p1 p3", got)
 	}
@@ -309,7 +309,7 @@ func TestTailRecordWritesHugeWholeFloatsWithAnExponent(t *testing.T) {
 
 	view := blocksView(t, []types.Record{{"f": 0.0}})
 	withTail(t, view, strings.Replace(string(line), "{", `{"f":1.0,`, 1))
-	_, got := runView(t, nil, bindViewSQL(view, castPlan{}), nil, "h", "CAST(h AS VARCHAR), CAST(n AS VARCHAR), CAST(k AS VARCHAR), CAST(i AS VARCHAR)")
+	_, got := runView(t, nil, bindViewSQL(view, castPlan{}), castPlan{}, "h", "CAST(h AS VARCHAR), CAST(n AS VARCHAR), CAST(k AS VARCHAR), CAST(i AS VARCHAR)")
 	if len(got) != 2 || got[1][0] != "1e+19" || got[1][1] != "-1e+19" || got[1][2] != "3" || got[1][3] != "9223372036854775807" {
 		t.Errorf("tail read back %v (line %s)", got, line)
 	}
@@ -500,7 +500,7 @@ func TestViewReadsEveryKindBesideAStringAsText(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, got := runView(t, nil, bindViewSQL(view, plan), plan.tailTypes, "id",
+	_, got := runView(t, nil, bindViewSQL(view, plan), plan, "id",
 		"CAST(count(*) AS VARCHAR) FROM rows WHERE id = 'str' OR id IN ('7', 'tail') OR id LIKE 'tr%' --")
 	if len(got) != 1 || got[0][0] != "4" {
 		t.Fatalf("string SQL answered %v, want 4 rows (str, 7, tail, true)", got)
@@ -544,11 +544,11 @@ func TestViewKeepsObjectAndArrayColumnsWithATailRow(t *testing.T) {
 	withTail(t, view, `{"content":{"text":"bye"},"tags":["a","b"],"f":3.0}`)
 
 	plan, err := planCasts(context.Background(), view.BlockFiles, view.TailFile)
-	if err != nil || len(plan.files) != 0 || len(plan.tailTypes) != 0 {
-		t.Fatalf("plan = %+v (%v), want none", plan, err)
+	if err != nil || len(plan.files) != 0 || plan.tailTypes["content"] != "" || plan.tailTypes["tags"] != "" {
+		t.Fatalf("plan = %+v (%v), want no pin on the object columns", plan, err)
 	}
 
-	_, got := runView(t, nil, bindViewSQL(view, plan), plan.tailTypes, "content",
+	_, got := runView(t, nil, bindViewSQL(view, plan), plan, "content",
 		"content->>'text', CAST(len(tags) AS VARCHAR), CAST(list_contains(tags, 'a') AS VARCHAR)")
 	want := [][]string{{"hello", "1", "true"}, {"two", "0", "false"}, {"bye", "2", "true"}}
 	if !slices.EqualFunc(got, want, slices.Equal) {
@@ -561,7 +561,7 @@ func TestViewKeepsObjectAndArrayColumnsWithATailRow(t *testing.T) {
 	}
 	defer filtered.cleanup()
 
-	_, got = runView(t, filtered.preSQL, filtered.viewSQL, plan.tailTypes, "content", "content->>'text'")
+	_, got = runView(t, filtered.preSQL, filtered.viewSQL, plan, "content", "content->>'text'")
 	if !slices.EqualFunc(got, [][]string{{"hello"}, {"bye"}}, slices.Equal) {
 		t.Fatalf("filtered answered %v", got)
 	}
@@ -632,11 +632,11 @@ func TestViewKeepsADoubleColumnWhenTheTailHoldsFloatSpelledIntegers(t *testing.T
 	withTail(t, view, string(line))
 	rememberTailKinds(view.TailFile, recorded)
 	plan, err := planCasts(context.Background(), view.BlockFiles, view.TailFile)
-	if err != nil || len(plan.files) != 0 || len(plan.tailTypes) != 0 {
-		t.Fatalf("plan = %+v (%v), want no cast", plan, err)
+	if err != nil || len(plan.files) != 0 || plan.tailTypes["id"] != "DOUBLE" {
+		t.Fatalf("plan = %+v (%v), want the tail read as DOUBLE", plan, err)
 	}
 
-	typ, got := runView(t, nil, bindViewSQL(view, plan), nil, "id", "CAST(count(*) AS VARCHAR), CAST(max(id) AS VARCHAR) FROM rows WHERE id > 1000 --")
+	typ, got := runView(t, nil, bindViewSQL(view, plan), plan, "id", "CAST(count(*) AS VARCHAR), CAST(max(id) AS VARCHAR) FROM rows WHERE id > 1000 --")
 	if typ != "DOUBLE" || len(got) != 1 || got[0][0] != "3" || got[0][1] != "1.785086675490693e+18" {
 		t.Fatalf("%s %v, want DOUBLE, 3 rows over 1000, max 1.785086675490693e+18", typ, got)
 	}
@@ -696,7 +696,7 @@ func TestFilteredViewWithAColumnNamedLikeTheHelper(t *testing.T) {
 	}
 	defer filtered.cleanup()
 
-	_, got := runView(t, filtered.preSQL, filtered.viewSQL, nil, "f", "CAST(f AS VARCHAR)")
+	_, got := runView(t, filtered.preSQL, filtered.viewSQL, castPlan{}, "f", "CAST(f AS VARCHAR)")
 	if !slices.EqualFunc(got, [][]string{{"1.0"}, {"3.0"}}, slices.Equal) {
 		t.Fatalf("rows = %v, want positions 0 and 2", got)
 	}
@@ -817,7 +817,7 @@ func TestViewReadsAStringAndAnObjectInTheTailAsText(t *testing.T) {
 		t.Fatalf("plan = %+v (%v), want the tail pinned VARCHAR", plan, err)
 	}
 
-	_, got := runView(t, nil, bindViewSQL(view, plan), plan.tailTypes, "id", "id")
+	_, got := runView(t, nil, bindViewSQL(view, plan), plan, "id", "id")
 	if len(got) != 4 || got[2][0] != "c" || !strings.Contains(got[3][0], `"a":"x"`) {
 		t.Fatalf("answered %v, want a, b, c and the object's text", got)
 	}
