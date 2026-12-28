@@ -108,10 +108,11 @@ type castPlan struct {
 	// files names, per block file, the columns to read in another type.
 	files map[string][]columnCast
 	// tailTypes names (folded) the tail columns to read as a given type:
-	// JSON or VARCHAR for a mixed column, a number for a column the tail
-	// holds as numbers, or a number or BOOLEAN for a column whose tail rows
-	// hold only nulls (DuckDB would type those JSON). A number pin stops a
-	// sample of the first rows from rounding a later fraction.
+	// JSON or VARCHAR for a mixed column, a number for a column whose
+	// blocks have another type, or a number or BOOLEAN for a column whose
+	// tail rows hold only nulls (DuckDB would type those JSON). A tail of
+	// whole numbers is not pinned: the read samples every row, so a
+	// fraction becomes DOUBLE on its own and whole numbers stay BIGINT.
 	tailTypes map[string]string
 	// tailColumns names (folded) a type for every tail column that holds a
 	// value. pinJSONStrings uses it only for a column the JSON reader did
@@ -360,16 +361,26 @@ func planNumbers(ctx context.Context, plan *castPlan, folded string, blocks bloc
 	}
 
 	addCasts(plan, nulls, byFile, files, target)
-	// A tail that holds numbers is read as the column's type. The JSON
-	// sample sees only the first rows, so a run of whole numbers would
-	// otherwise type the column BIGINT and round a later fraction.
-	if tail.seen && (!tail.values() || tail.numbers) {
+	// The read samples every row. A fraction is DOUBLE. Whole numbers are
+	// BIGINT. Pinning those whole numbers to DOUBLE breaks integer SQL
+	// (k & 1, a cast to text, a sum of large integers).
+	//
+	// Two tails still need a pin. An all-null tail would be read as JSON.
+	// A tail of whole numbers beside a DOUBLE block would be read as
+	// BIGINT, and the block's type is the column's type.
+	if tail.seen && !tail.values() {
+		plan.tailTypes[folded] = target
+		plan.tailColumns[folded] = target
+	} else if tail.numbers && !tail.fractional && len(blocks.doubles) > 0 && target == "DOUBLE" {
 		plan.tailTypes[folded] = target
 	}
-	if tail.seen && !tail.values() {
-		plan.tailColumns[folded] = target
+
+	number := target
+	if tail.numbers && !tail.fractional && len(blocks.doubles) == 0 {
+		number = "BIGINT"
 	}
-	plan.noteTail(folded, tail, target)
+
+	plan.noteTail(folded, tail, number)
 
 	if target != "DOUBLE" || len(blocks.bigints) == 0 && !tail.inexact {
 		return nil

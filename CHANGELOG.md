@@ -31,12 +31,13 @@
 - A query keeps a fraction that follows a long run of whole numbers in the
   unsealed tail, and it keeps a column that starts on those later rows. It
   keeps that column's own spelling. It also keeps a later field of an
-  object, and a later fraction inside an object or a list. Before, the
-  JSON reader typed the tail from its first rows. A later fraction was
-  rounded and a later column was left out. The row count did not change.
-  The reader now types the tail from every row. The recorded number kinds
-  still name a number column. The legacy snapshot records the same column
-  kinds as the tail writer.
+  object, and a later fraction inside an object or a list. A column of
+  whole numbers stays a whole-number column. Before, the JSON reader typed
+  the tail from its first rows. A later fraction was rounded and a later
+  column was left out. The row count did not change. The reader now types
+  the tail from every row. A tail with more columns than the type pass
+  allows is typed from a sample, and the query log says so. The legacy
+  snapshot records the same column kinds as the tail writer.
 
 ## v0.7.9 (2026-12-23)
 

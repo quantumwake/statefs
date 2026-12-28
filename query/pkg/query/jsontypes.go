@@ -32,6 +32,11 @@ import (
 // the caller's.
 var readJSONAuto = regexp.MustCompile(`read_json_auto\('((?:[^']|'')*)'\)`)
 
+// maxTypedJSONColumns is how many tail columns the type pass will list.
+// Past this, listing each column holds the only query slot, so the read
+// stays the sampled one and a log line says so.
+const maxTypedJSONColumns = 10000
+
 // stringBorn are the type names read_json_auto can only have guessed from
 // a JSON string, longest first, so TIMESTAMP WITH TIME ZONE is matched
 // before TIMESTAMP.
@@ -119,8 +124,10 @@ type describer interface {
 //
 // tailTypes names (folded as DuckDB folds, parquet.FoldName) the tail
 // columns to read as a given type whatever DuckDB detects (numeric.go): a
-// mixed column read as JSON or VARCHAR, a number column read as its number
-// type, or an all-null tail column read as its blocks' type.
+// mixed column read as JSON or VARCHAR, a number whose blocks have another
+// type, or an all-null tail column read as its blocks' type. A tail of
+// whole numbers is not named here. The read samples every row, so a
+// fraction is DOUBLE and whole numbers stay BIGINT.
 //
 // tailColumns names a type for each tail column that holds a value. A
 // column the file did not return is appended. A column the file did return
@@ -132,6 +139,11 @@ func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes,
 			return call
 		}
 		lit := readJSONAuto.FindStringSubmatch(call)[1]
+		if len(tailColumns) > maxTypedJSONColumns {
+			queryLogger(ctx).Warn("query: the tail has more columns than the type pass allows, so its types come from a sample",
+				"columns", len(tailColumns), "limit", maxTypedJSONColumns)
+			return call
+		}
 		columns, changed, err := jsonColumns(ctx, conn, lit, tailTypes, tailColumns, tailNames)
 		if err != nil {
 			firstErr = err
@@ -222,6 +234,11 @@ func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes, tai
 		name := folded
 		if written := tailNames[folded]; written != "" {
 			name = written
+		}
+		// DuckDB names an empty key C0. Adding '' is not a column, and the
+		// read then fails to bind.
+		if !castableName(name) {
+			continue
 		}
 		parts = append(parts, fmt.Sprintf("'%s': '%s'", escapeLit(name), escapeLit(tailColumns[folded])))
 		changed = true
