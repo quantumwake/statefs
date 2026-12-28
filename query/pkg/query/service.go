@@ -549,20 +549,28 @@ func (s *Service) runLegacyScan(ctx context.Context, namespace, userSQL, bearer 
 	}
 
 	viewSQL, readable := emptyViewSQL, []string(nil)
+	casts := castPlan{}
 	if scanned > 0 {
 		viewSQL = fmt.Sprintf("CREATE VIEW rows AS SELECT * FROM read_json_auto('%s')", escapeLit(snapshot.Name()))
 		readable = []string{snapshot.Name()}
+		// The snapshot is one JSON file. planCasts reads the kinds
+		// scanToJSONL recorded and pins each column, the same way a tail is
+		// pinned. A sample of the first rows cannot round a later fraction
+		// or drop a later column.
+		casts = viewCastPlan(ctx, &accesspkg.View{TailFile: snapshot.Name()})
 	}
 
 	return s.executeLocked(ctx, execution{
-		allowedDir: dir,
-		readable:   readable,
-		resultsIn:  os.TempDir(),
-		viewSQL:    viewSQL,
-		userSQL:    userSQL,
-		kind:       kind,
-		scanned:    scanned,
-		started:    started,
+		allowedDir:  dir,
+		readable:    readable,
+		resultsIn:   os.TempDir(),
+		viewSQL:     viewSQL,
+		tailTypes:   casts.tailTypes,
+		tailColumns: casts.tailColumns,
+		userSQL:     userSQL,
+		kind:        kind,
+		scanned:     scanned,
+		started:     started,
 	})
 }
 
@@ -581,6 +589,7 @@ func (s *Service) scanToJSONL(
 	// --
 	memberURL, namespace string) (int64, error) {
 	encoder := json.NewEncoder(dest)
+	kinds := tailKindSet{}
 	var scanned int64
 	_, err := sdk.Scan(ctx, memberURL, namespace, client.ScanOptions{}, func(_ int64, page []types.Record) error {
 		for _, record := range page {
@@ -588,7 +597,8 @@ func (s *Service) scanToJSONL(
 				return fmt.Errorf("row scan cap (%d) exceeded — narrow the range", s.RowScanCap)
 			}
 
-			if err := encoder.Encode(record); err != nil {
+			kinds.observe(record)
+			if err := encoder.Encode(tailRecord(record)); err != nil {
 				return &callerError{
 					public: "could not write the query snapshot",
 					cause:  fmt.Errorf("write row %d to %s: %w", scanned, dest.Name(), err),
@@ -602,6 +612,10 @@ func (s *Service) scanToJSONL(
 	})
 	if err != nil {
 		return 0, err
+	}
+
+	if scanned > 0 {
+		rememberTailKinds(dest.Name(), kinds)
 	}
 
 	return scanned, nil
@@ -707,15 +721,16 @@ func (s *Service) runUnfilteredAccess(
 	logView(ctx, view)
 	casts := viewCastPlan(ctx, view)
 	plan := execution{
-		allowedDir: s.Access.Root,
-		readable:   viewFiles(view),
-		viewSQL:    bindViewSQL(view, casts),
-		tailTypes:  casts.tailTypes,
-		userSQL:    userSQL,
-		kind:       kind,
-		scanned:    view.AsOfHead,
-		asOf:       &AsOf{Head: view.AsOfHead, Term: view.AsOfTerm},
-		started:    started,
+		allowedDir:  s.Access.Root,
+		readable:    viewFiles(view),
+		viewSQL:     bindViewSQL(view, casts),
+		tailTypes:   casts.tailTypes,
+		tailColumns: casts.tailColumns,
+		userSQL:     userSQL,
+		kind:        kind,
+		scanned:     view.AsOfHead,
+		asOf:        &AsOf{Head: view.AsOfHead, Term: view.AsOfTerm},
+		started:     started,
 	}
 	if kind == kindDescribeRows {
 		plan.columnsFrom = &ColumnsFrom{Blocks: len(view.Blocks), SealedBlocks: view.SealedBlocks, Complete: len(view.Blocks) == view.SealedBlocks}
@@ -767,6 +782,7 @@ func (s *Service) runFilteredAccess(
 		keepScanOrder: true,
 		viewSQL:       filtered.viewSQL,
 		tailTypes:     casts.tailTypes,
+		tailColumns:   casts.tailColumns,
 		userSQL:       userSQL,
 		kind:          kind,
 		scanned:       view.AsOfHead,
@@ -921,8 +937,10 @@ type execution struct {
 	preSQL []string
 
 	// tailTypes names (folded) the tail columns read as a given type
-	// (numeric.go).
-	tailTypes map[string]string
+	// (numeric.go). tailColumns names a type for a column the JSON sample
+	// did not return.
+	tailTypes   map[string]string
+	tailColumns map[string]string
 
 	// viewSQL binds `rows`; userSQL is the caller's text. The gate may
 	// append the row cap to it (checkStatement) and never changes it
@@ -1206,7 +1224,7 @@ func lockDown(ctx context.Context, conn *sql.Conn, plan execution) error {
 
 	// A JSON string the reader would type as UUID, DATE, … is read as the
 	// string it is (jsontypes.go), so the tail unions with the blocks.
-	viewSQL, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailTypes)
+	viewSQL, err := pinJSONStrings(ctx, conn, plan.viewSQL, plan.tailTypes, plan.tailColumns)
 	if err != nil {
 		return &callerError{public: "the query's data view could not be bound", cause: fmt.Errorf("type view json: %w", err)}
 	}

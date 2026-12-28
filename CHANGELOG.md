@@ -26,6 +26,15 @@
   configured member-wide cap. A refused append does not seal again while a
   failed seal still holds that namespace.
 
+### Fixed
+
+- A query keeps a fraction that follows a long run of whole numbers in the
+  unsealed tail, and it keeps a column that starts on those later rows.
+  Before, the JSON reader typed the tail from its first rows. A later
+  fraction was rounded and a later column was left out. The row count did
+  not change. The legacy snapshot records the same column kinds as the
+  tail writer.
+
 ## v0.7.9 (2026-12-23)
 
 An administrator can sponsor an agent or a service, and an append keeps a large integer exact. There is no new table or column.

@@ -20,6 +20,7 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/quantumwake/statefs/pkg/parquet"
@@ -105,22 +106,28 @@ type describer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// pinJSONStrings answers stmt with every read_json_auto('<path>') whose
-// detected columns include a string-born type replaced by a read_json with
-// explicit columns. A read with no such column is left as it is.
+// pinJSONStrings answers stmt with every read_json_auto('<path>') replaced
+// by read_json with explicit columns when a column needs it. A string-born
+// type is read as VARCHAR. A tail type that the sample did not choose
+// replaces the sample's type. A tail column the sample did not return is
+// added. A read that needs none of these is left as it is.
 //
 // tailTypes names (folded as DuckDB folds, parquet.FoldName) the tail
 // columns to read as a given type whatever DuckDB detects (numeric.go): a
-// mixed column read as JSON or VARCHAR, or an all-null tail column read as
-// its blocks' type.
-func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes map[string]string) (string, error) {
+// mixed column read as JSON or VARCHAR, a number column read as its number
+// type, or an all-null tail column read as its blocks' type.
+//
+// tailColumns names a type for each tail column that holds a value. A
+// column the sample did not return is appended. A column the sample did
+// return keeps the sample's type, unless tailTypes names it.
+func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes, tailColumns map[string]string) (string, error) {
 	var firstErr error
 	out := readJSONAuto.ReplaceAllStringFunc(stmt, func(call string) string {
 		if firstErr != nil {
 			return call
 		}
 		lit := readJSONAuto.FindStringSubmatch(call)[1]
-		columns, changed, err := jsonColumns(ctx, conn, lit, tailTypes)
+		columns, changed, err := jsonColumns(ctx, conn, lit, tailTypes, tailColumns)
 		if err != nil {
 			firstErr = err
 			return call
@@ -139,7 +146,7 @@ func pinJSONStrings(ctx context.Context, conn describer, stmt string, tailTypes 
 // jsonColumns DESCRIBEs one file as read_json_auto reads it, and answers
 // the columns struct literal with each string-born type read as VARCHAR,
 // and whether any was.
-func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes map[string]string) (string, bool, error) {
+func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes, tailColumns map[string]string) (string, bool, error) {
 	rows, err := conn.QueryContext(ctx, "DESCRIBE SELECT * FROM read_json_auto('"+lit+"')")
 	if err != nil {
 		return "", false, fmt.Errorf("describe json: %w", err)
@@ -153,6 +160,7 @@ func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes map[
 
 	var parts []string
 	var seen []string
+	seenFold := map[string]bool{}
 	changed, renamed := false, false
 	for rows.Next() {
 		vals := make([]sql.NullString, len(names))
@@ -172,8 +180,12 @@ func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes map[
 			}
 		}
 		seen = append(seen, name)
+		seenFold[parquet.FoldName(name)] = true
 		typ, pinned := stringTyped(typ)
-		if pin, ok := tailTypes[parquet.FoldName(name)]; ok {
+		// A pin that names the type the sample already chose does not by
+		// itself rewrite the read. A rewrite lists every column, and a
+		// column the sample typed as a struct must keep that read.
+		if pin, ok := tailTypes[parquet.FoldName(name)]; ok && pin != typ {
 			typ, pinned = pin, true
 		}
 		changed = changed || pinned
@@ -188,6 +200,22 @@ func jsonColumns(ctx context.Context, conn describer, lit string, tailTypes map[
 	// it as NULL. Keep the read as it was: never worse than before.
 	if renamed {
 		return "", false, nil
+	}
+
+	// The sample stops before the end of a long tail. A column that starts
+	// after that point is not in the DESCRIBE result. Append it, or the
+	// explicit column list would drop it.
+	extra := make([]string, 0, len(tailColumns))
+	for folded, typ := range tailColumns {
+		if typ == "" || seenFold[folded] {
+			continue
+		}
+		extra = append(extra, folded)
+	}
+	sort.Strings(extra)
+	for _, folded := range extra {
+		parts = append(parts, fmt.Sprintf("'%s': '%s'", escapeLit(folded), escapeLit(tailColumns[folded])))
+		changed = true
 	}
 
 	return "{" + strings.Join(parts, ", ") + "}", changed, nil
