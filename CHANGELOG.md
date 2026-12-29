@@ -1,46 +1,41 @@
 # Changelog
 
-## Unreleased
+## v0.7.10 (2026-12-29)
 
-### Added
-
-- A write and a block load each have a share for one identity and a share
-  for one tenant. The settings are `BLOCK_LOAD_IDENTITY_SHARE_BYTES`,
-  `BLOCK_LOAD_TENANT_SHARE_BYTES`, `WRITE_IDENTITY_SHARE_BYTES`,
-  `WRITE_TENANT_SHARE_BYTES`, `MEMBER_EVENTS_MAX_PER_IDENTITY`, and
-  `MEMBER_EVENTS_MAX_PER_TENANT`. A live tail over a count cap is 503 with
-  `events_cap_identity` or `events_cap_tenant`. `MEMBER_EVENTS_BATCH_BYTES`
-  caps one tail batch, and a page still returns at least one row. An open
-  tail that cannot take its charge sends `head` and tries again.
-
-### Changed
-
-- A write share refuses an append only when the member is at its high mark.
-  The first writer can keep up to three quarters of the write budget.
-  Below that mark, quiet segments of a full share seal when they can bring
-  the share to its target, and the append is admitted. One tenant alone may
-  use the write budget. A tenant the member total refused counts as another
-  tenant for the relief hold, so the tenant that filled the member does not
-  take the freed room straight back.
-- The default cap on one tenant's live tails is three quarters of the
-  configured member-wide cap. A refused append does not seal again while a
-  failed seal still holds that namespace.
+A query over new rows gives the correct sum, and one busy writer cannot take the write memory of a member from the others. There is no new table or column.
 
 ### Fixed
 
-- A number in a wide tail beside a text block stays in the answer. The
-  same holds beside a boolean block. A tail with more columns than the
-  type pass allows is typed from a sample, and the answer says so.
-- A query keeps a fraction that follows a long run of whole numbers in the
-  unsealed tail, and it keeps a column that starts on those later rows. It
-  keeps that column's own spelling. It also keeps a later field of an
-  object, and a later fraction inside an object or a list. A column of
-  whole numbers stays a whole-number column. Before, the JSON reader typed
-  the tail from its first rows. A later fraction was rounded and a later
-  column was left out. The row count did not change. The reader now types
-  the tail from every row. A tail with more columns than the type pass
-  allows is typed from a sample, and the query log says so. The legacy
-  snapshot records the same column kinds as the tail writer.
+- **Wrong sums over new rows.** The query service typed the unsealed tail from its first rows. A fraction that came after a long run of whole numbers was rounded, and a column that started on a later row was left out. The row count did not change, so the answer looked correct. The service now types the tail from every row. This includes the later fields of an object, and a later fraction inside an object or a list. A column of whole numbers stays a whole-number column.
+- A number in a wide tail beside a text block or a boolean block stays in the answer.
+- A refused append does not seal again while a failed seal still holds that namespace.
+
+### Added
+
+- A write, a block load and a live tail each have a share for one identity and a share for one tenant. A service that writes for many people through one seat counts as one identity.
+- A query answer says when the types of a tail come from a sample: `types_from_sample` in JSON, or the header `Statefs-Types-From-Sample`. This occurs only when the tail has more than 10,000 columns.
+- `MEMBER_EVENTS_BATCH_BYTES` limits one batch of a live tail. A page still returns at least one row.
+
+| Limit | Setting | Default | Answer |
+|---|---|---|---|
+| Unsealed bytes of one identity | `WRITE_IDENTITY_SHARE_BYTES` | two full segments and one append | 503 `over_write_budget` |
+| Unsealed bytes of one tenant | `WRITE_TENANT_SHARE_BYTES` | 1/2 of the write budget | 503 `over_write_budget` |
+| Block loads of one identity | `BLOCK_LOAD_IDENTITY_SHARE_BYTES` | 1/8 of the block-load budget | 503 `over_memory_budget` |
+| Block loads of one tenant | `BLOCK_LOAD_TENANT_SHARE_BYTES` | 1/4 of the block-load budget | 503 `over_memory_budget` |
+| Live tails of one identity | `MEMBER_EVENTS_MAX_PER_IDENTITY` | 64 | 503 `events_cap_identity` |
+| Live tails of one tenant | `MEMBER_EVENTS_MAX_PER_TENANT` | 3/4 of the cap of the member | 503 `events_cap_tenant` |
+| One batch of a live tail | `MEMBER_EVENTS_BATCH_BYTES` | 1 MiB | a smaller page |
+
+### Changed
+
+- A write share refuses an append only when the write budget of the member is more than three quarters full. The tenant share applies only while another tenant also writes. The answer has `Retry-After`, and the refused rows are not stored: send the same append again.
+- When a share is almost full, the member seals its quiet segments early to make room.
+- An open live tail that cannot get memory sends `head` and tries again.
+
+### Upgrade
+
+- The members can start in any order, and no step is necessary before the upgrade.
+- To go back, deploy v0.7.9. The stored rows stay as they are.
 
 ## v0.7.9 (2026-12-23)
 
