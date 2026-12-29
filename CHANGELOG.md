@@ -8,20 +8,21 @@ A query over new rows gives the correct sum, and one busy writer cannot take the
 
 - **Wrong sums over new rows.** The query service typed the unsealed tail from its first rows. A fraction that came after a long run of whole numbers was rounded, and a column that started on a later row was left out. The row count did not change, so the answer looked correct. The service now types the tail from every row. This includes the later fields of an object, and a later fraction inside an object or a list. A column of whole numbers stays a whole-number column.
 - A number in a wide tail beside a text block or a boolean block stays in the answer.
-- A refused append does not seal again while a failed seal still holds that namespace.
 
 ### Added
 
-- A write, a block load and a live tail each have a share for one identity and a share for one tenant. A service that writes for many people through one seat counts as one identity.
-- A query answer says when the types of a tail come from a sample: `types_from_sample` in JSON, or the header `Statefs-Types-From-Sample`. This occurs only when the tail has more than 10,000 columns.
+- The unsealed rows of writes and the bytes of live tails each have a share for one identity and a share for one tenant. The number of live tails now has a cap for one tenant too. A service that writes for many people through one seat counts as one identity.
+- A query answer says when the types of a tail come from a sample: `types_from_sample` in JSON, or the header `Statefs-Types-From-Sample` on an answer and on an export. This occurs only when the tail has more than 10,000 columns.
 - `MEMBER_EVENTS_BATCH_BYTES` limits one batch of a live tail. A page still returns at least one row.
+- `GET /status` of a member has `event_stream_refusals`: the live tails refused by each cap.
+- statefs-group chart: `limits` has a value for each share and for the two live-tail caps.
 
 | Limit | Setting | Default | Answer |
 |---|---|---|---|
 | Unsealed bytes of one identity | `WRITE_IDENTITY_SHARE_BYTES` | two full segments and one append | 503 `over_write_budget` |
 | Unsealed bytes of one tenant | `WRITE_TENANT_SHARE_BYTES` | 1/2 of the write budget | 503 `over_write_budget` |
-| Block loads of one identity | `BLOCK_LOAD_IDENTITY_SHARE_BYTES` | 1/8 of the block-load budget | 503 `over_memory_budget` |
-| Block loads of one tenant | `BLOCK_LOAD_TENANT_SHARE_BYTES` | 1/4 of the block-load budget | 503 `over_memory_budget` |
+| Live-tail bytes of one identity | `BLOCK_LOAD_IDENTITY_SHARE_BYTES` | 1/8 of the block-load budget | 503 `over_memory_budget` |
+| Live-tail bytes of one tenant | `BLOCK_LOAD_TENANT_SHARE_BYTES` | 1/4 of the block-load budget | 503 `over_memory_budget` |
 | Live tails of one identity | `MEMBER_EVENTS_MAX_PER_IDENTITY` | 64 | 503 `events_cap_identity` |
 | Live tails of one tenant | `MEMBER_EVENTS_MAX_PER_TENANT` | 3/4 of the cap of the member | 503 `events_cap_tenant` |
 | One batch of a live tail | `MEMBER_EVENTS_BATCH_BYTES` | 1 MiB | a smaller page |
@@ -29,12 +30,13 @@ A query over new rows gives the correct sum, and one busy writer cannot take the
 ### Changed
 
 - A write share refuses an append only when the write budget of the member is more than three quarters full. The tenant share applies only while another tenant also writes. The answer has `Retry-After`, and the refused rows are not stored: send the same append again.
-- When a share is almost full, the member seals its quiet segments early to make room.
+- When a share is almost full, the member seals its quiet segments early to make room. A refused append does not seal again while a failed seal still holds that namespace.
+- **The cap on the live tails of one identity has its own code.** The cap of 64 is not new. Its answer was `events_cap` and is now `events_cap_identity`. A client that looks for `events_cap` must also accept `events_cap_identity` and `events_cap_tenant`.
 - An open live tail that cannot get memory sends `head` and tries again.
 
 ### Upgrade
 
-- The members can start in any order, and no step is necessary before the upgrade.
+- Upgrade the proxy before the members, or at the same time: an earlier proxy does not know the two new codes. The members can start in any order.
 - To go back, deploy v0.7.9. The stored rows stay as they are.
 
 ## v0.7.9 (2026-12-23)
