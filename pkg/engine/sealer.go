@@ -26,17 +26,19 @@ import (
 type sealer interface {
 	start()
 	stop()
-	// enqueue schedules namespace ns (handle h) to be drained. It coalesces where
-	// applicable and, on shutdown, drains inline so no frozen tail is lost.
+	// enqueue schedules namespace ns (handle h) to be drained, and returns
+	// without waiting for the sealer: a caller can hold the sealMu that the
+	// sealer waits for (TruncateToFork). After stop it drains inline, so no
+	// frozen tail is lost.
 	enqueue(ctx context.Context, ns string, h *nsHandle)
 }
 
 // newSealer picks the concrete strategy from the SealWorkers knob.
 func (e *Engine) newSealer() sealer {
 	if e.config.SealWorkers > 1 {
-		return &poolSealer{e: e, workers: e.config.SealWorkers}
+		return &poolSealer{e: e, workers: e.config.SealWorkers, queue: newSealQueue()}
 	}
-	return &serialSealer{e: e}
+	return &serialSealer{e: e, queue: newSealQueue()}
 }
 
 // startSealer selects the seal strategy (per SealWorkers) and starts it.
@@ -47,53 +49,130 @@ func (e *Engine) startSealer() {
 	e.seal.start()
 }
 
-// stopSealer stops the running seal strategy (draining its queue so no frozen
-// tail is lost). No-op if the sealer was never started (WAL disabled).
+// stopSealer stops the running seal strategy. What is still queued is left to
+// sealAllSegments, or to the recovery of the next start. No-op if the sealer was never started (WAL disabled).
 func (e *Engine) stopSealer() {
 	if e.seal != nil {
 		e.seal.stop()
 	}
 }
 
+// ---- sealQueue: the nudges that wait for a sealer ----------------------------
+
+// sealQueue holds the namespaces that wait for a sealer, in arrival order.
+//
+// Problem: it was a channel of a fixed size. TruncateToFork holds sealMu while
+// it enqueues, and the sealer needs that sealMu to go on and make room. With a
+// full channel, neither went on, and the member sealed nothing until a
+// restart.
+//
+// Decision: push never waits. Each handle is in the queue at most one time
+// (nsHandle.sealQueued), so the namespaces of the member bound its length, and
+// no fixed size is necessary.
+type sealQueue struct {
+	mu      sync.Mutex
+	waiting []sealReq
+	// ready holds one token while waiting is not empty.
+	ready chan struct{}
+}
+
+func newSealQueue() *sealQueue {
+	return &sealQueue{ready: make(chan struct{}, 1)}
+}
+
+// push adds a nudge, unless the handle waits already.
+func (q *sealQueue) push(req sealReq) {
+	if !req.handle.sealQueued.CompareAndSwap(false, true) {
+		return
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.waiting = append(q.waiting, req)
+	q.signal()
+}
+
+// pop takes the oldest nudge. A worker calls it after it took the token of
+// ready, and pop puts the token back while more nudges wait, so another worker
+// can start at once.
+//
+// It clears sealQueued before the caller drains. A rotation during the drain
+// is then queued again, and no segment is lost.
+func (q *sealQueue) pop() (sealReq, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.waiting) == 0 {
+		return sealReq{}, false
+	}
+
+	req := q.waiting[0]
+	q.waiting[0] = sealReq{} // the array must not keep the handle alive
+	q.waiting = q.waiting[1:]
+	req.handle.sealQueued.Store(false)
+	if len(q.waiting) > 0 {
+		q.signal()
+	}
+
+	return req, true
+}
+
+// signal puts the token in ready, if it is not there. The caller holds mu.
+func (q *sealQueue) signal() {
+	select {
+	case q.ready <- struct{}{}:
+	default:
+	}
+}
+
+// drainQueue seals what q holds until stop is closed. It does not empty the
+// queue then (PERF-7): Close runs sealAllSegments right after, which seals the
+// whole pending list of every namespace concurrently.
+func (e *Engine) drainQueue(q *sealQueue, stop <-chan struct{}) {
+	for {
+		select {
+		case <-stop:
+			return
+		case <-q.ready:
+			if req, ok := q.pop(); ok {
+				e.drainSeals(context.Background(), req.namespace, req.handle)
+			}
+		}
+	}
+}
+
+// enqueueOrSeal queues the nudge, or seals inline when the sealer has stopped.
+func (e *Engine) enqueueOrSeal(ctx context.Context, q *sealQueue, stop <-chan struct{}, req sealReq) {
+	select {
+	case <-stop:
+		e.drainSeals(ctx, req.namespace, req.handle)
+	default:
+		q.push(req)
+	}
+}
+
 // ---- serialSealer: one background goroutine (default) ------------------------
 
 // serialSealer is the default strategy: a single background goroutine through
-// which every namespace's seal work funnels, in nudge-arrival order. No
-// coalescing is needed — the channel is deep and drainSeals tolerates
-// already-drained nudges (sealHead returns "no progress").
+// which every namespace's seal work funnels, in nudge-arrival order.
 type serialSealer struct {
 	e      *Engine
-	ch     chan sealReq
+	queue  *sealQueue
 	stopCh chan struct{}
 	done   chan struct{}
 }
 
-// start launches the sealer goroutine. On stop it first drains any queued
-// nudges inline so no frozen tail is left unsealed at shutdown.
+// start launches the sealer goroutine.
 func (s *serialSealer) start() {
-	s.ch = make(chan sealReq, 1024)
 	s.stopCh = make(chan struct{})
 	s.done = make(chan struct{})
 	go func() {
 		defer close(s.done)
-		for {
-			select {
-			case <-s.stopCh:
-				// No drain here (PERF-7): Close runs sealAllSegments right
-				// after stop, which seals every namespace's whole pending
-				// list concurrently — a serial drain of the queued nudges
-				// first only made shutdown longer. A nudge that arrives
-				// during stop seals inline (enqueue).
-				return
-			case req := <-s.ch:
-				s.e.drainSeals(context.Background(), req.namespace, req.handle)
-			}
-		}
+		s.e.drainQueue(s.queue, s.stopCh)
 	}()
 }
 
-// stop signals the goroutine and waits for it to exit (it drains the queue
-// first). No-op if start was never called. Not safe to call twice.
+// stop signals the goroutine and waits for it to exit. No-op if start was
+// never called. Not safe to call twice.
 func (s *serialSealer) stop() {
 	if s.stopCh == nil {
 		return
@@ -102,26 +181,20 @@ func (s *serialSealer) stop() {
 	<-s.done
 }
 
-// enqueue queues a seal nudge for the namespace; if the sealer is stopping
-// (stopCh closed) it seals inline instead so the tail isn't lost.
 func (s *serialSealer) enqueue(ctx context.Context, ns string, h *nsHandle) {
-	select {
-	case s.ch <- sealReq{namespace: ns, handle: h}:
-	case <-s.stopCh:
-		s.e.drainSeals(ctx, ns, h) // shutting down: seal inline so the tail isn't lost
-	}
+	s.e.enqueueOrSeal(ctx, s.queue, s.stopCh, sealReq{namespace: ns, handle: h})
 }
 
 // ---- poolSealer: N workers; different namespaces seal concurrently -----------
 
 // poolSealer runs `workers` goroutines so DIFFERENT namespaces can seal
 // concurrently; per-namespace FIFO is preserved by sealMu (one in-flight seal
-// per namespace) and enqueue coalescing (≤1 queued nudge per namespace via
-// nsHandle.sealQueued). See the sealer interface doc for why this is opt-in.
+// per namespace), and the queue holds each namespace at most one time. See the
+// sealer interface doc for why this is opt-in.
 type poolSealer struct {
 	e       *Engine
 	workers int
-	ch      chan sealReq
+	queue   *sealQueue
 	stopCh  chan struct{}
 	wg      sync.WaitGroup
 }
@@ -130,41 +203,17 @@ type poolSealer struct {
 // unset (<= 0).
 func (p *poolSealer) start() {
 	if p.workers <= 0 {
-		if n := runtime.GOMAXPROCS(0); n > 0 {
-			p.workers = n
-		} else {
-			p.workers = 1
-		}
+		p.workers = max(1, runtime.GOMAXPROCS(0))
 	}
-	p.ch = make(chan sealReq, 4096)
+
 	p.stopCh = make(chan struct{})
-	p.wg.Add(p.workers)
-	for i := 0; i < p.workers; i++ {
-		go p.worker()
+	for range p.workers {
+		p.wg.Go(func() { p.e.drainQueue(p.queue, p.stopCh) })
 	}
 }
 
-// worker clears sealQueued BEFORE draining so a concurrent rotation re-enqueues (no
-// lost segment); the drain loop reads the live view, so the same worker also seals
-// any segment frozen mid-drain. sealMu (in sealHead) keeps one in-flight seal per ns.
-func (p *poolSealer) worker() {
-	defer p.wg.Done()
-	for {
-		select {
-		case <-p.stopCh:
-			// No drain (PERF-7): Close runs sealAllSegments right after
-			// stop, which seals every namespace's pending list concurrently.
-			return
-		case req := <-p.ch:
-			req.handle.sealQueued.Store(false)
-			p.e.drainSeals(context.Background(), req.namespace, req.handle)
-		}
-	}
-}
-
-// stop signals every worker and waits for them to exit; queued nudges are
-// left to sealAllSegments. No-op if start was never called. Not safe to
-// call twice.
+// stop signals every worker and waits for them to exit. No-op if start was
+// never called. Not safe to call twice.
 func (p *poolSealer) stop() {
 	if p.stopCh == nil {
 		return
@@ -173,16 +222,6 @@ func (p *poolSealer) stop() {
 	p.wg.Wait()
 }
 
-// enqueue coalesces: send only on the false→true transition (a worker clears it
-// before draining, so a rotation during the drain re-enqueues), bounding the channel
-// to ≤1 entry per namespace and stopping a hot namespace from monopolizing the pool.
 func (p *poolSealer) enqueue(ctx context.Context, ns string, h *nsHandle) {
-	if h.sealQueued.CompareAndSwap(false, true) {
-		select {
-		case p.ch <- sealReq{namespace: ns, handle: h}:
-		case <-p.stopCh:
-			h.sealQueued.Store(false)
-			p.e.drainSeals(ctx, ns, h)
-		}
-	}
+	p.e.enqueueOrSeal(ctx, p.queue, p.stopCh, sealReq{namespace: ns, handle: h})
 }

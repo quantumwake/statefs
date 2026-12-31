@@ -413,7 +413,7 @@ func (e *Engine) enter() (func(), error) {
 //     that follow. Idempotent: a second Close returns nil immediately.
 //  2. Stop the age sweeper and the write-budget relief (no new
 //     rotation-driven seals).
-//  3. Stop the sealer (drains its queue: pending segments seal+retire).
+//  3. Stop the sealer. What it had queued is sealed in step 4.
 //  4. Synchronously seal remaining ACTIVE segments — no unsealed tail is
 //     left for the next start's recovery.
 //  5. Stop the metrics sampler; release retained-WAL readers (files stay
