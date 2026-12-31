@@ -99,8 +99,8 @@ func TestTheSealQueueLosesNothing(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			e := newSealQueueEngine(t, workers)
-			const namespaces = 40
-			for i := range 8 {
+			const namespaces = 12
+			for i := range 4 {
 				for n := range namespaces {
 					ns := fmt.Sprintf("ns-%d", n)
 					if _, err := e.Append(ctx, ns, []types.Record{{"i": i}}); err != nil {

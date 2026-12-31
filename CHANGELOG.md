@@ -11,6 +11,10 @@ A query can read only some rows of a namespace, named by position. There is no n
 - Go client: `QueryRequest.Positions`, and `ViewRows` and `TypesFromSample` on `QueryResult` and `ExportResult`. Python client: `positions=` on `query`, `query_rows` and `export`. The dict that `export` returns also has `view_rows` and `types_from_sample`.
 - `DropToken()` in Go and `drop_token()` in Python forget the kept sign-in token, so that the next call gets a new one. Use it before a long export.
 
+### Fixed
+
+- **A full seal queue stopped every seal of a member.** When more than 1024 seals waited, a member that cut a namespace back to the group's rows (after a failover) and the sealer could wait for each other. The member then kept its new rows in the write-ahead log only, until a restart. No row was lost. The queue now holds each namespace at most one time, and nothing waits for room in it.
+
 ### Upgrade
 
 - Upgrade the query service before a client uses `positions`. An earlier service ignores the field and answers over all rows. The two clients then give an error (`ErrPositionsUnsupported`, `PositionsUnsupportedError`). Any other client must refuse an answer that has no `view_rows`.
