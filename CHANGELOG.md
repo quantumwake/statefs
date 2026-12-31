@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.7.11 (2026-12-31)
 
-A query can read only some rows of a namespace, named by position. There is no new table or column.
+A query can read only some rows of a namespace, named by position. A full seal queue no longer stops the seals of a member. There is no new table or column.
 
 ### Added
 
@@ -18,6 +18,8 @@ A query can read only some rows of a namespace, named by position. There is no n
 ### Upgrade
 
 - Upgrade the query service before a client uses `positions`. An earlier service ignores the field and answers over all rows. The two clients then give an error (`ErrPositionsUnsupported`, `PositionsUnsupportedError`). Any other client must refuse an answer that has no `view_rows`.
+- The members can start in any order.
+- To go back, deploy v0.7.10. The stored rows stay as they are. A query with `positions` then gives an error in the two clients.
 
 ## v0.7.10 (2026-12-29)
 
