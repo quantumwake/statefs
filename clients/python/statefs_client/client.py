@@ -42,6 +42,7 @@ from .errors import (
     NotServableError,
     OverBudgetError,
     PassphraseRequiredError,
+    PositionsUnsupportedError,
     StatefsError,
     TooLargeError,
     UnauthenticatedError,
@@ -49,7 +50,7 @@ from .errors import (
 )
 from .events import EventsMixin
 from .paths import kind_list, ns_path, segment
-from .query_stream import QueryStreamMixin
+from .query_stream import Positions, QueryStreamMixin, query_body
 from .routing import ReadMode, Target
 from .tenancy import TenancyMixin
 from .tickets import NO_ROUTE, TicketCache, minting_off, sign_headers
@@ -571,6 +572,16 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         """Forget the acting token (a 401 mid-TTL — revoked seat)."""
         self._acting = None
 
+    def drop_token(self) -> None:
+        """Forget the sign-in token this client keeps, so the next call
+        signs in again and starts with a token that has its full life. Use
+        it before a long ``export``: the query service reads the rows with
+        the token of the call, and one that ends before the rows are read
+        fails the export. The grant tickets of each namespace stay. A
+        client with a pre-issued ``token`` keeps it: there is nothing to
+        exchange for another one. Go: ``DropToken``."""
+        self._drop_bearer()
+
     def login(self, username: str, password: str, tenant: Optional[str] = None) -> Dict[str, Any]:
         """Person login: set the credential and exchange now.
 
@@ -1082,7 +1093,8 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         returned URL directly. Returns ``{"tenant": ..., "url": ...}``."""
         return self._directory("GET", "/api/v1/query/endpoint")
 
-    def query(self, ns: str, sql: str, filter: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def query(self, ns: str, sql: str, filter: Optional[Dict[str, Any]] = None,
+              positions: Optional[Positions] = None) -> Dict[str, Any]:
         """Run read-only SQL SERVER-side on your tenant's isolated DuckDB
         service. The table is ``rows``; one namespace per query (the AST
         gate refuses cross-namespace SQL), scope-gated by your claims.
@@ -1093,16 +1105,23 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
         member and joins the filtered positions into the SQL; without it
         the path is unchanged.
 
+        ``positions`` narrows ``rows`` to ranges of positions, ``[(from,
+        to), ...]`` with both ends included: at most 1000, in any order; a
+        row in two of them counts once. It cannot go with ``filter``.
+
         Returns ``{"columns", "rows", "scanned", "elapsed"}``, plus
-        ``filtered_by`` when a filter applied."""
+        ``filtered_by`` when a filter applied, and ``view_rows`` (how many
+        rows the SQL read from) with ``positions``. A service that does not
+        know positions raises ``PositionsUnsupportedError``."""
         if not self._query_url:
             self._query_url = self.query_endpoint()["url"].rstrip("/")
 
-        body: Dict[str, Any] = {"namespace": ns, "sql": sql}
-        if filter:
-            body["filter"] = filter
+        out = self._json(self._authed("POST", self._query_url, "/api/v1/query", auth="bearer",
+                                      json=query_body(ns, sql, filter, positions)))
+        if positions is not None and out.get("view_rows") is None:
+            raise PositionsUnsupportedError()
 
-        return self._json(self._authed("POST", self._query_url, "/api/v1/query", auth="bearer", json=body))
+        return out
 
     def query_df(self, ns: str, sql: str):
         """A server-side query as a pandas DataFrame."""

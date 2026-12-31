@@ -92,6 +92,17 @@ class ExportCutError(StatefsError):
     No file is left at the path. Go: ``ErrExportCut``."""
 
 
+class PositionsUnsupportedError(StatefsError):
+    """A query with ``positions`` whose answer does not say how many rows
+    its view had. An earlier service ignores the field and answers over
+    EVERY row, with nothing else to show it, so the client raises this and
+    never returns those rows. Go: ``ErrPositionsUnsupported``."""
+
+    def __init__(self) -> None:
+        super().__init__("the query service is too old for positions: its answer has no view_rows, "
+                         "so it can cover every row; upgrade the query service")
+
+
 class DurabilityNotConfirmed(StatefsError):
     """A sync append is leader-durable and replicating, but the replica
     quorum did not confirm within the leader's timeout. ``result`` holds

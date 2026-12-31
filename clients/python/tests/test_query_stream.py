@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from statefs_client import Client, ExportCutError, StatefsError, TooLargeError
+from statefs_client import Client, ExportCutError, PositionsUnsupportedError, StatefsError, TooLargeError
 
 PARQUET = b"PAR1" + b"x" * 5000 + b"PAR1"
 
@@ -37,7 +37,15 @@ class QueryStub(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n))
         sql = body["sql"]
+        # A service that knows positions says how many rows its view had;
+        # an "old" one ignores the field and answers over every row.
+        type(self).positions = body.get("positions")
+        narrowed = body.get("positions") is not None and "old" not in sql
         if self.path == "/api/v1/query":
+            if "plain" in sql:
+                answer = {"columns": ["i"], "rows": [[0]], "scanned": 9, "elapsed": "1ms"}
+                return self._send(200, dict(answer, view_rows=0) if narrowed else answer)
+
             if body.get("format") != "ndjson" or self.headers.get("Accept") != "application/x-ndjson":
                 return self._send(400, {"error": "ndjson not asked for"})
 
@@ -47,6 +55,8 @@ class QueryStub(BaseHTTPRequestHandler):
             lines = b'{"i":0,"e":"login"}\n{"i":1,"e":"click"}\n'
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
+            if narrowed:
+                self.send_header("Statefs-View-Rows", "0")
             # A cut answer: promise more lines than are sent, then close.
             self.send_header("Content-Length", str(len(lines) + (100 if "cut" in sql else 0)))
             self.end_headers()
@@ -67,6 +77,9 @@ class QueryStub(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/vnd.apache.parquet")
             self.send_header("Statefs-Export-Rows", "120")
+            if narrowed:
+                self.send_header("Statefs-View-Rows", "0")
+                self.send_header("Statefs-Types-From-Sample", "true")
             # A cut export: promise more than is sent, then close.
             self.send_header("Content-Length", str(len(data) + (1000 if "cut" in sql else 0)))
             self.end_headers()
@@ -112,7 +125,7 @@ def test_export_writes_the_file(client, tmp_path):
     seen = []
     out = str(tmp_path / "out.parquet")
     res = client.export("ns-1", "SELECT * FROM rows", out, progress=seen.append)
-    assert res == {"path": out, "bytes": len(PARQUET), "rows": 120}
+    assert res == {"path": out, "bytes": len(PARQUET), "rows": 120, "view_rows": None, "types_from_sample": False}
     assert open(out, "rb").read() == PARQUET
     assert seen and seen[-1] == len(PARQUET)
     assert not os.path.exists(out + ".partial")
@@ -134,3 +147,34 @@ def test_export_refusal(client, tmp_path):
         client.export("ns-1", "SELECT huge FROM rows", out)
 
     assert not os.path.exists(out)
+
+
+def test_positions_are_sent_and_answered(client, tmp_path):
+    """A view of 0 rows is an answer, not a missing number."""
+    assert client.query("ns-1", "SELECT plain", positions=[(0, 9), (20, 29)])["view_rows"] == 0
+    assert QueryStub.positions == [[0, 9], [20, 29]]
+    assert len(list(client.query_rows("ns-1", "SELECT i, e FROM rows", positions=[(0, 9)]))) == 2
+    res = client.export("ns-1", "SELECT * FROM rows", str(tmp_path / "out.parquet"), positions=[(0, 9)])
+    assert (res["view_rows"], res["types_from_sample"]) == (0, True)
+
+
+@pytest.mark.parametrize("positions", [[(0, 9)], []])
+def test_positions_on_an_old_service_raise(client, tmp_path, positions):
+    """The rows of a service that ignored the positions never reach the
+    caller. An empty list is still a request with positions."""
+    out = str(tmp_path / "out.parquet")
+    with pytest.raises(PositionsUnsupportedError):
+        client.query("ns-1", "SELECT plain FROM old", positions=positions)
+
+    with pytest.raises(PositionsUnsupportedError):
+        next(client.query_rows("ns-1", "SELECT old FROM rows", positions=positions))
+
+    with pytest.raises(PositionsUnsupportedError):
+        client.export("ns-1", "SELECT old FROM rows", out, positions=positions)
+
+    assert not os.path.exists(out) and not os.path.exists(out + ".partial")
+
+
+def test_no_positions_are_not_sent(client):
+    assert "view_rows" not in client.query("ns-1", "SELECT plain FROM old")
+    assert QueryStub.positions is None

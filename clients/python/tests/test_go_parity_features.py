@@ -228,6 +228,20 @@ def test_id_token_source_is_asked_on_every_exchange(stub):
                                               {"tenant": "acme", "id_token": "idt-2"}]
 
 
+def test_drop_token_signs_in_again(stub):
+    stub.on("POST", "/auth/token", {"token": "a1", "expires_in": 900})
+    stub.on("POST", "/auth/token", {"token": "a2", "expires_in": 900})
+    c = Client(stub.url, id_token_source=lambda: "idt", tenant="acme")
+    assert (c.token, c.token) == ("a1", "a1")
+    c.drop_token()
+    assert c.token == "a2"
+
+    fixed = Client(stub.url, token="pre-issued")
+    fixed.drop_token()
+    assert fixed.token == "pre-issued"
+    assert len(stub.seen) == 2
+
+
 def test_id_token_source_feeds_the_account_routes(stub):
     stub.on("GET", "/api/v1/account", {"exists": True})
     assert Client(stub.url, id_token_source=lambda: " idt \n").read_account() == {"exists": True}
