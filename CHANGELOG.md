@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+A query can read only some rows of a namespace, named by position. There is no new table or column.
+
+### Added
+
+- **`positions` on a query and on an export:** 1 to 1000 ranges `[from, to]`, both ends included. The query service fetches only the blocks that a range touches. For example, `"positions": [[0, 999]]` reads the first 1000 rows. It needs the block cache (`QUERY_CACHE_DIR`), and it cannot go with `filter`.
+- The answer to such a query has `view_rows`: how many rows the SQL read from, counted from the data. The NDJSON answer and the export have it in the header `Statefs-View-Rows`.
+- Go client: `QueryRequest.Positions`, and `ViewRows` and `TypesFromSample` on `QueryResult` and `ExportResult`. Python client: `positions=` on `query`, `query_rows` and `export`. The dict that `export` returns also has `view_rows` and `types_from_sample`.
+- `DropToken()` in Go and `drop_token()` in Python forget the kept sign-in token, so that the next call gets a new one. Use it before a long export.
+
+### Upgrade
+
+- Upgrade the query service before a client uses `positions`. An earlier service ignores the field and answers over all rows. The two clients then give an error (`ErrPositionsUnsupported`, `PositionsUnsupportedError`). Any other client must refuse an answer that has no `view_rows`.
+
 ## v0.7.10 (2026-12-29)
 
 A query over new rows gives the correct sum, and one busy writer cannot take the write memory of a member from the others. There is no new table or column.

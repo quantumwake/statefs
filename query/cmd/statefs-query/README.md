@@ -1,6 +1,6 @@
 # statefs-query: the query service
 
-`statefs-query` runs SQL over a namespace's rows on the server, in a sandboxed DuckDB. A client posts a namespace and a SQL statement, and gets back columns and rows; the namespace's rows appear as the table `rows`. It answers only for namespaces the caller's token may read, and it can also narrow the rows through an index first (point, range or vector filter). It runs as a pod (the `query` part of the `statefs-directory` chart), either one shared service or one per tenant, and the directory routes `/api/v1/query` to it. Its statement allowlist and locked DuckDB configuration stop untrusted SQL from writing, attaching databases or reading the filesystem. The chart adds the container posture: non-root, read-only root filesystem and all capabilities dropped, and, with `query.networkPolicy: true`, restricted egress.
+`statefs-query` runs SQL over a namespace's rows on the server, in a sandboxed DuckDB. A client posts a namespace and a SQL statement, and gets back columns and rows; the namespace's rows appear as the table `rows`. It answers only for namespaces the caller's token may read, and it can also narrow the rows first, through an index (point, range or vector filter) or by position ranges. It runs as a pod (the `query` part of the `statefs-directory` chart), either one shared service or one per tenant, and the directory routes `/api/v1/query` to it. Its statement allowlist and locked DuckDB configuration stop untrusted SQL from writing, attaching databases or reading the filesystem. The chart adds the container posture: non-root, read-only root filesystem and all capabilities dropped, and, with `query.networkPolicy: true`, restricted egress.
 
 ## How it authenticates
 
@@ -39,9 +39,37 @@ Environment only:
 
 Routes:
 
-- `POST /api/v1/query` with `{"namespace": "...", "sql": "...", "filter": {...}, "format": "json"}` answers `{"columns", "rows", "scanned", "elapsed"}`. Set `"format": "ndjson"`, or send `Accept: application/x-ndjson`, to get one JSON object per row instead. The NDJSON answer puts the other facts in headers: `Statefs-Rows`, `Statefs-Scanned`, `Statefs-Elapsed`, `Statefs-Truncated`, `Statefs-As-Of-Head`, `Statefs-As-Of-Term` and `Statefs-Types-From-Sample`.
+- `POST /api/v1/query` with `{"namespace": "...", "sql": "...", "filter": {...}, "positions": [[0, 99]], "format": "json"}` answers `{"columns", "rows", "scanned", "elapsed"}`. `filter`, `positions` and `format` are optional. Set `"format": "ndjson"`, or send `Accept: application/x-ndjson`, to get one JSON object per row instead. The NDJSON answer puts the other facts in headers: `Statefs-Rows`, `Statefs-Scanned`, `Statefs-View-Rows`, `Statefs-Elapsed`, `Statefs-Truncated`, `Statefs-As-Of-Head`, `Statefs-As-Of-Term` and `Statefs-Types-From-Sample`.
 - `POST /api/v1/query/export` with the same body answers the rows as one Parquet file (`application/vnd.apache.parquet`).
 - `GET /health`.
+
+## Positions
+
+`positions` narrows `rows` to ranges of positions. The first row of a namespace is at position 0. Each range is `[from, to]`, and both ends are included.
+
+```json
+{"namespace": "trades", "sql": "SELECT avg(px) FROM rows", "positions": [[0, 999], [50000, 50999]]}
+```
+
+- A request has 1 to 1000 ranges, in any order. Ranges may overlap or touch. Each row counts once.
+- The service fetches only the blocks that a range touches. It reads the newest, unsealed rows only when a range reaches them.
+- `positions` needs the block cache (`QUERY_CACHE_DIR`). Without it the service answers HTTP 400.
+- Without the field, or with `null`, a query reads every row.
+
+The answer has `view_rows`: how many rows the SQL read from. The JSON answer has it as a field. The NDJSON answer and the export have it in the header `Statefs-View-Rows`, before the first row. Every answer to a query with `positions` has it, also when it is 0. **Refuse an answer without it:** an earlier version of this service ignores `positions` and answers over all rows. The Go and Python clients do this check.
+
+`view_rows` is counted from the data. It is smaller than the ranges when the member has [lost rows](../../../docs/guides/missing-rows.md) in them. `scanned` keeps its meaning: the head of the namespace.
+
+The service answers HTTP 400 when:
+
+- a range is not exactly two integers, has a negative position, or starts after it ends;
+- the list is empty, or has more than 1000 ranges;
+- the request also has a `filter`;
+- a range ends after the last row. `as_of.head` is the position of the next row, so the largest `to` is `head - 1`. In an empty namespace every range is refused.
+
+A column has the type that the blocks in the view give it. A block that no range touches adds no column and does not change a type. A column that only such blocks have is therefore unknown to the SQL. A filter does the same. When no block and no new row is in the ranges, `rows` has no columns, and only a statement that names none (`SELECT count(*) FROM rows`) runs.
+
+`SHOW TABLES` reads no rows, so its `view_rows` is 0.
 
 ## Result size
 
@@ -62,7 +90,7 @@ The type pass reads an object in full. Many keys of one kind stay in the answer.
 
 A result column cannot be a `UNION`, or a list, struct or map that holds a `HUGEINT`, `UHUGEINT`, `VARINT`, `BIT` or `TIME WITH TIME ZONE`. The service cannot carry these values through the file without a change, so it refuses them. Cast the column, for example to `VARCHAR` or `DOUBLE`. A column of one of those five types on its own is answered exactly.
 
-Each query runs with one DuckDB thread. A query that is not filtered through an index runs with `preserve_insertion_order` off, so that DuckDB does not hold the rows of a `LIMIT` before it writes them. Rows without `ORDER BY` come out in scan order. Use `ORDER BY` when the order matters.
+Each query runs with one DuckDB thread. A query runs with `preserve_insertion_order` off, unless an index filters it or its `positions` reach the unsealed rows. With it off, DuckDB does not hold the rows of a `LIMIT` before it writes them. Rows without `ORDER BY` come out in scan order. Use `ORDER BY` when the order matters.
 
 A full sort of wide text (`ORDER BY` a long text column over the whole namespace) still uses most of a 768 MiB pod: `COPY` bounds the result, not the sort.
 
@@ -75,6 +103,8 @@ A full sort of wide text (`ORDER BY` a long text column over the whole namespace
 - The size limit is `QUERY_MAX_EXPORT_BYTES` or the free disk space above the cache's eviction watermark, whichever is smaller. When less than 256 MiB is free above the watermark, the export is refused with HTTP 507 before it starts.
 - The service sends the file while DuckDB writes it. When the export fails after the first bytes were sent, the service closes the connection. The client then has a file with no Parquet footer, which no reader accepts. A complete export ends with the trailer `Statefs-Export-Status: complete` and `Statefs-Export-Rows`. A proxy can drop trailers, so a client also checks that the file ends with `PAR1`.
 - When the tail types come from a sample, the response header is `Statefs-Types-From-Sample: true`. The service sets that header before the file bytes.
+- An export with `positions` has its `view_rows` in the response header `Statefs-View-Rows`.
+- The service reads the rows with the token of the request. A token that ends before the rows are read fails the export, so start a long export with a new token.
 - An export takes one of the `QUERY_MAX_CONCURRENT` slots.
 - `DESCRIBE`, `SHOW` and `SUMMARIZE` are refused. Send them to `/api/v1/query`.
 - Parquet stores `HUGEINT` and `UHUGEINT` as `DOUBLE`.
