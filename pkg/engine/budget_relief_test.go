@@ -907,7 +907,7 @@ func TestReliefStaysOutOfTheSealQueue(t *testing.T) {
 	<-parked
 
 	relief.check(context.Background(), time.Now())
-	queued := len(e.seal.(*serialSealer).ch)
+	queued := queuedSeals(e.seal.(*serialSealer).queue)
 	close(release)
 	if sealed := countSealed(t, e, 12); sealed == 0 || queued != 0 {
 		t.Fatalf("%d segments sealed with %d nudges in the queue, want some and none", sealed, queued)

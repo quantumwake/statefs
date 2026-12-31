@@ -34,6 +34,13 @@ func newSealQueueEngine(t *testing.T, workers int) *Engine {
 	return e
 }
 
+// queuedSeals is how many namespaces wait in q.
+func queuedSeals(q *sealQueue) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.waiting)
+}
+
 // TestATruncateDoesNotWaitForTheSealer pins the deadlock of a full seal
 // queue. A truncate holds sealMu while it hands the namespace back to the
 // sealer. When that hand-over waited for room in the queue, and the sealer
@@ -45,6 +52,7 @@ func newSealQueueEngine(t *testing.T, workers int) *Engine {
 func TestATruncateDoesNotWaitForTheSealer(t *testing.T) {
 	for _, workers := range []int{1, 2} {
 		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			e := newSealQueueEngine(t, workers)
 			const ns = "truncated"
@@ -75,7 +83,7 @@ func TestATruncateDoesNotWaitForTheSealer(t *testing.T) {
 			select {
 			case <-handed:
 				h.sealMu.Unlock()
-			case <-time.After(10 * time.Second):
+			case <-time.After(5 * time.Second):
 				h.sealMu.Unlock() // lets the engine close
 				t.Fatal("the hand-over waits for the sealer, and the sealer waits for the lock of the one that hands over")
 			}
@@ -88,6 +96,7 @@ func TestATruncateDoesNotWaitForTheSealer(t *testing.T) {
 func TestTheSealQueueLosesNothing(t *testing.T) {
 	for _, workers := range []int{1, 3} {
 		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			e := newSealQueueEngine(t, workers)
 			const namespaces = 40
@@ -119,5 +128,42 @@ func TestTheSealQueueLosesNothing(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheSealQueueHoldsANamespaceOnce: the length is bounded by the
+// namespaces, and a nudge that comes during the drain counts.
+func TestTheSealQueueHoldsANamespaceOnce(t *testing.T) {
+	q := newSealQueue()
+	first, second := &nsHandle{}, &nsHandle{}
+	for range 100 {
+		q.push(sealReq{namespace: "first", handle: first})
+		q.push(sealReq{namespace: "second", handle: second})
+	}
+
+	if n := queuedSeals(q); n != 2 {
+		t.Fatalf("%d entries for two namespaces", n)
+	}
+
+	<-q.ready
+	if req, ok := q.pop(); !ok || req.handle != first {
+		t.Fatalf("got %q, want the first that came", req.namespace)
+	}
+
+	q.push(sealReq{namespace: "first", handle: first}) // its drain runs now
+	for _, want := range []*nsHandle{second, first} {
+		select {
+		case <-q.ready:
+		default:
+			t.Fatal("no token, and a namespace still waits")
+		}
+
+		if req, ok := q.pop(); !ok || req.handle != want {
+			t.Fatalf("got %q out of order", req.namespace)
+		}
+	}
+
+	if _, ok := q.pop(); ok {
+		t.Fatal("an empty queue gave a nudge")
 	}
 }

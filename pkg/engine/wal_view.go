@@ -130,10 +130,9 @@ type nsHandle struct {
 	view   atomic.Pointer[nsView]
 	viewMu sync.Mutex
 	sealMu sync.Mutex
-	// sealQueued coalesces sealer nudges: a producer enqueues this namespace only
-	// on the false→true transition, and a worker clears it BEFORE draining, so a
-	// rotation during the drain re-enqueues. Bounds the channel to ≤1 entry per
-	// namespace and stops a hot namespace from monopolizing the worker pool.
+	// sealQueued is true while this handle waits in the seal queue, so it is
+	// there at most one time (sealQueue, sealer.go). A sealer clears it BEFORE
+	// it drains, so a rotation during the drain queues it again.
 	sealQueued atomic.Bool
 
 	// reliefHold is the UnixNano time before which the write-budget relief
