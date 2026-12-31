@@ -85,6 +85,7 @@ type exportStream struct {
 
 	asOf            *AsOf
 	typesFromSample bool
+	viewRows        *int64
 	held            []byte
 	sent            int64
 	committed       bool
@@ -142,9 +143,9 @@ func (s *Service) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	logger := slog.With("query", newQueryID(), "namespace", req.Namespace)
-	logger.Info("export start", append(statementAttrs(req.SQL, req.Filter != nil), "limit_bytes", stream.limit)...)
+	logger.Info("export start", append(statementAttrs(req.SQL, req.narrowing()), "limit_bytes", stream.limit)...)
 	ctx = withDelivery(withLogger(ctx, logger), delivery{rowCap: uncapped, export: stream})
-	result, err := s.run(ctx, req.Namespace, req.SQL, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), req.Filter, checked.kind)
+	result, err := s.run(ctx, req.Namespace, req.SQL, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), req.narrowing(), checked.kind)
 	if err != nil {
 		s.exportFailed(w, logger, stream, err)
 		return
@@ -398,6 +399,7 @@ func (e *exportStream) commit() {
 		h.Set("Statefs-Types-From-Sample", "true")
 	}
 
+	viewRowsHeader(h, e.viewRows)
 	e.w.WriteHeader(http.StatusOK)
 	e.committed = true
 }

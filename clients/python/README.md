@@ -126,7 +126,7 @@ client.set_indexes(ns, [
 ])
 ```
 
-### `query(ns, sql, filter=None)`
+### `query(ns, sql, filter=None, positions=None)`
 
 Runs read-only SQL server-side on the tenant's isolated DuckDB service.
 `filter` narrows the SQL to the rows one index names, resolved on the
@@ -144,11 +144,23 @@ client.query(
 )
 ```
 
+`positions` narrows `rows` to ranges of positions, `(from, to)` with both
+ends included: at most 1000 ranges, in any order. It cannot go with
+`filter`. The answer then has `view_rows`, the number of rows the SQL read
+from. A range that ends after the last row raises `StatefsError` (HTTP 400).
+A query service that does not know positions raises
+`PositionsUnsupportedError`, because its answer covers every row.
+
+```python
+res = client.query("sessions", "SELECT count(*) FROM rows", positions=[(0, 999), (5000, 5999)])
+print(res["view_rows"])
+```
+
 The answer is at most the service's result size (16 MiB by default). A
 larger result raises `TooLargeError` (HTTP 413). Narrow the query, select
 fewer columns, or use `export`.
 
-### `query_rows(ns, sql, filter=None)`
+### `query_rows(ns, sql, filter=None, positions=None)`
 
 Runs the same SQL and yields each row as a dict while the answer
 arrives. The keys follow the column order. The service sends NDJSON, so
@@ -160,7 +172,7 @@ for row in client.query_rows("sessions", "SELECT user, at FROM rows ORDER BY at"
     handle(row)
 ```
 
-### `export(ns, sql, path, filter=None, progress=None, timeout=600)`
+### `export(ns, sql, path, filter=None, progress=None, timeout=600, positions=None)`
 
 Writes the rows of the SQL to a Parquet file at `path`. There is no row
 cap; the service limits the file size (1 GiB by default) and refuses an
@@ -174,6 +186,11 @@ in seconds: a sorted export sends nothing until the sort is done.
 res = client.export("sessions", "SELECT * FROM rows WHERE day = '2026-12-01'", "day.parquet")
 print(res["bytes"], res["rows"])
 ```
+
+The result also has `view_rows` (None without `positions`) and
+`types_from_sample`. The service reads the rows with the sign-in token of
+the call. Before an export that can be long, call `client.drop_token()`:
+the next call signs in again and gets a new token.
 
 ## Administration, accounts and the live tail
 

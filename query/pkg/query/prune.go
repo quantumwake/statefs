@@ -8,6 +8,7 @@ package query
 import (
 	"bufio"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -61,12 +62,8 @@ func noCleanup() {}
 //	allowedDir the directory a spilled posting list is written under
 //	casts     per block file, the columns read in another type (numeric.go)
 func bindFilteredView(view *accesspkg.View, sorted []int64, allowedDir string, casts castPlan) (filteredView, error) {
-	// Bad server data must not index out of range: the two slices are
-	// filled together by OpenView and a mismatch means the view is not
-	// the one this join can position.
-	if len(view.Blocks) != len(view.BlockFiles) {
-		return filteredView{cleanup: noCleanup},
-			fmt.Errorf("view carries %d block refs for %d block files", len(view.Blocks), len(view.BlockFiles))
+	if err := pairedBlocks(view); err != nil {
+		return filteredView{cleanup: noCleanup}, err
 	}
 
 	preSQL, cleanup, files, err := postingsSetup(sorted, allowedDir)
@@ -74,7 +71,8 @@ func bindFilteredView(view *accesspkg.View, sorted []int64, allowedDir string, c
 		return filteredView{cleanup: noCleanup}, err
 	}
 
-	sources := survivingSources(view, sorted, casts)
+	holds := func(low, high int64) bool { return rangeHasPosition(sorted, low, high) }
+	sources := survivingSources(view, holds, casts)
 	if len(sources) == 0 {
 		return filteredView{viewSQL: emptyViewSQL, preSQL: preSQL, cleanup: cleanup, files: files}, nil
 	}
@@ -88,12 +86,26 @@ func bindFilteredView(view *accesspkg.View, sorted []int64, allowedDir string, c
 	return filteredView{viewSQL: viewSQL, preSQL: preSQL, cleanup: cleanup, files: files}, nil
 }
 
+// pairedBlocks refuses a view whose block refs and block files do not pair
+// up. Bad server data must not index out of range: OpenView fills the two
+// slices together, and a mismatch means the view is not one whose rows can
+// be given positions.
+func pairedBlocks(view *accesspkg.View) error {
+	if len(view.Blocks) == len(view.BlockFiles) {
+		return nil
+	}
+
+	return fmt.Errorf("view carries %d block refs for %d block files", len(view.Blocks), len(view.BlockFiles))
+}
+
 // survivingSources answers one positioned SELECT per source that could
-// hold a resolved position: a block whose [RowStart, RowEnd] covers one,
-// and the tail when a position reaches its watermark. A source that can
-// hold none is left out of the view entirely — that is the BLOCK GRAIN of
-// RFC-0018 §4, and it is what keeps a selective filter from opening every
-// block of a large namespace.
+// hold a wanted position: a block whose [RowStart, RowEnd] covers one,
+// and the tail when a position reaches its watermark. holds answers whether
+// a position from low to high (both included) is wanted: the resolved
+// positions of a filter, or the ranges of a positions query (positions.go).
+// A source that can hold none is left out of the view entirely — that is
+// the BLOCK GRAIN of RFC-0018 §4, and it is what keeps a selective filter
+// from opening every block of a large namespace.
 //
 // This is the SCAN-side half of that grain. The fetch-side half runs
 // earlier, in access.OpenViewForPositions, which is what actually saves the
@@ -102,10 +114,10 @@ func bindFilteredView(view *accesspkg.View, sorted []int64, allowedDir string, c
 // assumed because a view is free to carry more blocks than a filter needs
 // (the unfiltered OpenView does), and binding one of those would put rows
 // in the union that the join would only have to throw away.
-func survivingSources(view *accesspkg.View, sorted []int64, casts castPlan) []string {
+func survivingSources(view *accesspkg.View, holds func(low, high int64) bool, casts castPlan) []string {
 	sources := make([]string, 0, len(view.Blocks)+1)
 	for i, block := range view.Blocks {
-		if !rangeHasPosition(sorted, block.RowStart, block.RowEnd) {
+		if !holds(block.RowStart, block.RowEnd) {
 			continue
 		}
 
@@ -114,7 +126,7 @@ func survivingSources(view *accesspkg.View, sorted []int64, casts castPlan) []st
 	}
 
 	watermark := view.TailWatermark()
-	if view.TailFile != "" && anyAtOrPast(sorted, watermark) {
+	if view.TailFile != "" && holds(watermark, math.MaxInt64) {
 		sources = append(sources, tailSourceSQL(view.TailFile, watermark, casts.positionName()))
 	}
 
@@ -272,7 +284,7 @@ func discardPostingsCSV(file *os.File, cause error) error {
 }
 
 // sortedUnique answers positions in ascending order with duplicates
-// dropped, so rangeHasPosition/anyAtOrPast can binary-search them (and so
+// dropped, so rangeHasPosition can binary-search them (and so
 // the same row is never joined twice). The caller's slice is not touched.
 func sortedUnique(positions []int64) []int64 {
 	sorted := append([]int64(nil), positions...)
@@ -296,10 +308,4 @@ func sortedUnique(positions []int64) []int64 {
 func rangeHasPosition(sorted []int64, low, high int64) bool {
 	i := sort.Search(len(sorted), func(i int) bool { return sorted[i] >= low })
 	return i < len(sorted) && sorted[i] <= high
-}
-
-// anyAtOrPast reports whether sorted (ascending, deduped) holds any value
-// at or past watermark — i.e. whether the tail could hold one of them.
-func anyAtOrPast(sorted []int64, watermark int64) bool {
-	return sort.Search(len(sorted), func(i int) bool { return sorted[i] >= watermark }) < len(sorted)
 }

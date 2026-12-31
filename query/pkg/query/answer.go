@@ -159,6 +159,7 @@ func writeAnswer(ctx context.Context, w http.ResponseWriter, format answerFormat
 // last row; TestJSONAnswer_SameBytesAsEncoder keeps it in step.
 type answerTail struct {
 	Scanned         int64        `json:"scanned"`
+	ViewRows        *int64       `json:"view_rows,omitempty"`
 	Elapsed         string       `json:"elapsed"`
 	AsOf            *AsOf        `json:"as_of,omitempty"`
 	FilteredBy      *FilteredBy  `json:"filtered_by,omitempty"`
@@ -198,7 +199,7 @@ func writeJSONAnswer(ctx context.Context, out *lazyAnswer, result *QueryResult) 
 	}
 
 	tail, err := json.Marshal(answerTail{
-		Scanned: result.Scanned, Elapsed: result.elapsedNow(), AsOf: result.AsOf,
+		Scanned: result.Scanned, ViewRows: result.ViewRows, Elapsed: result.elapsedNow(), AsOf: result.AsOf,
 		FilteredBy: result.FilteredBy, Truncated: result.Truncated, ColumnsFrom: result.ColumnsFrom,
 		TypesFromSample: result.TypesFromSample,
 	})
@@ -269,6 +270,7 @@ func answerHeaders(h http.Header, result *QueryResult) {
 	h.Set("Statefs-Rows", strconv.FormatInt(result.rowsAnswered(), 10))
 	h.Set("Statefs-Scanned", strconv.FormatInt(result.Scanned, 10))
 	h.Set("Statefs-Elapsed", result.elapsedNow())
+	viewRowsHeader(h, result.ViewRows)
 	if result.Truncated {
 		h.Set("Statefs-Truncated", "true")
 	}
@@ -285,6 +287,16 @@ func answerHeaders(h http.Header, result *QueryResult) {
 	if result.TypesFromSample {
 		h.Set("Statefs-Types-From-Sample", "true")
 	}
+}
+
+// viewRowsHeader carries view_rows on an answer whose body has no room for
+// it (NDJSON, an export). nil, on a query without positions, sets nothing.
+func viewRowsHeader(h http.Header, viewRows *int64) {
+	if viewRows == nil {
+		return
+	}
+
+	h.Set("Statefs-View-Rows", strconv.FormatInt(*viewRows, 10))
 }
 
 // elapsedNow answers the time since the query started, as the answer

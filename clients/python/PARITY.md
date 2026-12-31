@@ -15,7 +15,7 @@ the reason). Test names are in [`tests/`](tests).
 
 ## Client methods
 
-72 Go methods: 25 existed, 46 added, 1 Go-only.
+73 Go methods: 25 existed, 47 added, 1 Go-only.
 
 | Go method | Python | Status | Test |
 |---|---|---|---|
@@ -88,13 +88,14 @@ the reason). Test names are in [`tests/`](tests).
 | `Query` | `query` | existed | `test_client.py::test_server_side_query_resolves_then_hits_tenant_url` |
 | `QueryRows` | `query_rows` | existed | `test_query_stream.py::test_query_rows_yields_each_row` |
 | `Export` | `export` | existed | `test_query_stream.py::test_export_writes_the_file` |
+| `DropToken` | `drop_token` | added | `test_go_parity_features.py::test_drop_token_signs_in_again` |
 | `DeleteNamespaceResult` | `delete_namespace_result` | added | `test_go_parity_calls.py::test_delete_namespace_result` |
 | `Trash` | `trash` | existed | `test_client.py::test_trash_lists_deleted_namespaces` |
 | `RestoreNamespace` | `restore_namespace` | existed | `test_client.py::test_restore_namespace` |
 
 ## Package API
 
-65 Go names: 11 existed, 34 added, 20 Go-only. Python names are
+66 Go names: 11 existed, 35 added, 20 Go-only. Python names are
 attributes of `statefs_client`.
 
 | Go name | Python | Status | Test |
@@ -149,6 +150,7 @@ attributes of `statefs_client`.
 | `ErrEventsUnsupported` | `EventsUnsupportedError` | added | `test_go_parity_calls.py::test_events_refusals` |
 | `ErrDurabilityNotConfirmed` | `DurabilityNotConfirmed` | existed | `test_client.py::test_sync_202_raises_with_result` |
 | `ErrExportCut` | `ExportCutError` | added | `test_query_stream.py::test_export_cut_leaves_no_file` |
+| `ErrPositionsUnsupported` | `PositionsUnsupportedError` | added | `test_query_stream.py::test_positions_on_an_old_service_raise` |
 | `QueryError` | — | Go-only: Python raises the class of the status (`TooLargeError` for 413), with `status` and `body` | — |
 | `IsConflict` | `ConflictError` | added | `test_go_parity_calls.py::test_conflict_and_cordon_are_told_apart` |
 | `IsNotFound` | `NotFoundError` | existed | `test_go_parity_calls.py::test_directory_call_refused` |

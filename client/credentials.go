@@ -139,6 +139,18 @@ func (c *Client) dropBearer() {
 	c.acting.mu.Unlock()
 }
 
+// DropToken forgets the sign-in token this client keeps, so the next call
+// signs in again and starts with a token that has its full life. Use it
+// before a long Export: the query service reads the rows with the token of
+// the call, and one that ends before the rows are read fails the export.
+// The grant tickets of each namespace stay, and a call that is
+// already running keeps the token it was sent with.
+//
+// A client with a pre-issued Bearer keeps it: there is nothing to exchange
+// for another one, and DropToken does nothing. It is safe to call from
+// several goroutines.
+func (c *Client) DropToken() { c.dropBearer() }
+
 // exchange presents the durable credential at /auth/token. Caller holds
 // acting.mu.
 func (c *Client) exchange(ctx context.Context) (string, time.Time, error) {

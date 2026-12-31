@@ -36,6 +36,14 @@ type QueryRequest struct {
 	SQL       string
 	Filter    map[string]any
 	QueryURL  string
+
+	// Positions narrows `rows` to these ranges of positions, [from, to]
+	// with both ends included: at most 1000, in any order; a row in two of
+	// them counts once. nil reads every row. The service refuses an empty
+	// list, a range that ends after the last row, and Positions together
+	// with Filter. A service that does not know positions gives
+	// ErrPositionsUnsupported.
+	Positions [][2]int64
 }
 
 // QueryResult is the JSON answer of the query service.
@@ -46,6 +54,16 @@ type QueryResult struct {
 	Elapsed   string     `json:"elapsed"`
 	AsOf      *QueryAsOf `json:"as_of,omitempty"`
 	Truncated bool       `json:"truncated,omitempty"`
+
+	// ViewRows is how many rows the SQL read from, on a query with
+	// Positions; nil on every other query. It is below the size of the
+	// ranges when the namespace has lost rows inside them.
+	ViewRows *int64 `json:"view_rows,omitempty"`
+
+	// TypesFromSample is true when the newest rows have so many columns
+	// that the service typed them from a sample. A later column can then be
+	// missing from the answer.
+	TypesFromSample bool `json:"types_from_sample,omitempty"`
 }
 
 // QueryAsOf names the head and term a result was computed at.
@@ -62,7 +80,20 @@ type ExportResult struct {
 	// Rows is the row count the service reported, or -1 when the response
 	// did not carry it (a proxy may drop the trailer that holds it).
 	Rows int64
+
+	// ViewRows and TypesFromSample are as in QueryResult.
+	ViewRows        *int64
+	TypesFromSample bool
 }
+
+// ErrPositionsUnsupported is the error of a query with Positions whose
+// answer does not say how many rows its view had. An earlier service ignores
+// the field and answers over EVERY row, with nothing else to show it, so the
+// client gives this error and never those rows.
+var ErrPositionsUnsupported = errors.New("the query service is too old for positions: its answer has no view_rows, so it can cover every row; upgrade the query service")
+
+// viewRowsHeader carries view_rows on an answer without a JSON envelope.
+const viewRowsHeader = "Statefs-View-Rows"
 
 // ErrExportCut is the error of an export whose response ended before the
 // file was complete. What was written is not a Parquet file.
@@ -102,6 +133,10 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 		return nil, fmt.Errorf("decode the query answer: %w", err)
 	}
 
+	if req.Positions != nil && out.ViewRows == nil {
+		return nil, ErrPositionsUnsupported
+	}
+
 	return &out, nil
 }
 
@@ -116,6 +151,10 @@ func (c *Client) QueryRows(ctx context.Context, req QueryRequest, each func(row 
 	}
 
 	defer resp.Body.Close()
+	if _, err := viewRowsOf(req, resp); err != nil {
+		return err
+	}
+
 	lines := bufio.NewReader(resp.Body)
 	for {
 		line, err := lines.ReadBytes('\n')
@@ -135,6 +174,22 @@ func (c *Client) QueryRows(ctx context.Context, req QueryRequest, each func(row 
 	}
 }
 
+// viewRowsOf reads view_rows from the headers of a streamed answer: nil when
+// the header is not there. For a query with Positions that is
+// ErrPositionsUnsupported, found before the first row or byte is passed on.
+func viewRowsOf(req QueryRequest, resp *http.Response) (*int64, error) {
+	rows, err := strconv.ParseInt(resp.Header.Get(viewRowsHeader), 10, 64)
+	if err == nil {
+		return &rows, nil
+	}
+
+	if req.Positions != nil {
+		return nil, ErrPositionsUnsupported
+	}
+
+	return nil, nil
+}
+
 // decodeRow decodes one NDJSON line and passes it to each.
 func decodeRow(line []byte, each func(map[string]any) error) error {
 	var row map[string]any
@@ -150,7 +205,9 @@ func decodeRow(line []byte, each func(map[string]any) error) error {
 // Export runs read-only SQL server-side and writes its rows to w as one
 // Parquet file. progress, when set, is called with the bytes written so
 // far. The call has no time limit of its own (the HTTP client's timeout
-// does not apply); bound it with ctx. A response that ends early is
+// does not apply); bound it with ctx. The service reads the rows with the
+// sign-in token of the call, and nothing can renew that token during the
+// export: call DropToken first when the export can be long. A response that ends early is
 // ErrExportCut: w then holds a partial file, which the caller discards
 // (statefs export writes to a temporary file and renames it).
 func (c *Client) Export(ctx context.Context, req QueryRequest, w io.Writer, progress func(written int64)) (ExportResult, error) {
@@ -160,12 +217,20 @@ func (c *Client) Export(ctx context.Context, req QueryRequest, w io.Writer, prog
 	}
 
 	defer resp.Body.Close()
+	viewRows, err := viewRowsOf(req, resp)
+	if err != nil {
+		return ExportResult{}, err
+	}
+
 	out := &tailWriter{w: w, progress: progress}
 	if _, err := io.Copy(out, resp.Body); err != nil {
 		return ExportResult{Bytes: out.n}, fmt.Errorf("%w after %d bytes: %v", ErrExportCut, out.n, err)
 	}
 
-	return exportOutcome(resp, out)
+	result, err := exportOutcome(resp, out)
+	result.ViewRows = viewRows
+	result.TypesFromSample = resp.Header.Get("Statefs-Types-From-Sample") == "true"
+	return result, err
 }
 
 // exportOutcome checks a fully read export: the trailer, when present,
@@ -229,6 +294,10 @@ func (c *Client) postQuery(ctx context.Context, req QueryRequest, path, format, 
 	body := map[string]any{"namespace": req.Namespace, "sql": req.SQL}
 	if req.Filter != nil {
 		body["filter"] = req.Filter
+	}
+
+	if req.Positions != nil {
+		body["positions"] = req.Positions
 	}
 
 	if format != "" {
