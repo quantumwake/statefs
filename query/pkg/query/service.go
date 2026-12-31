@@ -220,7 +220,13 @@ type QueryResult struct {
 	Columns []string `json:"columns"`
 	Rows    [][]any  `json:"rows"`
 	Scanned int64    `json:"scanned"` // rows the view covers (access path: the as_of head)
-	Elapsed string   `json:"elapsed"`
+	// ViewRows is how many rows `rows` held for a query with positions,
+	// counted from the data. It is set on every such answer, 0 included: an
+	// earlier service ignores the unknown request field and answers over all
+	// rows, and a missing view_rows is how a client can tell. Every other
+	// answer leaves it out.
+	ViewRows *int64 `json:"view_rows,omitempty"`
+	Elapsed  string `json:"elapsed"`
 	// AsOf is the honesty contract (P14): the head/term this result
 	// represents. Present only on the access-layer path.
 	AsOf *AsOf `json:"as_of,omitempty"`
@@ -276,26 +282,47 @@ type FilteredBy struct {
 const maxRequestBytes = 1 << 20
 
 // queryRequest is the POST body: the namespace to read, the SQL to run
-// over it, the optional index filter (RFC-0018 §4), and the optional
-// answer format ("json", the default, or "ndjson"; answer.go).
+// over it, the optional index filter (RFC-0018 §4) or position ranges
+// (positions.go), and the optional answer format ("json", the default, or
+// "ndjson"; answer.go).
 type queryRequest struct {
 	Namespace string  `json:"namespace"`
 	SQL       string  `json:"sql"`
 	Filter    *Filter `json:"filter,omitempty"`
 	Format    string  `json:"format,omitempty"`
+
+	// Positions is kept as it came, so that decodePositions can refuse what
+	// encoding/json would quietly bend into a range. ranges is its answer.
+	Positions json.RawMessage `json:"positions,omitempty"`
+	ranges    accesspkg.Ranges
+}
+
+// narrowing answers how the request narrows `rows`.
+func (r queryRequest) narrowing() narrowing {
+	return narrowing{filter: r.Filter, ranges: r.ranges}
 }
 
 // decodeQueryRequest reads the body and settles the faults that are the
-// REQUEST's own — a malformed body, a malformed filter — before any member
+// REQUEST's own — a malformed body, filter or positions — before any member
 // is called. Its error is always a 400 with a caller-safe reason.
 func decodeQueryRequest(w http.ResponseWriter, r *http.Request) (queryRequest, error) {
 	var req queryRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes)).Decode(&req); err != nil || req.Namespace == "" || req.SQL == "" {
-		return req, fmt.Errorf("body must be {namespace, sql, filter?, format?}")
+		return req, fmt.Errorf("body must be {namespace, sql, filter?, positions?, format?}")
 	}
 
+	ranges, err := decodePositions(req.Positions)
+	if err != nil {
+		return req, err
+	}
+
+	req.ranges = ranges
 	if req.Filter == nil {
 		return req, nil
+	}
+
+	if ranges != nil {
+		return req, errors.New("name filter or positions, not both")
 	}
 
 	if err := req.Filter.validate(); err != nil {
@@ -352,8 +379,8 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request) {
 	// process down (an OOM kill logs nothing) is still on record: the last
 	// "query start" with no "query answered" or "query failed" after it.
 	logger := slog.With("query", newQueryID(), "namespace", req.Namespace)
-	logger.Info("query start", statementAttrs(req.SQL, req.Filter != nil)...)
-	result, err := s.run(withLogger(ctx, logger), req.Namespace, req.SQL, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), req.Filter, checked.kind)
+	logger.Info("query start", statementAttrs(req.SQL, req.narrowing())...)
+	result, err := s.run(withLogger(ctx, logger), req.Namespace, req.SQL, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), req.narrowing(), checked.kind)
 	if err != nil {
 		// The FULL error (which may name a cache path or temp file, S2) is
 		// logged here and nowhere the caller can read it; the response
@@ -483,27 +510,32 @@ func (s *Service) permitted(ctx context.Context, namespace string, claims auth.C
 
 // run executes the caller's SQL: through the P14 access layer when
 // configured, else the legacy per-query scan (deleted at P14 S6).
-func (s *Service) run(ctx context.Context, namespace, userSQL, bearer string, filter *Filter, kind statementKind) (*QueryResult, error) {
+func (s *Service) run(ctx context.Context, namespace, userSQL, bearer string, narrow narrowing, kind statementKind) (*QueryResult, error) {
 	started := time.Now()
 	// The caller's bearer rides the context to whichever port ends up
 	// touching a member's ticket-enforced HTTP API (today: SDKTail).
 	ctx = context.WithValue(ctx, bearerKey{}, bearer)
 
 	// SHOW TABLES reads no rows: it is answered over an empty `rows`, on
-	// either path, and a filter has nothing to narrow.
+	// either path, and a filter or positions have nothing to narrow.
 	if kind == kindShowTables {
-		return s.runShowTables(ctx, userSQL, started)
+		return s.runShowTables(ctx, userSQL, narrow, started)
 	}
 
 	if s.Access != nil {
-		return s.runAccess(ctx, namespace, userSQL, filter, kind, started)
+		return s.runAccess(ctx, namespace, userSQL, narrow, kind, started)
 	}
 
 	// A filter positions rows by each block's RowStart (RFC-0018 §4) and
 	// the legacy scan assembles no block manifest at all — so it is
-	// refused with a reason rather than quietly dropped.
-	if filter != nil {
+	// refused with a reason rather than quietly dropped. Positions need the
+	// same manifest.
+	if narrow.filter != nil {
 		return nil, fmt.Errorf("a filtered query needs the access layer, which this service does not run")
+	}
+
+	if narrow.ranges != nil {
+		return nil, fmt.Errorf("a query with positions needs the access layer, which this service does not run")
 	}
 
 	return s.runLegacyScan(ctx, namespace, userSQL, bearer, kind, started)
@@ -631,8 +663,9 @@ func (s *Service) scanToJSONL(
 // filter (RFC-0018 §4, P1) resolves to positions on the routed member
 // BEFORE any view opens, so the view that follows fetches and pins only
 // the blocks a resolved position can land in — an unfiltered query is
-// unchanged.
-func (s *Service) runAccess(ctx context.Context, namespace, userSQL string, filter *Filter, kind statementKind, started time.Time) (*QueryResult, error) {
+// unchanged. Position ranges need no resolving: they go to the view as they
+// are.
+func (s *Service) runAccess(ctx context.Context, namespace, userSQL string, narrow narrowing, kind statementKind, started time.Time) (*QueryResult, error) {
 	target, err := s.sdk.Route(ctx, namespace)
 	if err != nil {
 		return nil, fmt.Errorf("route: %w", err)
@@ -644,17 +677,23 @@ func (s *Service) runAccess(ctx context.Context, namespace, userSQL string, filt
 	}
 
 	members, term := groupMembers(group), uint64(group.Term)
-	if filter == nil {
+	if narrow.ranges != nil {
+		return s.runRangesAccess(ctx, namespace, userSQL, kind, narrow.ranges, members, term, started)
+	}
+
+	if narrow.filter == nil {
 		return s.runUnfilteredAccess(ctx, namespace, userSQL, kind, members, term, started)
 	}
 
-	return s.runFilteredAccess(ctx, namespace, userSQL, kind, filter, members, term, started)
+	return s.runFilteredAccess(ctx, namespace, userSQL, kind, narrow.filter, members, term, started)
 }
 
 // runShowTables answers SHOW TABLES over an empty `rows` in an empty
 // directory of its own: the statement lists the one table a query sees
-// and reads no rows, so no block is fetched and no file is reachable.
-func (s *Service) runShowTables(ctx context.Context, userSQL string, started time.Time) (*QueryResult, error) {
+// and reads no rows, so no block is fetched and no file is reachable. With
+// positions it still counts its view (0 rows): every positions answer has
+// view_rows.
+func (s *Service) runShowTables(ctx context.Context, userSQL string, narrow narrowing, started time.Time) (*QueryResult, error) {
 	dir, err := os.MkdirTemp("", "statefs-query-show-*")
 	if err != nil {
 		return nil, &callerError{public: "could not prepare the query", cause: fmt.Errorf("show tables directory: %w", err)}
@@ -666,13 +705,14 @@ func (s *Service) runShowTables(ctx context.Context, userSQL string, started tim
 		viewSQL:    emptyViewSQL,
 		userSQL:    userSQL,
 		kind:       kindShowTables,
+		countView:  narrow.ranges != nil,
 		started:    started,
 	})
 }
 
 // viewRefusal is the caller's half of a failure to open a view: a cold
-// namespace still being cached (with its progress), a namespace the cache
-// cannot hold, or the general assembly refusal. The cause stays in the
+// namespace still being cached (with its progress), positions after the last
+// row, a namespace the cache cannot hold, or the general assembly refusal. The cause stays in the
 // log (S2: it can quote cache paths).
 func viewRefusal(err error) error {
 	var warming *accesspkg.WarmingError
@@ -681,6 +721,11 @@ func viewRefusal(err error) error {
 			public: fmt.Sprintf("the namespace is being cached for queries (%d of %d blocks ready); retry shortly", warming.Ready, warming.Total),
 			cause:  fmt.Errorf("access view: %w", err),
 		}
+	}
+
+	var past *accesspkg.PastHeadError
+	if errors.As(err, &past) {
+		return &callerError{public: "positions: " + past.Error(), cause: fmt.Errorf("access view: %w", err)}
 	}
 
 	if errors.Is(err, accesspkg.ErrCacheTooSmall) {
@@ -959,8 +1004,14 @@ type execution struct {
 	// kind is the statement kind the view was built for (preflight).
 	kind statementKind
 
-	// keepScanOrder sets preserve_insertion_order: on only for a filtered
-	// plan, whose tail numbering depends on it (see lockDown).
+	// countView makes executeLocked count the rows of the `rows` view and
+	// put the number on the answer (view_rows). A plan with positions sets
+	// it; the count costs a scan, so no other plan does.
+	countView bool
+
+	// keepScanOrder sets preserve_insertion_order: on only for a plan that
+	// numbers rows by scan order (see lockDown): a filtered one, and one
+	// with positions that reach the tail (numbersByScan).
 	keepScanOrder bool
 
 	// resultFile is the ONE file this query's answer is COPYed to
@@ -1074,6 +1125,22 @@ func (s *Service) executeLocked(ctx context.Context, plan execution) (*QueryResu
 		return nil, fmt.Errorf("this query could not be checked the same way twice, so it is refused")
 	}
 
+	// Counted BEFORE the answer is made, because an export sends its
+	// headers with the first row group.
+	var viewRows *int64
+	if plan.countView {
+		n, err := countViewRows(ctx, conn)
+		if err != nil {
+			return nil, outOfMemory(redactDir(err, plan.allowedDir, resultsIn))
+		}
+
+		viewRows = &n
+	}
+
+	if how.export != nil {
+		how.export.viewRows = viewRows
+	}
+
 	out, err := s.deliver(ctx, conn, checked, plan, how)
 	if err != nil {
 		// DuckDB's own message is the caller's best guide to what its SQL
@@ -1085,6 +1152,7 @@ func (s *Service) executeLocked(ctx context.Context, plan execution) (*QueryResu
 	handedOff = out.spill != nil
 	out.Scanned, out.AsOf, out.FilteredBy, out.ColumnsFrom = plan.scanned, plan.asOf, plan.filteredBy, plan.columnsFrom
 	out.TypesFromSample = sampled
+	out.ViewRows = viewRows
 	out.Elapsed = time.Since(plan.started).Round(time.Millisecond).String()
 	out.started = plan.started
 	return out, nil

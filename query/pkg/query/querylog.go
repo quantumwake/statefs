@@ -46,16 +46,23 @@ func newQueryID() string {
 }
 
 // statementAttrs answers the start line's attributes: the statement's
-// length, a hash that identifies it across lines and retries, and its
-// first sqlHeadRunes characters.
-func statementAttrs(userSQL string, filtered bool) []any {
+// length, a hash that identifies it across lines and retries, its first
+// sqlHeadRunes characters, and how the request narrows the rows. ranges (the
+// number of merged position ranges) is there only for a query with
+// positions.
+func statementAttrs(userSQL string, narrow narrowing) []any {
 	sum := sha256.Sum256([]byte(userSQL))
-	return []any{
+	attrs := []any{
 		"sql_len", len(userSQL),
 		"sql_sha256", hex.EncodeToString(sum[:6]),
 		"sql_head", sqlHead(userSQL),
-		"filtered", filtered,
+		"filtered", narrow.filter != nil,
 	}
+	if narrow.ranges == nil {
+		return attrs
+	}
+
+	return append(attrs, "ranges", len(narrow.ranges))
 }
 
 // sqlHead answers the first sqlHeadRunes characters of userSQL, cut on a
