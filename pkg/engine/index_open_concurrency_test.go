@@ -175,3 +175,80 @@ func TestIndexOpenOfOneNamespaceIsSingleflight(t *testing.T) {
 		t.Fatalf("one namespace touched four times opened its store %d times, want 1", n)
 	}
 }
+
+// TestADeclarationDoesNotHoldOtherNamespaces: while SetIndexes of one
+// namespace is inside its open, a first append to another indexed namespace
+// must return. SetIndexes once held the registry lock across that open, and
+// each first touch takes the registry lock.
+func TestADeclarationDoesNotHoldOtherNamespaces(t *testing.T) {
+	engine := newIndexedEngine(t, t.TempDir())
+	ctx := context.Background()
+	declared(t, engine, "other")
+
+	opening, gate := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	engine.indexes.afterCatchUp = func(namespace string) {
+		if namespace != "declaring" {
+			return
+		}
+
+		close(opening)
+		<-gate
+	}
+
+	declaration := make(chan error, 1)
+	go func() { declaration <- engine.SetIndexes(ctx, "declaring", byName) }()
+	<-opening
+
+	appended := make(chan error, 1)
+	go func() {
+		_, err := engine.Append(ctx, "other", []types.Record{{"name": "x"}})
+		appended <- err
+	}()
+
+	select {
+	case err := <-appended:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a first append to another namespace waited for the declaration")
+	}
+
+	release()
+	if err := <-declaration; err != nil {
+		t.Fatal(err)
+	}
+
+	expect(t, "x", lookupName(t, engine, "other", "x"), 1)
+}
+
+// TestDeclarationsOpenOneAtATime: two SetIndexes calls on two namespaces
+// never have two stores opening at once. The registry lock gave that bound
+// before; the declaring lock gives it now.
+func TestDeclarationsOpenOneAtATime(t *testing.T) {
+	engine := newIndexedEngine(t, t.TempDir())
+	var inFlight, peak atomic.Int32
+	engine.indexes.afterCatchUp = func(string) {
+		peak.Store(max(peak.Load(), inFlight.Add(1)))
+		time.Sleep(50 * time.Millisecond)
+		inFlight.Add(-1)
+	}
+
+	var wg sync.WaitGroup
+	for _, ns := range []string{"a", "b", "c", "d"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := engine.SetIndexes(context.Background(), ns, byName); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+
+	wg.Wait()
+	if got := peak.Load(); got != 1 {
+		t.Fatalf("%d declarations had a store opening at once, want 1", got)
+	}
+}
