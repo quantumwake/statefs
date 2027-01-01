@@ -44,9 +44,14 @@ func (c *Client) movedURL(ctx context.Context, resp *http.Response, requestURL, 
 	}
 
 	t, err := c.Route(ctx, namespace)
-	if err != nil || t.ReadURL() == "" {
+	if err != nil {
 		return "", false
 	}
 
-	return strings.TrimRight(t.ReadURL(), "/") + requestURL[path:], true
+	owner := c.leaderURL(t)
+	if owner == "" {
+		return "", false
+	}
+
+	return strings.TrimRight(owner, "/") + requestURL[path:], true
 }

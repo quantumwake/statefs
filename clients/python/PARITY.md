@@ -197,10 +197,10 @@ exists.
 - `events` is an iterator. `stream.position` is the number Go's `Events`
   returns. As in Go, you open the next stream yourself.
 - `Client(in_cluster=True)` (Go: `Client.InCluster`) uses each member's
-  in-cluster control URL for every routed data call, appends included. Go
-  uses it for the index calls only. A 307 names the leader's external URL,
-  so an in-cluster `append` asks the directory again instead, after the
-  same backoff as a 503.
+  in-cluster control URL for every routed data call, appends included. In
+  Go, `Scan`, `Head` and `Events` take the first address from the caller. A
+  307 names the leader's external URL, so an in-cluster append asks the
+  directory again instead in both clients, after the same backoff as a 503.
 - `Client(id_token_source=...)` (Go: `Credentials.IDTokenSource`) is a
   callable with no arguments that answers a current token.
 - Every error made from an HTTP answer carries `status` and `body`. Its
