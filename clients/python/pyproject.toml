@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "statefs-client"
-version = "0.5.0"
+version = "0.6.0"
 description = "Python client for statefs, the distributed database for state that only grows: append, read, SQL and indexes"
 readme = "README.md"
 requires-python = ">=3.11"

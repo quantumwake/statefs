@@ -1,5 +1,35 @@
 # Changelog
 
+## statefs-client 0.6.0 (Python, tag `py-v0.6.0`)
+
+The first release of the Python client since 0.5.0. It has every client change up to v0.7.11. The entries below, from v0.7.2 to v0.7.11, describe each change.
+
+### Added
+
+- `events` follows a namespace and gives each batch of rows as it lands (v0.7.8).
+- `positions=` on `query`, `query_rows` and `export`, and `drop_token()` (v0.7.11).
+- Allowed kinds: `write_kinds`, `allowed_kinds`, `set_allowed_kinds`, `clear_allowed_kinds`, `grant_namespace(..., kinds=)` and `KindNotAllowedError` (v0.7.8).
+- Grants, teams, tenants, accounts and organizations, invitations, enrollment, `whoami`, groups, index management and `resolve`: each method of the Go client (v0.7.8).
+- Reads from a replica: `read_mode=` and `at_least=` on `head`, `scan`, `read_df` and `events` (v0.7.8).
+- `statefs_client.__version__`.
+
+### Fixed
+
+- One 404 of `POST /auth/token` no longer makes the API key the bearer for the life of the process (v0.7.5).
+- An enrollment sends no credential of the caller and follows no redirect (v0.7.7).
+- `repr` of `Credentials` and `IdentityFile` shows no secret (v0.7.8).
+- After a move to another group, the client follows the namespace (v0.7.2). One namespace that is gone no longer turns the tickets off for the others (v0.7.5).
+
+### Changed
+
+- The message of an error from an HTTP answer starts with `HTTP <status>:` for every status. Code that compares the text of a 404 or a 423 must use the exception class or `err.status`.
+- A client with a cluster token no longer signs in with the default identity file (v0.7.3).
+
+### Upgrade
+
+- `pip install --upgrade statefs-client`. Python 3.11 or later, as before.
+- `positions` needs the query service of v0.7.11. With an earlier one, the client raises `PositionsUnsupportedError`.
+
 ## v0.7.11 (2026-12-31)
 
 A query can read only some rows of a namespace, named by position. A full seal queue no longer stops the seals of a member. There is no new table or column.
