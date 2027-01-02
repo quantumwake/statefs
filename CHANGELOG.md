@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- A namespace of another organization answers as a namespace that is not pinned. A name that is not a member of this organization answers with the same text as a name that does not exist.
+- On the routes that look up a seat, an application that names an identity it did not create gets the same text as a name that does not exist. A tenant this application did not create answers as a tenant that does not exist.
+- The namespace wall reads the seat before the name. A removed seat answers 403 `seat_retired` for a missing name and for a name in another organization. A live seat meets the tenant, then the scope.
+
+## v0.7.12
+
 ### Added
 
 - **Disruption budgets for the members and the directory.** The group chart makes a PodDisruptionBudget per group, and the directory chart makes one for the directory pods, both with `disruptionBudget.maxUnavailable: 1`. A node drain, a node upgrade or the cluster autoscaler then stops at most one member of a group, or one directory pod, at once. A rolling update of the charts does not use the budgets. `0` renders no budget, and no value is `1`.
@@ -30,9 +38,7 @@
 - A token ends when its key ends. The exchange caps the token at the key's expiry. A key with no expiry leaves the acting-token lifetime unchanged.
 - The exchange answers 503 `session_not_recorded`, with `Retry-After: 1`, when the issue cannot be recorded, and it does not return a token. The client may try again.
 - A redirect error names the scheme, the host and the path. An address that cannot be read names nothing.
-- A namespace of another organization answers as a namespace that is not pinned. A name that is not a member of this organization answers with the same text as a name that does not exist.
-- On the routes that look up a seat, an application that names an identity it did not create gets the same text as a name that does not exist. A tenant this application did not create answers as a tenant that does not exist.
-- The namespace wall reads the seat before the name. A removed seat answers 403 `seat_retired` for a missing name and for a name in another organization. A live seat meets the tenant, then the scope.
+- The route and the record read the seat before the name. A token from before a demotion answers 401 `token_out_of_date` for every name, including a missing name and a name in another organization. A removed seat answers 404 for both. A grant ticket keeps its path.
 
 ## statefs-client 0.6.0 (Python, tag `py-v0.6.0`)
 

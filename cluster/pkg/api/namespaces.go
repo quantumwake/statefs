@@ -869,6 +869,18 @@ func (s *Server) handleNamespaceMeta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The seat is read before the name. A demoted token is 401 for every
+	// name. A removed seat stays the 404 of a name that is not pinned.
+	wrote, closed := s.holdSeat(w, r)
+	if wrote {
+		return
+	}
+
+	if closed {
+		writeError(w, http.StatusNotFound, "namespace not pinned")
+		return
+	}
+
 	meta, ok, err := s.scopes.NamespaceMetaOf(r.Context(), r.PathValue("ns"))
 	if err != nil {
 		s.writeInternal(w, r, err)
@@ -884,13 +896,7 @@ func (s *Server) handleNamespaceMeta(w http.ResponseWriter, r *http.Request) {
 	// a bearer sees the metadata of its own tenant's namespaces only, and
 	// inside the tenant only what metaVisibleTo allows. The create of an
 	// existing name and the index detail route use the same walls.
-	// A demotion is 401. A removed seat stays the 404 below.
-	wrote, closed := s.holdSeat(w, r)
-	if wrote {
-		return
-	}
-
-	if closed || !s.namespaceReadableByBearer(r, meta) {
+	if !s.namespaceReadableByBearer(r, meta) {
 		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return
 	}
