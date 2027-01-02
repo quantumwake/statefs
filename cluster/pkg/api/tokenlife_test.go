@@ -1,9 +1,12 @@
 package api_test
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +64,64 @@ func sessionMatchesExpiry(t *testing.T, ids *fakeIdentity, expiresIn int) {
 	}
 }
 
+// tokenLife reads exp from the minted JWT. expires_in alone does not
+// hold the life the token itself carries.
+func tokenLife(t *testing.T, token string) time.Duration {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("token is not a JWT: %q", token)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Exp int64 `json:"exp"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Exp == 0 {
+		t.Fatal("token has no exp")
+	}
+	return time.Until(time.Unix(payload.Exp, 0))
+}
+
+func lifeMatches(t *testing.T, token string, expiresIn int) {
+	t.Helper()
+	got := int(tokenLife(t, token).Seconds())
+	aboutTwoMinutes(t, got)
+	if got < expiresIn-3 || got > expiresIn+3 {
+		t.Fatalf("token exp is %ds, expires_in is %d", got, expiresIn)
+	}
+}
+
+// expectUnrecorded is the 503 a client can retry: a code, Retry-After,
+// and no token.
+func expectUnrecorded(t *testing.T, ts *httptest.Server, body string) {
+	t.Helper()
+	resp := call(t, ts, http.MethodPost, "/auth/token", "", body)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After = %q, want 1", got)
+	}
+	var out map[string]any
+	decode(t, resp, &out)
+	if out["code"] != "session_not_recorded" {
+		t.Fatalf("code = %v, want session_not_recorded", out["code"])
+	}
+	msg, _ := out["error"].(string)
+	if !strings.Contains(msg, "could not be recorded") {
+		t.Fatalf("503 body: %v", out)
+	}
+	if _, ok := out["token"]; ok {
+		t.Fatalf("503 body names a token: %v", out)
+	}
+}
+
 // TestTokenEndsWhenItsKeyEnds: an API key with no expiry keeps
 // ActingTokenTTL. The same key, stamped two minutes out, mints a token
 // that ends with the key. The recorded session uses that same expiry.
@@ -88,9 +149,10 @@ func TestTokenEndsWhenItsKeyEnds(t *testing.T) {
 	}
 
 	setKeyExpiry(t, ids, "tokenlife-admin", "api_key", time.Now().Add(2*time.Minute))
-	_, capped := exchange(t, ts, fmt.Sprintf(`{"api_key":%q}`, issued.Key), http.StatusOK)
+	tok, capped := exchange(t, ts, fmt.Sprintf(`{"api_key":%q}`, issued.Key), http.StatusOK)
 	got := expiresInOf(t, capped)
 	aboutTwoMinutes(t, got)
+	lifeMatches(t, tok, got)
 	sessionMatchesExpiry(t, ids, got)
 
 	setKeyExpiry(t, ids, "tokenlife-admin", "api_key", time.Now().Add(200*time.Millisecond))
@@ -112,10 +174,48 @@ func TestActAsTokenEndsWhenItsKeyEnds(t *testing.T) {
 	setKeyExpiry(t, ids, "tokenlife-actas", "public_key", time.Now().Add(2*time.Minute))
 
 	signed := assertion.Sign(priv, "tokenlife-actas", time.Now())
-	_, out := exchange(t, ts, fmt.Sprintf(`{"assertion":%q,"tenant":%q,"act_as":%q}`, signed, tenant, target), http.StatusOK)
+	tok, out := exchange(t, ts, fmt.Sprintf(`{"assertion":%q,"tenant":%q,"act_as":%q}`, signed, tenant, target), http.StatusOK)
 	got := expiresInOf(t, out)
 	aboutTwoMinutes(t, got)
+	lifeMatches(t, tok, got)
 	sessionMatchesExpiry(t, ids, got)
+}
+
+// TestActAsRefusesAKeyThatEnded: the key still verifies, and the act_as
+// exchange then refuses it because less than a second remains. A key
+// that is already expired never reaches that line.
+func TestActAsRefusesAKeyThatEnded(t *testing.T) {
+	ts, ids, _ := identityHarness(t)
+	priv, tenant, target := actAsFixture(t, ts, "tokenlife-actas-ended")
+	var keyID string
+	n := 0
+	for id, a := range ids.auths {
+		if a.Username != "tokenlife-actas-ended" || a.Kind != "public_key" {
+			continue
+		}
+		soon := time.Now().Add(900 * time.Millisecond)
+		a.ExpiresAt = &soon
+		a.LastUsedAt = nil
+		ids.auths[id] = a
+		keyID = id
+		n++
+	}
+	if n != 1 {
+		t.Fatalf("public keys: %d, want 1", n)
+	}
+
+	before := len(ids.sessions)
+	signed := assertion.Sign(priv, "tokenlife-actas-ended", time.Now())
+	_, refused := exchange(t, ts, fmt.Sprintf(`{"assertion":%q,"tenant":%q,"act_as":%q}`, signed, tenant, target), http.StatusUnauthorized)
+	if msg, _ := refused["error"].(string); msg != "invalid credentials" {
+		t.Fatalf("ended key: %v", refused)
+	}
+	if ids.auths[keyID].LastUsedAt == nil {
+		t.Fatal("the key was not accepted, so the refusal is not the end of the key")
+	}
+	if len(ids.sessions) != before {
+		t.Fatalf("a refused act_as recorded a session: %d to %d", before, len(ids.sessions))
+	}
 }
 
 // TestExchangeRefusedWhenTheIssueIsNotRecorded: a failed session log
@@ -133,17 +233,7 @@ func TestExchangeRefusedWhenTheIssueIsNotRecorded(t *testing.T) {
 
 	ids.recordIssueErr = errors.New("disk")
 	before := len(ids.sessions)
-	tok, out := exchange(t, ts, `{"username":"tokenlife-rec","password":"pw"}`, http.StatusServiceUnavailable)
-	if tok != "" {
-		t.Fatalf("refused exchange returned a token: %q", tok)
-	}
-	msg, _ := out["error"].(string)
-	if !strings.Contains(msg, "could not be recorded") {
-		t.Fatalf("503 body: %v", out)
-	}
-	if _, ok := out["token"]; ok {
-		t.Fatalf("503 body names a token: %v", out)
-	}
+	expectUnrecorded(t, ts, `{"username":"tokenlife-rec","password":"pw"}`)
 	if len(ids.sessions) != before {
 		t.Fatalf("sessions grew on a failed record: %d to %d", before, len(ids.sessions))
 	}
@@ -158,17 +248,7 @@ func TestActAsExchangeRefusedWhenTheIssueIsNotRecorded(t *testing.T) {
 	before := len(ids.sessions)
 
 	signed := assertion.Sign(priv, "tokenlife-actas-rec", time.Now())
-	tok, out := exchange(t, ts, fmt.Sprintf(`{"assertion":%q,"tenant":%q,"act_as":%q}`, signed, tenant, target), http.StatusServiceUnavailable)
-	if tok != "" {
-		t.Fatalf("refused act_as returned a token: %q", tok)
-	}
-	msg, _ := out["error"].(string)
-	if !strings.Contains(msg, "could not be recorded") {
-		t.Fatalf("503 body: %v", out)
-	}
-	if _, ok := out["token"]; ok {
-		t.Fatalf("503 body names a token: %v", out)
-	}
+	expectUnrecorded(t, ts, fmt.Sprintf(`{"assertion":%q,"tenant":%q,"act_as":%q}`, signed, tenant, target))
 	if len(ids.sessions) != before {
 		t.Fatalf("sessions grew on a failed act_as record: %d to %d", before, len(ids.sessions))
 	}

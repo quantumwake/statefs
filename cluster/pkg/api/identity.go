@@ -3696,7 +3696,7 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 
 	if err := s.identity.RecordTokenIssue(r.Context(), jti, id.ID, m.ID, cred, kind, time.Now().Add(ttl), nil, nil); err != nil {
 		s.log.Warn("session log failed", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "the session could not be recorded")
+		refuseUnrecordedSession(w)
 		return
 	}
 
@@ -3720,6 +3720,14 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 		"token": token, "expires_in": int(ttl.Seconds()), "tenant": m.TenantSlug,
 		"memberships": seatSlugs(memberships), "claims": acting.Claims(),
 	})
+}
+
+// refuseUnrecordedSession is the exchange's answer when the issue row is
+// not written. The code and Retry-After tell the client it may try again.
+// No token is returned.
+func refuseUnrecordedSession(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeErrorCode(w, http.StatusServiceUnavailable, "session_not_recorded", "the session could not be recorded")
 }
 
 // exchangeActAs is POST /auth/token's act_as branch (RFC-0019 amendment
@@ -3920,7 +3928,7 @@ func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req token
 	actMembershipID := actorSeat.ID
 	if err := s.identity.RecordTokenIssue(r.Context(), jti, target.ID, targetMembership.ID, cred, kind, time.Now().Add(ttl), &actMembershipID, &asserting.Username); err != nil {
 		s.log.Warn("session log failed", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "the session could not be recorded")
+		refuseUnrecordedSession(w)
 		return
 	}
 

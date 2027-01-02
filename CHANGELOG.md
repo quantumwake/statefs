@@ -5,7 +5,7 @@
 ### Fixed
 
 - A token ends when its key ends. The exchange caps the token at the key's expiry. A key with no expiry leaves the acting-token lifetime unchanged.
-- The exchange answers 503 when the issue cannot be recorded, and it does not return a token.
+- The exchange answers 503 `session_not_recorded`, with `Retry-After: 1`, when the issue cannot be recorded, and it does not return a token. The client may try again.
 
 ## v0.7.11 (2026-12-31)
 
