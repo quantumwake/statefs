@@ -235,6 +235,10 @@ func (w *mxWorld) oLifecycle(a *mxActor, n *mxNS) bool {
 
 // mxExpect is the oracle.
 func (w *mxWorld) mxExpect(a *mxActor, n *mxNS, op string) mxWant {
+	if m, ok := w.oRetiredHoldsNothing(a, op); ok {
+		return m
+	}
+
 	switch mxOpGroup(op) {
 	case "ticket":
 		return w.oTicket(a, n, op)
@@ -266,6 +270,28 @@ func (w *mxWorld) mxExpect(a *mxActor, n *mxNS, op string) mxWant {
 
 	w.t.Fatalf("no oracle for %s", op)
 	return mxWant{}
+}
+
+// oRetiredHoldsNothing is the answer for a seat that was removed after
+// its token was made. The members, the grants and the ticket name the
+// refusal. The route and the record stay the 404 of a name that is not
+// pinned. A demotion uses the same refusal on those doors.
+func (w *mxWorld) oRetiredHoldsNothing(a *mxActor, op string) (mxWant, bool) {
+	if a == nil || !a.retired {
+		return mxWant{}, false
+	}
+
+	switch {
+	case op == "route" || mxOpGroup(op) == "meta":
+		return want(http.StatusNotFound, "a removed seat holds nothing"), true
+	case op == "create.existing" || op == "scope.patch" || op == "durability" || op == "cordon" || op == "uncordon" || op == "delete":
+		return want(http.StatusForbidden, "a removed seat holds nothing"), true
+	case mxOpGroup(op) == "ticket" || mxOpGroup(op) == "listing" || mxOpGroup(op) == "indexes" ||
+		mxOpGroup(op) == "grants" || mxOpGroup(op) == "access" || mxOpGroup(op) == "teamgrant":
+		return want(http.StatusForbidden, "a removed seat holds nothing"), true
+	default:
+		return mxWant{}, false
+	}
 }
 
 func (w *mxWorld) oTicket(a *mxActor, n *mxNS, op string) mxWant {
@@ -903,7 +929,7 @@ func (w *mxWorld) oAccessView(a *mxActor, n *mxNS, op string) mxWant {
 		}
 
 		if a.retired {
-			return want(http.StatusNotFound, "§2 a retired seat: 404 no such seat")
+			return want(http.StatusForbidden, "a removed seat holds nothing")
 		}
 
 		return seatView(a.seat)

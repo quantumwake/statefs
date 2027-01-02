@@ -348,7 +348,9 @@ A namespace's `scope` is a JSON object. Two mechanisms use it:
    - **A caller that shows a grant ticket** for the namespace routes it
      until the ticket ends.
 
-   A retired seat's token gets both until the token ends.
+   A removed seat holds nothing, and so does a token made before a
+   demotion. The route gives that token the 404 of a name that does not
+   exist. The members, the grants and the ticket answer 403 `seat_retired`.
    Code: `tenantMayRoute`, `mayMintTicket`, `applicationMayRoute`
    (`server.go`), `sessionDenial` (`sponsors.go`), `seatAccess`
    (`identity.go`). Test: `routemint_test.go` compares the two routes for

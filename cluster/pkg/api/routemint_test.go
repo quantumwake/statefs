@@ -33,8 +33,7 @@ import (
 // reason, and a rule that no longer happens fails the test.
 //
 // Four more cases are not cells of the matrix:
-//   - a retired seat is no exception, but it reads like one: the ticket
-//     trusts its token until the token ends, and the route does the same;
+//   - a removed seat mints no ticket and gets no route, so the two agree;
 //   - a running move to another group stops write tickets for a short time
 //     (423). The caller keeps its access and needs the route to find the new
 //     group (TestRouteAnswer_WhileANamespaceMoves);
@@ -104,8 +103,10 @@ func (w *mxWorld) mxRouteTicket(t *testing.T, run *mxRun) {
 		}
 
 		retired := w.byName["retired"]
-		if got := run.answers["retired/mine/route"].status; !retired.retired || got != http.StatusOK {
-			t.Errorf("a retired seat's token that has not ended: route %d, want 200 as its ticket", got)
+		route := run.answers["retired/mine/route"].status
+		ticket := run.answers["retired/mine/ticket.read"].status
+		if !retired.retired || route != http.StatusNotFound || ticket == http.StatusOK {
+			t.Errorf("a removed seat: route %d, ticket %d, want 404 and a refusal", route, ticket)
 		}
 
 		t.Logf("route against ticket: %d cells, exceptions %v", cells, seen)

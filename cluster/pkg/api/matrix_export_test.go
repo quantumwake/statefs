@@ -162,7 +162,7 @@ var mxxActorWords = map[string][2]string{
 	"actAdm":    {"application as an admin", "The application acting as an admin seat of acme (act_as, admin true)."},
 	"actMem":    {"application as a member", "The application acting as a member seat of acme that is in reviewers (act_as)."},
 	"foreign":   {"seat of another organization", "Member seat of the organization other."},
-	"retired":   {"retired seat", "Member seat of acme, in reviewers, retired after its token was made. That token stays valid until it ends."},
+	"retired":   {"retired seat", "Member seat of acme, in reviewers. The seat is removed after the token is made. That token holds nothing."},
 	"wOnly":     {"write-only key", "The seat of dWrite, with a key that holds only write."},
 	"mgOnly":    {"manage-only key", "The admin seat of admNoMg, with a key that holds only manage."},
 	"mgMember":  {"member manage key", "The seat of dWrite, with a key that holds only manage. The seat is not an administrator, so the team door still asks for read."},
@@ -288,7 +288,7 @@ var mxxOpWords = map[string][2]string{
 // mxxOracleOf names the oracle functions that decide each area, for the
 // reader. TestMatrixExport fails if a name is not a function of the oracle.
 var mxxOracleOf = map[string][]string{
-	"ticket":    {"oTicket", "oReach", "oEffective", "oTrashSees"},
+	"ticket":    {"oTicket", "oReach", "oEffective", "oTrashSees", "oRetiredHoldsNothing"},
 	"meta":      {"oMeta", "oReach", "oTrashSees"},
 	"listing":   {"oListing", "oReach", "oTrashSees"},
 	"lifecycle": {"oLifecycleOp", "oLifecycle", "oNotTrashed"},

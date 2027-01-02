@@ -54,6 +54,11 @@ func tenantWallServer(t *testing.T) (*httptest.Server, *auth.JWT, *fakeIdentity,
 	srv.WithInstances(instances)
 
 	ids := newFakeIdentity()
+	for _, id := range []string{"m-a", "m-owner", "m-grantee", "m-peer"} {
+		ids.putLiveSeat(id, "t-a", false)
+	}
+	ids.putLiveSeat("m-admin", "t-a", true)
+	ids.putLiveSeat("m-b", "t-b", false)
 	ids.owners["mine"] = [2]string{"t-a", ""}
 	ids.owners["owned"] = [2]string{"t-a", "m-owner"}
 	ids.grants["m-grantee|owned"] = "read"

@@ -71,6 +71,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
@@ -262,6 +263,52 @@ func (s *Server) sessionDenial(ctx context.Context, id auth.Identity) *denial {
 	return s.endedCredential(ctx, id.SponsoredCredential)
 }
 
+// seatNow reads the membership behind a tenant token.
+// A missing seat, a retired seat, or a seat in another tenant holds nothing.
+// A token that says administrator holds nothing when the seat is not an
+// administrator now. A cluster seat is not read here. With no identity
+// store the caller is not refused. A failed lookup is a denial that
+// carries the error, so the caller answers 500 and does not open the door.
+func (s *Server) seatNow(ctx context.Context, id auth.Identity) *denial {
+	if s.identity == nil || id.TenantSlug == postgres.ClusterTenantSlug {
+		return nil
+	}
+
+	m, err := s.identity.MembershipByID(ctx, id.MembershipID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return retiredSeat()
+		}
+
+		return &denial{err: err}
+	}
+
+	if m.RetiredAt != nil || m.TenantID != id.TenantID || (id.IsAdmin && !m.IsAdmin) {
+		return retiredSeat()
+	}
+
+	return nil
+}
+
+// seatClosed reports that seatNow refuses. The caller writes its own
+// status. A failed lookup is logged and closed.
+func (s *Server) seatClosed(ctx context.Context, id auth.Identity) bool {
+	d := s.seatNow(ctx, id)
+	if d == nil {
+		return false
+	}
+
+	if d.err != nil {
+		s.log.Error("seat lookup failed", "membership", id.MembershipID, "error", d.err)
+	}
+
+	return true
+}
+
+func retiredSeat() *denial {
+	return &denial{status: http.StatusForbidden, code: "seat_retired", msg: "this seat has been retired"}
+}
+
 // refuseInactiveSponsor writes inactiveSponsor's answer, for the exchange.
 // answers true when it refused.
 func (s *Server) refuseInactiveSponsor(w http.ResponseWriter, r *http.Request, membershipID string) bool {
@@ -285,7 +332,7 @@ func (s *Server) inactiveSponsor(ctx context.Context, membershipID string) *deni
 	}
 
 	if !found || !st.SeatLive {
-		return &denial{status: http.StatusForbidden, code: "seat_retired", msg: "this seat has been retired"}
+		return retiredSeat()
 	}
 
 	if !st.Required {

@@ -277,7 +277,7 @@ func (s *Server) bearerOwnsNamespace(w http.ResponseWriter, r *http.Request, ns 
 		owner = nil // no record = nobody's = admin-managed
 	}
 
-	id, _ := auth.IdentityFromClaims(s.bearerClaims(r))
+	id, okID := auth.IdentityFromClaims(s.bearerClaims(r))
 
 	// The PIN's tenant decides, not the scope blob (a review
 	// finding). Until now this function trusted scopeContainsClaims
@@ -295,6 +295,11 @@ func (s *Server) bearerOwnsNamespace(w http.ResponseWriter, r *http.Request, ns 
 		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return false
 	}
+
+	if okID && s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+		return false
+	}
+
 	if id.Caps == nil { // pre-capability token: the seat alone decides
 		if owner == nil || *owner == id.MembershipID || id.IsAdmin {
 			return true
@@ -487,6 +492,12 @@ func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 	// never re-owns it. Everything below this line writes.
 	if handled := s.reuseExistingNamespace(w, r, namespace, claims); handled {
 		return
+	}
+
+	if id, seated := auth.IdentityFromClaims(s.bearerClaims(r)); seated {
+		if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+			return
+		}
 	}
 
 	// SR-39: the wall on a name being BORN. It sits after the reuse check
@@ -882,6 +893,10 @@ func (s *Server) metaVisibleTo(r *http.Request, meta postgres.NamespaceMeta) boo
 		return true // the operator's own credential; the route's read wall already ran
 	}
 
+	if s.seatClosed(r.Context(), id) {
+		return false
+	}
+
 	// Ownership is read from the IDENTITY store, the same source
 	// handleTicket reads, rather than from the scope record handed in:
 	// one source of truth for who may reach a namespace, and no way for
@@ -1010,6 +1025,12 @@ func (s *Server) handleNamespaceFind(w http.ResponseWriter, r *http.Request) {
 	// namespace search as if _cluster were a tenant.
 	if s.refuseClusterSeatAsNamespaceTenant(w, r) {
 		return
+	}
+
+	if id, seated := auth.IdentityFromClaims(s.bearerClaims(r)); seated {
+		if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+			return
+		}
 	}
 
 	scope := map[string]any{}

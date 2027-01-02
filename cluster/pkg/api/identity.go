@@ -435,6 +435,11 @@ func (s *Server) actorForCap(w http.ResponseWriter, r *http.Request, capOf func(
 		return s.clusterSeatActor(w, r, id)
 	}
 
+	// The seat is read now. The token's administrator claim is not enough.
+	if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+		return actor{}, false
+	}
+
 	cap := capOf(id)
 	if !id.Can(cap) {
 		writeError(w, http.StatusForbidden, "this credential lacks the "+cap+" capability")
@@ -4180,6 +4185,10 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 
 	// A sponsored seat or credential is re-checked every time (sponsors.go).
 	if s.writeDenial(w, r, s.sessionDenial(r.Context(), id)) {
+		return
+	}
+
+	if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
 		return
 	}
 

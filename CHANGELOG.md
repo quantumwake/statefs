@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A removed seat holds nothing, and so does a token made before a demotion. The members, the grants and the ticket answer 403 `seat_retired`. The route answers 404, the same answer as a name that does not exist. Each of these requests reads the seat once.
+
 ## v0.7.11 (2026-12-31)
 
 A query can read only some rows of a namespace, named by position. A full seal queue no longer stops the seals of a member. There is no new table or column.

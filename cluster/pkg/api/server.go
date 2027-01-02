@@ -773,6 +773,12 @@ func (s *Server) tenantMayRoute(r *http.Request, namespace string) bool {
 		return false
 	}
 
+	// A removed or demoted seat routes nothing. The answer stays the 404
+	// of a name that is not pinned.
+	if s.seatClosed(r.Context(), id) {
+		return false
+	}
+
 	// A cluster seat (RFC-0019: its tenant is the reserved _cluster, never
 	// a customer's) is not walled by its own tenant. The operator's seat,
 	// which holds manage, routes every namespace. An application routes

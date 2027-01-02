@@ -547,7 +547,7 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 	w.teamOfSeats("acme", "mxr")
 	w.teamOfSeats("acme", "mxd")
 
-	// ── the trash, and the retired seat (its token stays valid) ──
+	// ── the trash, and the retired seat (its token holds nothing) ──
 	for _, n := range []*mxNS{shared["trash"], readSet["trash"]} {
 		w.asOp("trash "+n.id, http.MethodDelete, "/api/v1/cluster/namespaces/"+n.id, "")
 		n.trashed = true
