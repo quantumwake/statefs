@@ -45,11 +45,32 @@ Two platform principals are not seats and are governed by their own controls:
 operation on a namespace of another organization (`xTenant`). Every seat's
 cell there is a refusal; the operator's and the applications' cells follow
 their own controls (above).
-Team routes and every other route of the route inventory
-are being added to a generated cross-organization test: a caller of one
-organization uses the object ids and names of another, every answer must be
-a refusal, no text of the other organization may appear in any answer, and a
-new route with no case fails the test.
+
+`TestOtherOrganizationEveryRoute` names every route in Handler(). A route
+with no case fails the test.
+
+An admin, a member, an application, an act_as token, a sponsored seat, a
+person with a seat in both organizations, and a caller with no bearer each
+call every route with the other organization's ids and names. Grants, team
+grants, team members and the delete of a key are also called both ways:
+one name is the caller's own, and the other is the other organization's.
+
+A 200 or a 204 from those calls contains none of the other organization's
+display names, membership ids or secrets. The other organization's seats,
+grants, teams, pins, keys, enrollment tokens and trash are the same after
+the calls. An enrollment token the caller does not hold still enrolls
+after a revoke that answers 204.
+
+A route that asks for the operator credential, the console credential, or
+a capability the caller does not hold, refuses for that reason. The test
+does not treat that refusal as a fact about the other organization. Where
+the admin's answer is not one of those, it is 401, 403 or 404, unless the
+route returns the admin's own rows. On those routes no other caller gets a
+200 or a 204. For every route that is not public, not a credential check
+and not an account route, some caller reaches the handler. A cluster seat
+that holds manage is called on the member list of
+the other organization. The test checks that this answer names no secret
+of that organization.
 
 ## 0. The model in one picture (2026-09-07)
 
