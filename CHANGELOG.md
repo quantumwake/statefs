@@ -39,7 +39,7 @@ The directory refuses a removed seat and an ended key at once. A node drain stop
 ### Upgrade
 
 - **A deploy account with a Role needs the right to `poddisruptionbudgets` first** (see "Added"). Without it, `helm upgrade` fails.
-- Code that reads the status of a refusal: a removed seat now gets 403 `seat_retired`, and a token from before a demotion gets 401 `token_out_of_date`. Both clients then exchange one time and try again.
+- Code that reads the status of a refusal: a removed seat now gets 403 `seat_retired`, and both clients return that error. A token from before a demotion gets 401 `token_out_of_date`, and both clients then exchange one time and try again.
 - A ticket that a member accepts is not read again. After a removal, a ticket that was already issued works until it ends: 5 minutes at most with the default lifetime.
 - The members and the directory can start in any order.
 - To go back, deploy v0.7.11. The stored rows stay as they are. The v0.7.11 charts have no disruption budget, so a drain can again stop more than one member. A v0.7.11 member drops the S3 deletes of compaction that still wait, and those objects stay in the bucket.
