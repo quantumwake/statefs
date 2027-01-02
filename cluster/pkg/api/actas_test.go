@@ -343,8 +343,12 @@ func TestExchangeActAsRefusesTenantItDidNotCreate(t *testing.T) {
 	signed := assertion.Sign(priv, "actas-ftenant-app", time.Now())
 	resp = call(t, ts, http.MethodPost, "/auth/token", "",
 		fmt.Sprintf(`{"assertion":%q,"tenant":"actas-ftenant-other","act_as":"actas-ftenant-admin"}`, signed))
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("act_as into a tenant this application did not create: %d, want 403", resp.StatusCode)
+	signedUnknown := assertion.Sign(priv, "actas-ftenant-app", time.Now())
+	unknown := call(t, ts, http.MethodPost, "/auth/token", "",
+		fmt.Sprintf(`{"assertion":%q,"tenant":"no-such-tenant","act_as":"actas-ftenant-admin"}`, signedUnknown))
+	if resp.StatusCode != http.StatusNotFound || unknown.StatusCode != http.StatusNotFound || bodyOf(t, resp) != bodyOf(t, unknown) {
+		t.Fatalf("act_as into a tenant this application did not create = %d %s, unknown tenant = %d %s",
+			resp.StatusCode, bodyOf(t, resp), unknown.StatusCode, bodyOf(t, unknown))
 	}
 }
 
@@ -568,13 +572,11 @@ func TestTicketFromActAsTokenCarriesActClaims(t *testing.T) {
 	}
 }
 
-// TestExchangeActAsTenantCheckFiresBeforeTheTarget: the review's finding
-// 4 — the earlier tenant-confinement test named a target the application
-// had not created either, so step 5 would have answered the same 403 and
-// the test could not tell which check fired. This one names the
-// application's OWN target with a tenant it did not create, so only step
-// 4 can refuse it, and asserts the wording that says so. Under a mutation
-// that drops the created-by check, step 6 answers 404 instead.
+// TestExchangeActAsTenantCheckFiresBeforeTheTarget names the application's
+// own target in a tenant this application did not create. That answer is
+// the same 404 as a tenant that does not exist. Dropping the created-by
+// check lets the membership lookup answer "not seated in that tenant",
+// and this comparison fails.
 func TestExchangeActAsTenantCheckFiresBeforeTheTarget(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 	priv, _, target := actAsFixture(t, ts, "actas-order-app")
@@ -587,12 +589,11 @@ func TestExchangeActAsTenantCheckFiresBeforeTheTarget(t *testing.T) {
 	signed := assertion.Sign(priv, "actas-order-app", time.Now())
 	resp := call(t, ts, http.MethodPost, "/auth/token", "",
 		fmt.Sprintf(`{"assertion":%q,"tenant":"actas-order-operator-t","act_as":%q}`, signed, target))
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("a tenant this application did not create = %d, want 403", resp.StatusCode)
-	}
-
-	if body := bodyOf(t, resp); !strings.Contains(body, "not a tenant this application created") {
-		t.Fatalf("refusal came from the wrong check: %s", body)
+	signedUnknown := assertion.Sign(priv, "actas-order-app", time.Now())
+	unknown := call(t, ts, http.MethodPost, "/auth/token", "",
+		fmt.Sprintf(`{"assertion":%q,"tenant":"no-such-tenant","act_as":%q}`, signedUnknown, target))
+	if resp.StatusCode != http.StatusNotFound || unknown.StatusCode != http.StatusNotFound || bodyOf(t, resp) != bodyOf(t, unknown) {
+		t.Fatalf("a tenant this application did not create = %d %s, unknown tenant = %d %s", resp.StatusCode, bodyOf(t, resp), unknown.StatusCode, bodyOf(t, unknown))
 	}
 }
 

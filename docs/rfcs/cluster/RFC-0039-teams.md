@@ -236,7 +236,7 @@ Keep one grant row per seat and namespace.
 
 Make each team a tenant, and share namespaces between tenants.
 
-The tenant wall is the hard boundary. The directory refuses a ticket for a namespace in another tenant (`identity.go`, `namespace not in your tenant`). Credentials stay bound to the tenant where they were minted (D-A7). A share across the wall needs a grant that crosses the wall. The wall exists to prevent this. Rejected.
+The tenant wall is the hard boundary. The directory answers a ticket for a namespace in another tenant as a namespace that is not pinned (`identity.go`). Credentials stay bound to the tenant where they were minted (D-A7). A share across the wall needs a grant that crosses the wall. The wall exists to prevent this. Rejected.
 
 ### Option C — Team tables and one resolver (adopted)
 

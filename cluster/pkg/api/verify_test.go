@@ -204,12 +204,10 @@ func TestVerify_ExpiredKey_Invalid(t *testing.T) {
 	}
 }
 
-// TestVerify_ForeignApplication_Refused: D-A6 refuses a SECOND
-// application naming the first application's agent under the second
-// application's own tenant (it did not create that identity), and D-A3
-// refuses the second application naming it under the FIRST application's
-// tenant (it did not create that tenant) — both 403, before either
-// reveals anything about the named identity.
+// TestVerify_ForeignApplication_Refused: a second application naming the
+// first application's agent under its own tenant gets the same text as a
+// name that does not exist. Naming that agent under the first
+// application's tenant gets the same text as a tenant that does not exist.
 func TestVerify_ForeignApplication_Refused(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 	tok1 := seatVerifyApp(t, ts, "vapp5a", "vtenant5a", []string{"tenant.create", "tenant.read", "member.create", "enroll.mint"})
@@ -219,19 +217,22 @@ func TestVerify_ForeignApplication_Refused(t *testing.T) {
 	message := []byte("cross app")
 	signature := wellFormedSignature()
 
-	// D-A6: app2 names an identity it did not create, in ITS OWN tenant.
 	resp := call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators/verify?tenant=vtenant5b", tok2,
 		verifyBody(base64.StdEncoding, "agent5", message, signature))
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("D-A6: app2 named app1's agent under its own tenant: %d, want 403", resp.StatusCode)
+	absent := call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators/verify?tenant=vtenant5b", tok2,
+		verifyBody(base64.StdEncoding, "no-such-person", message, signature))
+	if resp.StatusCode != http.StatusNotFound || absent.StatusCode != http.StatusNotFound || bodyOf(t, resp) != bodyOf(t, absent) {
+		t.Fatalf("an identity this application did not create = %d %s, absent = %d %s",
+			resp.StatusCode, bodyOf(t, resp), absent.StatusCode, bodyOf(t, absent))
 	}
 
-	// D-A3: app2 names the SAME agent under app1's tenant, which app2
-	// never created — confinedTenantSlug refuses before memberOf runs.
 	resp = call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators/verify?tenant=vtenant5a", tok2,
 		verifyBody(base64.StdEncoding, "agent5", message, signature))
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("D-A3: app2 named app1's tenant: %d, want 403", resp.StatusCode)
+	unknownTenant := call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators/verify?tenant=no-such-tenant", tok2,
+		verifyBody(base64.StdEncoding, "agent5", message, signature))
+	if resp.StatusCode != http.StatusNotFound || unknownTenant.StatusCode != http.StatusNotFound || bodyOf(t, resp) != bodyOf(t, unknownTenant) {
+		t.Fatalf("a tenant this application did not create = %d %s, unknown tenant = %d %s",
+			resp.StatusCode, bodyOf(t, resp), unknownTenant.StatusCode, bodyOf(t, unknownTenant))
 	}
 }
 

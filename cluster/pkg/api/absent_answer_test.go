@@ -7,11 +7,15 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/quantumwake/statefs/cluster/pkg/auth"
 )
 
 func answerOf(t *testing.T, ts *httptest.Server, method, path, tok, body string) (int, []byte) {
@@ -88,5 +92,45 @@ func TestAbsentAnswerMatchesAnotherOrganization(t *testing.T) {
 
 	if resp := call(t, ts, http.MethodDelete, "/api/v1/tenant/members/bob", alice, ""); resp.StatusCode != http.StatusOK {
 		t.Fatalf("delete bob: %d, want 200", resp.StatusCode)
+	}
+}
+
+// TestEmptyTenantIDDoesNotHideAPin keeps the caller-side conjunct of the
+// tenant wall. A legacy bearer carries no tenant id. A pin that has a
+// tenant and no owner stays reachable to that bearer. Dropping
+// id.TenantID != "" makes the same cordon answer 404, the missing-name
+// text, and this test fails.
+func TestEmptyTenantIDDoesNotHideAPin(t *testing.T) {
+	ts, ids, _ := identityHarness(t)
+	if resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants",
+		`{"slug":"acme","display_name":"Acme","admin":{"username":"alice","password":"s3cret"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("create acme: %d", resp.StatusCode)
+	}
+
+	if resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/namespaces?tenant=acme",
+		`{"namespace":"legacy-ns","scope":{}}`); resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("create legacy-ns: %d %s", resp.StatusCode, raw)
+	}
+
+	tenantID, owner, found, err := ids.NamespaceOwner(context.Background(), "legacy-ns")
+	if err != nil || !found || tenantID == "" || owner != nil {
+		t.Fatalf("owner record tenant %q owner %v found %v err %v", tenantID, owner, found, err)
+	}
+
+	minter := auth.NewJWT([]byte("test-secret"), nil)
+	tok, err := minter.Mint(auth.Claims{"sub": "legacy"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := answerOf(t, ts, http.MethodPost, "/api/v1/cluster/namespaces/legacy-ns/cordon", tok, "")
+	if code != http.StatusOK {
+		t.Fatalf("cordon legacy-ns: %d %s, want 200", code, body)
+	}
+
+	miss, missBody := answerOf(t, ts, http.MethodPost, "/api/v1/cluster/namespaces/no-such-ns/cordon", tok, "")
+	if miss != http.StatusNotFound || !bytes.Contains(missBody, []byte("namespace not pinned")) {
+		t.Fatalf("cordon no-such-ns: %d %s, want 404 namespace not pinned", miss, missBody)
 	}
 }

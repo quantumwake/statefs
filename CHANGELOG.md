@@ -5,6 +5,7 @@
 ### Fixed
 
 - A namespace of another organization answers as a namespace that is not pinned. A name that is not a member of this organization answers with the same text as a name that does not exist.
+- On the routes that look up a seat, an application that names an identity it did not create gets the same text as a name that does not exist. A tenant this application did not create answers as a tenant that does not exist.
 
 ## v0.7.11 (2026-12-31)
 

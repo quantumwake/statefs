@@ -606,7 +606,8 @@ func (s *Server) confinedTenantSlug(w http.ResponseWriter, r *http.Request, id a
 	}
 
 	if t.CreatedByMembershipID == nil || *t.CreatedByMembershipID != id.MembershipID {
-		writeError(w, http.StatusForbidden, "not a tenant this application created")
+		// The same answer as a tenant that does not exist.
+		writeError(w, http.StatusNotFound, "unknown tenant")
 		return postgres.Tenant{}, false
 	}
 
@@ -789,13 +790,12 @@ const (
 
 // memberOf resolves a username to its membership in the actor's tenant.
 // R6 (RFC-0019 §14 review): D-A6's naming check (applicationMayNameIdentity)
-// runs HERE, between the identity lookup and the membership lookup — 403
-// before 404, so a confined application naming a foreign identity is
-// refused before memberOf reveals whether it even has a seat here — the
-// single place every mint route (handleAuthenticators, handleEnrollTokens,
-// sponsorMembership) that used to call applicationMayName separately now
-// gets the check for free. The operator and a tenant admin's own calls are
-// untouched (applicationMayNameIdentity is a no-op unless confinedApplication).
+// runs HERE, between the identity lookup and the membership lookup. An
+// identity this application did not create answers as a name that does
+// not exist. An identity it created and that is now seated elsewhere
+// stays the 403 of that rule. The operator and a tenant admin's own calls
+// are untouched (applicationMayNameIdentity is a no-op unless
+// confinedApplication).
 //
 // live: liveSeatOnly refuses a RETIRED
 // seat (404, "not a live member") in the same place every other refusal
@@ -820,6 +820,11 @@ func (s *Server) memberOf(w http.ResponseWriter, r *http.Request, a actor, usern
 	}
 
 	if err := s.applicationMayNameIdentity(r.Context(), a, id); err != nil {
+		if errors.Is(err, errApplicationForeignIdentity) {
+			writeError(w, http.StatusNotFound, "unknown identity")
+			return postgres.Membership{}, false
+		}
+
 		s.writeStoreRefusal(w, r, err)
 		return postgres.Membership{}, false
 	}

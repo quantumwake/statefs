@@ -520,9 +520,13 @@ func TestPermissionMatrix(t *testing.T) {
 		t.Errorf("appForeign seated alice (an identity it did not create) as admin: %d, want 403", resp.StatusCode)
 	}
 
-	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/enroll-tokens?tenant=app-foreign-own", appForeign,
-		`{"username":"alice","caps":["manage"]}`); resp.StatusCode != http.StatusForbidden {
-		t.Errorf("appForeign minted an enrollment token onto alice: %d, want 403", resp.StatusCode)
+	enroll := call(t, ts, http.MethodPost, "/api/v1/tenant/enroll-tokens?tenant=app-foreign-own", appForeign,
+		`{"username":"alice","caps":["manage"]}`)
+	absent := call(t, ts, http.MethodPost, "/api/v1/tenant/enroll-tokens?tenant=app-foreign-own", appForeign,
+		`{"username":"no-such-person","caps":["manage"]}`)
+	if enroll.StatusCode != http.StatusNotFound || absent.StatusCode != http.StatusNotFound || bodyOf(t, enroll) != bodyOf(t, absent) {
+		t.Errorf("enrollment onto an identity this application did not create = %d %s, absent = %d %s",
+			enroll.StatusCode, bodyOf(t, enroll), absent.StatusCode, bodyOf(t, absent))
 	}
 }
 
