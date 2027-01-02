@@ -205,3 +205,62 @@ run "members_need_enough_nodes" {
 
   expect_failures = [var.node_count]
 }
+
+run "live_tail_and_query_cache_are_on" {
+  command = plan
+
+  variables {
+  }
+
+  assert {
+    condition     = module.install.statefs_values.group.limits.eventsMaxStreams == 256
+    error_message = "the members serve the live tail: 256 streams each"
+  }
+
+  assert {
+    condition     = module.install.statefs_values.directory.query.cacheDir == "/cache" && module.install.statefs_values.directory.query.cacheSize == "8Gi"
+    error_message = "the query service has its block cache at /cache, 8Gi"
+  }
+}
+
+run "live_tail_and_query_cache_can_be_off" {
+  command = plan
+
+  variables {
+    live_tail_streams = 0
+    query_cache_size  = ""
+  }
+
+  assert {
+    condition     = module.install.statefs_values.group.limits.eventsMaxStreams == 0
+    error_message = "live_tail_streams = 0 leaves the live tail off"
+  }
+
+  assert {
+    condition     = module.install.statefs_values.directory.query.cacheDir == ""
+    error_message = "query_cache_size = \"\" leaves the block cache off"
+  }
+}
+
+run "the_cache_size_reaches_the_chart" {
+  command = plan
+
+  variables {
+    query_cache_size = "512Mi"
+  }
+
+  assert {
+    condition     = module.install.statefs_values.directory.query.cacheSize == "512Mi"
+    error_message = "query_cache_size sets the size limit of the cache volume"
+  }
+}
+
+run "a_bad_cache_size_is_refused" {
+  command = plan
+
+  variables {
+    query_cache_size = "8G"
+  }
+
+  expect_failures = [var.query_cache_size]
+}

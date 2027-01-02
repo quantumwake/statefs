@@ -216,6 +216,26 @@ variable "statefs_chart" {
   default     = null
 }
 
+variable "live_tail_streams" {
+  description = "Live tails that one member serves at once. 0 leaves the route off, and clients poll."
+  type        = number
+  default     = 256
+  validation {
+    condition     = var.live_tail_streams >= 0 && floor(var.live_tail_streams) == var.live_tail_streams
+    error_message = "live_tail_streams is a whole number, 0 or more."
+  }
+}
+
+variable "query_cache_size" {
+  description = "Size limit of the volume of the query service block cache, an emptyDir at /cache, for example 8Gi. The service does not keep the cache under it: a larger cache can make Kubernetes restart the query pod. \"\" turns the cache off."
+  type        = string
+  default     = "8Gi"
+  validation {
+    condition     = can(regex("^([1-9][0-9]*(Mi|Gi))?$", var.query_cache_size))
+    error_message = "query_cache_size is a size such as 8Gi or 512Mi, or \"\"."
+  }
+}
+
 variable "extra_values" {
   description = "More values files (YAML strings) for the statefs chart, applied last."
   type        = list(string)
