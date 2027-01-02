@@ -658,6 +658,23 @@ func (s *Server) handleRoute(w http.ResponseWriter, r *http.Request) {
 	if !byTicket && !s.authorizeRead(w, r) {
 		return
 	}
+
+	// The seat is read before the name. A grant ticket keeps the path
+	// below. A demoted token is 401 for every name, so the client
+	// exchanges once. A removed seat stays the 404 of a name that is not
+	// pinned. A failed lookup is 500.
+	if !byTicket {
+		wrote, closed := s.holdSeat(w, r)
+		if wrote {
+			return
+		}
+
+		if closed {
+			writeError(w, http.StatusNotFound, "namespace not pinned")
+			return
+		}
+	}
+
 	nodeID, ok, err := s.dir.Lookup(r.Context(), namespace)
 	if err != nil {
 		s.log.Error("route lookup failed", "namespace", namespace, "error", err)
@@ -677,18 +694,9 @@ func (s *Server) handleRoute(w http.ResponseWriter, r *http.Request) {
 	// gets, so the route cannot be used to tell "not yours" from "not
 	// there". Operator credentials and legacy tenant-less tokens pass, as
 	// they do on the named-namespace route.
-	if !byTicket {
-		// A demotion is 401, so the client exchanges once. A removed seat
-		// stays the 404 of a name that is not pinned. A failed lookup is 500.
-		wrote, closed := s.holdSeat(w, r)
-		if wrote {
-			return
-		}
-
-		if closed || !s.tenantMayRoute(r, namespace) {
-			writeError(w, http.StatusNotFound, "namespace not pinned")
-			return
-		}
+	if !byTicket && !s.tenantMayRoute(r, namespace) {
+		writeError(w, http.StatusNotFound, "namespace not pinned")
+		return
 	}
 
 	// The trash wall (trash.go): a deleted namespace routes only for its
