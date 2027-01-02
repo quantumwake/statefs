@@ -14,6 +14,7 @@
 ### Changed
 
 - **The Terraform install turns on the live tail and the query cache.** Before, it set neither: the members left the live-tail route off, and the query service had no block cache, so a query with `positions` could not run. Two new variables, in both roots: `live_tail_streams` (default `256`, `0` turns it off) and `query_cache_size` (default `"8Gi"`, `""` turns it off). `query_cache_size` is the size limit of the cache volume. The service does not keep the cache under it, so a larger cache can make Kubernetes restart the query pod. `deploy/terraform/check.sh` asserts both.
+- `statefs-clusters setup --advanced` asks for both settings, `live_tail_streams` and `query_cache_size`, and writes them into the files of the install.
 - **On an existing install, the next `terraform apply` restarts each member and the query pod**, because their settings change.
 - **The Terraform install needs Terraform 1.11.4 or later.** `versions.tf` permitted 1.11.0, and the plan tests of `deploy/terraform/check.sh` failed on 1.11.0 to 1.11.4. Two faults:
   - The check that `oidc` scopes include `openid` read `var.oidc.cli_scope` when `oidc` is null. Terraform 1.11 evaluates both sides of `||` (1.12 stops after a true left side), so that failed on 1.11. It reads the scopes with `try()` now.

@@ -465,3 +465,11 @@ func TestScanVariablesFindsObjects(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryCacheSizeIsCheckedAsInTerraform(t *testing.T) {
+	for v, ok := range map[string]bool{"": true, "8Gi": true, "512Mi": true, "0Gi": false, "8G": false, "8 Gi": false, "8Gi\n": false} {
+		if got := checkCacheSize(v, nil) == nil; got != ok {
+			t.Errorf("checkCacheSize(%q) accepted = %v, want %v", v, got, ok)
+		}
+	}
+}

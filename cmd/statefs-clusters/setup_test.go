@@ -67,6 +67,8 @@ func allOnSets(cloud string) []string {
 		"members=4",
 		"node_count=5",
 		"member_storage=40Gi",
+		"live_tail_streams=0",
+		"query_cache_size=16Gi",
 		"statefs_chart=/charts/statefs",
 		"extra_values=a: 1",
 		"db_max_open_conns=5",
