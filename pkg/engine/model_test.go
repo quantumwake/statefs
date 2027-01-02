@@ -347,6 +347,11 @@ func TestModel(t *testing.T) {
 func modelRound(t *testing.T, e *Engine, model [][]modelNamespace, retained bool, rng *rand.Rand) {
 	t.Helper()
 	stop := make(chan struct{})
+	// reliefTurn stops the age sweep when a writer did its part and the
+	// relief sealed nothing yet. The sweep rotates every old segment, and a
+	// sealer that keeps up with it leaves nothing for the relief: the writers
+	// then waited for it until the deadline, in an engine that was well.
+	var reliefTurn atomic.Bool
 	var background, writers sync.WaitGroup
 	background.Go(func() { fastRelief(e, stop) })
 	background.Go(func() {
@@ -355,7 +360,9 @@ func modelRound(t *testing.T, e *Engine, model [][]modelNamespace, retained bool
 			case <-stop:
 				return
 			case <-time.After(40 * time.Millisecond):
-				e.sweepAgedSegments(context.Background())
+				if !reliefTurn.Load() {
+					e.sweepAgedSegments(context.Background())
+				}
 			}
 		}
 	})
@@ -389,6 +396,9 @@ func modelRound(t *testing.T, e *Engine, model [][]modelNamespace, retained bool
 			for i := 0; i < 100 || e.WriteBudgetStats().PressureSeals == 0; i++ {
 				if failed.Load() || time.Now().After(deadline) {
 					return
+				}
+				if i >= 100 {
+					reliefTurn.Store(true)
 				}
 				slot := ops.rng.Intn(len(model[w]))
 				report(ops.step(&model[w][slot], slot < pinned))
