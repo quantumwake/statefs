@@ -293,3 +293,36 @@ func TestSeatNowDeletedKey(t *testing.T) {
 		t.Fatalf("a deleted key read the seat %d times, want 1", got)
 	}
 }
+
+// TestSeatNowActAsDeletedKey: a deleted application key ends the act_as
+// tokens it minted. The same token is admitted while the key is there.
+func TestSeatNowActAsDeletedKey(t *testing.T) {
+	ts, ids, _ := identityHarness(t)
+	priv, tenant, target := actAsFixture(t, ts, "key-act")
+	signed := assertion.Sign(priv, "key-act", time.Now())
+	tok, _ := exchange(t, ts, fmt.Sprintf(`{"assertion":%q,"tenant":%q,"act_as":%q}`, signed, tenant, target), http.StatusOK)
+	status, raw := readBody(t, call(t, ts, http.MethodGet, "/api/v1/tenant/members", tok, ""))
+	if status != http.StatusOK {
+		t.Fatalf("a live act_as token: %d %s", status, raw)
+	}
+
+	var identityID, authID string
+	for id, a := range ids.auths {
+		if a.Username == "key-act" && a.Kind == "public_key" {
+			identityID, authID = a.IdentityID, id
+		}
+	}
+
+	if authID == "" {
+		t.Fatal("no key for key-act")
+	}
+
+	if ok, err := ids.DeleteAuthenticator(context.Background(), identityID, authID); err != nil || !ok {
+		t.Fatalf("delete key: %v %v", ok, err)
+	}
+
+	status, raw = readBody(t, call(t, ts, http.MethodGet, "/api/v1/tenant/members", tok, ""))
+	if status != http.StatusUnauthorized || !strings.Contains(raw, "token_out_of_date") {
+		t.Fatalf("a deleted key on act_as: %d %s, want 401 token_out_of_date", status, raw)
+	}
+}

@@ -86,9 +86,9 @@ type Identity struct {
 	Actor           string `json:"-"`
 	ActorMembership string `json:"-"`
 
-	// JTI is the id of this acting token. A cluster seat's request reads
-	// the key that minted the token when JTI is set. Empty when the token
-	// carries no jti claim.
+	// JTI is the id of this acting token. A cluster seat's request, and an
+	// act_as token, read the key that minted the token when JTI is set.
+	// Empty when the token carries no jti claim.
 	JTI string `json:"-"`
 
 	// Via says how the acting token was obtained when that limits what it

@@ -265,7 +265,7 @@ func (s *Server) sessionDenial(ctx context.Context, id auth.Identity) *denial {
 }
 
 // seatMemo keeps one seat answer for one request. Several walls may ask.
-// The store is read once.
+// The check runs once.
 type seatMemo struct {
 	mu   sync.Mutex
 	have bool
@@ -298,11 +298,17 @@ func seatMemoKeyOf(id auth.Identity) string {
 // (403 seat_retired). A token that says administrator, while the seat is
 // live and is not an administrator now, is out of date (401 token_out_of_date).
 // A cluster seat is read the same way. An act_as token also reads the
-// application's seat and its act_as right. A cluster token that names its
-// issue is out of date when that key is gone or no longer covers the token.
+// application's seat, its act_as right, and the key that minted it.
+// A cluster token that names its issue is out of date when that key is
+// gone, disabled, or no longer covers the token. An act_as token carries
+// the target seat's caps, so the key's scopes are not compared to them.
+// A deleted or disabled key still ends that token.
 // With no identity store the caller is not refused. A failed lookup is a
 // denial that carries the error, so the caller answers 500.
-// One request reads the seat once.
+// A seat of a tenant is one read. An act_as token is four reads when its
+// issue row is present: the two seats, the issue and the key. A cluster
+// seat is three: the seat, the issue and the key. No jti means the key
+// is not read. A missing issue row stops before the key list.
 func (s *Server) seatNow(ctx context.Context, id auth.Identity) *denial {
 	if s.identity == nil {
 		return nil
@@ -345,13 +351,17 @@ func (s *Server) seatNowOnce(ctx context.Context, id auth.Identity) *denial {
 	}
 
 	if id.ActorMembership != "" {
-		if d := s.applicationSeatNow(ctx, id.ActorMembership); d != nil {
+		app, d := s.applicationSeatNow(ctx, id.ActorMembership)
+		if d != nil {
 			return d
 		}
+
+		// The key belongs to the application, not to the target person.
+		return s.clusterKeyNow(ctx, id, app.IdentityID)
 	}
 
 	if id.TenantSlug == postgres.ClusterTenantSlug {
-		return s.clusterKeyNow(ctx, id)
+		return s.clusterKeyNow(ctx, id, id.IdentityID)
 	}
 
 	return nil
@@ -360,33 +370,41 @@ func (s *Server) seatNowOnce(ctx context.Context, id auth.Identity) *denial {
 // applicationSeatNow reads the application named by an act_as token.
 // A missing or retired application seat holds nothing. A live seat that
 // no longer holds act_as is out of date, so the client exchanges again.
-func (s *Server) applicationSeatNow(ctx context.Context, membershipID string) *denial {
+// The membership is the application's, so the key check can list that
+// identity's authenticators.
+func (s *Server) applicationSeatNow(ctx context.Context, membershipID string) (postgres.Membership, *denial) {
 	m, err := s.identity.MembershipByID(ctx, membershipID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return retiredSeat()
+			return postgres.Membership{}, retiredSeat()
 		}
 
-		return &denial{err: err}
+		return postgres.Membership{}, &denial{err: err}
 	}
 
 	if m.RetiredAt != nil || m.TenantSlug != postgres.ClusterTenantSlug {
-		return retiredSeat()
+		return postgres.Membership{}, retiredSeat()
 	}
 
 	if !m.ActAs {
-		return tokenOutOfDate()
+		return postgres.Membership{}, tokenOutOfDate()
 	}
 
-	return nil
+	return m, nil
 }
 
-// clusterKeyNow reads the key behind a cluster token that names its issue.
+// clusterKeyNow reads the key behind a token that names its issue.
+// ownerID is the identity that holds the key: the cluster seat itself,
+// or the application that minted an act_as token.
 // A missing issue row does not refuse: the exchange still returns the token
 // when the session log fails. An empty authenticator id means the key was
-// removed. Caps that no longer cover the token make it out of date.
+// removed. A disabled key is out of date.
+// A cluster token carries the key's caps, so caps that no longer cover
+// the token make it out of date. An act_as token carries the target
+// seat's caps, which are not the key's scopes, so that comparison does
+// not apply to it.
 // A token with no jti does not name a key, so this check does not see it.
-func (s *Server) clusterKeyNow(ctx context.Context, id auth.Identity) *denial {
+func (s *Server) clusterKeyNow(ctx context.Context, id auth.Identity, ownerID string) *denial {
 	if id.JTI == "" {
 		return nil
 	}
@@ -404,7 +422,7 @@ func (s *Server) clusterKeyNow(ctx context.Context, id auth.Identity) *denial {
 		return tokenOutOfDate()
 	}
 
-	list, err := s.identity.ListAuthenticators(ctx, id.IdentityID)
+	list, err := s.identity.ListAuthenticators(ctx, ownerID)
 	if err != nil {
 		return &denial{err: err}
 	}
@@ -414,7 +432,11 @@ func (s *Server) clusterKeyNow(ctx context.Context, id auth.Identity) *denial {
 			continue
 		}
 
-		if a.DisabledAt != nil || !capsCover(a.Caps, id.Caps) {
+		if a.DisabledAt != nil {
+			return tokenOutOfDate()
+		}
+
+		if id.ActorMembership == "" && !capsCover(a.Caps, id.Caps) {
 			return tokenOutOfDate()
 		}
 

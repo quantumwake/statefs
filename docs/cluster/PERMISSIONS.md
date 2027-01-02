@@ -353,8 +353,10 @@ A namespace's `scope` is a JSON object. Two mechanisms use it:
    ticket, a purge and the allowed kinds answer 403 `seat_retired`. A
    token made before a demotion answers 401 `token_out_of_date`, and the
    client exchanges once. An application seat is read the same way. An
-   act_as token is also read against the application's seat and its
-   act_as right. Each of these requests reads the seat once.
+   act_as token is also read against the application's seat, its act_as
+   right, and the key that minted it. A deleted or disabled key ends that
+   token. A seat of a tenant is one read. An act_as token is four reads
+   when its issue row is present. A cluster seat is three.
    Code: `seatNow` and `holdSeat` (`sponsors.go`), the route (`server.go`),
    the record (`namespaces.go`), `answerSeat` on the members, the grants,
    the ticket, a purge and the allowed kinds. Test: `seatnow_test.go`.
