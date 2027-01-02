@@ -155,7 +155,7 @@ func (s *Server) handleNamespaceIndexes(w http.ResponseWriter, r *http.Request) 
 	}
 
 	ns := r.PathValue("ns")
-	if claims != nil && !s.bearerOwnsNamespace(w, r, ns, claims) {
+	if claims != nil && !s.bearerOwnsNamespace(w, r, ns, claims, false) {
 		return
 	}
 
@@ -999,7 +999,12 @@ func (s *Server) handleNamespaceIndexesDetail(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if !ok || (!operator && !s.namespaceReadableByBearer(r, meta)) {
+	wrote, closed := s.holdSeat(w, r)
+	if wrote {
+		return
+	}
+
+	if !ok || (!operator && (closed || !s.namespaceReadableByBearer(r, meta))) {
 		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return
 	}

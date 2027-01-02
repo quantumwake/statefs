@@ -68,7 +68,7 @@ func (s *Server) changeIndexDeclaration(w http.ResponseWriter, r *http.Request, 
 	}
 
 	ns := r.PathValue("ns")
-	if claims != nil && !s.bearerOwnsNamespace(w, r, ns, claims) {
+	if claims != nil && !s.bearerOwnsNamespace(w, r, ns, claims, false) {
 		return
 	}
 
@@ -304,7 +304,12 @@ func (s *Server) handleNamespaceColumns(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if !ok || (!s.isOperatorCaller(r) && s.bearerClaims(r) != nil && !s.namespaceReadableByBearer(r, meta)) {
+	wrote, closed := s.holdSeat(w, r)
+	if wrote {
+		return
+	}
+
+	if !ok || (!s.isOperatorCaller(r) && s.bearerClaims(r) != nil && (closed || !s.namespaceReadableByBearer(r, meta))) {
 		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return
 	}

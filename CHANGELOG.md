@@ -45,6 +45,9 @@ The first release of the Python client since 0.5.0. It has every client change u
 
 - `pip install --upgrade statefs-client`. Python 3.11 or later, as before.
 - `positions` needs the query service of v0.7.11. With an earlier one, the client raises `PositionsUnsupportedError`.
+### Fixed
+
+- A removed seat holds nothing. The members, the grants, the ticket, a purge and the allowed kinds answer 403 `seat_retired`. The route and the record answer 404. A token made before a demotion answers 401 `token_out_of_date`, and the client exchanges once. An application seat is read the same way. An act_as token is also read against the application's seat, its act_as right, and the key that minted it. A deleted or disabled key ends that token. `POST /auth/introspect` answers `active` false for a token the directory refuses. A seat of a tenant is one read. An act_as token is four reads when its issue row is present: the two seats, the issue and the key. A cluster seat is three: the seat, the issue and the key.
 
 ## v0.7.11 (2026-12-31)
 

@@ -317,12 +317,18 @@ func (s *Server) handleNamespaceRestore(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if s.answerSeat(w, r) {
+		return
+	}
+
 	ns := r.PathValue("ns")
 	if _, ok := s.trashedForCaller(w, r, ns); !ok {
 		return
 	}
 
-	if !s.mayDeleteNamespace(w, r, ns, claims) {
+	// A caller who can see the name and may not restore it gets the same
+	// 404 as a name that is not in the trash.
+	if !s.mayDeleteNamespace(w, r, ns, claims, true) {
 		return
 	}
 
@@ -363,8 +369,9 @@ func (s *Server) restoreFromTrash(w http.ResponseWriter, r *http.Request, ns str
 
 // mayPurgeNamespace is purge now's rule: the operator, or an admin seat
 // holding manage. Never the owner alone — purge cannot be undone, and the
-// owner's undo-able delete already covers "I want it gone". Refusals are
-// already written.
+// owner's undo-able delete already covers "I want it gone". The handler
+// reads the seat first (handleNamespacePurge), so is_admin here is the
+// live seat. Refusals are already written.
 func (s *Server) mayPurgeNamespace(w http.ResponseWriter, r *http.Request, claims map[string]any) bool {
 	if claims == nil {
 		return true
@@ -386,6 +393,10 @@ func (s *Server) mayPurgeNamespace(w http.ResponseWriter, r *http.Request, claim
 func (s *Server) handleNamespacePurge(w http.ResponseWriter, r *http.Request) {
 	claims, ok := s.namespaceWritePlane(w, r)
 	if !ok || !s.scopesEnabled(w) || !s.trashEnabled(w) {
+		return
+	}
+
+	if s.answerSeat(w, r) {
 		return
 	}
 

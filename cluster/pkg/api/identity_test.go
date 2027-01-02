@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"crypto/ed25519"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -36,12 +37,14 @@ type fakeIdentity struct {
 	tenants     map[string]postgres.Tenant     // slug -> tenant
 	identities  map[string]postgres.Identity   // username -> identity
 	memberships map[string]postgres.Membership // id -> membership
-	auths       map[string]fakeAuth            // id -> authenticator (+material)
-	grants      map[string]string              // membershipID|ns -> access
-	grantKinds  map[string][]string            // membershipID|ns -> by_grant kinds (RFC-0035)
-	enroll      map[string]fakeEnroll          // hash -> token
-	owners      map[string][2]string           // ns -> {tenantID, ownerMembershipID}
-	names       map[string]string              // ns -> display name
+	byIDReads   int
+	byIDErr     error
+	auths       map[string]fakeAuth   // id -> authenticator (+material)
+	grants      map[string]string     // membershipID|ns -> access
+	grantKinds  map[string][]string   // membershipID|ns -> by_grant kinds (RFC-0035)
+	enroll      map[string]fakeEnroll // hash -> token
+	owners      map[string][2]string  // ns -> {tenantID, ownerMembershipID}
+	names       map[string]string     // ns -> display name
 	// createdBy mirrors created_by_membership_id (RFC-0019 amendment,
 	// application-managed namespaces): ns -> the creating application's
 	// membership id; absent = operator-created (nil on the wire).
@@ -563,12 +566,25 @@ func (f *fakeIdentity) AddMembership(_ context.Context, identityID, tenantID str
 }
 
 func (f *fakeIdentity) MembershipByID(_ context.Context, id string) (postgres.Membership, error) {
+	f.byIDReads++
+	if f.byIDErr != nil {
+		return postgres.Membership{}, f.byIDErr
+	}
+
 	m, ok := f.memberships[id]
 	if !ok {
-		return postgres.Membership{}, fmt.Errorf("unknown membership")
+		return postgres.Membership{}, fmt.Errorf("membership lookup: %w", sql.ErrNoRows)
 	}
 
 	return m, nil
+}
+
+// putLiveSeat stores a live seat for a token minted without the member
+// routes. The tenant wall harness uses it.
+func (f *fakeIdentity) putLiveSeat(id, tenantID string, admin bool) {
+	f.memberships[id] = postgres.Membership{
+		ID: id, IdentityID: "i-" + id, Username: id, TenantID: tenantID, IsAdmin: admin,
+	}
 }
 
 func (f *fakeIdentity) MembershipOf(_ context.Context, identityID, tenantID string) (postgres.Membership, bool, error) {
@@ -895,6 +911,15 @@ func (f *fakeIdentity) DeleteAuthenticator(_ context.Context, identityID, id str
 	}
 
 	delete(f.auths, id)
+	// Postgres sets authenticator_id NULL when the key row goes (ON DELETE
+	// SET NULL). A later TokenCredential then sees an empty id.
+	for i, ss := range f.sessions {
+		if ss.AuthenticatorID != nil && *ss.AuthenticatorID == id {
+			ss.AuthenticatorID = nil
+			f.sessions[i] = ss
+		}
+	}
+
 	return true, nil
 }
 

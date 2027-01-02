@@ -494,8 +494,9 @@ var mxOps = []mxOp{
 // mxNotApplicable lists every actor × situation the matrix does not run,
 // with the reason. A combination is run or listed here; nothing else.
 var mxNotApplicable = map[string]string{
-	"op/mine":  "the operator holds no identity, so no namespace is its own",
-	"app/mine": "an application holds no tenant seat, so it owns no namespace; what it made is the appMade cell",
+	"op/mine":     "the operator holds no identity, so no namespace is its own",
+	"app/mine":    "an application holds no tenant seat, so it owns no namespace; what it made is the appMade cell",
+	"oldApp/mine": "a removed application holds no tenant seat, so it owns no namespace",
 }
 
 // mxIsolationExceptions are routes whose documented answer gives a 2xx to
