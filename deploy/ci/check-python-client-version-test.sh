@@ -45,6 +45,19 @@ echo "notes" > "$origin/clients/python/README.md"
 commit "readme"
 expect pass "only the README changed"
 
+echo 'dependencies = ["x"]' >> "$origin/clients/python/pyproject.toml"
+commit "a dependency"
+expect fail "only a dependency changed after the tag"
+
+set_version 1.0.0
+printf '[tool.x]\nversion = "9.9"\n' >> "$origin/clients/python/pyproject.toml"
+commit "a second version line"
+expect fail "two version lines"
+
+set_version 1.0.0
+commit "one version line again"
+expect pass "the package is the tag again"
+
 echo "b = 1" > "$origin/clients/python/statefs_client/b.py"
 commit "new module"
 expect fail "the package changed after the tag"

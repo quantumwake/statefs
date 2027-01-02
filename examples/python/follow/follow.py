@@ -3,9 +3,10 @@
 A follower keeps a cursor: the position of the next row it has not seen.
 It opens a live tail at the cursor, handles each batch of rows as it
 lands, and saves the cursor to a file after each batch. A member with no
-live tail is polled: read the head, then the rows up to it. Stop it at any time; the next run starts at the saved
-cursor, so no row is skipped. A stop between handling a batch and saving
-the cursor makes the next run handle that batch again.
+live tail is polled: read the head, then the rows up to it. Stop it at any
+time; the next run starts at the saved cursor, so no row is skipped. A stop
+between handling a batch and saving the cursor makes the next run handle
+that batch again.
 
     python follow.py create                   # prints a new namespace id
     python follow.py write  <ns> --rows 20    # appends 20 rows, one at a time
@@ -24,7 +25,10 @@ import time
 
 import requests
 
-from statefs_client import AuthError, Client, EventsUnsupportedError, StatefsError
+from statefs_client import AuthError, Client, EventsUnsupportedError, NotServableError, StatefsError
+
+MAX_FAILURES = 8    # failures in a row, with no new row between them
+MAX_WAIT = 30.0     # seconds between two attempts
 
 
 def load_cursor(path: str) -> int:
@@ -51,7 +55,7 @@ def handle(position: int, row: dict) -> None:
 
 def temporary(err: Exception) -> bool:
     """A cut stream, a busy member or a lost connection: try again later."""
-    if isinstance(err, AuthError):
+    if isinstance(err, (AuthError, NotServableError)):
         return False
 
     status = getattr(err, "status", None)
@@ -93,9 +97,12 @@ def follow(c: Client, ns: str, cursor_file: str, stop_at, interval: float, poll:
     cursor = load_cursor(cursor_file)
     print(f"following {ns} from position {cursor}", flush=True)
     step = poll_once if poll else tail_once
+    failures = 0
     while stop_at is None or cursor < stop_at:
+        before = cursor
         try:
             cursor = step(c, ns, cursor, cursor_file, stop_at)
+            failures = 0
         except EventsUnsupportedError:
             print("this member has no live tail; polling", flush=True)
             step = poll_once
@@ -103,11 +110,14 @@ def follow(c: Client, ns: str, cursor_file: str, stop_at, interval: float, poll:
         except (StatefsError, requests.RequestException) as err:
             if not temporary(err):
                 raise
-            print(f"trying again: {err}", flush=True)
             # The rows handled before the error are in the saved cursor.
             cursor = load_cursor(cursor_file)
+            failures = 1 if cursor != before else failures + 1
+            if failures >= MAX_FAILURES:
+                raise
+            print(f"trying again: {err}", flush=True)
         if stop_at is None or cursor < stop_at:
-            time.sleep(interval)
+            time.sleep(min(interval * 2 ** failures, max(interval, MAX_WAIT)))
     print(f"stopped at position {cursor}; saved to {cursor_file}")
     return cursor
 

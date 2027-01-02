@@ -16,8 +16,8 @@ remote=${REMOTE:-origin}
 package=(clients/python/statefs_client clients/python/pyproject.toml)
 
 version=$(git show HEAD:clients/python/pyproject.toml | sed -n 's/^version = "\(.*\)"$/\1/p')
-if [ -z "$version" ]; then
-  echo "::error::no version line in clients/python/pyproject.toml" >&2
+if [ -z "$version" ] || [ "$(wc -l <<<"$version")" -ne 1 ]; then
+  echo "::error::there must be exactly one version line in clients/python/pyproject.toml" >&2
   exit 1
 fi
 tag=py-v$version

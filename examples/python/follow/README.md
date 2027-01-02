@@ -6,7 +6,7 @@ A follower keeps a cursor: the position of the next row it has not seen. This ex
 2. Handles each row of the batch.
 3. Saves the cursor to a JSON file. It writes a new file and renames it over the old one, so a crash never leaves half a file.
 
-The member ends each live tail after some minutes. The example then opens the next one at the cursor. After a cut stream or a busy member, it tries again from the saved cursor.
+The member ends each live tail after some minutes. The example then opens the next one at the cursor. After a cut stream or a busy member, it tries again from the saved cursor, and it waits longer after each failure. It stops with the error after 8 failures in a row with no new row.
 
 Stop the follower at any time. The next run reads the saved cursor and starts there, so no row is skipped. If the process stops after it handles a batch but before it saves the cursor, the next run handles that batch again. Make `handle` safe to run twice on the same row, or save the cursor in the same place as the result of `handle`.
 
