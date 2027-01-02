@@ -132,7 +132,7 @@ Each reader holds a live tail on a namespace. When a row lands, the member sends
 | [`cluster/`](../cluster) | The directory: placement, routing, failover, identity, the token exchange, ticket minting. The binary: [`statefs-node-cluster`](../cluster/cmd/statefs-node-cluster/README.md). |
 | [`replication/`](../replication), [`coord/`](../coord) | The primary-to-replica log feed and the group vocabulary it shares. |
 | [`query/`](../query) | The query service: server-side DuckDB over a namespace. The binary: [`statefs-query`](../query/cmd/statefs-query/README.md). |
-| [`proxy/`](../proxy) | The stream proxy: one upstream tail, many viewers. The binary: [`statefs-proxy`](../proxy/cmd/statefs-proxy/README.md). |
+| [`proxy/`](../proxy) | The stream proxy: one upstream tail, many viewers. The binary: [`statefs-proxy`](../proxy/cmd/statefs-proxy/README.md). **Status: built, off by default, not for production use.** [RFC-0043](rfcs/cluster/RFC-0043-multiplexed-streams-between-proxy-and-member.md) replaces the upstream hop. |
 | [`cmd/`](../cmd) | [`statefs-localdev-idp`](../cmd/statefs-localdev-idp/README.md), a mock identity provider for local development only. |
 | [`stats/`](../stats) | Per-component metrics over gRPC and HTTP. |
 | [`client/`](../client), [`clients/python`](../clients/python) | The Go and Python SDKs. |

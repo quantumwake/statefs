@@ -1,5 +1,7 @@
 # statefs-proxy: the stream proxy
 
+**Status: built, off by default, not for production use.** [RFC-0043](../../../docs/rfcs/cluster/RFC-0043-multiplexed-streams-between-proxy-and-member.md) replaces its upstream hop. No public image is published until RFC-0043 is built.
+
 `statefs-proxy` serves the live tail of a namespace to many viewers from one upstream tail. It keeps one live tail per namespace open to the member that serves it and fans the rows out to every viewer watching. Viewers see the same route and the same ticket check a member has (`GET /api/v1/state/{ns}/events`). A late joiner is backfilled first. It runs as a pod (the `statefs-proxy` chart), in front of the members, so that many browser tabs or agents watching one namespace cost the member one stream instead of many.
 
 ## How it authenticates
