@@ -227,7 +227,7 @@ func (s *Server) handleApplicationNamespaceCreate(w http.ResponseWriter, r *http
 	out["display_name"] = req.DisplayName
 	out["created_by_membership_id"] = a.MembershipID
 
-	s.log.Info("application namespace created", "namespace", namespace, "tenant", a.tenant.Slug, "application", a.Username)
+	s.logChange(r, "application namespace created", seatChanger(a), "namespace", namespace, "application", a.Username)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -422,6 +422,7 @@ func (s *Server) handleApplicationNamespacePatch(w http.ResponseWriter, r *http.
 		return
 	}
 
+	s.logChange(r, "application namespace updated", seatChanger(a), "namespace", ns)
 	writeJSON(w, http.StatusOK, meta)
 }
 

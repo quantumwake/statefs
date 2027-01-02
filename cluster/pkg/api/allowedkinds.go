@@ -87,7 +87,7 @@ func (s *Server) setAllowedKinds(w http.ResponseWriter, r *http.Request, by kind
 	}
 
 	s.RecordEvent("warn", "", "namespace-allowed-kinds", "namespace "+by.ns+" allowed kinds "+what+" by "+by.who)
-	s.log.Info("namespace allowed kinds "+what, "namespace", by.ns, "by", by.who, "rules", rules)
+	s.logChange(r, "namespace allowed kinds "+what, s.namespaceChanger(r), "namespace", by.ns, "rules", rules)
 	writeJSON(w, http.StatusOK, map[string]any{"namespace": by.ns, "allowed_kinds": rules})
 }
 

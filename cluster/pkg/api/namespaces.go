@@ -1318,6 +1318,7 @@ func (s *Server) handleNamespaceEnrich(w http.ResponseWriter, r *http.Request) {
 	}
 
 	meta, _, _ := s.scopes.NamespaceMetaOf(r.Context(), ns)
+	s.logChange(r, "namespace scope set", s.namespaceChanger(r), "namespace", ns)
 	writeJSON(w, http.StatusOK, meta)
 }
 
@@ -1587,7 +1588,7 @@ func (s *Server) handleNamespaceCordon(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.RecordEvent("warn", "", "namespace-cordon", "namespace "+ns+" "+verb)
-	s.log.Info("namespace "+verb, "namespace", ns, "members", outcomes)
+	s.logChange(r, "namespace "+verb, s.namespaceChanger(r), "namespace", ns, "members", outcomes)
 	meta, _, _ := s.scopes.NamespaceMetaOf(r.Context(), ns)
 	writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "cordoned": cordoned, "members": outcomes, "meta": meta})
 }
@@ -1632,7 +1633,7 @@ func (s *Server) handleNamespaceDurability(w http.ResponseWriter, r *http.Reques
 
 	outcomes := s.fanoutDurability(r.Context(), ns, req.Mode)
 	s.RecordEvent("warn", "", "namespace-durability", "namespace "+ns+" durability floor -> "+req.Mode)
-	s.log.Info("namespace durability set", "namespace", ns, "mode", req.Mode, "members", outcomes)
+	s.logChange(r, "namespace durability set", s.namespaceChanger(r), "namespace", ns, "mode", req.Mode, "members", outcomes)
 	writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "durability": req.Mode, "members": outcomes})
 }
 
@@ -1777,6 +1778,51 @@ func (s *Server) namespaceChanger(r *http.Request) changer {
 	}
 
 	return changer{operator: operator, tenant: s.claimedTenant(r)}
+}
+
+// namespaceOfChanger is the caller, named in the tenant the namespace
+// belongs to. An application's token is a _cluster seat. The line names
+// the pin's tenant, which is the namespace's tenant.
+func (s *Server) namespaceOfChanger(r *http.Request, ns string) changer {
+	c := s.namespaceChanger(r)
+	if slug := s.namespaceTenant(r, ns); slug != "" {
+		c.tenant = slug
+	}
+
+	return c
+}
+
+// namespaceTenant is the slug of the pin's tenant.
+func (s *Server) namespaceTenant(r *http.Request, ns string) string {
+	if s.identity == nil {
+		return ""
+	}
+
+	tenantID, _, ok, err := s.identity.NamespaceOwner(r.Context(), ns)
+	if err != nil || !ok || tenantID == "" {
+		return ""
+	}
+
+	t, found, err := s.identity.TenantByID(r.Context(), tenantID)
+	if err != nil || !found {
+		return ""
+	}
+
+	return t.Slug
+}
+
+// tenantSlug is the slug of a tenant id. A missing id is an empty slug.
+func (s *Server) tenantSlug(ctx context.Context, id *string) string {
+	if id == nil || *id == "" || s.identity == nil {
+		return ""
+	}
+
+	t, found, err := s.identity.TenantByID(ctx, *id)
+	if err != nil || !found {
+		return ""
+	}
+
+	return t.Slug
 }
 
 // claimedTenant is the operator's ?tenant= when that tenant exists: the

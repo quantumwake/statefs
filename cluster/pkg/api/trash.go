@@ -153,7 +153,7 @@ func (s *Server) moveToTrash(w http.ResponseWriter, r *http.Request, ns string, 
 	members := s.fanoutCordon(r.Context(), ns, true)
 	s.RecordEvent("warn", rec.NodeID, "namespace-delete",
 		"namespace "+ns+" moved to the trash; purge after "+rec.PurgeAfter.Format(time.RFC3339))
-	s.log.Info("namespace moved to trash", "namespace", ns, "node_id", rec.NodeID,
+	s.logChange(r, "namespace moved to trash", s.namespaceOfChanger(r, ns), "namespace", ns, "node_id", rec.NodeID,
 		"deleted_by", derefString(deletedBy), "purge_after", rec.PurgeAfter, "members", members)
 
 	out := trashAnswer(rec, time.Now())
@@ -362,8 +362,8 @@ func (s *Server) restoreFromTrash(w http.ResponseWriter, r *http.Request, ns str
 
 	members := s.fanoutCordon(r.Context(), ns, rec.CordonedBeforeDelete)
 	s.RecordEvent("warn", "", "namespace-restore", "namespace "+ns+" restored from the trash")
-	s.log.Info("namespace restored from trash", "namespace", ns, "by", derefString(s.deletingMembership(r)),
-		"cordoned", rec.CordonedBeforeDelete, "members", members)
+	s.logChange(r, "namespace restored from trash", s.namespaceOfChanger(r, ns), "namespace", ns,
+		"deleted_by", derefString(s.deletingMembership(r)), "cordoned", rec.CordonedBeforeDelete, "members", members)
 	writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "restored": true, "cordoned": rec.CordonedBeforeDelete, "members": members})
 }
 
@@ -438,7 +438,10 @@ func (s *Server) handleNamespacePurge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Warn("namespace purged", "namespace", ns, "reason", "purge-now", "by", by, "status", out.status)
+	if out.status/100 == 2 {
+		s.logChange(r, "namespace purged", s.namespaceOfChanger(r, ns), "namespace", ns)
+	}
+
 	writeJSON(w, out.status, out.body)
 }
 
@@ -576,7 +579,8 @@ func (s *Server) purgeOneDue(ctx context.Context, ns string) bool {
 // or a _cluster seat holding manage; never an application, never a tenant
 // admin). Only namespaces deleted from now on take the new window.
 func (s *Server) handleTenantSettingsPut(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.authorizeClusterScope(w, r, auth.CapManage); !ok || !s.trashEnabled(w) {
+	id, isOperator, ok := s.authorizeClusterScope(w, r, auth.CapManage)
+	if !ok || !s.trashEnabled(w) {
 		return
 	}
 
@@ -605,7 +609,7 @@ func (s *Server) handleTenantSettingsPut(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	s.log.Info("tenant namespace retention set", "tenant", slug, "days", *req.NamespaceRetentionDays)
+	s.logChange(r, "tenant namespace retention set", clusterChanger(id, isOperator, slug), "days", *req.NamespaceRetentionDays)
 	writeJSON(w, http.StatusOK, map[string]any{"tenant": slug, "namespace_retention_days": *req.NamespaceRetentionDays})
 }
 

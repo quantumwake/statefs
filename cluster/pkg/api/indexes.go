@@ -180,6 +180,7 @@ func (s *Server) storeIndexDeclaration(w http.ResponseWriter, r *http.Request, n
 	// The declaration is recorded; the members may or may not have it.
 	// Both facts go in the answer (see declareIndexesOnMembers).
 	s.RecordEvent("warn", "", "namespace-indexes", "namespace "+ns+" indexes -> "+strconv.Itoa(len(defs))+" declared")
+	s.logChange(r, "namespace indexes set", s.namespaceChanger(r), "namespace", ns, "count", len(defs))
 	fanout := s.declareIndexesOnMembers(r.Context(), ns, defs)
 	s.reportIndexFanout(ns, fanout)
 

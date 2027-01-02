@@ -219,6 +219,13 @@ func New(
 		resourceEvents: newResourceEventTracker()}
 }
 
+// SetLogger is the logger the directory writes, including each change line.
+func (s *Server) SetLogger(log *slog.Logger) {
+	if log != nil {
+		s.log = log
+	}
+}
+
 // Handler builds the route table.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()

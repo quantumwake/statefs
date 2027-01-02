@@ -55,6 +55,10 @@ The first release of the Python client since 0.5.0. It has every client change u
 ### Added
 
 - `GET /api/v1/version` answers `statefs`. The value is the `STATEFS_VERSION` stamp, then the statefs module in the build information. A build with no stamp answers an empty `statefs`. Empty means the version is not known. `version` stays the composition, and clients still compare it with `min_clients`. The image build passes `STATEFS_VERSION` with the same value as `VERSION`. The member and the query service answer the same pair.
+- Directory: each change on the tenant plane names who made it. The line
+  names the caller, the credential and the tenant. An admin flag change
+  and a key removal are included. No password, hash, key or token is
+  written.
 
 ## v0.7.11 (2026-12-31)
 
