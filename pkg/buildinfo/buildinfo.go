@@ -23,6 +23,14 @@ const modulePath = "github.com/quantumwake/statefs"
 // compare it with min_clients.
 var Version = "dev"
 
+// StatefsVersion is the statefs module when a composed release stamps
+// Version with its own number. The image build passes STATEFS_VERSION:
+//
+//	-ldflags "-X github.com/quantumwake/statefs/pkg/buildinfo.StatefsVersion=<tag>"
+//
+// Empty means the stamp was not set.
+var StatefsVersion = ""
+
 // Module is the version of this binary and the version of the statefs module.
 type Module struct {
 	Version string `json:"version"`
@@ -30,30 +38,47 @@ type Module struct {
 }
 
 // Current is the pair a version route serves. In a build of this
-// repository the two fields are equal.
+// repository, with no StatefsVersion stamp, the two fields are equal.
 func Current() Module {
 	return Module{Version: Version, Statefs: Statefs()}
 }
 
-// Statefs is the version of the statefs module in this build, from the
-// Go build information. A build of this repository answers Version.
-// A composed release answers the module's own version.
+// Statefs is the version of the statefs module in this build.
+// StatefsVersion is first. Then the dependency in the build information.
+// Then Version, and only when this binary is a build of this repository
+// and no other stamp is set. Empty means the version is not known.
 func Statefs() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
-		return Version
+		return statefsOf(nil, Version, StatefsVersion)
 	}
 
-	return statefsOf(info, Version)
+	return statefsOf(info, Version, StatefsVersion)
 }
 
-func statefsOf(info *debug.BuildInfo, stamped string) string {
-	if info == nil {
-		return stamped
+func statefsOf(info *debug.BuildInfo, version, statefsVersion string) string {
+	if statefsVersion != "" {
+		return statefsVersion
 	}
 
-	if info.Main.Path == modulePath || strings.HasPrefix(info.Main.Path, modulePath+"/") {
-		return stamped
+	if ver := statefsDep(info); ver != "" {
+		return ver
+	}
+
+	if info != nil && (info.Main.Path == modulePath || strings.HasPrefix(info.Main.Path, modulePath+"/")) {
+		return version
+	}
+
+	return ""
+}
+
+// statefsDep is the statefs module version recorded in the build
+// information. A replace names the module that was linked. An empty
+// version is not a release. "(devel)" is not a release. Neither is an
+// answer.
+func statefsDep(info *debug.BuildInfo) string {
+	if info == nil {
+		return ""
 	}
 
 	for _, d := range info.Deps {
@@ -62,14 +87,14 @@ func statefsOf(info *debug.BuildInfo, stamped string) string {
 		}
 
 		ver := d.Version
-		if d.Replace != nil && d.Replace.Version != "" {
+		if d.Replace != nil {
 			ver = d.Replace.Version
 		}
 
-		if ver != "" {
+		if ver != "" && ver != "(devel)" {
 			return ver
 		}
 	}
 
-	return stamped
+	return ""
 }

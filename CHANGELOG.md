@@ -4,7 +4,7 @@
 
 ### Added
 
-- `GET /api/v1/version` answers `statefs`, the version of the statefs module from the Go build information. `version` stays the composition, and clients still compare it with `min_clients`. A build of this repository sets both fields to the same value. The member and the query service answer the same pair.
+- `GET /api/v1/version` answers `statefs`. The value is the `STATEFS_VERSION` stamp, then the statefs module in the build information, then `version` when this repository is built alone and no other stamp is set. Empty means the version is not known. `version` stays the composition, and clients still compare it with `min_clients`. The member and the query service answer the same pair.
 
 ## v0.7.11 (2026-12-31)
 
