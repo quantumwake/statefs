@@ -373,7 +373,10 @@ A namespace's `scope` is a JSON object. Two mechanisms use it:
    the 404 of a name that does not exist. The members, the grants, the
    ticket, a purge and the allowed kinds answer 403 `seat_retired`. A
    token made before a demotion answers 401 `token_out_of_date`, and the
-   client exchanges once. An application seat is read the same way. An
+   client exchanges once. The route and the record read the seat before
+   the name, so that 401 is the answer for a missing name and for a name
+   in another organization. A removed seat stays the 404 for both. A
+   grant ticket keeps its path. An application seat is read the same way. An
    act_as token is also read against the application's seat, its act_as
    right, and the key that minted it. A deleted or disabled key ends that
    token. A seat of a tenant is one read. An act_as token is four reads

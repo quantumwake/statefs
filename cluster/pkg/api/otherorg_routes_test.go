@@ -3,8 +3,9 @@ package api_test
 // TestOtherOrganizationEveryRoute is the generated cross-organization
 // test named in docs/cluster/PERMISSIONS.md. A route with no case fails.
 // An admin, a member, an application, an act_as token, a sponsored seat,
-// a person with a seat in both organizations and a caller with no bearer
-// each call every route with the other organization's ids and names.
+// a person with a seat in both organizations, a caller with no bearer
+// and a token from before a demotion each call every route with the
+// other organization's ids and names.
 // A 200 or a 204 names none of that organization's display names,
 // membership ids or secrets, and its rows stay the same. Where the
 // admin's answer is not a missing credential or the admin's own rows,
@@ -13,6 +14,7 @@ package api_test
 // does not hold answers 204, and that token still enrolls.
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -252,6 +254,15 @@ func TestOtherOrganizationEveryRoute(t *testing.T) {
 		`{"username":"`+xoMallory+`","caps":["read"]}`), "enrollment token")
 
 	alice, _ := exchange(t, ts, `{"username":"`+xoAlice+`","password":"`+xoHomePass+`"}`, http.StatusOK)
+	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/members", alice,
+		`{"username":"xo-demoted","password":"xo-demoted-pw","is_admin":true}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("seat xo-demoted: %d %s", resp.StatusCode, xoRead(t, resp))
+	}
+
+	demoted, _ := exchange(t, ts, `{"username":"xo-demoted","password":"xo-demoted-pw"}`, http.StatusOK)
+	if _, err := ids.SetMembershipAdmin(context.Background(), ids.tenants[xoHomeSlug].ID, "xo-demoted", false); err != nil {
+		t.Fatal(err)
+	}
 	xoMake(t, call(t, ts, http.MethodPost, "/api/v1/tenant/teams", alice, `{"name":"`+xoHomeTeam+`"}`), "home team")
 	homeKey := xoMake(t, call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators", alice,
 		`{"username":"`+xoAlice+`","kind":"api_key","label":"home"}`), "home api key")
@@ -316,6 +327,7 @@ func TestOtherOrganizationEveryRoute(t *testing.T) {
 		{"sponsored", scout},
 		{"both", dual},
 		{"nobody", ""},
+		{"demoted", demoted},
 	}
 	for _, caller := range callers {
 		for _, pattern := range routes {
