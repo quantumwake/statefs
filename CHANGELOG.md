@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The Terraform install turns on the live tail and the query cache.** Before, it set neither: the members left the live-tail route off, and the query service had no block cache, so a query with `positions` could not run. Two new variables, in both roots: `live_tail_streams` (default `256`, `0` turns it off) and `query_cache_size` (default `"8Gi"`, `""` turns it off). `deploy/terraform/check.sh` asserts both.
+
 ## v0.7.11 (2026-12-31)
 
 A query can read only some rows of a namespace, named by position. A full seal queue no longer stops the seals of a member. There is no new table or column.

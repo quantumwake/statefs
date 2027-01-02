@@ -222,6 +222,26 @@ variable "member_storage" {
   default     = "20Gi"
 }
 
+variable "live_tail_streams" {
+  description = "Live tails (GET /api/v1/state/{ns}/events) that one member serves at once. 0 leaves the route off, and clients poll."
+  type        = number
+  default     = 256
+  validation {
+    condition     = var.live_tail_streams >= 0 && floor(var.live_tail_streams) == var.live_tail_streams
+    error_message = "live_tail_streams is a whole number, 0 or more."
+  }
+}
+
+variable "query_cache_size" {
+  description = "Size of the block cache of the query service, an emptyDir at /cache. A query with positions needs it. \"\" turns it off: each query then reads the blocks again."
+  type        = string
+  default     = "8Gi"
+  validation {
+    condition     = can(regex("^([1-9][0-9]*(Mi|Gi))?$", var.query_cache_size))
+    error_message = "query_cache_size is a size such as 8Gi or 512Mi, or \"\"."
+  }
+}
+
 variable "member_resources" {
   description = "Kubernetes resources of each member container."
   type        = any
