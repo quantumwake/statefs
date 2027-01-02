@@ -124,7 +124,7 @@ Send SQL to the query service with `query` or `query_df` in Python, or on the **
 
 ### How do I follow new rows?
 
-There are two ways. The first works everywhere: keep a cursor, read the head, scan from the cursor to the head, save the cursor, repeat ([examples/python/follow](../../examples/python/follow)). The second is the live tail: a member pushes new rows over server-sent events, and the Go client reads them with `Events` ([examples/go/client](../../examples/go/client)). The Helm chart turns the live tail off until you set `group.limits.eventsMaxStreams`; the kind demo turns it on. A stream ends when its ticket expires (about every 5 minutes), so open a new one from the position that `Events` returns.
+There are two ways. The first works everywhere: keep a cursor, read the head, scan from the cursor to the head, save the cursor, repeat. The second is the live tail: a member pushes new rows over server-sent events, and the clients read them with `Events` in Go ([examples/go/client](../../examples/go/client)) and `events` in Python ([examples/python/follow](../../examples/python/follow)). The Helm chart turns the live tail off until you set `group.limits.eventsMaxStreams`; the kind demo turns it on. A stream ends when its ticket expires (about every 5 minutes), so open a new one from the position that `Events` returns (`stream.position` in Python).
 
 ### Are there indexes and vector search?
 

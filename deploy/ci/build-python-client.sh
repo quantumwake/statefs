@@ -5,7 +5,7 @@
 # to see what a py-v* tag would publish.
 #
 #   deploy/ci/build-python-client.sh [out-dir]                 # default: dist/python
-#   RELEASE_TAG=py-v0.5.0 deploy/ci/build-python-client.sh     # also checks the tag
+#   RELEASE_TAG=py-v0.6.0 deploy/ci/build-python-client.sh     # also checks the tag
 #
 # With RELEASE_TAG set, the tag must be py-v<pyproject version> exactly; a
 # mismatch fails before anything is built.

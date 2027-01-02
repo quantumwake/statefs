@@ -2,7 +2,7 @@
 
 The Python SDK for a statefs cluster: identity exchange (api key,
 password, or keypair), scoped namespaces, streaming append and scan,
-and the index read surface (RFC-0018).
+SQL, the live tail, and the index read surface (RFC-0018).
 
 ## Install
 
@@ -14,10 +14,28 @@ pip install statefs-client        # or: uv pip install statefs-client
 
 From a checkout of this repository: `pip install "./clients/python[pandas,keypair]"`.
 
+This document describes version 0.6.0. To see which version you have:
+`python -c "import statefs_client; print(statefs_client.__version__)"`.
+Version 0.5.0 has no `__version__`.
+
+### New since 0.5.0
+
+- The live tail: `events`.
+- `positions` on `query`, `query_rows` and `export`, and `drop_token`.
+- Allowed kinds: `write_kinds`, `allowed_kinds`, `set_allowed_kinds`,
+  `clear_allowed_kinds` and `KindNotAllowedError`.
+- Grants, teams, tenants, accounts, invitations, `whoami` and index
+  management: the client offers what the Go client offers.
+- Reads from a replica (`read_mode`, `at_least`).
+- Security and error fixes. Upgrade from 0.5.0.
+
+The [changelog](https://github.com/quantumwake/statefs/blob/main/CHANGELOG.md) has the full list, with what to change in your code.
+
 ### Releasing
 
-The version is `version` in [`pyproject.toml`](https://github.com/quantumwake/statefs/blob/main/clients/python/pyproject.toml). Bump it in a PR; after it
-merges, tag the merge commit `py-v<version>` and push the tag. The release
+The version is `version` in [`pyproject.toml`](https://github.com/quantumwake/statefs/blob/main/clients/python/pyproject.toml) and
+`__version__` in [`statefs_client/__init__.py`](https://github.com/quantumwake/statefs/blob/main/clients/python/statefs_client/__init__.py); a test checks that
+they agree. Raise both in a PR; after it merges, tag the merge commit `py-v<version>` and push the tag. The release
 workflow checks the tag against `pyproject.toml`, builds the sdist and
 wheel, runs [`tests/`](https://github.com/quantumwake/statefs/tree/main/clients/python/tests) against the built wheel, and publishes. To see what it
 would publish without publishing: [`deploy/ci/build-python-client.sh`](https://github.com/quantumwake/statefs/blob/main/deploy/ci/build-python-client.sh) from
@@ -313,15 +331,17 @@ every refusal carries a stable `code` beside the human `error`. Branch on
 the `code`.
 
 - **413** `append_too_large` / `append_too_many_rows` — split the batch
-  and retry the halves; a single record over the byte cap can never be
-  written, so truncate it or fail the write.
+  and retry the halves.
+- **413** `row_too_large` — one record is over the cap for a row. It can
+  never be written, so truncate it or fail the write.
 - **400** `bad_number` — a number that neither int64 nor float64 holds
   unchanged (`18446744073709551615`, `1e400`). Do not retry; send the
   value as a string.
 - **400** `bad_body`, `too_many_positions` — do not retry. `rows()`
   already batches at 256 positions, so the latter only bites a
   hand-written caller.
-- **503** `over_memory_budget` — raised as `OverBudgetError`, with
+- **503** `over_memory_budget` (a read) or `over_write_budget` (an
+  append; nothing was stored) — raised as `OverBudgetError`, with
   `.retry_after` carrying the member's own `Retry-After` (seconds, or
   `None`). This client does **not** retry it: a plain 503 is
   leadership-in-motion and is retried, a budget refusal is handed
