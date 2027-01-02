@@ -338,6 +338,7 @@ func (e *Engine) WithS3(s3Tier types.TierStorage) {
 	e.compactor = compaction.NewCompactor(
 		e.manifest, e.local, s3Tier, e.cache, idGen, cfg, e.logger,
 	)
+	e.compactor.OnTierDeleteFailed(e.recordCompactedTierFailures)
 	e.startCompactor()
 	e.startTierRetry() // the tier is up: retry the deletes it refused (RFC-0029 C3 step 8)
 }
