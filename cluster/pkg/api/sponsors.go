@@ -849,10 +849,10 @@ func ageWords(d time.Duration) string {
 	return strconv.Itoa(n) + " days"
 }
 
-// sponsoredTTL narrows an acting token's lifetime so it never outlives
-// the sponsored credential it came from. ok=false: the credential has
-// already expired.
-func sponsoredTTL(ttl time.Duration, expires *time.Time) (time.Duration, bool) {
+// keyTTL narrows an acting token so it ends when its key ends. A key
+// with no expiry leaves ttl unchanged. ok=false: the key has already
+// ended.
+func keyTTL(ttl time.Duration, expires *time.Time) (time.Duration, bool) {
 	if expires == nil {
 		return ttl, true
 	}

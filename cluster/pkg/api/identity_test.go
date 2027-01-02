@@ -78,6 +78,9 @@ type fakeIdentity struct {
 
 	// passwordErr, when set, is the error both password store methods return.
 	passwordErr error
+	// recordIssueErr, when set, is the error RecordTokenIssue returns.
+	// The exchange then answers 503 and returns no token.
+	recordIssueErr error
 	// teamErr, when set, is the error every team store method returns
 	// before it reads a row. A route test uses it for the 500 answer.
 	teamErr error
@@ -945,9 +948,13 @@ func (f *fakeIdentity) PasswordOf(_ context.Context, username string) (postgres.
 func (f *fakeIdentity) IdentityByAPIKeyHash(_ context.Context, hash string) (postgres.KeyMatch, bool, error) {
 	for _, a := range f.auths {
 		if a.Kind == "api_key" && a.material == hash {
+			if a.ExpiresAt != nil && !a.ExpiresAt.After(time.Now()) {
+				return postgres.KeyMatch{}, false, nil
+			}
+
 			i, ok := f.identityByID(a.IdentityID)
 			return postgres.KeyMatch{Identity: i, Caps: a.Caps, AuthenticatorID: a.ID, MintedInTenantID: a.MintedInTenantID,
-				HomeTenantID: f.homeOf(a.Authenticator)}, ok, nil
+				HomeTenantID: f.homeOf(a.Authenticator), ExpiresAt: a.ExpiresAt}, ok, nil
 		}
 	}
 
@@ -977,6 +984,10 @@ func (f *fakeIdentity) TokenCredential(_ context.Context, jti string) (string, s
 }
 
 func (f *fakeIdentity) RecordTokenIssue(_ context.Context, jti, identityID, membershipID string, authenticatorID *string, kind string, expiresAt time.Time, actMembershipID, actUsername *string) error {
+	if f.recordIssueErr != nil {
+		return f.recordIssueErr
+	}
+
 	i, _ := f.identityByID(identityID)
 	ss := postgres.Session{JTI: jti, IdentityID: identityID, Username: i.Username, MembershipID: membershipID, AuthenticatorID: authenticatorID, Kind: kind, IssuedAt: time.Now(), ExpiresAt: expiresAt, ActMembershipID: actMembershipID}
 	// The acting NAME comes from the argument, exactly as the store writes
@@ -1080,7 +1091,7 @@ func (f *fakeIdentity) PublicKeysOf(_ context.Context, username string) (postgre
 			// test minting an already-expired key to prove a route refuses
 			// it would pass for the wrong reason.
 			expired := a.ExpiresAt != nil && a.ExpiresAt.Before(time.Now())
-			keys = append(keys, postgres.PublicKey{ID: a.ID, Alg: a.Alg, Material: a.material, Caps: a.Caps, Expired: expired, MintedInTenantID: a.MintedInTenantID,
+			keys = append(keys, postgres.PublicKey{ID: a.ID, Alg: a.Alg, Material: a.material, Caps: a.Caps, Expired: expired, ExpiresAt: a.ExpiresAt, MintedInTenantID: a.MintedInTenantID,
 				HomeTenantID: f.homeOf(a.Authenticator)})
 		}
 	}
