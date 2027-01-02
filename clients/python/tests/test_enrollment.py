@@ -183,6 +183,17 @@ def test_a_redirect_names_only_the_place(server):
     assert _redirect_target("/auth/enroll?token=en_secret#frag") == "/auth/enroll"
 
 
+def test_a_redirect_that_cannot_be_read_names_nothing(server):
+    for secret, hidden in (("https://h:s3cret/p", "s3cret"), ("https://[bad/p", "bad")):
+        here, got = server(302, "", {"Location": secret})
+        with pytest.raises(StatefsError, match="does not follow") as e:
+            Client(here).redeem("en_abc", IdentityFile.generate("helper"))
+
+        assert hidden not in str(e.value)
+        assert e.value.__cause__ is None and e.value.__context__ is None
+        assert len(got) == 1
+
+
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 @pytest.mark.parametrize("name", ["api key", "password", "key file", "id token", "id token command"])
 def test_a_token_exchange_follows_no_redirect(name, status, server, tmp_path):

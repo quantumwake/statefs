@@ -171,17 +171,23 @@ def _kind_refusal(status: int, body: str, message: str) -> Optional[KindNotAllow
 
 def _redirect_target(location: str) -> str:
     """The scheme, the host and the path of a redirect. The user, the
-    password, the query and the fragment stay out."""
-    parts = urlsplit(location)
-    path = parts.path or ""
-    host = parts.hostname or ""
+    password, the query and the fragment stay out. An address that
+    cannot be read names nothing."""
+    try:
+        parts = urlsplit(location)
+        path = parts.path or ""
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return ""
+
     if host == "":
         return path
 
     if ":" in host:
         host = f"[{host}]"
-    if parts.port is not None:
-        host = f"{host}:{parts.port}"
+    if port is not None:
+        host = f"{host}:{port}"
     if parts.scheme == "":
         return host + path
 
@@ -340,10 +346,23 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
             url = f"{parts.scheme}://{self.ingress}{path}"
             headers["Host"] = parts.hostname
 
-        resp = session.request(
-            method, url, headers=headers, timeout=timeout,
-            allow_redirects=False, **kw,
-        )
+        # requests reads a Location while it decides not to follow it. An
+        # address it cannot read, such as a bad IPv6 host, raises here.
+        # The StatefsError is raised outside this handler, so the old
+        # error is not in its chain.
+        unreadable = False
+        try:
+            resp = session.request(
+                method, url, headers=headers, timeout=timeout,
+                allow_redirects=False, **kw,
+            )
+        except ValueError as err:
+            if "Invalid IPv6 URL" not in str(err):
+                raise
+            unreadable = True
+        if unreadable:
+            raise StatefsError("a redirect to '', which this client does not follow")
+
         too_old = _too_old(resp) if resp.status_code == 426 else None
         if too_old:
             resp.close()

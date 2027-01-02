@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A redirect error names the scheme, the host and the path. An address that cannot be read names nothing.
+
 ## v0.7.11 (2026-12-31)
 
 A query can read only some rows of a namespace, named by position. A full seal queue no longer stops the seals of a member. There is no new table or column.
