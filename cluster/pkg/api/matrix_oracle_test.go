@@ -235,6 +235,10 @@ func (w *mxWorld) oLifecycle(a *mxActor, n *mxNS) bool {
 
 // mxExpect is the oracle.
 func (w *mxWorld) mxExpect(a *mxActor, n *mxNS, op string) mxWant {
+	if m, ok := w.oDemotedOutOfDate(a, op); ok {
+		return m
+	}
+
 	if m, ok := w.oRetiredHoldsNothing(a, op); ok {
 		return m
 	}
@@ -272,25 +276,41 @@ func (w *mxWorld) mxExpect(a *mxActor, n *mxNS, op string) mxWant {
 	return mxWant{}
 }
 
+// oDemotedOutOfDate is the answer for a token made before a demotion.
+// The seat is live and is not an administrator. The doors answer 401
+// token_out_of_date. The console routes do not read that seat.
+func (w *mxWorld) oDemotedOutOfDate(a *mxActor, op string) (mxWant, bool) {
+	if a == nil || !a.demoted || mxOpGroup(op) == "console" {
+		return mxWant{}, false
+	}
+
+	return want(http.StatusUnauthorized, "a token made before a demotion is out of date"), true
+}
+
 // oRetiredHoldsNothing is the answer for a seat that was removed after
-// its token was made. The members, the grants and the ticket name the
-// refusal. The route and the record stay the 404 of a name that is not
-// pinned. A demotion uses the same refusal on those doors.
+// its token was made. The route and the record stay the 404 of a name
+// that is not pinned. The other doors that read the seat answer 403.
+// resolve and repin keep the cluster door's own answer. An application's
+// record is refused by the read cap before the seat.
 func (w *mxWorld) oRetiredHoldsNothing(a *mxActor, op string) (mxWant, bool) {
 	if a == nil || !a.retired {
 		return mxWant{}, false
 	}
 
 	switch {
-	case op == "route" || mxOpGroup(op) == "meta":
-		return want(http.StatusNotFound, "a removed seat holds nothing"), true
-	case op == "create.existing" || op == "scope.patch" || op == "durability" || op == "cordon" || op == "uncordon" || op == "delete":
-		return want(http.StatusForbidden, "a removed seat holds nothing"), true
-	case mxOpGroup(op) == "ticket" || mxOpGroup(op) == "listing" || mxOpGroup(op) == "indexes" ||
-		mxOpGroup(op) == "grants" || mxOpGroup(op) == "access" || mxOpGroup(op) == "teamgrant":
-		return want(http.StatusForbidden, "a removed seat holds nothing"), true
-	default:
+	case op == "resolve" || op == "repin" || mxOpGroup(op) == "console":
+		// A tenant bearer is refused by the cluster door before the seat.
+		// A removed application is a cluster seat, so the seat is read
+		// and the answer is the removed seat.
+		if a.app && (op == "resolve" || op == "repin") {
+			return want(http.StatusForbidden, "a removed seat holds nothing"), true
+		}
+
 		return mxWant{}, false
+	case op == "route" || (mxOpGroup(op) == "meta" && !a.app):
+		return want(http.StatusNotFound, "a removed seat holds nothing"), true
+	default:
+		return want(http.StatusForbidden, "a removed seat holds nothing"), true
 	}
 }
 
@@ -467,7 +487,7 @@ func (w *mxWorld) oLifecycleOp(a *mxActor, n *mxNS, op string) mxWant {
 			return want(http.StatusNotFound, "restore: not in the trash for this caller")
 		}
 
-		return wantByBool(w.oLifecycle(a, n), http.StatusForbidden, "restore: the delete rule")
+		return wantByBool(w.oLifecycle(a, n), http.StatusNotFound, "restore: the delete rule, the same 404 as a name that is not in the trash")
 	case "purge":
 		// rule from code: cluster/pkg/api/trash.go:368 mayPurgeNamespace (operator, or admin ∧ manage; the
 		// probe body has no confirm, so an allowed caller gets 400 confirm_required).

@@ -911,6 +911,15 @@ func (f *fakeIdentity) DeleteAuthenticator(_ context.Context, identityID, id str
 	}
 
 	delete(f.auths, id)
+	// Postgres sets authenticator_id NULL when the key row goes (ON DELETE
+	// SET NULL). A later TokenCredential then sees an empty id.
+	for i, ss := range f.sessions {
+		if ss.AuthenticatorID != nil && *ss.AuthenticatorID == id {
+			ss.AuthenticatorID = nil
+			f.sessions[i] = ss
+		}
+	}
+
 	return true, nil
 }
 

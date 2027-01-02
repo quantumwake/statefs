@@ -46,6 +46,11 @@ func (s *Server) authorizeApplicationSeat(w http.ResponseWriter, r *http.Request
 		return auth.Identity{}, false, false
 	}
 
+	// The seat is read now. A removed application holds nothing here too.
+	if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+		return auth.Identity{}, false, false
+	}
+
 	return id, false, true
 }
 

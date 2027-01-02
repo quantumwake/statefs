@@ -348,13 +348,16 @@ A namespace's `scope` is a JSON object. Two mechanisms use it:
    - **A caller that shows a grant ticket** for the namespace routes it
      until the ticket ends.
 
-   A removed seat holds nothing, and so does a token made before a
-   demotion. The route gives that token the 404 of a name that does not
-   exist. The members, the grants and the ticket answer 403 `seat_retired`.
-   Code: `tenantMayRoute`, `mayMintTicket`, `applicationMayRoute`
-   (`server.go`), `sessionDenial` (`sponsors.go`), `seatAccess`
-   (`identity.go`). Test: `routemint_test.go` compares the two routes for
-   every cell of the matrix and for every set of caps.
+   A removed seat holds nothing. The route and the record give that token
+   the 404 of a name that does not exist. The members, the grants, the
+   ticket, a purge and the allowed kinds answer 403 `seat_retired`. A
+   token made before a demotion answers 401 `token_out_of_date`, and the
+   client exchanges once. An application seat is read the same way. An
+   act_as token is also read against the application's seat and its
+   act_as right. Each of these requests reads the seat once.
+   Code: `seatNow` and `holdSeat` (`sponsors.go`), the route (`server.go`),
+   the record (`namespaces.go`), `answerSeat` on the members, the grants,
+   the ticket, a purge and the allowed kinds. Test: `seatnow_test.go`.
 2. **Search.** `find -s k=v` is containment the other way: namespaces
    whose scope ⊇ the query. Tags, team, firm, anything the creator put
    there. It is a search key, **not** an access rule — ownership and

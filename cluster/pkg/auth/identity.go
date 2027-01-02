@@ -77,17 +77,19 @@ type Identity struct {
 	IsAdmin      bool     `json:"is_admin"`
 	Caps         []string `json:"caps"`
 
-	// Actor/ActorMembership (RFC-0019 amendment §17, D-A12): the acting
-	// APPLICATION's own username and _cluster membership id, set only
-	// when this identity was minted by act_as — empty for every ordinary
-	// exchange. Claims/IdentityFromClaims round-trip them ONLY when set
-	// (Claims omits the two claim keys entirely otherwise), so an
-	// ordinary token's claim set is byte-for-byte what it was before this
-	// amendment. They are pure audit: nothing in the authorization path
-	// may ever branch on them — the SUBJECT's own grants are the only
-	// thing that opens a namespace (identity.go's handleTicket doc).
+	// Actor and ActorMembership name the application that minted an act_as
+	// token, and its _cluster membership. They are empty on every other
+	// token. Claims omits the two keys when Actor is empty, so an ordinary
+	// token's claim set stays what it was. A request that carries
+	// ActorMembership reads that application's seat and its act_as right.
+	// The subject's own grants still open a namespace.
 	Actor           string `json:"-"`
 	ActorMembership string `json:"-"`
+
+	// JTI is the id of this acting token. A cluster seat's request reads
+	// the key that minted the token when JTI is set. Empty when the token
+	// carries no jti claim.
+	JTI string `json:"-"`
 
 	// Via says how the acting token was obtained when that limits what it
 	// may do: ViaIDToken for a token minted from an external id_token,
@@ -196,6 +198,10 @@ func (id Identity) Claims() Claims {
 		c["sponsored_credential"] = id.SponsoredCredential
 	}
 
+	if id.JTI != "" {
+		c["jti"] = id.JTI
+	}
+
 	return c
 }
 
@@ -218,6 +224,7 @@ func IdentityFromClaims(c Claims) (Identity, bool) {
 	// Actor/ActorMembership start from, so this is a no-op there.
 	id.Actor = str(c["act"])
 	id.ActorMembership = str(c["act_membership"])
+	id.JTI = str(c["jti"])
 	id.Via = str(c["via"])
 	id.Account, _ = c["account"].(bool)
 	id.SponsorSignIn, _ = c["sponsor_signin"].(bool)
@@ -257,7 +264,7 @@ var bookkeeping = map[string]bool{
 	"membership": true, "is_admin": true, "caps": true, "scope": true,
 	// act/act_membership (RFC-0019 amendment §17): facts about who acted,
 	// never a scope constraint a search could narrow on.
-	"act": true, "act_membership": true,
+	"act": true, "act_membership": true, "jti": true,
 	// v1 keys, tolerated on old tokens until they age out:
 	"user": true, "key_hash": true,
 }

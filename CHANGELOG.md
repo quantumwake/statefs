@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- A removed seat holds nothing, and so does a token made before a demotion. The members, the grants and the ticket answer 403 `seat_retired`. The route answers 404, the same answer as a name that does not exist. Each of these requests reads the seat once.
+- A removed seat holds nothing. The members, the grants, the ticket, a purge and the allowed kinds answer 403 `seat_retired`. The route and the record answer 404. A token made before a demotion answers 401 `token_out_of_date`, and the client exchanges once. An application seat is read the same way. An act_as token is also read against the application's seat and its act_as right. Each request reads the seat once.
 
 ## v0.7.11 (2026-12-31)
 

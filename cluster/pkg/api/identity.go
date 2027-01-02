@@ -426,6 +426,12 @@ func (s *Server) actorForCap(w http.ResponseWriter, r *http.Request, capOf func(
 		return actor{}, false
 	}
 
+	// The seat is read now, including a cluster seat. The token's
+	// administrator claim is not enough.
+	if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+		return actor{}, false
+	}
+
 	// A bearer whose OWN seat is _cluster is an application (RFC-0019
 	// §6.3, C3): it never holds is_admin and never speaks the tenant
 	// plane's read/write/own/manage vocabulary, so the ordinary cap and
@@ -433,11 +439,6 @@ func (s *Server) actorForCap(w http.ResponseWriter, r *http.Request, capOf func(
 	// THIS route, resolved from the request itself, replaces them.
 	if id.TenantSlug == postgres.ClusterTenantSlug {
 		return s.clusterSeatActor(w, r, id)
-	}
-
-	// The seat is read now. The token's administrator claim is not enough.
-	if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
-		return actor{}, false
 	}
 
 	cap := capOf(id)
@@ -3885,11 +3886,9 @@ func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req token
 		IdentityID: target.ID, Username: target.Username, Kind: target.Kind,
 		TenantID: targetTenant.ID, TenantSlug: targetTenant.Slug, MembershipID: targetMembership.ID,
 		IsAdmin: isAdmin, Caps: caps, SponsorSignIn: targetMembership.SponsorSignIn,
-		// Actor/ActorMembership (RFC-0019 amendment §17): the APPLICATION's
-		// own name and _cluster seat, never the target's — the audit
-		// trail's other half. Never an authorization input (identity.go's
-		// handleTicket doc): the target's own grants are the only thing
-		// that opens a namespace.
+		// Actor and ActorMembership name this application. Each later
+		// request reads that seat and its act_as right. The target's own
+		// grants still open a namespace.
 		Actor: asserting.Username, ActorMembership: actorSeat.ID,
 	}
 

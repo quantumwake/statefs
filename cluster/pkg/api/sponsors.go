@@ -75,6 +75,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/quantumwake/statefs/cluster/pkg/auth"
@@ -263,17 +264,69 @@ func (s *Server) sessionDenial(ctx context.Context, id auth.Identity) *denial {
 	return s.endedCredential(ctx, id.SponsoredCredential)
 }
 
-// seatNow reads the membership behind a tenant token.
-// A missing seat, a retired seat, or a seat in another tenant holds nothing.
-// A token that says administrator holds nothing when the seat is not an
-// administrator now. A cluster seat is not read here. With no identity
-// store the caller is not refused. A failed lookup is a denial that
-// carries the error, so the caller answers 500 and does not open the door.
+// seatMemo keeps one seat answer for one request. Several walls may ask.
+// The store is read once.
+type seatMemo struct {
+	mu   sync.Mutex
+	have bool
+	key  string
+	d    *denial
+}
+
+type seatMemoKey struct{}
+
+// withSeatMemo attaches a fresh memo to r. Handler does this once per request.
+func withSeatMemo(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), seatMemoKey{}, &seatMemo{}))
+}
+
+func seatMemoKeyOf(id auth.Identity) string {
+	key := id.MembershipID + "\x00" + id.ActorMembership + "\x00" + id.JTI + "\x00" + id.TenantID + "\x00" + id.TenantSlug + "\x00" + id.IdentityID
+	if id.IsAdmin {
+		key += "\x00admin"
+	}
+
+	for _, c := range id.Caps {
+		key += "\x00" + c
+	}
+
+	return key
+}
+
+// seatNow reads the membership behind a token.
+// A missing seat, a retired seat, or a seat in another tenant holds nothing
+// (403 seat_retired). A token that says administrator, while the seat is
+// live and is not an administrator now, is out of date (401 token_out_of_date).
+// A cluster seat is read the same way. An act_as token also reads the
+// application's seat and its act_as right. A cluster token that names its
+// issue is out of date when that key is gone or no longer covers the token.
+// With no identity store the caller is not refused. A failed lookup is a
+// denial that carries the error, so the caller answers 500.
+// One request reads the seat once.
 func (s *Server) seatNow(ctx context.Context, id auth.Identity) *denial {
-	if s.identity == nil || id.TenantSlug == postgres.ClusterTenantSlug {
+	if s.identity == nil {
 		return nil
 	}
 
+	key := seatMemoKeyOf(id)
+	if memo, ok := ctx.Value(seatMemoKey{}).(*seatMemo); ok {
+		memo.mu.Lock()
+		defer memo.mu.Unlock()
+		if memo.have && memo.key == key {
+			return memo.d
+		}
+
+		d := s.seatNowOnce(ctx, id)
+		memo.have = true
+		memo.key = key
+		memo.d = d
+		return d
+	}
+
+	return s.seatNowOnce(ctx, id)
+}
+
+func (s *Server) seatNowOnce(ctx context.Context, id auth.Identity) *denial {
 	m, err := s.identity.MembershipByID(ctx, id.MembershipID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -283,11 +336,145 @@ func (s *Server) seatNow(ctx context.Context, id auth.Identity) *denial {
 		return &denial{err: err}
 	}
 
-	if m.RetiredAt != nil || m.TenantID != id.TenantID || (id.IsAdmin && !m.IsAdmin) {
+	if m.RetiredAt != nil || m.TenantID != id.TenantID {
 		return retiredSeat()
 	}
 
+	if id.IsAdmin && !m.IsAdmin {
+		return tokenOutOfDate()
+	}
+
+	if id.ActorMembership != "" {
+		if d := s.applicationSeatNow(ctx, id.ActorMembership); d != nil {
+			return d
+		}
+	}
+
+	if id.TenantSlug == postgres.ClusterTenantSlug {
+		return s.clusterKeyNow(ctx, id)
+	}
+
 	return nil
+}
+
+// applicationSeatNow reads the application named by an act_as token.
+// A missing or retired application seat holds nothing. A live seat that
+// no longer holds act_as is out of date, so the client exchanges again.
+func (s *Server) applicationSeatNow(ctx context.Context, membershipID string) *denial {
+	m, err := s.identity.MembershipByID(ctx, membershipID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return retiredSeat()
+		}
+
+		return &denial{err: err}
+	}
+
+	if m.RetiredAt != nil || m.TenantSlug != postgres.ClusterTenantSlug {
+		return retiredSeat()
+	}
+
+	if !m.ActAs {
+		return tokenOutOfDate()
+	}
+
+	return nil
+}
+
+// clusterKeyNow reads the key behind a cluster token that names its issue.
+// A missing issue row does not refuse: the exchange still returns the token
+// when the session log fails. An empty authenticator id means the key was
+// removed. Caps that no longer cover the token make it out of date.
+// A token with no jti does not name a key, so this check does not see it.
+func (s *Server) clusterKeyNow(ctx context.Context, id auth.Identity) *denial {
+	if id.JTI == "" {
+		return nil
+	}
+
+	_, authenticatorID, found, err := s.identity.TokenCredential(ctx, id.JTI)
+	if err != nil {
+		return &denial{err: err}
+	}
+
+	if !found {
+		return nil
+	}
+
+	if authenticatorID == "" {
+		return tokenOutOfDate()
+	}
+
+	list, err := s.identity.ListAuthenticators(ctx, id.IdentityID)
+	if err != nil {
+		return &denial{err: err}
+	}
+
+	for _, a := range list {
+		if a.ID != authenticatorID {
+			continue
+		}
+
+		if a.DisabledAt != nil || !capsCover(a.Caps, id.Caps) {
+			return tokenOutOfDate()
+		}
+
+		return nil
+	}
+
+	return tokenOutOfDate()
+}
+
+// capsCover answers whether have still grants every capability in need.
+// On a cluster seat, manage covers the scope vocabulary (auth.Identity.Can).
+func capsCover(have, need []string) bool {
+	id := auth.Identity{Caps: have, TenantSlug: postgres.ClusterTenantSlug}
+	for _, c := range need {
+		if !id.Can(c) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// answerSeat writes the seat denial. It answers true when the seat refuses.
+func (s *Server) answerSeat(w http.ResponseWriter, r *http.Request) bool {
+	id, ok := s.seatedCaller(r)
+	if !ok {
+		return false
+	}
+
+	return s.writeDenial(w, r, s.seatNow(r.Context(), id))
+}
+
+// holdSeat is the seat check for a door whose removal stays unnamed.
+// wrote means 401 or 500 is already on w. closed means the seat is removed
+// and w is untouched, so the caller writes its own 404.
+func (s *Server) holdSeat(w http.ResponseWriter, r *http.Request) (wrote, closed bool) {
+	id, ok := s.seatedCaller(r)
+	if !ok {
+		return false, false
+	}
+
+	d := s.seatNow(r.Context(), id)
+	if d == nil {
+		return false, false
+	}
+
+	if d.err != nil || d.status == http.StatusUnauthorized {
+		s.writeDenial(w, r, d)
+		return true, false
+	}
+
+	return false, true
+}
+
+func (s *Server) seatedCaller(r *http.Request) (auth.Identity, bool) {
+	if s.identity == nil {
+		return auth.Identity{}, false
+	}
+
+	return auth.IdentityFromClaims(s.bearerClaims(r))
 }
 
 // seatClosed reports that seatNow refuses. The caller writes its own
@@ -307,6 +494,10 @@ func (s *Server) seatClosed(ctx context.Context, id auth.Identity) bool {
 
 func retiredSeat() *denial {
 	return &denial{status: http.StatusForbidden, code: "seat_retired", msg: "this seat has been retired"}
+}
+
+func tokenOutOfDate() *denial {
+	return &denial{status: http.StatusUnauthorized, code: "token_out_of_date", msg: "this token is out of date"}
 }
 
 // refuseInactiveSponsor writes inactiveSponsor's answer, for the exchange.

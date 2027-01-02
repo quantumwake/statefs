@@ -137,9 +137,11 @@ func routeAnswerOf(t *testing.T, ts *httptest.Server, ns, bearer string) routeAn
 
 // TestRouteAgreesWithTheTicket mints each of the 16 sets of caps for each
 // seat of the matrix, and asks for a read ticket, a write ticket and the
-// route in every situation. The three answers must be the oracle's, the
-// route must be 200 exactly when one ticket is, and each refusal must be,
-// in full, the answer of a name that is not pinned.
+// route in every situation. The three answers must be the oracle's, and
+// the route must be 200 exactly when one ticket is. A refusal is, in full,
+// the answer of a name that is not pinned. A demoted seat is the one
+// exception: the route is 401 token_out_of_date, and an unpinned name
+// stays 404 because the pin lookup runs before the seat.
 func TestRouteAgreesWithTheTicket(t *testing.T) {
 	w, _ := newMatrixFake(t)
 	answer := func(path, tok string) routeAnswer {
@@ -191,6 +193,17 @@ func TestRouteAgreesWithTheTicket(t *testing.T) {
 
 				if route.status != http.StatusOK {
 					byKind["refused"]++
+					// A demoted token is 401 on a pinned name. The pin
+					// lookup still answers 404 for a name that is not
+					// pinned, so that answer is not this refusal.
+					if a.demoted {
+						if route.status != http.StatusUnauthorized || !strings.Contains(route.body, `"code":"token_out_of_date"`) {
+							t.Errorf("%s: a demoted seat answers 401 token_out_of_date, got %d %s", cell, route.status, route.body)
+						}
+
+						continue
+					}
+
 					if !reflect.DeepEqual(route, none) {
 						t.Errorf("%s: the refusal %+v is not the answer of an unpinned name %+v", cell, route, none)
 					}

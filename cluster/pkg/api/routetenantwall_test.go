@@ -59,6 +59,11 @@ func tenantWallServer(t *testing.T) (*httptest.Server, *auth.JWT, *fakeIdentity,
 	}
 	ids.putLiveSeat("m-admin", "t-a", true)
 	ids.putLiveSeat("m-b", "t-b", false)
+	// Cluster seats the route tests mint by hand. The tenant id is the
+	// one the token carries, so the seat read finds a live row.
+	ids.putLiveSeat("app-m1", "t-a", false)
+	ids.putLiveSeat("app-m2", "t-a", false)
+	ids.putLiveSeat("m-ops", "t-cluster", false)
 	ids.owners["mine"] = [2]string{"t-a", ""}
 	ids.owners["owned"] = [2]string{"t-a", "m-owner"}
 	ids.grants["m-grantee|owned"] = "read"
@@ -112,7 +117,7 @@ func TestRouteAnswer_TenantWall(t *testing.T) {
 	// namespaces of a tenant it created (D-A3), and nothing else: another
 	// application's tenant gets the same 404 as an unpinned name.
 	app := func(membership string) string {
-		return mint(auth.Claims{"sub": "app", "identity": "i-app", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-cluster", "membership": membership})
+		return mint(auth.Claims{"sub": "app", "identity": "i-app", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-a", "membership": membership})
 	}
 	if code, body := get("/api/v1/cluster/route/mine", app("app-m1")); code != http.StatusOK {
 		t.Fatalf("application routing a tenant it created: %d %s, want 200", code, body)
@@ -211,7 +216,7 @@ func TestRouteAnswer_FailsClosed(t *testing.T) {
 	seat := func(membership string, caps ...string) string {
 		return mint(auth.Claims{"sub": membership, "identity": "i-" + membership, "tenant": "acme", "tenant_id": "t-a", "membership": membership, "caps": caps})
 	}
-	app := mint(auth.Claims{"sub": "app", "identity": "i-app", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-cluster", "membership": "app-m1"})
+	app := mint(auth.Claims{"sub": "app", "identity": "i-app", "kind": "application", "tenant": auth.ClusterTenantSlug, "tenant_id": "t-a", "membership": "app-m1"})
 	boom := errors.New("store down")
 
 	// The baseline: each of these routes when nothing fails.

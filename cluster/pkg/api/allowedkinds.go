@@ -113,6 +113,10 @@ func (s *Server) kindRulesPlane(w http.ResponseWriter, r *http.Request) (by kind
 // pin itself (never on the scope, which the owner can edit).
 func (s *Server) kindRulesAdmin(w http.ResponseWriter, r *http.Request, ns string) (by kindRulesChange, ok bool) {
 	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
+	if ok && s.answerSeat(w, r) {
+		return by, false
+	}
+
 	if !ok || s.identity == nil || !id.IsAdmin || !id.Can(auth.CapManage) {
 		writeError(w, http.StatusForbidden, kindsAdminOnly)
 		return by, false
