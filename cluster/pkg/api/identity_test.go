@@ -424,6 +424,16 @@ func (f *fakeIdentity) TenantBySlug(_ context.Context, slug string) (postgres.Te
 	return t, ok, nil
 }
 
+func (f *fakeIdentity) TenantByID(_ context.Context, id string) (postgres.Tenant, bool, error) {
+	for _, t := range f.tenants {
+		if t.ID == id {
+			return t, true, nil
+		}
+	}
+
+	return postgres.Tenant{}, false, nil
+}
+
 // DeleteTenant mirrors the store's cascades: memberships (FK ON DELETE
 // CASCADE), and every authenticator and
 // enrollment token minted THROUGH this tenant, now that minted_in_tenant_id
@@ -776,6 +786,10 @@ func (f *fakeIdentity) ListMemberships(_ context.Context, tenantID string) ([]po
 func (f *fakeIdentity) SetMembershipAdmin(_ context.Context, tenantID, username string, isAdmin bool) (bool, error) {
 	for id, m := range f.memberships {
 		if m.TenantID == tenantID && m.Username == username {
+			if m.IsAdmin == isAdmin {
+				return false, nil
+			}
+
 			m.IsAdmin = isAdmin
 			f.memberships[id] = m
 			return true, nil
@@ -788,6 +802,10 @@ func (f *fakeIdentity) SetMembershipAdmin(_ context.Context, tenantID, username 
 func (f *fakeIdentity) SetMembershipActAs(_ context.Context, tenantID, username string, allowed bool) (bool, error) {
 	for id, m := range f.memberships {
 		if m.TenantID == tenantID && m.Username == username {
+			if m.ActAs == allowed {
+				return false, nil
+			}
+
 			m.ActAs = allowed
 			f.memberships[id] = m
 			return true, nil

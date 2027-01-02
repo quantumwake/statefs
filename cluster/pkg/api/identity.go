@@ -47,6 +47,8 @@ type IdentityStore interface {
 	RenameTenant(ctx context.Context, slug, displayName string) (postgres.Tenant, bool, error)
 	ListTenants(ctx context.Context) ([]postgres.Tenant, error)
 	TenantBySlug(ctx context.Context, slug string) (postgres.Tenant, bool, error)
+	// TenantByID resolves a tenant by its id, including _cluster.
+	TenantByID(ctx context.Context, id string) (postgres.Tenant, bool, error)
 	DeleteTenant(ctx context.Context, slug string) (bool, error)
 	// TenantsCreatedBy answers a cluster seat's own tenants (RFC-0019
 	// §6.2) — the confined listing a scoped application gets.
@@ -66,10 +68,12 @@ type IdentityStore interface {
 	MembershipOf(ctx context.Context, identityID, tenantID string) (postgres.Membership, bool, error)
 	MembershipsOf(ctx context.Context, identityID string) ([]postgres.Membership, error)
 	ListMemberships(ctx context.Context, tenantID string) ([]postgres.Membership, error)
+	// SetMembershipAdmin sets the admin flag. ok is true only when the
+	// flag changes. The same value again, and a missing seat, answer false.
 	SetMembershipAdmin(ctx context.Context, tenantID, username string, isAdmin bool) (bool, error)
-	// SetMembershipActAs flips a seat's act_as grant (RFC-0019 amendment
-	// §17, D-A12) — mirrors SetMembershipAdmin's shape; ok=false when
-	// there is no such seat.
+	// SetMembershipActAs sets the act_as grant (RFC-0019 amendment §17,
+	// D-A12). ok is true only when the grant changes. The same value
+	// again, and a missing seat, answer false.
 	SetMembershipActAs(ctx context.Context, tenantID, username string, allowed bool) (bool, error)
 	// RemoveMembership unseats one member. allowEmpty, when the first value
 	// is true, lets the removal leave no administrator who can sign in.
@@ -2867,7 +2871,11 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.logChange(r, "enrolled public key", changer{}, "username", rec.Username, "alg", req.Alg, "label", req.Label)
+	// The request carries the enrollment token, not a seat. The line names
+	// the identity the key belongs to and the tenant the token was minted
+	// in. The token and the key stay out of the line.
+	s.logChange(r, "enrolled public key", changer{sub: rec.Username, tenant: s.tenantSlug(r.Context(), mintedInTenantID)},
+		"username", rec.Username, "alg", req.Alg, "label", req.Label)
 	writeJSON(w, http.StatusOK, map[string]any{"authenticator": rec})
 }
 

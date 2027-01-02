@@ -1736,6 +1736,51 @@ func (s *Server) namespaceChanger(r *http.Request) changer {
 	return changer{operator: operator, tenant: s.claimedTenant(r)}
 }
 
+// namespaceOfChanger is the caller, named in the tenant the namespace
+// belongs to. An application's token is a _cluster seat. The line names
+// the pin's tenant, which is the namespace's tenant.
+func (s *Server) namespaceOfChanger(r *http.Request, ns string) changer {
+	c := s.namespaceChanger(r)
+	if slug := s.namespaceTenant(r, ns); slug != "" {
+		c.tenant = slug
+	}
+
+	return c
+}
+
+// namespaceTenant is the slug of the pin's tenant.
+func (s *Server) namespaceTenant(r *http.Request, ns string) string {
+	if s.identity == nil {
+		return ""
+	}
+
+	tenantID, _, ok, err := s.identity.NamespaceOwner(r.Context(), ns)
+	if err != nil || !ok || tenantID == "" {
+		return ""
+	}
+
+	t, found, err := s.identity.TenantByID(r.Context(), tenantID)
+	if err != nil || !found {
+		return ""
+	}
+
+	return t.Slug
+}
+
+// tenantSlug is the slug of a tenant id. A missing id is an empty slug.
+func (s *Server) tenantSlug(ctx context.Context, id *string) string {
+	if id == nil || *id == "" || s.identity == nil {
+		return ""
+	}
+
+	t, found, err := s.identity.TenantByID(ctx, *id)
+	if err != nil || !found {
+		return ""
+	}
+
+	return t.Slug
+}
+
 // claimedTenant is the operator's ?tenant= when that tenant exists: the
 // one stampOwnership claimed the namespace for.
 func (s *Server) claimedTenant(r *http.Request) string {

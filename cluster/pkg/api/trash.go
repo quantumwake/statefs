@@ -153,7 +153,7 @@ func (s *Server) moveToTrash(w http.ResponseWriter, r *http.Request, ns string, 
 	members := s.fanoutCordon(r.Context(), ns, true)
 	s.RecordEvent("warn", rec.NodeID, "namespace-delete",
 		"namespace "+ns+" moved to the trash; purge after "+rec.PurgeAfter.Format(time.RFC3339))
-	s.logChange(r, "namespace moved to trash", s.namespaceChanger(r), "namespace", ns, "node_id", rec.NodeID,
+	s.logChange(r, "namespace moved to trash", s.namespaceOfChanger(r, ns), "namespace", ns, "node_id", rec.NodeID,
 		"deleted_by", derefString(deletedBy), "purge_after", rec.PurgeAfter, "members", members)
 
 	out := trashAnswer(rec, time.Now())
@@ -356,7 +356,7 @@ func (s *Server) restoreFromTrash(w http.ResponseWriter, r *http.Request, ns str
 
 	members := s.fanoutCordon(r.Context(), ns, rec.CordonedBeforeDelete)
 	s.RecordEvent("warn", "", "namespace-restore", "namespace "+ns+" restored from the trash")
-	s.logChange(r, "namespace restored from trash", s.namespaceChanger(r), "namespace", ns,
+	s.logChange(r, "namespace restored from trash", s.namespaceOfChanger(r, ns), "namespace", ns,
 		"deleted_by", derefString(s.deletingMembership(r)), "cordoned", rec.CordonedBeforeDelete, "members", members)
 	writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "restored": true, "cordoned": rec.CordonedBeforeDelete, "members": members})
 }
@@ -427,9 +427,8 @@ func (s *Server) handleNamespacePurge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Warn("namespace purged", "namespace", ns, "reason", "purge-now", "by", by, "status", out.status)
 	if out.status/100 == 2 {
-		s.logChange(r, "namespace purged", s.namespaceChanger(r), "namespace", ns)
+		s.logChange(r, "namespace purged", s.namespaceOfChanger(r, ns), "namespace", ns)
 	}
 
 	writeJSON(w, out.status, out.body)
