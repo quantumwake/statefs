@@ -54,8 +54,9 @@ type EventsOptions struct {
 // expires or the member closes it; the caller decides whether to open
 // another from the returned position.
 //
-//	memberURL the member to tail (Target.ReadURLFor after Route, or a
-//	          direct member URL).
+//	memberURL the member to tail (Target.ReadURLFor after Route, or
+//	          Target.InClusterReadURLFor inside the cluster, or a direct
+//	          member URL).
 //	namespace the log to follow.
 //	opts      where to start and how much per event.
 //	fn        the per-batch consumer; an error from it ends the stream.

@@ -308,12 +308,7 @@ func (c *Client) memberBase(ctx context.Context, namespace string) (string, erro
 		return "", fmt.Errorf("client: route %s: %w", namespace, err)
 	}
 
-	readURL := target.ReadURL()
-	if c.InCluster {
-		readURL = target.InClusterReadURL()
-	}
-
-	base := strings.TrimRight(readURL, "/")
+	base := strings.TrimRight(c.leaderURL(target), "/")
 	if base == "" {
 		return "", fmt.Errorf("client: %s: group %s has no reachable member", namespace, target.NodeID)
 	}
