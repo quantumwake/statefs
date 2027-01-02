@@ -35,6 +35,7 @@ The directory refuses a removed seat and an ended key at once. A node drain stop
 - A token ends when its key ends. The exchange caps the token at the key's expiry. A key with no expiry leaves the acting-token lifetime unchanged.
 - The exchange answers 503 `session_not_recorded`, with `Retry-After: 1`, when the issue cannot be recorded, and it does not return a token. The client may try again.
 - A redirect error names the scheme, the host and the path. An address that cannot be read names nothing.
+- The route and the record read the seat before the name. A token from before a demotion answers 401 `token_out_of_date` for every name, including a missing name and a name in another organization. A removed seat answers 404 for both. A grant ticket keeps its path.
 
 ### Upgrade
 

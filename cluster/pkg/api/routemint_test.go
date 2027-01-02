@@ -139,9 +139,8 @@ func routeAnswerOf(t *testing.T, ts *httptest.Server, ns, bearer string) routeAn
 // seat of the matrix, and asks for a read ticket, a write ticket and the
 // route in every situation. The three answers must be the oracle's, and
 // the route must be 200 exactly when one ticket is. A refusal is, in full,
-// the answer of a name that is not pinned. A demoted seat is the one
-// exception: the route is 401 token_out_of_date, and an unpinned name
-// stays 404 because the pin lookup runs before the seat.
+// the answer of a name that is not pinned. A demoted token is 401
+// token_out_of_date for a pinned name and for a name that is not pinned.
 func TestRouteAgreesWithTheTicket(t *testing.T) {
 	w, _ := newMatrixFake(t)
 	answer := func(path, tok string) routeAnswer {
@@ -169,7 +168,12 @@ func TestRouteAgreesWithTheTicket(t *testing.T) {
 			}
 
 			w.mintFor(&a, "person")
-			if none = answer("/api/v1/cluster/route/not-pinned", a.token); none.status != http.StatusNotFound {
+			none = answer("/api/v1/cluster/route/not-pinned", a.token)
+			if a.demoted {
+				if none.status != http.StatusUnauthorized || !strings.Contains(none.body, `"code":"token_out_of_date"`) {
+					t.Fatalf("a demoted token on an unpinned name: %d %s", none.status, none.body)
+				}
+			} else if none.status != http.StatusNotFound {
 				t.Fatalf("an unpinned name: %d %s", none.status, none.body)
 			}
 
@@ -193,17 +197,6 @@ func TestRouteAgreesWithTheTicket(t *testing.T) {
 
 				if route.status != http.StatusOK {
 					byKind["refused"]++
-					// A demoted token is 401 on a pinned name. The pin
-					// lookup still answers 404 for a name that is not
-					// pinned, so that answer is not this refusal.
-					if a.demoted {
-						if route.status != http.StatusUnauthorized || !strings.Contains(route.body, `"code":"token_out_of_date"`) {
-							t.Errorf("%s: a demoted seat answers 401 token_out_of_date, got %d %s", cell, route.status, route.body)
-						}
-
-						continue
-					}
-
 					if !reflect.DeepEqual(route, none) {
 						t.Errorf("%s: the refusal %+v is not the answer of an unpinned name %+v", cell, route, none)
 					}
