@@ -234,7 +234,7 @@ func (s *Server) Handler() http.Handler {
 	// allocate or re-marshal per request (security framework SC-34). Go's
 	// mux matches HEAD on a "GET" pattern, so HEAD answers these same
 	// headers with no body.
-	versionBody := buildVersionBody(buildinfo.Version, s.MinClientVersions)
+	versionBody := buildVersionBody(buildinfo.Version, buildinfo.Statefs(), s.MinClientVersions)
 	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
 		serveVersion(w, versionBody)
 	})

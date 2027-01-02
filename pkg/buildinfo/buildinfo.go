@@ -4,11 +4,72 @@
 // from, without guessing from an image tag or a deploy timestamp.
 package buildinfo
 
+import (
+	"runtime/debug"
+	"strings"
+)
+
+// modulePath is the statefs module. A binary of this repository has a
+// main module of this path or of one of its children.
+const modulePath = "github.com/quantumwake/statefs"
+
 // Version is the release tag this binary was built from. It is set at
 // image build time with:
 //
 //	-ldflags "-X github.com/quantumwake/statefs/pkg/buildinfo.Version=<tag>"
 //
 // A plain "go build" with no -ldflags (a local or untagged build) leaves
-// it at "dev".
+// it at "dev". In a composed release this is the composition. Clients
+// compare it with min_clients.
 var Version = "dev"
+
+// Module is the version of this binary and the version of the statefs module.
+type Module struct {
+	Version string `json:"version"`
+	Statefs string `json:"statefs"`
+}
+
+// Current is the pair a version route serves. In a build of this
+// repository the two fields are equal.
+func Current() Module {
+	return Module{Version: Version, Statefs: Statefs()}
+}
+
+// Statefs is the version of the statefs module in this build, from the
+// Go build information. A build of this repository answers Version.
+// A composed release answers the module's own version.
+func Statefs() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return Version
+	}
+
+	return statefsOf(info, Version)
+}
+
+func statefsOf(info *debug.BuildInfo, stamped string) string {
+	if info == nil {
+		return stamped
+	}
+
+	if info.Main.Path == modulePath || strings.HasPrefix(info.Main.Path, modulePath+"/") {
+		return stamped
+	}
+
+	for _, d := range info.Deps {
+		if d.Path != modulePath {
+			continue
+		}
+
+		ver := d.Version
+		if d.Replace != nil && d.Replace.Version != "" {
+			ver = d.Replace.Version
+		}
+
+		if ver != "" {
+			return ver
+		}
+	}
+
+	return stamped
+}

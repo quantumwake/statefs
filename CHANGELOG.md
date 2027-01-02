@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `GET /api/v1/version` answers `statefs`, the version of the statefs module from the Go build information. `version` stays the composition, and clients still compare it with `min_clients`. A build of this repository sets both fields to the same value. The member and the query service answer the same pair.
+
 ## v0.7.11 (2026-12-31)
 
 A query can read only some rows of a namespace, named by position. A full seal queue no longer stops the seals of a member. There is no new table or column.
