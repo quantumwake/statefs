@@ -5,7 +5,7 @@
 # wildcard. The domain itself is not created or changed here.
 
 terraform {
-  required_version = ">= 1.11"
+  required_version = ">= 1.11.4"
   required_providers {
     digitalocean = { source = "digitalocean/digitalocean", version = ">= 2.109" }
   }

@@ -2,7 +2,7 @@
 # VPC. Its firewall admits the Kubernetes cluster and nothing else.
 
 terraform {
-  required_version = ">= 1.11"
+  required_version = ">= 1.11.4"
   required_providers {
     digitalocean = { source = "digitalocean/digitalocean", version = ">= 2.109" }
   }

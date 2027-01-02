@@ -332,7 +332,7 @@ The tool runs Terraform with:
 - `-state=statefs-clusters/<name>/terraform.tfstate`
 - `TF_DATA_DIR=statefs-clusters/<name>/.terraform`
 
-Set `TERRAFORM` to use another Terraform binary. Terraform 1.11 or later is necessary.
+Set `TERRAFORM` to use another Terraform binary. Terraform 1.11.4 or later is necessary.
 
 Each folder downloads its own providers. To share the downloads, set `TF_PLUGIN_CACHE_DIR`.
 

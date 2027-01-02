@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The Terraform install needs Terraform 1.11.4 or later.** `versions.tf` permitted 1.11.0, and the plan tests of `deploy/terraform/check.sh` failed on 1.11.0 to 1.11.4. Two faults:
+  - The check that `oidc` scopes include `openid` read `var.oidc.cli_scope` when `oidc` is null. Terraform 1.11 evaluates both sides of `||` (1.12 stops after a true left side), so that failed on 1.11. It reads the scopes with `try()` now.
+  - On 1.11.0 to 1.11.3, a mock provider gives a value for a write-only attribute, so the plan tests fail. 1.11.4 is the first version that passes.
+
 ## v0.7.11 (2026-12-31)
 
 A query can read only some rows of a namespace, named by position. A full seal queue no longer stops the seals of a member. There is no new table or column.
