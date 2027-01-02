@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.7.12 (2027-01-02)
+
+The directory refuses a removed seat and an ended key at once. A node drain stops at most one member of a group. There is no new table or column.
 
 ### Added
 
@@ -26,11 +28,22 @@
 
 ### Fixed
 
+- **Work on one namespace no longer stops work on another one, in two places.** A member serves the blocks of a namespace while it merges the blocks of another one. The first append to an indexed namespace does not wait while another namespace declares its indexes.
+- **Compaction tries a failed S3 delete again.** Before, the member wrote a warning, and the object stayed in the bucket. The object now goes to the list that namespace deletes use, which survives a restart. `pending_tier_deletes` in the member's status counts these objects too.
+- **Go client: with `InCluster` set, an `Appender` uses the in-cluster address of the leader.** Before, appends went to the external address. This also applies after a change of leader and after a namespace moves to another group, and `Scan` and `Head` follow a move in the same way. The index calls already did this. A 307 that names no leader now also drops the cached route.
 - A removed seat holds nothing. The members, the grants, the ticket, a purge and the allowed kinds answer 403 `seat_retired`. The route and the record answer 404. A token made before a demotion answers 401 `token_out_of_date`, and the client exchanges once. An application seat is read the same way. An act_as token is also read against the application's seat, its act_as right, and the key that minted it. A deleted or disabled key ends that token. `POST /auth/introspect` answers `active` false for a token the directory refuses. A seat of a tenant is one read. An act_as token is four reads when its issue row is present: the two seats, the issue and the key. A cluster seat is three: the seat, the issue and the key.
 - A token ends when its key ends. The exchange caps the token at the key's expiry. A key with no expiry leaves the acting-token lifetime unchanged.
 - The exchange answers 503 `session_not_recorded`, with `Retry-After: 1`, when the issue cannot be recorded, and it does not return a token. The client may try again.
 - A redirect error names the scheme, the host and the path. An address that cannot be read names nothing.
 - The route and the record read the seat before the name. A token from before a demotion answers 401 `token_out_of_date` for every name, including a missing name and a name in another organization. A removed seat answers 404 for both. A grant ticket keeps its path.
+
+### Upgrade
+
+- **A deploy account with a Role needs the right to `poddisruptionbudgets` first** (see "Added"). Without it, `helm upgrade` fails.
+- Code that reads the status of a refusal: a removed seat now gets 403 `seat_retired`, and both clients return that error. A token from before a demotion gets 401 `token_out_of_date`, and both clients then exchange one time and try again.
+- A ticket that a member accepts is not read again. After a removal, a ticket that was already issued works until it ends: 5 minutes at most with the default lifetime.
+- The members and the directory can start in any order.
+- To go back, deploy v0.7.11. The stored rows stay as they are. The v0.7.11 charts have no disruption budget, so a drain can again stop more than one member. A v0.7.11 member drops the S3 deletes of compaction that still wait, and those objects stay in the bucket.
 
 ## statefs-client 0.6.0 (Python, tag `py-v0.6.0`)
 
