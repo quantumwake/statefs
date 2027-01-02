@@ -59,7 +59,7 @@ def temporary(err: Exception) -> bool:
         return False
 
     status = getattr(err, "status", None)
-    return status is None or status >= 500
+    return status is None or status == 429 or status >= 500
 
 
 def tail_once(c: Client, ns: str, cursor: int, cursor_file: str, stop_at) -> int:
