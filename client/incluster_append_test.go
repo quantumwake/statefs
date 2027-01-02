@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/quantumwake/statefs/pkg/types"
 )
@@ -126,6 +127,7 @@ func TestInClusterAppenderFollowsTheLeaderInsideTheCluster(t *testing.T) {
 		"307 with an external leader":                 {http.StatusTemporaryRedirect, `{"leader_url":"EXTERNAL"}`, false},
 		"307 with an external leader, a cached route": {http.StatusTemporaryRedirect, `{"leader_url":"EXTERNAL"}`, true},
 		"307 that names nobody":                       {http.StatusTemporaryRedirect, `{}`, false},
+		"307 that names nobody, a cached route":       {http.StatusTemporaryRedirect, `{}`, true},
 		"421 after a move":                            {http.StatusMisdirectedRequest, `{"code":"wrong_group"}`, false},
 		"503":                                         {http.StatusServiceUnavailable, `{}`, false},
 	} {
@@ -138,8 +140,15 @@ func TestInClusterAppenderFollowsTheLeaderInsideTheCluster(t *testing.T) {
 
 			leader := r.leader()
 			r.leaders = []string{r.refuser(refusal.status, strings.ReplaceAll(refusal.body, "EXTERNAL", r.external.URL)), leader}
+			start := time.Now()
 			app := r.appendOne()
 			r.check(2)
+			// Without the wait, all five attempts are gone in milliseconds,
+			// before the directory knows the new leader. A 421 needs none:
+			// the directory changed before the member answered it.
+			if took := time.Since(start); refusal.status != http.StatusMisdirectedRequest && took < 300*time.Millisecond {
+				t.Fatalf("the directory was asked again after %v, want at least 300ms", took)
+			}
 			if app.url != leader {
 				t.Fatalf("appender url = %s, want %s for the next batches", app.url, leader)
 			}
@@ -182,4 +191,15 @@ func TestInClusterEventsSendsNothingOutside(t *testing.T) {
 	}
 
 	r.check(1)
+}
+
+// An index call goes to the in-cluster address too.
+func TestInClusterIndexCallStaysInsideTheCluster(t *testing.T) {
+	r := newInClusterRig(t)
+	inside := r.leader()
+	r.leaders = []string{inside}
+	base, err := r.client.memberBase(context.Background(), "ns")
+	if err != nil || base != inside {
+		t.Fatalf("base = %q, %v, want %s", base, err, inside)
+	}
 }
