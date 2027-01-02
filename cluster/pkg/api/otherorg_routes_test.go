@@ -8,7 +8,8 @@ package api_test
 // A 200 or a 204 names none of that organization's display names,
 // membership ids or secrets, and its rows stay the same. Where the
 // admin's answer is not a missing credential or the admin's own rows,
-// it is 401, 403 or 404. A revoke of an enrollment token the caller
+// it is 401, 403 or 404, and on those routes no other caller gets a
+// 200 or a 204. A revoke of an enrollment token the caller
 // does not hold answers 204, and that token still enrolls.
 
 import (
@@ -306,6 +307,7 @@ func TestOtherOrganizationEveryRoute(t *testing.T) {
 	}
 
 	before := xoAwayRows(ids, awayID)
+	adminRefused := map[string]bool{}
 	callers := []struct{ name, tok string }{
 		{"admin", alice},
 		{"member", bob},
@@ -331,39 +333,45 @@ func TestOtherOrganizationEveryRoute(t *testing.T) {
 					t.Errorf("status %d\n%s", resp.StatusCode, xoClip(raw))
 				}
 
-				if caller.name != "admin" {
+				if caller.name == "admin" {
+					switch {
+					case c.open:
+					case c.home, c.bound:
+						if resp.StatusCode/100 != 2 {
+							t.Errorf("the caller's own route answered %d\n%s", resp.StatusCode, xoClip(raw))
+						}
+
+						own := []string{xoAwaySlug, xoSecond, xoTrash}
+						if c.home {
+							own = append(own, xoMallory, xoNS, xoTeam)
+						}
+
+						if secret := xoHit(raw, own); secret != "" {
+							t.Errorf("the caller's own answer names %q\n%s", secret, xoClip(raw))
+						}
+					case c.quiet:
+						if resp.StatusCode != http.StatusNoContent || strings.TrimSpace(raw) != "" {
+							t.Errorf("status %d, want 204 and an empty body\n%s", resp.StatusCode, xoClip(raw))
+						}
+					default:
+						if !xoNonTenant(raw) {
+							switch resp.StatusCode {
+							case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+							default:
+								t.Errorf("status %d, want a refusal\n%s", resp.StatusCode, xoClip(raw))
+							}
+						}
+					}
+
+					if !xoNonTenant(raw) && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) {
+						adminRefused[pattern] = true
+					}
+
 					return
 				}
 
-				switch {
-				case c.open:
-				case c.home, c.bound:
-					if resp.StatusCode/100 != 2 {
-						t.Errorf("the caller's own route answered %d\n%s", resp.StatusCode, xoClip(raw))
-					}
-
-					own := []string{xoAwaySlug, xoSecond, xoTrash}
-					if c.home {
-						own = append(own, xoMallory, xoNS, xoTeam)
-					}
-
-					if secret := xoHit(raw, own); secret != "" {
-						t.Errorf("the caller's own answer names %q\n%s", secret, xoClip(raw))
-					}
-				case c.quiet:
-					if resp.StatusCode != http.StatusNoContent || strings.TrimSpace(raw) != "" {
-						t.Errorf("status %d, want 204 and an empty body\n%s", resp.StatusCode, xoClip(raw))
-					}
-				default:
-					if xoNonTenant(raw) {
-						return
-					}
-
-					switch resp.StatusCode {
-					case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-					default:
-						t.Errorf("status %d, want a refusal\n%s", resp.StatusCode, xoClip(raw))
-					}
+				if adminRefused[pattern] && resp.StatusCode/100 == 2 {
+					t.Errorf("status %d on a route the admin is refused\n%s", resp.StatusCode, xoClip(raw))
 				}
 			})
 		}
@@ -402,6 +410,10 @@ func TestOtherOrganizationEveryRoute(t *testing.T) {
 
 		if resp.StatusCode >= 500 {
 			t.Errorf("status %d\n%s", resp.StatusCode, xoClip(raw))
+		}
+
+		if adminRefused["GET /api/v1/tenant/members"] && resp.StatusCode/100 == 2 {
+			t.Errorf("status %d on a route the admin is refused\n%s", resp.StatusCode, xoClip(raw))
 		}
 	})
 }
@@ -561,14 +573,16 @@ func xoClip(s string) string {
 }
 
 // xoNonTenant is a refusal that stops before the organization is the
-// reason: the operator credential, the console credential, a missing
-// bearer, or a capability the route asks for.
+// reason: the operator credential, the console credential, the cluster
+// credential, a missing bearer, or a capability the route asks for.
 func xoNonTenant(body string) bool {
 	for _, s := range []string{
 		"operator credential required",
 		"authentication required",
+		"invalid cluster token",
 		"acting token or cluster credential required",
 		"cluster token or bearer required",
+		"this route takes the cluster credential only",
 		"tenant admin required",
 		"this credential lacks",
 		"console_only",

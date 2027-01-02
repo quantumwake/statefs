@@ -65,9 +65,10 @@ A route that asks for the operator credential, the console credential, or
 a capability the caller does not hold, refuses for that reason. The test
 does not treat that refusal as a fact about the other organization. Where
 the admin's answer is not one of those, it is 401, 403 or 404, unless the
-route returns the admin's own rows. For every route that is not public,
-not a credential check and not an account route, some caller reaches the
-handler. A cluster seat that holds manage is called on the member list of
+route returns the admin's own rows. On those routes no other caller gets a
+200 or a 204. For every route that is not public, not a credential check
+and not an account route, some caller reaches the handler. A cluster seat
+that holds manage is called on the member list of
 the other organization. The test checks that this answer names no secret
 of that organization.
 
