@@ -139,8 +139,15 @@ func (e *Engine) tryGates(gate *sync.RWMutex) (unlock func(), ok bool) {
 
 // fetchGate answers the namespace's gate between its block fetches and its
 // passes. One small entry per namespace name stays for the process, as in
-// nsLocks: two callers must never have two gates for one name.
+// nsLocks: two callers must never have two gates for one name. The name comes
+// from a feed request, so a name that no namespace can have makes no entry:
+// all such names share one gate. A pass uses this function too, so a fetch
+// and a pass of one name always meet at the same gate.
 func (e *Engine) fetchGate(namespace string) *sync.RWMutex {
+	if ValidateNamespace(namespace) != nil {
+		namespace = ""
+	}
+
 	if gate, found := e.fetchGates.Load(namespace); found {
 		return gate.(*sync.RWMutex)
 	}
