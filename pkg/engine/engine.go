@@ -76,12 +76,15 @@ type Engine struct {
 	compactor *compaction.Compactor
 
 	// The compaction scheduler (compact.go): stop/done follow the sweeper's
-	// pattern; the gate lets bootstrap (both serving and installing sides)
-	// hold compaction off while blocks are in flight — the P10 "compaction-
-	// pause lock" that becomes required the moment compaction is scheduled.
+	// pattern; the gates hold compaction off while blocks are in flight —
+	// the P10 "compaction-pause lock" that becomes required the moment
+	// compaction is scheduled. compactGate is for every namespace (the
+	// installing side); fetchGates has one gate per namespace (the serving
+	// side). The lock order is at lockGates.
 	compactStop  chan struct{}
 	compactDone  chan struct{}
 	compactGate  sync.RWMutex
+	fetchGates   sync.Map // namespace → *sync.RWMutex
 	compactMu    sync.Mutex
 	compactStats CompactionStats
 	config       Config
