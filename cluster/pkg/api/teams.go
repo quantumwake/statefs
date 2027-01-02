@@ -128,7 +128,7 @@ func (s *Server) createTeam(w http.ResponseWriter, r *http.Request, a actor) {
 		return
 	}
 
-	s.noteTeam(a, "team "+rec.Name+" created")
+	s.noteTeam(r, a, "team "+rec.Name+" created", "team created", "team", rec.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"team": teamViewOf(rec)})
 }
 
@@ -168,7 +168,7 @@ func (s *Server) renameTeam(w http.ResponseWriter, r *http.Request, a actor, nam
 
 	// The store kept the trimmed NFC form. The answer is that name.
 	stored, _ := cluster.CanonicalTeamName(req.Name)
-	s.noteTeam(a, "team "+name+" renamed to "+stored)
+	s.noteTeam(r, a, "team "+name+" renamed to "+stored, "team renamed", "team", name, "name", stored)
 	writeJSON(w, http.StatusOK, map[string]any{"name": stored})
 }
 
@@ -187,7 +187,7 @@ func (s *Server) deleteTeam(w http.ResponseWriter, r *http.Request, a actor, nam
 		return
 	}
 
-	s.noteTeam(a, "team "+name+" deleted")
+	s.noteTeam(r, a, "team "+name+" deleted", "team deleted", "team", name)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
 }
 
@@ -229,7 +229,7 @@ func (s *Server) handleTeamMember(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.noteTeam(a, "seat "+m.Username+" added to team "+name)
+		s.noteTeam(r, a, "seat "+m.Username+" added to team "+name, "team seat added", "team", name, "username", m.Username)
 		writeJSON(w, http.StatusOK, map[string]any{"team": name, "username": m.Username})
 		return
 	}
@@ -244,7 +244,7 @@ func (s *Server) handleTeamMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.noteTeam(a, "seat "+m.Username+" removed from team "+name)
+	s.noteTeam(r, a, "seat "+m.Username+" removed from team "+name, "team seat removed", "team", name, "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"team": name, "username": m.Username})
 }
 
@@ -309,7 +309,7 @@ func (s *Server) putTeamGrant(w http.ResponseWriter, r *http.Request, a actor, n
 		return
 	}
 
-	s.noteTeam(a, "team "+name+" grant on "+req.Namespace+" set to "+req.Access)
+	s.noteTeam(r, a, "team "+name+" grant on "+req.Namespace+" set to "+req.Access, "team grant set", "team", name, "namespace", req.Namespace, "access", req.Access)
 	writeJSON(w, http.StatusOK, map[string]any{"team": name, "namespace": req.Namespace, "access": req.Access})
 }
 
@@ -363,7 +363,7 @@ func (s *Server) deleteTeamGrant(w http.ResponseWriter, r *http.Request, a actor
 		return
 	}
 
-	s.noteTeam(a, "team "+name+" grant on "+ns+" removed")
+	s.noteTeam(r, a, "team "+name+" grant on "+ns+" removed", "team grant removed", "team", name, "namespace", ns)
 	writeJSON(w, http.StatusOK, map[string]any{"team": name, "namespace": ns})
 }
 
@@ -410,10 +410,13 @@ func (s *Server) writeTeamStore(w http.ResponseWriter, r *http.Request, err erro
 	return true
 }
 
-func (s *Server) noteTeam(a actor, msg string) {
-	line := msg + " by " + callerName(a.Identity)
+// noteTeam records the team event in the words the event log already
+// uses, and writes the change line that names the caller. event is the
+// sentence. what is the stable message of the change line.
+func (s *Server) noteTeam(r *http.Request, a actor, event, what string, target ...any) {
+	line := event + " by " + callerName(a.Identity)
 	s.RecordEvent("info", "", "team", line)
-	s.log.Info(line)
+	s.logChange(r, what, seatChanger(a), target...)
 }
 
 func teamViews(recs []postgres.TeamRecord) []teamView {

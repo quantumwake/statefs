@@ -21,12 +21,16 @@ const (
 
 // versionResponse is the exact wire shape of GET /api/v1/version. It is a
 // struct rather than a map so the field ORDER is the contract's
-// ({"version": …, "min_clients": …}) rather than whatever alphabetical
-// order a map marshals in, and so no future field can be added to the
-// body by accident: the route must disclose these two and nothing else —
-// no build host, no commit, no config.
+// ({"version": …, "statefs": …, "min_clients": …}) rather than whatever
+// alphabetical order a map marshals in. The route discloses these three
+// and nothing else: no build host, no commit, no config. version stays
+// the composition, because clients compare it with min_clients. statefs
+// is the STATEFS_VERSION stamp, then the module in the build information.
+// A build with no stamp answers an empty statefs. An empty statefs means
+// the version is not known.
 type versionResponse struct {
 	Version    string            `json:"version"`
+	Statefs    string            `json:"statefs"`
 	MinClients map[string]string `json:"min_clients"`
 }
 
@@ -38,7 +42,7 @@ type versionResponse struct {
 // called — mutating Server.MinClientVersions or buildinfo.Version
 // afterwards does not change what is served, which is also why the
 // handler never touches a package-level variable on a request goroutine.
-func buildVersionBody(version string, minClients map[string]string) []byte {
+func buildVersionBody(version, statefs string, minClients map[string]string) []byte {
 	// Never nil: a nil map marshals as JSON null, and the contract says a
 	// directory with no floors configured answers {} so a client
 	// decoding into map[string]string never has to special-case it.
@@ -48,7 +52,7 @@ func buildVersionBody(version string, minClients map[string]string) []byte {
 
 	// json.Marshal cannot fail for a string and a map[string]string:
 	// there is no channel, func, cycle or unsupported type in reach.
-	body, _ := json.Marshal(versionResponse{Version: version, MinClients: minClients})
+	body, _ := json.Marshal(versionResponse{Version: version, Statefs: statefs, MinClients: minClients})
 	return body
 }
 

@@ -372,7 +372,7 @@ func (s *FeedServer) Namespaces(ctx context.Context, _ *replicafeedpb.Namespaces
 // installs the blocks, lands at the watermark, then subscribes from it —
 // the WAL tail covers the rest.
 func (s *FeedServer) SnapshotManifest(ctx context.Context, req *replicafeedpb.SnapshotManifestRequest) (*replicafeedpb.SnapshotManifestResponse, error) {
-	resume := s.engine.PauseCompaction() // no merge tombstones a block being served
+	resume := s.engine.PauseCompactionOf(req.Namespace) // no merge tombstones a block being served
 	defer resume()
 
 	blocks, err := s.engine.SealedBlocks(ctx, req.Namespace)
@@ -404,7 +404,7 @@ func (s *FeedServer) SnapshotManifest(ctx context.Context, req *replicafeedpb.Sn
 
 // FetchBlock streams one immutable sealed block file in chunks.
 func (s *FeedServer) FetchBlock(req *replicafeedpb.FetchBlockRequest, stream replicafeedpb.ReplicaFeed_FetchBlockServer) error {
-	resume := s.engine.PauseCompaction() // no merge tombstones a block being served
+	resume := s.engine.PauseCompactionOf(req.Namespace) // no merge tombstones a block being served
 	defer resume()
 
 	data, _, err := s.engine.ReadBlockFile(stream.Context(), req.Namespace, req.Id)

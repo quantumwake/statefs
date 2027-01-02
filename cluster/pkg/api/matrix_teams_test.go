@@ -66,6 +66,14 @@ func (w *mxWorld) oTeamManage(a *mxActor) bool {
 // rule from code: cluster/pkg/api/identity.go:392-398 teamDoorCap (read, or an
 // administrator with manage; an application is not in clusterSeatRoutes).
 func (w *mxWorld) oTeamDoor(a *mxActor) int {
+	if a.demoted {
+		return http.StatusUnauthorized
+	}
+
+	if a.retired {
+		return http.StatusForbidden
+	}
+
 	if a.app {
 		return http.StatusForbidden
 	}

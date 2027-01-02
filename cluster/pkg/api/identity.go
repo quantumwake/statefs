@@ -47,6 +47,8 @@ type IdentityStore interface {
 	RenameTenant(ctx context.Context, slug, displayName string) (postgres.Tenant, bool, error)
 	ListTenants(ctx context.Context) ([]postgres.Tenant, error)
 	TenantBySlug(ctx context.Context, slug string) (postgres.Tenant, bool, error)
+	// TenantByID resolves a tenant by its id, including _cluster.
+	TenantByID(ctx context.Context, id string) (postgres.Tenant, bool, error)
 	DeleteTenant(ctx context.Context, slug string) (bool, error)
 	// TenantsCreatedBy answers a cluster seat's own tenants (RFC-0019
 	// §6.2) — the confined listing a scoped application gets.
@@ -66,10 +68,12 @@ type IdentityStore interface {
 	MembershipOf(ctx context.Context, identityID, tenantID string) (postgres.Membership, bool, error)
 	MembershipsOf(ctx context.Context, identityID string) ([]postgres.Membership, error)
 	ListMemberships(ctx context.Context, tenantID string) ([]postgres.Membership, error)
+	// SetMembershipAdmin sets the admin flag. ok is true only when the
+	// flag changes. The same value again, and a missing seat, answer false.
 	SetMembershipAdmin(ctx context.Context, tenantID, username string, isAdmin bool) (bool, error)
-	// SetMembershipActAs flips a seat's act_as grant (RFC-0019 amendment
-	// §17, D-A12) — mirrors SetMembershipAdmin's shape; ok=false when
-	// there is no such seat.
+	// SetMembershipActAs sets the act_as grant (RFC-0019 amendment §17,
+	// D-A12). ok is true only when the grant changes. The same value
+	// again, and a missing seat, answer false.
 	SetMembershipActAs(ctx context.Context, tenantID, username string, allowed bool) (bool, error)
 	// RemoveMembership unseats one member. allowEmpty, when the first value
 	// is true, lets the removal leave no administrator who can sign in.
@@ -423,6 +427,12 @@ func (s *Server) actorForCap(w http.ResponseWriter, r *http.Request, capOf func(
 	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "acting token or cluster credential required")
+		return actor{}, false
+	}
+
+	// The seat is read now, including a cluster seat. The token's
+	// administrator claim is not enough.
+	if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
 		return actor{}, false
 	}
 
@@ -1030,8 +1040,7 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 	// that row names the authenticator — so the KEY behind an
 	// application's tenant is one lookup away even though the claims
 	// carry no authenticator id (RFC-0019 §8, operability).
-	s.log.Info("tenant created", "tenant", t.Slug, "admin", admin.Username,
-		"application", t.Application, "jti", s.bearerJTI(r))
+	s.logChange(r, "tenant created", clusterChanger(id, isOperator, t.Slug), "admin", admin.Username, "application", t.Application)
 	writeJSON(w, http.StatusOK, map[string]any{"tenant": t, "admin": admin})
 }
 
@@ -1288,7 +1297,7 @@ func (s *Server) handleTenantRename(w http.ResponseWriter, r *http.Request) {
 		t = full
 	}
 
-	s.log.Info("tenant renamed", "tenant", slug, "display_name", name, "by_operator", isOperator)
+	s.logChange(r, "tenant renamed", clusterChanger(id, isOperator, slug), "display_name", name)
 	writeJSON(w, http.StatusOK, t)
 }
 
@@ -1304,10 +1313,11 @@ func (s *Server) handleTenantRename(w http.ResponseWriter, r *http.Request) {
 // R7 (RFC-0019 §14 review): the dedicated authorizeClusterManage door is
 // gone — authorizeClusterScope with auth.CapManage says exactly the same
 // thing, and folding this in means all three cluster doors (write/manage,
-// scope, manage) share one implementation. The resolved Identity is
-// discarded; this route needs only the yes/no.
+// scope, manage) share one implementation. The resolved identity is the
+// caller the change line names.
 func (s *Server) handleTenantDelete(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.authorizeClusterScope(w, r, auth.CapManage); !ok || !s.identityEnabled(w) {
+	id, isOperator, ok := s.authorizeClusterScope(w, r, auth.CapManage)
+	if !ok || !s.identityEnabled(w) {
 		return
 	}
 
@@ -1327,7 +1337,7 @@ func (s *Server) handleTenantDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Info("tenant deleted", "tenant", r.PathValue("slug"))
+	s.logChange(r, "tenant deleted", clusterChanger(id, isOperator, r.PathValue("slug")))
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": r.PathValue("slug")})
 }
 
@@ -1760,8 +1770,8 @@ func (s *Server) removeOrdinaryMember(w http.ResponseWriter, r *http.Request, a 
 		return
 	}
 
-	s.revokeInvitationsOf(r.Context(), a.tenant.ID, m.IdentityID)
-	s.log.Info("member removed", "tenant", a.tenant.Slug, "username", m.Username)
+	s.revokeInvitationsOf(r, a, m.IdentityID)
+	s.logChange(r, "member removed", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": m.Username})
 }
 
@@ -1790,8 +1800,8 @@ func (s *Server) disableIdentityProviderMember(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	s.revokeInvitationsOf(r.Context(), a.tenant.ID, m.IdentityID)
-	s.log.Info("member disabled (identity provider seat)", "tenant", a.tenant.Slug, "username", m.Username)
+	s.revokeInvitationsOf(r, a, m.IdentityID)
+	s.logChange(r, "member disabled (identity provider seat)", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": m.Username, "disabled": true})
 }
 
@@ -1814,7 +1824,7 @@ func (s *Server) revokeApplication(w http.ResponseWriter, r *http.Request, a act
 		return
 	}
 
-	s.log.Info("application revoked", "tenant", a.tenant.Slug, "username", m.Username)
+	s.logChange(r, "application revoked", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": m.Username})
 }
 
@@ -1867,7 +1877,7 @@ func (s *Server) purgeApplication(w http.ResponseWriter, r *http.Request, a acto
 		return
 	}
 
-	s.log.Info("application purged", "tenant", a.tenant.Slug, "username", m.Username)
+	s.logChange(r, "application purged", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": m.Username})
 }
 
@@ -1922,7 +1932,8 @@ func (s *Server) setMemberAdmin(w http.ResponseWriter, r *http.Request, a actor,
 		return
 	}
 
-	if _, err := s.identity.SetMembershipAdmin(r.Context(), a.tenant.ID, m.Username, isAdmin); err != nil {
+	changed, err := s.identity.SetMembershipAdmin(r.Context(), a.tenant.ID, m.Username, isAdmin)
+	if err != nil {
 		if errors.Is(err, postgres.ErrLastAdmin) {
 			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot be removed or demoted")
 			return
@@ -1933,7 +1944,11 @@ func (s *Server) setMemberAdmin(w http.ResponseWriter, r *http.Request, a actor,
 	}
 
 	if !isAdmin {
-		s.revokeInvitationsOf(r.Context(), a.tenant.ID, m.IdentityID)
+		s.revokeInvitationsOf(r, a, m.IdentityID)
+	}
+
+	if changed {
+		s.logChange(r, "admin set", seatChanger(a), "username", m.Username, "is_admin", isAdmin)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"username": m.Username, "is_admin": isAdmin})
@@ -1969,12 +1984,15 @@ func (s *Server) setMemberActAs(w http.ResponseWriter, r *http.Request, a actor,
 		return
 	}
 
-	if _, err := s.identity.SetMembershipActAs(r.Context(), a.tenant.ID, m.Username, allowed); err != nil {
+	changed, err := s.identity.SetMembershipActAs(r.Context(), a.tenant.ID, m.Username, allowed)
+	if err != nil {
 		s.writeInternal(w, r, err)
 		return
 	}
 
-	s.log.Info("act_as set", "tenant", a.tenant.Slug, "username", m.Username, "act_as", allowed)
+	if changed {
+		s.logChange(r, "act_as set", seatChanger(a), "username", m.Username, "act_as", allowed)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"username": m.Username, "act_as": allowed})
 }
 
@@ -2274,7 +2292,7 @@ func (s *Server) handleAuthenticators(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.log.Info("api key issued", "tenant", a.tenant.Slug, "username", m.Username, "prefix", prefix, "sponsored", sponsored)
+		s.logChange(r, "api key issued", seatChanger(a), "username", m.Username, "prefix", prefix, "sponsored", sponsored)
 		writeJSON(w, http.StatusOK, map[string]any{"authenticator": rec, "key": raw})
 
 	case KindPublicKey:
@@ -2293,7 +2311,7 @@ func (s *Server) handleAuthenticators(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.log.Info("public key registered", "tenant", a.tenant.Slug, "username", m.Username, "alg", alg, "label", req.Label, "sponsored", sponsored)
+		s.logChange(r, "public key registered", seatChanger(a), "username", m.Username, "alg", alg, "label", req.Label, "sponsored", sponsored)
 		writeJSON(w, http.StatusOK, map[string]any{"authenticator": rec})
 
 	default:
@@ -2480,6 +2498,7 @@ func (s *Server) handleAuthenticatorDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	s.logChange(r, "authenticator revoked", seatChanger(a), "username", m.Username, "authenticator", r.PathValue("id"))
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": r.PathValue("id")})
 }
 
@@ -2682,7 +2701,7 @@ func (s *Server) handleEnrollTokens(w http.ResponseWriter, r *http.Request) {
 	// A passphrase (§1a), when one was set, is the second half and travels
 	// by a second channel — never in this URL.
 	protected := passHash != ""
-	s.log.Info("enrollment token minted", "tenant", a.tenant.Slug, "username", m.Username, "caps", caps,
+	s.logChange(r, "enrollment token minted", seatChanger(a), "username", m.Username, "caps", caps,
 		"passphrase_required", protected)
 	out := map[string]any{
 		"token": raw, "enroll_url": protectedURL(s.publicBase(r), protected) + raw,
@@ -2769,7 +2788,7 @@ func (s *Server) handleEnrollTokenRevoke(w http.ResponseWriter, r *http.Request)
 	}
 
 	if revoked {
-		s.log.Info("enrollment token revoked", "tenant", a.tenant.Slug)
+		s.logChange(r, "enrollment token revoked", seatChanger(a))
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -2858,7 +2877,11 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Info("enrolled public key", "username", rec.Username, "alg", req.Alg, "label", req.Label)
+	// The request carries the enrollment token, not a seat. The line names
+	// the identity the key belongs to and the tenant the token was minted
+	// in. The token and the key stay out of the line.
+	s.logChange(r, "enrolled public key", changer{sub: rec.Username, tenant: s.tenantSlug(r.Context(), mintedInTenantID)},
+		"username", rec.Username, "alg", req.Alg, "label", req.Label)
 	writeJSON(w, http.StatusOK, map[string]any{"authenticator": rec})
 }
 
@@ -3615,7 +3638,7 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 	// see exchangeActAs for the refusal order. The ordinary exchange below
 	// is untouched when act_as is empty.
 	if req.ActAs != "" {
-		s.exchangeActAs(w, r, req, id, kind, credID, caps, memberships)
+		s.exchangeActAs(w, r, req, id, kind, credID, caps, memberships, credExpires)
 		return
 	}
 
@@ -3661,11 +3684,13 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 	if sponsorSeat != "" {
 		acting.Via = auth.ViaSponsored // mints no credential (idtoken.go)
 		acting.SponsorSeat, acting.SponsoredCredential = sponsorSeat, credID
-		// The acting token never outlives the credential's hard expiry.
-		if ttl, ok = sponsoredTTL(ttl, credExpires); !ok {
-			writeError(w, http.StatusUnauthorized, "invalid credentials")
-			return
-		}
+	}
+
+	// A token ends when its key ends. A key with no expiry leaves the
+	// acting-token lifetime unchanged.
+	if ttl, ok = keyTTL(ttl, credExpires); !ok {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
 	}
 
 	if kind == KindJWTClaims {
@@ -3694,6 +3719,8 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 
 	if err := s.identity.RecordTokenIssue(r.Context(), jti, id.ID, m.ID, cred, kind, time.Now().Add(ttl), nil, nil); err != nil {
 		s.log.Warn("session log failed", "error", err)
+		refuseUnrecordedSession(w)
+		return
 	}
 
 	// An ephemeral identity's lapse is measured from its LAST exchange
@@ -3718,6 +3745,14 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 	})
 }
 
+// refuseUnrecordedSession is the exchange's answer when the issue row is
+// not written. The code and Retry-After tell the client it may try again.
+// No token is returned.
+func refuseUnrecordedSession(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeErrorCode(w, http.StatusServiceUnavailable, "session_not_recorded", "the session could not be recorded")
+}
+
 // exchangeActAs is POST /auth/token's act_as branch (RFC-0019 amendment
 // §17, D-A12): "the application should be able to do anything on behalf
 // of the user, provided it was granted access" — an application's OWN
@@ -3732,7 +3767,7 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 // application's own eligibility (1-4) is judged before the target is
 // ever named (5-6) — an unauthorized caller learns nothing more by
 // naming a real username than a made-up one.
-func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req tokenExchangeRequest, asserting postgres.Identity, kind, credID string, callerCaps []string, assertingMemberships []postgres.Membership) {
+func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req tokenExchangeRequest, asserting postgres.Identity, kind, credID string, callerCaps []string, assertingMemberships []postgres.Membership, credExpires *time.Time) {
 	// 1. Only a signed assertion may act_as — an api key or a password is
 	// refused outright. This is what makes chaining impossible: a token
 	// MINTED by act_as is a JWT, never an assertion (assertion.Parse's
@@ -3880,12 +3915,16 @@ func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req token
 		IdentityID: target.ID, Username: target.Username, Kind: target.Kind,
 		TenantID: targetTenant.ID, TenantSlug: targetTenant.Slug, MembershipID: targetMembership.ID,
 		IsAdmin: isAdmin, Caps: caps, SponsorSignIn: targetMembership.SponsorSignIn,
-		// Actor/ActorMembership (RFC-0019 amendment §17): the APPLICATION's
-		// own name and _cluster seat, never the target's — the audit
-		// trail's other half. Never an authorization input (identity.go's
-		// handleTicket doc): the target's own grants are the only thing
-		// that opens a namespace.
+		// Actor and ActorMembership name this application. Each later
+		// request reads that seat and its act_as right. The target's own
+		// grants still open a namespace.
 		Actor: asserting.Username, ActorMembership: actorSeat.ID,
+	}
+
+	ttl := ActingTokenTTL
+	if ttl, ok = keyTTL(ttl, credExpires); !ok {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
 	}
 
 	jti, _, err := randomToken("jti_")
@@ -3896,7 +3935,7 @@ func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req token
 
 	claims := actingAsTarget.Claims()
 	claims["jti"] = jti
-	token, err := s.minter.Mint(claims, ActingTokenTTL)
+	token, err := s.minter.Mint(claims, ttl)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "mint failed")
 		return
@@ -3908,8 +3947,10 @@ func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req token
 	}
 
 	actMembershipID := actorSeat.ID
-	if err := s.identity.RecordTokenIssue(r.Context(), jti, target.ID, targetMembership.ID, cred, kind, time.Now().Add(ActingTokenTTL), &actMembershipID, &asserting.Username); err != nil {
+	if err := s.identity.RecordTokenIssue(r.Context(), jti, target.ID, targetMembership.ID, cred, kind, time.Now().Add(ttl), &actMembershipID, &asserting.Username); err != nil {
 		s.log.Warn("session log failed", "error", err)
+		refuseUnrecordedSession(w)
+		return
 	}
 
 	// The target identity's own ephemeral lapse, measured the same way an
@@ -3920,7 +3961,7 @@ func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req token
 	s.log.Info("token issued", "sub", target.Username, "tenant", targetTenant.Slug, "kind", target.Kind,
 		"jti", jti, "authenticator", credID, "act", asserting.Username, "act_membership", actorSeat.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"token": token, "expires_in": int(ActingTokenTTL.Seconds()), "tenant": targetTenant.Slug,
+		"token": token, "expires_in": int(ttl.Seconds()), "tenant": targetTenant.Slug,
 		"memberships": []string{targetTenant.Slug}, "claims": actingAsTarget.Claims(),
 	})
 }
@@ -3968,8 +4009,9 @@ func applicationTenant(createdByMembershipID *string) bool {
 // application_tenant. Every other tenant keeps passwords and keys, and
 // public keys and id_tokens are untouched everywhere.
 //
-// Refusing at exchange is enough: an acting token lives ActingTokenTTL
-// and is never renewed without a fresh exchange.
+// Refusing at exchange is enough: an acting token lives at most
+// ActingTokenTTL, and no longer than its key, and is never renewed
+// without a fresh exchange.
 func applicationTenantAcceptsCredential(kind string, m postgres.Membership) bool {
 	if kind != KindPassword && kind != KindAPIKey {
 		return true
@@ -4180,6 +4222,10 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 
 	// A sponsored seat or credential is re-checked every time (sponsors.go).
 	if s.writeDenial(w, r, s.sessionDenial(r.Context(), id)) {
+		return
+	}
+
+	if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
 		return
 	}
 

@@ -132,6 +132,20 @@ func (s *Server) handleIntrospect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A token the directory refuses is not active. A failed lookup is 500,
+	// the same as every other route, so a store outage is not "inactive".
+	if id, ok := auth.IdentityFromClaims(claims); ok {
+		if d := s.seatNow(r.Context(), id); d != nil {
+			if d.err != nil {
+				s.writeInternal(w, r, d.err)
+				return
+			}
+
+			writeJSON(w, http.StatusOK, map[string]any{"active": false})
+			return
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{"active": true, "claims": claims})
 }
 

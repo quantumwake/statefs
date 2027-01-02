@@ -1,6 +1,6 @@
 # cluster-values.yaml of the statefs cluster folder demo (DigitalOcean).
 # Every answer of the guided setup. No secret is in this file.
-# Template: deploy/terraform/digitalocean/templates/cluster-values.yaml.tmpl sha256:1675ff23e1cf
+# Template: deploy/terraform/digitalocean/templates/cluster-values.yaml.tmpl sha256:afeff06253dd
 # Make the same cluster again:
 #   bin/statefs-clusters setup <name> --values cluster-values.yaml
 # Change this cluster:
@@ -48,5 +48,7 @@ ha_control_plane: false
 control_plane_allowed_cidrs: []
 
 # The chart (null: deploy/charts/statefs of the checkout)
+live_tail_streams: 256
+query_cache_size: "8Gi"
 statefs_chart: null
 extra_values: []

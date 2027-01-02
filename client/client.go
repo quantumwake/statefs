@@ -74,6 +74,11 @@ type Client struct {
 	// control URL over its external ingress host. Set it in a caller that
 	// runs inside the cluster, such as the query service, which cannot
 	// resolve the external names; leave it unset everywhere else.
+	//
+	// It applies to every address the client picks itself: an Appender, the
+	// index calls, and a read that follows a namespace to another group.
+	// Scan, Head and Events start at the address the caller gives them; an
+	// in-cluster caller takes it from Target.InClusterReadURLFor.
 	InCluster bool
 
 	// tickets caches data-plane grant tickets per namespace; acting
@@ -299,6 +304,17 @@ func (t Target) ReadURL() string {
 	return t.BaseURL
 }
 
+// leaderURL is the address of a target's leader that this client can reach:
+// the in-cluster one with InCluster, the external one otherwise. "" means the
+// group has no reachable member.
+func (c *Client) leaderURL(t Target) string {
+	if c.InCluster {
+		return t.InClusterReadURL()
+	}
+
+	return t.ReadURL()
+}
+
 // resolveForCredential answers the namespace's target on the plane this
 // client can use: Resolve (operator plane, may place an unpinned namespace)
 // with a cluster token, Route (read-only) otherwise. Appender's first URL
@@ -422,8 +438,9 @@ type ScanOptions struct {
 // position and its records; returning an error stops the scan and
 // surfaces that error. Returns the total rows delivered.
 //
-//	memberURL the member to read from (Target.ReadURL after Route, or a
-//	          direct member URL).
+//	memberURL the member to read from (Target.ReadURL after Route, or
+//	          Target.InClusterReadURL inside the cluster, or a direct
+//	          member URL).
 //	namespace the log to scan.
 //	opts      range and page size; the zero value scans everything.
 //	fn        the per-page consumer.
@@ -630,7 +647,8 @@ func (c *Client) Resolve(ctx context.Context, namespace string) (Target, error) 
 		NodeID    string `json:"node_id"`
 		BaseURL   string `json:"base_url"`
 		Primary   *struct {
-			BaseURL string `json:"base_url"`
+			BaseURL    string `json:"base_url"`
+			ControlURL string `json:"control_url"`
 		} `json:"primary"`
 	}
 
@@ -667,6 +685,7 @@ func (c *Client) Resolve(ctx context.Context, namespace string) (Target, error) 
 	t := Target{Namespace: namespace, NodeID: out.NodeID, BaseURL: out.BaseURL}
 	if out.Primary != nil {
 		t.Primary = out.Primary.BaseURL
+		t.PrimaryControl = out.Primary.ControlURL
 	}
 
 	return t, nil
@@ -697,7 +716,7 @@ func (c *Client) Appender(ctx context.Context, namespace string, opts ...Appende
 		return nil, err
 	}
 
-	url := t.ReadURL()
+	url := c.leaderURL(t)
 	if url == "" {
 		return nil, fmt.Errorf("append %s: group %s has no reachable member", namespace, t.NodeID)
 	}
@@ -708,6 +727,34 @@ func (c *Client) Appender(ctx context.Context, namespace string, opts ...Appende
 	}
 
 	return app, nil
+}
+
+// askDirectory waits, longer after each attempt, then asks the directory who
+// leads the namespace now. It keeps the current address when the directory
+// gives no better one. The error is the context's only.
+//
+// It resolves on the plane this client holds a credential for (OPS-2):
+// Resolve is the operator plane and needs the cluster token, so a customer
+// credential got a 401 there, kept the dead member's URL and retried it five
+// times. Route is the read-only resolution any credential may make, and is
+// what Appender() itself uses to pick the first URL.
+func (a *Appender) askDirectory(ctx context.Context, attempt int) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Duration(attempt+1) * 300 * time.Millisecond):
+	}
+
+	t, err := a.c.resolveForCredential(ctx, a.namespace)
+	if err != nil {
+		return nil // leadership may still settle: the next attempt asks again
+	}
+
+	if url := a.c.leaderURL(t); url != "" {
+		a.url = url
+	}
+
+	return nil
 }
 
 // Append writes one batch of records at the tail, following leadership
@@ -754,31 +801,26 @@ func (a *Appender) Append(ctx context.Context, records []types.Record) (types.Ap
 			return res, json.NewDecoder(resp.Body).Decode(&res)
 
 		case http.StatusTemporaryRedirect:
-			// The follower told us who leads: go there directly.
+			// The follower told us who leads.
 			var ans struct {
 				LeaderURL string `json:"leader_url"`
 			}
 			_ = json.NewDecoder(resp.Body).Decode(&ans)
 			resp.Body.Close()
-			if ans.LeaderURL != "" {
-				// The cached route named a member that no longer leads.
-				a.c.dropRoute(a.namespace)
+
+			// The cached route named a member that no longer leads.
+			a.c.dropRoute(a.namespace)
+			if ans.LeaderURL != "" && !a.c.InCluster {
 				a.url = ans.LeaderURL
 				continue
 			}
 
-			// A redirect that names nobody: leadership is still settling.
-			// Back off and ask the directory, as a 503 does — this used to
-			// fall through into the 401 case, which only dropped the ticket
-			// and retried the same member.
-			select {
-			case <-ctx.Done():
-				return res, ctx.Err()
-			case <-time.After(time.Duration(attempt+1) * 300 * time.Millisecond):
-			}
-
-			if t, err := a.c.resolveForCredential(ctx, a.namespace); err == nil && t.ReadURL() != "" {
-				a.url = t.ReadURL()
+			// The redirect names nobody, because leadership is still
+			// settling, or it names the leader's EXTERNAL URL, which a
+			// caller inside the cluster may not reach. Back off and ask the
+			// directory, as a 503 does.
+			if err := a.askDirectory(ctx, attempt); err != nil {
+				return res, err
 			}
 
 		case http.StatusMisdirectedRequest:
@@ -798,8 +840,8 @@ func (a *Appender) Append(ctx context.Context, records []types.Record) (types.Ap
 				return res, fmt.Errorf("%w; asking the directory for the new group: %w", refused, err)
 			}
 
-			if t.ReadURL() != "" {
-				a.url = t.ReadURL()
+			if url := a.c.leaderURL(t); url != "" {
+				a.url = url
 			}
 
 		case http.StatusUnauthorized:
@@ -832,22 +874,8 @@ func (a *Appender) Append(ctx context.Context, records []types.Record) (types.Ap
 			}
 
 			// Leadership in motion: ask the directory again, briefly later.
-			select {
-			case <-ctx.Done():
-				return res, ctx.Err()
-			case <-time.After(time.Duration(attempt+1) * 300 * time.Millisecond):
-			}
-
-			// Re-resolve on the plane this client holds a credential for
-			// (OPS-2): Resolve is the operator plane
-			// and needs the cluster token, so a customer credential got a
-			// 401 there, kept the dead member's URL and retried it five
-			// times — the self-healing a leaderless member relies on was
-			// lost for every customer client. Route is the read-only
-			// resolution any credential may make, and is what Appender()
-			// itself uses to pick the first URL.
-			if t, err := a.c.resolveForCredential(ctx, a.namespace); err == nil && t.ReadURL() != "" {
-				a.url = t.ReadURL()
+			if err := a.askDirectory(ctx, attempt); err != nil {
+				return res, err
 			}
 
 		default:
@@ -1130,7 +1158,7 @@ func (c *Client) postEnrollment(ctx context.Context, body map[string]any) (map[s
 // sendProof sends a request whose body proves who the caller is: an
 // enrollment or a token exchange. It never follows a redirect, also when
 // the caller's http.Client does: the proof is for the directory that this
-// client names. A redirect is an error that says where it points.
+// client names. A redirect is an error that names the scheme, the host and the path.
 func (c *Client) sendProof(req *http.Request) (*http.Response, error) {
 	hc := *c.HTTP
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -1144,7 +1172,26 @@ func (c *Client) sendProof(req *http.Request) (*http.Response, error) {
 	}
 
 	resp.Body.Close()
-	return nil, fmt.Errorf("%s %s: HTTP %d: a redirect to %q, which this client does not follow", req.Method, req.URL.Path, resp.StatusCode, resp.Header.Get("Location"))
+	return nil, fmt.Errorf("%s %s: HTTP %d: a redirect to %q, which this client does not follow", req.Method, req.URL.Path, resp.StatusCode, redirectTarget(resp.Header.Get("Location")))
+}
+
+// redirectTarget is the scheme, the host and the path of a redirect.
+// The user, the password, the query and the fragment stay out of the error.
+func redirectTarget(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" && u.EscapedPath() == "" {
+		return ""
+	}
+
+	if u.Host == "" {
+		return u.EscapedPath()
+	}
+
+	if u.Scheme == "" {
+		return u.Host + u.EscapedPath()
+	}
+
+	return u.Scheme + "://" + u.Host + u.EscapedPath()
 }
 
 // doJSON is the shared write-verb helper (POST/PATCH/DELETE + decode).

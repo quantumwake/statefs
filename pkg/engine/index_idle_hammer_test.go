@@ -465,8 +465,8 @@ func TestIndexIdleCloseNeverFailsAConcurrentReopen(test *testing.T) {
 // and opens a new one in its place, and a lookup takes no namespace lock,
 // so its own first touch can land between the two. Both opens then fail on
 // the Pebble directory lock — the declaration change with an error to its
-// caller, the lookup with a 500. SetIndexes holds openMu across the pair to
-// make it atomic against that touch.
+// caller, the lookup with a 500. SetIndexes holds the
+// namespace's open lock across the pair to make it atomic against that touch.
 func TestSetIndexesNeverFailsAConcurrentOpen(test *testing.T) {
 	engine := newBudgetEngine(test, test.TempDir(), -1)
 	ctx := context.Background()

@@ -38,14 +38,18 @@ func newVersionHarness(t *testing.T) *httptest.Server {
 }
 
 // TestVersionRoute_OpenExactShapeAndCaching proves the contract parley is
-// built against: 200, the exact two-field JSON shape, the Cache-Control
+// built against: 200, the exact three-field JSON shape, the Cache-Control
 // header, and — the point of the read gate being ON here — no
 // Authorization header required even though CLUSTER_READ_TOKEN-equivalent
 // reads are otherwise locked down.
 func TestVersionRoute_OpenExactShapeAndCaching(t *testing.T) {
-	old := buildinfo.Version
+	old, oldStamp := buildinfo.Version, buildinfo.StatefsVersion
 	buildinfo.Version = "v0.7.0"
-	t.Cleanup(func() { buildinfo.Version = old })
+	buildinfo.StatefsVersion = "v0.7.0"
+	t.Cleanup(func() {
+		buildinfo.Version = old
+		buildinfo.StatefsVersion = oldStamp
+	})
 
 	ts := newVersionHarness(t)
 	resp, err := http.Get(ts.URL + "/api/v1/version")
@@ -68,11 +72,14 @@ func TestVersionRoute_OpenExactShapeAndCaching(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("decode body: %v", err)
 	}
-	if len(body) != 2 {
-		t.Fatalf("body has %d top-level fields, want exactly 2: %v", len(body), body)
+	if len(body) != 3 {
+		t.Fatalf("body has %d top-level fields, want exactly 3: %v", len(body), body)
 	}
 	if body["version"] != "v0.7.0" {
 		t.Errorf("version: %v, want v0.7.0", body["version"])
+	}
+	if body["statefs"] != "v0.7.0" {
+		t.Errorf("statefs: %v, want v0.7.0", body["statefs"])
 	}
 	minClients, ok := body["min_clients"].(map[string]any)
 	if !ok {
@@ -160,9 +167,13 @@ func TestVersionRoute_MinClientsConfigured(t *testing.T) {
 // reordered or extra field through, and this route's whole job is to be
 // the one thing a client can rely on before it trusts anything else.
 func TestVersionRoute_ExactWireShape(t *testing.T) {
-	old := buildinfo.Version
+	old, oldStamp := buildinfo.Version, buildinfo.StatefsVersion
 	buildinfo.Version = "v0.7.0"
-	t.Cleanup(func() { buildinfo.Version = old })
+	buildinfo.StatefsVersion = "v0.7.0"
+	t.Cleanup(func() {
+		buildinfo.Version = old
+		buildinfo.StatefsVersion = oldStamp
+	})
 
 	dir := inmem.NewDirectory()
 	reg := inmem.NewRegistry()
@@ -184,7 +195,7 @@ func TestVersionRoute_ExactWireShape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read body: %v", err)
 	}
-	want := `{"version":"v0.7.0","min_clients":{"parley":"0.3.17"}}`
+	want := `{"version":"v0.7.0","statefs":"v0.7.0","min_clients":{"parley":"0.3.17"}}`
 	if string(raw) != want {
 		t.Fatalf("body:\n got %s\nwant %s", raw, want)
 	}

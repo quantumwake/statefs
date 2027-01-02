@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"crypto/ed25519"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -36,12 +37,14 @@ type fakeIdentity struct {
 	tenants     map[string]postgres.Tenant     // slug -> tenant
 	identities  map[string]postgres.Identity   // username -> identity
 	memberships map[string]postgres.Membership // id -> membership
-	auths       map[string]fakeAuth            // id -> authenticator (+material)
-	grants      map[string]string              // membershipID|ns -> access
-	grantKinds  map[string][]string            // membershipID|ns -> by_grant kinds (RFC-0035)
-	enroll      map[string]fakeEnroll          // hash -> token
-	owners      map[string][2]string           // ns -> {tenantID, ownerMembershipID}
-	names       map[string]string              // ns -> display name
+	byIDReads   int
+	byIDErr     error
+	auths       map[string]fakeAuth   // id -> authenticator (+material)
+	grants      map[string]string     // membershipID|ns -> access
+	grantKinds  map[string][]string   // membershipID|ns -> by_grant kinds (RFC-0035)
+	enroll      map[string]fakeEnroll // hash -> token
+	owners      map[string][2]string  // ns -> {tenantID, ownerMembershipID}
+	names       map[string]string     // ns -> display name
 	// createdBy mirrors created_by_membership_id (RFC-0019 amendment,
 	// application-managed namespaces): ns -> the creating application's
 	// membership id; absent = operator-created (nil on the wire).
@@ -75,6 +78,9 @@ type fakeIdentity struct {
 
 	// passwordErr, when set, is the error both password store methods return.
 	passwordErr error
+	// recordIssueErr, when set, is the error RecordTokenIssue returns.
+	// The exchange then answers 503 and returns no token.
+	recordIssueErr error
 	// teamErr, when set, is the error every team store method returns
 	// before it reads a row. A route test uses it for the 500 answer.
 	teamErr error
@@ -424,6 +430,16 @@ func (f *fakeIdentity) TenantBySlug(_ context.Context, slug string) (postgres.Te
 	return t, ok, nil
 }
 
+func (f *fakeIdentity) TenantByID(_ context.Context, id string) (postgres.Tenant, bool, error) {
+	for _, t := range f.tenants {
+		if t.ID == id {
+			return t, true, nil
+		}
+	}
+
+	return postgres.Tenant{}, false, nil
+}
+
 // DeleteTenant mirrors the store's cascades: memberships (FK ON DELETE
 // CASCADE), and every authenticator and
 // enrollment token minted THROUGH this tenant, now that minted_in_tenant_id
@@ -563,12 +579,25 @@ func (f *fakeIdentity) AddMembership(_ context.Context, identityID, tenantID str
 }
 
 func (f *fakeIdentity) MembershipByID(_ context.Context, id string) (postgres.Membership, error) {
+	f.byIDReads++
+	if f.byIDErr != nil {
+		return postgres.Membership{}, f.byIDErr
+	}
+
 	m, ok := f.memberships[id]
 	if !ok {
-		return postgres.Membership{}, fmt.Errorf("unknown membership")
+		return postgres.Membership{}, fmt.Errorf("membership lookup: %w", sql.ErrNoRows)
 	}
 
 	return m, nil
+}
+
+// putLiveSeat stores a live seat for a token minted without the member
+// routes. The tenant wall harness uses it.
+func (f *fakeIdentity) putLiveSeat(id, tenantID string, admin bool) {
+	f.memberships[id] = postgres.Membership{
+		ID: id, IdentityID: "i-" + id, Username: id, TenantID: tenantID, IsAdmin: admin,
+	}
 }
 
 func (f *fakeIdentity) MembershipOf(_ context.Context, identityID, tenantID string) (postgres.Membership, bool, error) {
@@ -776,6 +805,10 @@ func (f *fakeIdentity) ListMemberships(_ context.Context, tenantID string) ([]po
 func (f *fakeIdentity) SetMembershipAdmin(_ context.Context, tenantID, username string, isAdmin bool) (bool, error) {
 	for id, m := range f.memberships {
 		if m.TenantID == tenantID && m.Username == username {
+			if m.IsAdmin == isAdmin {
+				return false, nil
+			}
+
 			m.IsAdmin = isAdmin
 			f.memberships[id] = m
 			return true, nil
@@ -788,6 +821,10 @@ func (f *fakeIdentity) SetMembershipAdmin(_ context.Context, tenantID, username 
 func (f *fakeIdentity) SetMembershipActAs(_ context.Context, tenantID, username string, allowed bool) (bool, error) {
 	for id, m := range f.memberships {
 		if m.TenantID == tenantID && m.Username == username {
+			if m.ActAs == allowed {
+				return false, nil
+			}
+
 			m.ActAs = allowed
 			f.memberships[id] = m
 			return true, nil
@@ -895,6 +932,15 @@ func (f *fakeIdentity) DeleteAuthenticator(_ context.Context, identityID, id str
 	}
 
 	delete(f.auths, id)
+	// Postgres sets authenticator_id NULL when the key row goes (ON DELETE
+	// SET NULL). A later TokenCredential then sees an empty id.
+	for i, ss := range f.sessions {
+		if ss.AuthenticatorID != nil && *ss.AuthenticatorID == id {
+			ss.AuthenticatorID = nil
+			f.sessions[i] = ss
+		}
+	}
+
 	return true, nil
 }
 
@@ -920,9 +966,13 @@ func (f *fakeIdentity) PasswordOf(_ context.Context, username string) (postgres.
 func (f *fakeIdentity) IdentityByAPIKeyHash(_ context.Context, hash string) (postgres.KeyMatch, bool, error) {
 	for _, a := range f.auths {
 		if a.Kind == "api_key" && a.material == hash {
+			if a.ExpiresAt != nil && !a.ExpiresAt.After(time.Now()) {
+				return postgres.KeyMatch{}, false, nil
+			}
+
 			i, ok := f.identityByID(a.IdentityID)
 			return postgres.KeyMatch{Identity: i, Caps: a.Caps, AuthenticatorID: a.ID, MintedInTenantID: a.MintedInTenantID,
-				HomeTenantID: f.homeOf(a.Authenticator)}, ok, nil
+				HomeTenantID: f.homeOf(a.Authenticator), ExpiresAt: a.ExpiresAt}, ok, nil
 		}
 	}
 
@@ -952,6 +1002,10 @@ func (f *fakeIdentity) TokenCredential(_ context.Context, jti string) (string, s
 }
 
 func (f *fakeIdentity) RecordTokenIssue(_ context.Context, jti, identityID, membershipID string, authenticatorID *string, kind string, expiresAt time.Time, actMembershipID, actUsername *string) error {
+	if f.recordIssueErr != nil {
+		return f.recordIssueErr
+	}
+
 	i, _ := f.identityByID(identityID)
 	ss := postgres.Session{JTI: jti, IdentityID: identityID, Username: i.Username, MembershipID: membershipID, AuthenticatorID: authenticatorID, Kind: kind, IssuedAt: time.Now(), ExpiresAt: expiresAt, ActMembershipID: actMembershipID}
 	// The acting NAME comes from the argument, exactly as the store writes
@@ -1055,7 +1109,7 @@ func (f *fakeIdentity) PublicKeysOf(_ context.Context, username string) (postgre
 			// test minting an already-expired key to prove a route refuses
 			// it would pass for the wrong reason.
 			expired := a.ExpiresAt != nil && a.ExpiresAt.Before(time.Now())
-			keys = append(keys, postgres.PublicKey{ID: a.ID, Alg: a.Alg, Material: a.material, Caps: a.Caps, Expired: expired, MintedInTenantID: a.MintedInTenantID,
+			keys = append(keys, postgres.PublicKey{ID: a.ID, Alg: a.Alg, Material: a.material, Caps: a.Caps, Expired: expired, ExpiresAt: a.ExpiresAt, MintedInTenantID: a.MintedInTenantID,
 				HomeTenantID: f.homeOf(a.Authenticator)})
 		}
 	}

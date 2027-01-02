@@ -14,7 +14,7 @@
 # solver and the load balancer annotations.
 
 terraform {
-  required_version = ">= 1.11"
+  required_version = ">= 1.11.4"
   required_providers {
     helm       = { source = "hashicorp/helm", version = ">= 3.3" }
     kubernetes = { source = "hashicorp/kubernetes", version = ">= 3.6" }
@@ -86,6 +86,10 @@ locals {
         image         = "${var.image_registry}/statefs-query:${var.image_tag}"
         networkPolicy = var.network_policy
         corsOrigins   = "https://${local.hosts.home}"
+        # The block cache: an emptyDir at /cache. "" in query_cache_size
+        # leaves it off, and the chart then mounts nothing.
+        cacheDir  = var.query_cache_size == "" ? "" : "/cache"
+        cacheSize = var.query_cache_size == "" ? "8Gi" : var.query_cache_size
       }
       userConsole = {
         image         = "${var.image_registry}/statefs-user-console:${var.image_tag}"
@@ -120,6 +124,8 @@ locals {
       }
       ingress = merge(local.ingress, { scheme = "https" })
       groups  = [{ name = local.group_name }]
+      # The live tail. The chart's default 0 leaves the route off.
+      limits = { eventsMaxStreams = var.live_tail_streams }
     }
   }
 }

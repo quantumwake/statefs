@@ -179,11 +179,17 @@ func TestReview11RemovedAdminReenters(t *testing.T) {
 	r.mustDo(t, http.MethodPost, "/api/v1/account/invitations/redeem", bob, `{"token":"`+bobPre+`"}`, http.StatusNotFound)
 	r.mustDo(t, http.MethodPost, "/api/v1/account/invitations/redeem", r.person(t, "eve"), `{"token":"`+bobPre+`"}`, http.StatusNotFound)
 
-	// Demotion: dan's member link is dead and his token mints nothing.
+	// Demotion: the old token is 401 token_out_of_date. A new exchange
+	// is the live seat, and that seat mints nothing. The link is dead.
 	r.mustDo(t, http.MethodPatch, "/api/v1/tenant/members/"+danUser, anaActing, `{"is_admin":false}`, http.StatusOK)
 	r.mustDo(t, http.MethodPost, "/api/v1/account/invitations/redeem", r.person(t, "fay"), `{"token":"`+danPre+`"}`, http.StatusNotFound)
-	if got, _ := r.do(t, http.MethodPost, "/api/v1/tenant/person-invitations", danActing, `{}`); got != http.StatusForbidden {
-		t.Fatalf("demoted dan minted: %d", got)
+	if got, _ := r.do(t, http.MethodPost, "/api/v1/tenant/person-invitations", danActing, `{}`); got != http.StatusUnauthorized {
+		t.Fatalf("demoted dan with the old token: %d", got)
+	}
+
+	danNow, _ := r.acting(t, dan, acme)
+	if got, _ := r.do(t, http.MethodPost, "/api/v1/tenant/person-invitations", danNow, `{}`); got != http.StatusForbidden {
+		t.Fatalf("dan after a new exchange minted: %d", got)
 	}
 
 	// Leaving: a second admin who leaves takes their links along.

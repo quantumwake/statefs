@@ -52,6 +52,91 @@ func refreshDirectory(t *testing.T, exchanges, routes *atomic.Int32) *httptest.S
 	}))
 }
 
+// demoteDirectory exchanges an administrator token, then a member token.
+// The first route call with the administrator token answers 401
+// token_out_of_date. The retry and every later call use the member token.
+func demoteDirectory(t *testing.T, exchanges *atomic.Int32) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/auth/token":
+			n := exchanges.Add(1)
+			token, admin := "member-tok", false
+			if n == 1 {
+				token, admin = "admin-tok", true
+			}
+
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      token,
+				"expires_in": int((15 * time.Minute).Seconds()),
+				"claims":     map[string]any{"is_admin": admin},
+			})
+
+		case strings.HasPrefix(r.URL.Path, "/api/v1/cluster/route/"):
+			if r.Header.Get("Authorization") != "Bearer member-tok" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"code":"token_out_of_date","error":"this token is out of date"}`))
+				return
+			}
+
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"namespace": strings.TrimPrefix(r.URL.Path, "/api/v1/cluster/route/"),
+				"node_id":   "g1",
+				"base_url":  "http://member",
+			})
+
+		case r.URL.Path == "/api/v1/tenant/grants":
+			if r.Header.Get("Authorization") != "Bearer member-tok" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"code":"token_out_of_date","error":"this token is out of date"}`))
+				return
+			}
+
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"grants": []map[string]any{{"username": "bob", "namespace": "orders", "access": "own"}},
+			})
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+}
+
+// TestRouteExchangesOnceWhenTheTokenIsOutOfDate: a 401 token_out_of_date
+// makes the client exchange once and continue with the member token.
+// The next call shows that right and does not exchange again.
+func TestRouteExchangesOnceWhenTheTokenIsOutOfDate(t *testing.T) {
+	var exchanges atomic.Int32
+	dir := demoteDirectory(t, &exchanges)
+	defer dir.Close()
+
+	c := New(dir.URL, "", nil)
+	c.Credentials = Credentials{APIKey: "durable-key"}
+
+	target, err := c.Route(context.Background(), "orders")
+	if err != nil {
+		t.Fatalf("route after token_out_of_date = %v", err)
+	}
+
+	if target.BaseURL != "http://member" {
+		t.Fatalf("target = %+v", target)
+	}
+
+	grants, err := c.ListGrants(context.Background())
+	if err != nil {
+		t.Fatalf("grants with the member token = %v", err)
+	}
+
+	if len(grants) != 1 || grants[0].Username != "bob" || grants[0].Access != "own" {
+		t.Fatalf("grants = %+v, want bob own on the member token", grants)
+	}
+
+	if got := exchanges.Load(); got != 2 {
+		t.Fatalf("token exchanges = %d, want 2 (the administrator token and the member token)", got)
+	}
+}
+
 // TestRouteRefreshesOnceOn401: the directory JSON calls get the same single
 // refresh-and-retry the append, ticket and index paths already have. Before
 // this, a route lookup failed hard on a token the other paths would simply
