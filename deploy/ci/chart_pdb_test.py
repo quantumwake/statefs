@@ -21,8 +21,8 @@ CHARTS = Path(__file__).resolve().parents[2] / "deploy" / "charts"
 UMBRELLA = CHARTS / "statefs"
 
 
-def render(chart: Path, *sets: str, expect_fail: bool = False) -> list[dict] | str:
-    args = ["helm", "template", "statefs", str(chart), "-n", "statefs"]
+def render(chart: Path, *sets: str, expect_fail: bool = False, release: str = "statefs") -> list[dict] | str:
+    args = ["helm", "template", release, str(chart), "-n", "statefs"]
     for s in sets:
         args += ["--set", s]
     done = subprocess.run(args, capture_output=True, text=True, timeout=120)
@@ -64,15 +64,36 @@ class Budgets(unittest.TestCase):
         self.assert_budget_selects(budgets["directory"], of_kind(objects, "Deployment")["directory"])
 
     def test_each_group_of_a_list_has_its_own_budget(self) -> None:
-        objects = render(UMBRELLA, "group.groups[0].name=group-a", "group.groups[1].name=group-b",
-                         "group.groups[2].name=group-c", "group.groups[2].disruptionBudget.maxUnavailable=2")
+        names = ("group-a", "group-b", "group-c", "group-d")
+        objects = render(UMBRELLA, *[f"group.groups[{i}].name={n}" for i, n in enumerate(names)],
+                         "group.groups[2].disruptionBudget.maxUnavailable=2")
         budgets = of_kind(objects, "PodDisruptionBudget")
         sets = of_kind(objects, "StatefulSet")
-        self.assertEqual(set(budgets), {"directory", "group-a", "group-b", "group-c"})
-        for name in ("group-a", "group-b", "group-c"):
+        self.assertEqual(set(budgets), {"directory", *names})
+        for name in names:
             self.assert_budget_selects(budgets[name], sets[name])
         self.assertEqual(budgets["group-b"]["spec"]["maxUnavailable"], 1)
         self.assertEqual(budgets["group-c"]["spec"]["maxUnavailable"], 2)
+        self.assertEqual(budgets["group-d"]["spec"]["maxUnavailable"], 1)
+
+    def test_one_release_per_group_as_in_production(self) -> None:
+        # Production installs the group chart four times, one release per group.
+        for name in ("group-a", "group-b", "group-c", "group-d"):
+            with self.subTest(release=name):
+                objects = render(CHARTS / "statefs-group", "clusterToken=t", release=name)
+                budgets = of_kind(objects, "PodDisruptionBudget")
+                self.assertEqual(set(budgets), {name})
+                self.assertEqual(budgets[name]["spec"]["maxUnavailable"], 1)
+                self.assert_budget_selects(budgets[name], of_kind(objects, "StatefulSet")[name])
+
+    def test_no_value_is_one(self) -> None:
+        for unset in ("disruptionBudget=null", "disruptionBudget.maxUnavailable=null"):
+            with self.subTest(chart="statefs-group", unset=unset):
+                budgets = of_kind(render(CHARTS / "statefs-group", "clusterToken=t", unset), "PodDisruptionBudget")
+                self.assertEqual([b["spec"]["maxUnavailable"] for b in budgets.values()], [1])
+            with self.subTest(chart="statefs-directory", unset=unset):
+                budgets = of_kind(render(UMBRELLA, f"directory.{unset}", "group.enabled=false"), "PodDisruptionBudget")
+                self.assertEqual({n: b["spec"]["maxUnavailable"] for n, b in budgets.items()}, {"directory": 1})
 
     def test_zero_renders_no_budget(self) -> None:
         objects = render(UMBRELLA, "group.groups[0].name=group-a", "group.groups[1].name=group-b",
@@ -91,7 +112,7 @@ class Budgets(unittest.TestCase):
     def test_a_value_that_is_not_a_whole_number_fails_the_render(self) -> None:
         for chart, key in ((CHARTS / "statefs-group", "disruptionBudget.maxUnavailable"),
                            (CHARTS / "statefs-directory", "disruptionBudget.maxUnavailable")):
-            for bad in ("-1", "1.5", "one", "null"):
+            for bad in ("-1", "1.5", "one", "true"):
                 with self.subTest(chart=chart.name, bad=bad):
                     extra = ["clusterToken=t"] if chart.name == "statefs-group" else []
                     err = render(chart, *extra, f"{key}={bad}", expect_fail=True)

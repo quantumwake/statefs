@@ -1,11 +1,15 @@
 {{- /* One PodDisruptionBudget per group, over that group's member pods
        (app: <group>). An eviction (a node drain, a node upgrade, the
        cluster autoscaler) may stop at most disruptionBudget.maxUnavailable
-       members of the group at once. It waits while a member is not ready:
-       the next member goes only when the one before is ready again.
+       members of the group at once. Kubernetes evicts the next member only
+       when the pod before is ready again. Ready does not prove that a
+       replica is level with its primary: a member answers /health with 200
+       before that. So drain one node, then look at the group, then drain
+       the next.
 
        A rolling update of the StatefulSet does not use the budget: it has
-       its own order. disruptionBudget.maxUnavailable: 0 renders no budget. */ -}}
+       its own order. disruptionBudget.maxUnavailable: 0 renders no budget;
+       no value is 1. */ -}}
 {{- $groups := .Values.groups | default list }}
 {{- $base := omit .Values "groups" }}
 {{- if not $groups }}{{ $groups = list (dict) }}{{ end }}
@@ -14,6 +18,7 @@
 {{- $v := mergeOverwrite (deepCopy $base) (omit $entry "name") }}
 {{- $app := $entry.name | default $.Release.Name }}
 {{- $max := (($v.disruptionBudget | default dict).maxUnavailable) }}
+{{- if kindIs "invalid" $max }}{{ $max = 1 }}{{ end }}
 {{- if not (or (kindIs "int" $max) (kindIs "int64" $max) (kindIs "float64" $max)) }}
 {{- fail (printf "statefs-group: disruptionBudget.maxUnavailable of %s must be a whole number, not %v" $app $max) }}
 {{- end }}

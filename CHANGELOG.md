@@ -4,9 +4,11 @@
 
 ### Added
 
-- **Disruption budgets for the members and the directory.** The group chart makes a PodDisruptionBudget per group, and the directory chart makes one for the directory pods, both with `disruptionBudget.maxUnavailable: 1`. A node drain, a node upgrade or the cluster autoscaler then stops at most one member of a group, or one directory pod, at once. It waits while a member is not ready. A rolling update of the charts does not use the budgets. `0` renders no budget.
+- **Disruption budgets for the members and the directory.** The group chart makes a PodDisruptionBudget per group, and the directory chart makes one for the directory pods, both with `disruptionBudget.maxUnavailable: 1`. A node drain, a node upgrade or the cluster autoscaler then stops at most one member of a group, or one directory pod, at once. A rolling update of the charts does not use the budgets. `0` renders no budget, and no value is `1`.
+  - **Kubernetes waits until the evicted pod is ready again. That does not prove that a replica is level with its primary:** a member answers `/health` with 200 before that. Drain one node, look at the group, then drain the next.
   - **An operator whose deploy account has a Role must add the right** to `poddisruptionbudgets` in the API group `policy`: `get`, `list`, `create`, `update`, `patch` and `delete`. Without it, the next `helm upgrade` fails.
   - With `maxUnavailable: 1`, a drain waits while a member of the group is down. Get that member ready first.
+  - The query service (one replica by default) and the two consoles (one replica each) have no budget, and such a budget only makes a drain wait. The stream proxy has none: it is not for production use.
 
 ## v0.7.11 (2026-12-31)
 
