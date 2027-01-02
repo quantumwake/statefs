@@ -1274,6 +1274,7 @@ func (s *Server) handleNamespaceEnrich(w http.ResponseWriter, r *http.Request) {
 	}
 
 	meta, _, _ := s.scopes.NamespaceMetaOf(r.Context(), ns)
+	s.logChange(r, "namespace scope set", s.namespaceChanger(r), "namespace", ns)
 	writeJSON(w, http.StatusOK, meta)
 }
 
@@ -1543,7 +1544,7 @@ func (s *Server) handleNamespaceCordon(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.RecordEvent("warn", "", "namespace-cordon", "namespace "+ns+" "+verb)
-	s.log.Info("namespace "+verb, "namespace", ns, "members", outcomes)
+	s.logChange(r, "namespace "+verb, s.namespaceChanger(r), "namespace", ns, "members", outcomes)
 	meta, _, _ := s.scopes.NamespaceMetaOf(r.Context(), ns)
 	writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "cordoned": cordoned, "members": outcomes, "meta": meta})
 }
@@ -1588,7 +1589,7 @@ func (s *Server) handleNamespaceDurability(w http.ResponseWriter, r *http.Reques
 
 	outcomes := s.fanoutDurability(r.Context(), ns, req.Mode)
 	s.RecordEvent("warn", "", "namespace-durability", "namespace "+ns+" durability floor -> "+req.Mode)
-	s.log.Info("namespace durability set", "namespace", ns, "mode", req.Mode, "members", outcomes)
+	s.logChange(r, "namespace durability set", s.namespaceChanger(r), "namespace", ns, "mode", req.Mode, "members", outcomes)
 	writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "durability": req.Mode, "members": outcomes})
 }
 

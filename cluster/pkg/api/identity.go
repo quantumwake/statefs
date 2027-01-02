@@ -1030,8 +1030,7 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 	// that row names the authenticator — so the KEY behind an
 	// application's tenant is one lookup away even though the claims
 	// carry no authenticator id (RFC-0019 §8, operability).
-	s.log.Info("tenant created", "tenant", t.Slug, "admin", admin.Username,
-		"application", t.Application, "jti", s.bearerJTI(r))
+	s.logChange(r, "tenant created", clusterChanger(id, isOperator, t.Slug), "admin", admin.Username, "application", t.Application)
 	writeJSON(w, http.StatusOK, map[string]any{"tenant": t, "admin": admin})
 }
 
@@ -1288,7 +1287,7 @@ func (s *Server) handleTenantRename(w http.ResponseWriter, r *http.Request) {
 		t = full
 	}
 
-	s.log.Info("tenant renamed", "tenant", slug, "display_name", name, "by_operator", isOperator)
+	s.logChange(r, "tenant renamed", clusterChanger(id, isOperator, slug), "display_name", name)
 	writeJSON(w, http.StatusOK, t)
 }
 
@@ -1304,10 +1303,11 @@ func (s *Server) handleTenantRename(w http.ResponseWriter, r *http.Request) {
 // R7 (RFC-0019 §14 review): the dedicated authorizeClusterManage door is
 // gone — authorizeClusterScope with auth.CapManage says exactly the same
 // thing, and folding this in means all three cluster doors (write/manage,
-// scope, manage) share one implementation. The resolved Identity is
-// discarded; this route needs only the yes/no.
+// scope, manage) share one implementation. The resolved identity is the
+// caller the change line names.
 func (s *Server) handleTenantDelete(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.authorizeClusterScope(w, r, auth.CapManage); !ok || !s.identityEnabled(w) {
+	id, isOperator, ok := s.authorizeClusterScope(w, r, auth.CapManage)
+	if !ok || !s.identityEnabled(w) {
 		return
 	}
 
@@ -1327,7 +1327,7 @@ func (s *Server) handleTenantDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Info("tenant deleted", "tenant", r.PathValue("slug"))
+	s.logChange(r, "tenant deleted", clusterChanger(id, isOperator, r.PathValue("slug")))
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": r.PathValue("slug")})
 }
 
@@ -1760,8 +1760,8 @@ func (s *Server) removeOrdinaryMember(w http.ResponseWriter, r *http.Request, a 
 		return
 	}
 
-	s.revokeInvitationsOf(r.Context(), a.tenant.ID, m.IdentityID)
-	s.log.Info("member removed", "tenant", a.tenant.Slug, "username", m.Username)
+	s.revokeInvitationsOf(r, a, m.IdentityID)
+	s.logChange(r, "member removed", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": m.Username})
 }
 
@@ -1790,8 +1790,8 @@ func (s *Server) disableIdentityProviderMember(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	s.revokeInvitationsOf(r.Context(), a.tenant.ID, m.IdentityID)
-	s.log.Info("member disabled (identity provider seat)", "tenant", a.tenant.Slug, "username", m.Username)
+	s.revokeInvitationsOf(r, a, m.IdentityID)
+	s.logChange(r, "member disabled (identity provider seat)", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": m.Username, "disabled": true})
 }
 
@@ -1814,7 +1814,7 @@ func (s *Server) revokeApplication(w http.ResponseWriter, r *http.Request, a act
 		return
 	}
 
-	s.log.Info("application revoked", "tenant", a.tenant.Slug, "username", m.Username)
+	s.logChange(r, "application revoked", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": m.Username})
 }
 
@@ -1867,7 +1867,7 @@ func (s *Server) purgeApplication(w http.ResponseWriter, r *http.Request, a acto
 		return
 	}
 
-	s.log.Info("application purged", "tenant", a.tenant.Slug, "username", m.Username)
+	s.logChange(r, "application purged", seatChanger(a), "username", m.Username)
 	writeJSON(w, http.StatusOK, map[string]any{"removed": m.Username})
 }
 
@@ -1922,7 +1922,8 @@ func (s *Server) setMemberAdmin(w http.ResponseWriter, r *http.Request, a actor,
 		return
 	}
 
-	if _, err := s.identity.SetMembershipAdmin(r.Context(), a.tenant.ID, m.Username, isAdmin); err != nil {
+	changed, err := s.identity.SetMembershipAdmin(r.Context(), a.tenant.ID, m.Username, isAdmin)
+	if err != nil {
 		if errors.Is(err, postgres.ErrLastAdmin) {
 			writeErrorCode(w, http.StatusConflict, "last_admin", "the tenant's last admin cannot be removed or demoted")
 			return
@@ -1933,7 +1934,11 @@ func (s *Server) setMemberAdmin(w http.ResponseWriter, r *http.Request, a actor,
 	}
 
 	if !isAdmin {
-		s.revokeInvitationsOf(r.Context(), a.tenant.ID, m.IdentityID)
+		s.revokeInvitationsOf(r, a, m.IdentityID)
+	}
+
+	if changed {
+		s.logChange(r, "admin set", seatChanger(a), "username", m.Username, "is_admin", isAdmin)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"username": m.Username, "is_admin": isAdmin})
@@ -1969,12 +1974,15 @@ func (s *Server) setMemberActAs(w http.ResponseWriter, r *http.Request, a actor,
 		return
 	}
 
-	if _, err := s.identity.SetMembershipActAs(r.Context(), a.tenant.ID, m.Username, allowed); err != nil {
+	changed, err := s.identity.SetMembershipActAs(r.Context(), a.tenant.ID, m.Username, allowed)
+	if err != nil {
 		s.writeInternal(w, r, err)
 		return
 	}
 
-	s.log.Info("act_as set", "tenant", a.tenant.Slug, "username", m.Username, "act_as", allowed)
+	if changed {
+		s.logChange(r, "act_as set", seatChanger(a), "username", m.Username, "act_as", allowed)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"username": m.Username, "act_as": allowed})
 }
 
@@ -2274,7 +2282,7 @@ func (s *Server) handleAuthenticators(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.log.Info("api key issued", "tenant", a.tenant.Slug, "username", m.Username, "prefix", prefix, "sponsored", sponsored)
+		s.logChange(r, "api key issued", seatChanger(a), "username", m.Username, "prefix", prefix, "sponsored", sponsored)
 		writeJSON(w, http.StatusOK, map[string]any{"authenticator": rec, "key": raw})
 
 	case KindPublicKey:
@@ -2293,7 +2301,7 @@ func (s *Server) handleAuthenticators(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.log.Info("public key registered", "tenant", a.tenant.Slug, "username", m.Username, "alg", alg, "label", req.Label, "sponsored", sponsored)
+		s.logChange(r, "public key registered", seatChanger(a), "username", m.Username, "alg", alg, "label", req.Label, "sponsored", sponsored)
 		writeJSON(w, http.StatusOK, map[string]any{"authenticator": rec})
 
 	default:
@@ -2480,6 +2488,7 @@ func (s *Server) handleAuthenticatorDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	s.logChange(r, "authenticator revoked", seatChanger(a), "username", m.Username, "authenticator", r.PathValue("id"))
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": r.PathValue("id")})
 }
 
@@ -2682,7 +2691,7 @@ func (s *Server) handleEnrollTokens(w http.ResponseWriter, r *http.Request) {
 	// A passphrase (§1a), when one was set, is the second half and travels
 	// by a second channel — never in this URL.
 	protected := passHash != ""
-	s.log.Info("enrollment token minted", "tenant", a.tenant.Slug, "username", m.Username, "caps", caps,
+	s.logChange(r, "enrollment token minted", seatChanger(a), "username", m.Username, "caps", caps,
 		"passphrase_required", protected)
 	out := map[string]any{
 		"token": raw, "enroll_url": protectedURL(s.publicBase(r), protected) + raw,
@@ -2769,7 +2778,7 @@ func (s *Server) handleEnrollTokenRevoke(w http.ResponseWriter, r *http.Request)
 	}
 
 	if revoked {
-		s.log.Info("enrollment token revoked", "tenant", a.tenant.Slug)
+		s.logChange(r, "enrollment token revoked", seatChanger(a))
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -2858,7 +2867,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Info("enrolled public key", "username", rec.Username, "alg", req.Alg, "label", req.Label)
+	s.logChange(r, "enrolled public key", changer{}, "username", rec.Username, "alg", req.Alg, "label", req.Label)
 	writeJSON(w, http.StatusOK, map[string]any{"authenticator": rec})
 }
 

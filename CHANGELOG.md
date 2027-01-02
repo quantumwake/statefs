@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Directory: each change on the tenant plane names who made it. The line
+  names the caller, the credential and the tenant. An admin flag change
+  and a key removal are included. No password, hash, key or token is
+  written.
+
 ## v0.7.11 (2026-12-31)
 
 A query can read only some rows of a namespace, named by position. A full seal queue no longer stops the seals of a member. There is no new table or column.
