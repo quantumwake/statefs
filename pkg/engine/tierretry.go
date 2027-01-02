@@ -8,6 +8,11 @@
 // operator's data directory keeps, and a background loop deletes those
 // exact keys once the tier answers again.
 //
+// Compaction uses the same list for an S3 block that it merged into a larger
+// one and could not delete (recordCompactedTierFailures). Such an entry is
+// marked "compacted", because its namespace goes on living and the last
+// safety rule below would drop it.
+//
 // Safety rules, in the order that keeps a namespace's data from
 // ever being deleted by mistake:
 //
@@ -23,6 +28,8 @@
 //     this member (see retryNamespace): an S3 outage can outlast the
 //     directory's re-pin quarantine, and a name reused in the meantime
 //     must never lose its new data to an old delete.
+//   - A "compacted" entry has another check instead: no block of the manifest
+//     has its path (retryCompactedEntry).
 //
 // The file lives BESIDE Config.LocalPath, never inside it: ValidateNamespace
 // admits a name like ".pending-tier-deletes", so a file under LocalPath
@@ -80,6 +87,11 @@ type tierEntry struct {
 	Namespace string `json:"ns"`
 	Path      string `json:"path"`
 	Gen       uint64 `json:"gen"`
+
+	// Compacted marks an object that compaction no longer needs, in a
+	// namespace that can still exist. An older version does not know the
+	// field: it drops the entry when the namespace exists and deletes nothing.
+	Compacted bool `json:"compacted,omitempty"`
 
 	// genKnown is false for an entry read back from the file after a
 	// restart: the generation counter is in-process memory, so the number
@@ -184,6 +196,18 @@ func (e *Engine) PendingTierDeletes() int {
 // A write error is logged at Error and the entries stay in memory: the
 // retry still runs this process's lifetime.
 func (e *Engine) recordTierFailures(namespace string, paths []string) {
+	e.recordTierEntries(namespace, paths, false)
+}
+
+// recordCompactedTierFailures is recordTierFailures for the S3 objects that
+// compaction could not delete (compaction.OnTierDeleteFailed). The caller
+// holds no namespace lock and needs none: the retry does not read the
+// generation of these entries.
+func (e *Engine) recordCompactedTierFailures(namespace string, paths []string) {
+	e.recordTierEntries(namespace, paths, true)
+}
+
+func (e *Engine) recordTierEntries(namespace string, paths []string, compacted bool) {
 	t := e.tierRetry
 	if t == nil || len(paths) == 0 {
 		return
@@ -195,7 +219,7 @@ func (e *Engine) recordTierFailures(namespace string, paths []string) {
 
 	var added []tierEntry
 	for _, p := range paths {
-		entry := tierEntry{Namespace: namespace, Path: p, Gen: gen, genKnown: true}
+		entry := tierEntry{Namespace: namespace, Path: p, Gen: gen, Compacted: compacted, genKnown: true}
 		if _, dup := t.keys[entry.key()]; dup {
 			// Listed already, under an earlier generation (a reused name whose
 			// new block took the same key). The object is owed under THIS
@@ -520,6 +544,8 @@ func (e *Engine) retryTierDeletes(ctx context.Context) int {
 // check made under one hold and a delete under another would let it. One
 // hold is one tier delete, bounded by tierRetryDeleteTimeout, and only a
 // creator of this absent name waits on it.
+//
+// A "compacted" entry goes to retryCompactedEntry in place of steps 2 and 3.
 func (e *Engine) retryNamespace(ctx context.Context, namespace string, entries []tierEntry) (drop []string, tierDown bool) {
 	for _, entry := range entries {
 		if ctx.Err() != nil {
@@ -533,7 +559,12 @@ func (e *Engine) retryNamespace(ctx context.Context, namespace string, entries [
 			continue
 		}
 
-		dropIt, failed := e.retryTierEntry(ctx, entry)
+		retry := e.retryTierEntry
+		if entry.Compacted {
+			retry = e.retryCompactedEntry
+		}
+
+		dropIt, failed := retry(ctx, entry)
 		if dropIt {
 			drop = append(drop, entry.key())
 		}
@@ -568,8 +599,44 @@ func (e *Engine) retryTierEntry(ctx context.Context, entry tierEntry) (dropIt, f
 		return true, false
 	}
 
+	return e.deleteTierEntry(ctx, entry)
+}
+
+// retryCompactedEntry retries an object that compaction no longer needs. Its
+// namespace can be there and take rows, or be gone, or be a new one with the
+// same name; the object is garbage in each case, because its key has the uuid
+// of a block that the manifest gave up. If a block of the manifest does have
+// the path (a manifest restored from a copy, say), the entry is dropped and
+// nothing is deleted.
+//
+// It does not take the namespace lock: appends wait on that lock, and a slow
+// S3 delete would stop the writes of a live namespace. It needs no lock,
+// because only a merge adds an S3 block, and each merge makes a new uuid.
+func (e *Engine) retryCompactedEntry(ctx context.Context, entry tierEntry) (dropIt, failed bool) {
+	blocks, err := e.manifest.ListBlocks(ctx, entry.Namespace)
+	if err != nil {
+		e.logger.Warn("pending tier deletes: cannot read the blocks of the namespace, kept",
+			"namespace", entry.Namespace, "error", err)
+		return false, false
+	}
+
+	for _, block := range blocks {
+		if block.Path != entry.Path {
+			continue
+		}
+
+		e.logger.Error("pending tier deletes: a block of the manifest has this path; entry dropped, nothing deleted",
+			"namespace", entry.Namespace, "path", entry.Path, "block_id", block.ID)
+		return true, false
+	}
+
+	return e.deleteTierEntry(ctx, entry)
+}
+
+// deleteTierEntry makes the tier delete of an entry that passed its checks.
+func (e *Engine) deleteTierEntry(ctx context.Context, entry tierEntry) (dropIt, failed bool) {
 	dctx, cancel := context.WithTimeout(ctx, tierRetryDeleteTimeout)
-	err = e.s3.Delete(dctx, entry.Path)
+	err := e.s3.Delete(dctx, entry.Path)
 	cancel()
 	if err != nil && !isNotFound(err) {
 		e.logger.Warn("pending tier deletes: retry failed, kept",

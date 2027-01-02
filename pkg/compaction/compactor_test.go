@@ -3,10 +3,13 @@ package compaction
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1573,4 +1576,109 @@ func TestCompact_DiscardsMergeWhenSourcesVanishMidMerge(t *testing.T) {
 			t.Fatalf("row count = %d, want 4 (rows 0-3); the truncated row 4 came back", n)
 		}
 	})
+}
+
+// ---------------------------------------------------------------------------
+// Compact: S3 objects that a delete left behind (ENG-8)
+// ---------------------------------------------------------------------------
+
+// reported keeps what the compactor hands to OnTierDeleteFailed.
+func reported(c *Compactor) map[string][]string {
+	got := map[string][]string{}
+	c.OnTierDeleteFailed(func(namespace string, paths []string) {
+		got[namespace] = append(got[namespace], paths...)
+	})
+	return got
+}
+
+// The cleanup runs for every namespace, so each S3 path goes out with its own
+// one. A local file that stays is logged only.
+func TestCleanup_ReportsTheS3ObjectsThatStay(t *testing.T) {
+	m, s3, local := testManifest(t), newMockTierStorage(), newMockTierStorage()
+	ctx := context.Background()
+	var ids []string
+	for _, b := range []types.Block{
+		{ID: "a1", Namespace: "a", Tier: types.TierS3}, {ID: "a2", Namespace: "a", Tier: types.TierS3, RowStart: 1, RowEnd: 1},
+		{ID: "b1", Namespace: "b", Tier: types.TierS3}, {ID: "c1", Namespace: "c", Tier: types.TierLocal},
+	} {
+		b.Path, b.RowCount, b.Status, b.CreatedAt = b.Namespace+"/"+b.ID, 1, types.BlockStatusActive, time.Now().UTC()
+		if err := m.InsertBlock(ctx, &b); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, b.ID)
+	}
+	if err := m.TombstoneBlocks(ctx, ids); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.TombstoneTTL = -time.Minute
+	c := NewCompactor(m, local, s3, nil, testIDGen, cfg, testLogger())
+	got := reported(c)
+	s3.deleteErr, local.deleteErr = errors.New("refused"), errors.New("refused")
+	if err := c.cleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	slices.Sort(got["a"])
+	want := map[string][]string{"a": {"a/a1", "a/a2"}, "b": {"b/b1"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("reported %v, want %v", got, want)
+	}
+}
+
+// A merged block that is in S3 and is not committed is reported too when its
+// delete fails. Without a listener the pass still ends well.
+func TestCompact_ReportsADiscardedMergeThatStays(t *testing.T) {
+	for _, listens := range []bool{true, false} {
+		m, ls, s3 := testManifest(t), testLocal(t), newMockTierStorage()
+		ctx := context.Background()
+		cfg := DefaultConfig()
+		cfg.MinBlocksToCompact, cfg.MaxRowsPerFile, cfg.OffloadToS3 = 2, 100, true
+		writeBlock(t, ctx, m, ls, "ns1", []types.Record{{"x": "a"}}, 0)
+		writeBlock(t, ctx, m, ls, "ns1", []types.Record{{"x": "b"}}, 1)
+
+		c := NewCompactor(m, ls, s3, nil, testIDGen, cfg, testLogger())
+		got := map[string][]string{}
+		if listens {
+			got = reported(c)
+		}
+		s3.deleteErr = errors.New("refused")
+		c.beforeCommit = func() {
+			if _, err := m.DeleteNamespace(ctx, "ns1"); err != nil {
+				t.Error(err)
+			}
+		}
+		if err := c.Compact(ctx, "ns1"); err != nil {
+			t.Fatal(err)
+		}
+
+		if !listens {
+			continue
+		}
+		if len(got["ns1"]) != 1 || s3.files[got["ns1"][0]] == nil {
+			t.Fatalf("reported %v, want the one merged object that is still there", got)
+		}
+	}
+}
+
+// A failed upload completes no object, so there is nothing to report.
+func TestCompact_DoesNotReportAFailedUpload(t *testing.T) {
+	m, ls, s3 := testManifest(t), testLocal(t), newMockTierStorage()
+	ctx := context.Background()
+	cfg := DefaultConfig()
+	cfg.MinBlocksToCompact, cfg.MaxRowsPerFile, cfg.OffloadToS3 = 2, 100, true
+	writeBlock(t, ctx, m, ls, "ns1", []types.Record{{"x": "a"}}, 0)
+	writeBlock(t, ctx, m, ls, "ns1", []types.Record{{"x": "b"}}, 1)
+
+	c := NewCompactor(m, ls, s3, nil, testIDGen, cfg, testLogger())
+	got := reported(c)
+	s3.writeErr, s3.deleteErr = errors.New("down"), errors.New("down")
+	if err := c.Compact(ctx, "ns1"); err == nil {
+		t.Fatal("want the error of the upload")
+	}
+
+	if len(got) != 0 {
+		t.Fatalf("reported %v, want nothing", got)
+	}
 }

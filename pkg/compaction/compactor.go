@@ -139,6 +139,10 @@ type Compactor struct {
 	mixedColumns atomic.Int64
 	mixedLogged  sync.Map
 
+	// tierDeleteFailed is told of each S3 object that a delete left behind
+	// (OnTierDeleteFailed); nil when nobody listens.
+	tierDeleteFailed func(namespace string, paths []string)
+
 	// beforeCommit is a test seam, called with the merged block written and
 	// the manifest swap about to run — the window in which a delete or
 	// truncate can remove the sources a merge was planned against.
@@ -167,6 +171,17 @@ func NewCompactor(
 		idGen:    idGen,
 		logger:   logger,
 	}
+}
+
+// OnTierDeleteFailed sets the function that takes the S3 objects that
+// compaction no longer needs and could not delete. By then no manifest row
+// names them, so a caller that does not keep the paths loses them. Each call
+// is for one namespace. Call it before the first Compact.
+//
+// It is for S3 objects only. A local path can come into use again: a block
+// that a member fetches from its group has the same id and the same path.
+func (c *Compactor) OnTierDeleteFailed(report func(namespace string, paths []string)) {
+	c.tierDeleteFailed = report
 }
 
 // Compact runs compaction for a single namespace: it triggers when the
@@ -429,7 +444,9 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 
 	if res.err != nil {
 		// Writer failed; the tier write saw the pipe error too. Best-effort
-		// cleanup of any partial object, then surface the root cause.
+		// cleanup of any partial object, then surface the root cause. A failed
+		// delete is not reported here or below: a failed upload completes no
+		// S3 object, and an S3 outage would fill the list with such paths.
 		_ = targetStorage.Delete(ctx, path)
 		return fmt.Errorf("stream merged block: %w", res.err)
 	}
@@ -442,14 +459,14 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 	if totalRows == 0 {
 		// Nothing to keep (all source blocks were empty); drop the footer-only
 		// object we just wrote.
-		_ = targetStorage.Delete(ctx, path)
+		c.discardMerged(ctx, namespace, targetTier, path)
 		return nil
 	}
 
 	first, last := blocks[0].RowStart, blocks[len(blocks)-1].RowEnd
 	if int64(totalRows) != last-first+1 {
 		// The files do not hold what the manifest says of them.
-		_ = targetStorage.Delete(ctx, path)
+		c.discardMerged(ctx, namespace, targetTier, path)
 		return fmt.Errorf("the blocks of rows %d to %d have %d rows in their files; they stay as they are", first, last, totalRows)
 	}
 
@@ -482,7 +499,7 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 	// committed (STAB-ENG-5). That is not a failure of the pass.
 	if err := c.manifest.ReplaceBlocks(ctx, newBlock, oldIDs); err != nil {
 		if errors.Is(err, types.ErrCompactionSourcesGone) {
-			_ = targetStorage.Delete(ctx, path)
+			c.discardMerged(ctx, namespace, targetTier, path)
 			c.logger.Info("compaction plan stale: a source block was removed during the merge; merged output discarded",
 				"namespace", namespace, "source_blocks", len(blocks), "error", err)
 			return nil
@@ -504,6 +521,34 @@ func (c *Compactor) mergeBatch(ctx context.Context, namespace string, blocks []*
 	c.updateProfileFromSample(ctx, namespace, unionCols, res.sample, totalRows)
 
 	return nil
+}
+
+// discardMerged deletes a merged block that was written and will not be
+// committed.
+func (c *Compactor) discardMerged(ctx context.Context, namespace string, tier types.Tier, path string) {
+	if tier != types.TierS3 {
+		_ = c.local.Delete(ctx, path)
+		return
+	}
+
+	err := c.s3.Delete(ctx, path)
+	if err == nil {
+		return
+	}
+
+	c.logger.Warn("failed to delete a merged block that was not committed",
+		"namespace", namespace, "path", path, "err", err)
+	c.reportTierDeletes(namespace, []string{path})
+}
+
+// reportTierDeletes hands the S3 objects that a delete left behind to the
+// OnTierDeleteFailed function, if there is one.
+func (c *Compactor) reportTierDeletes(namespace string, paths []string) {
+	if c.tierDeleteFailed == nil || len(paths) == 0 {
+		return
+	}
+
+	c.tierDeleteFailed(namespace, paths)
 }
 
 // noteMixedColumns counts, at each merge, each merged column that the
@@ -1062,7 +1107,8 @@ func (c *Compactor) sweepStagedBlocks(ctx context.Context) {
 
 // cleanup removes blocks tombstoned longer than TombstoneTTL ago: their
 // manifest rows are deleted and their files removed from the owning tier
-// (file-delete failures are logged, not fatal).
+// (file-delete failures are logged, not fatal; an S3 object that stays goes to
+// OnTierDeleteFailed). One pass does this for the blocks of every namespace.
 func (c *Compactor) cleanup(ctx context.Context) error {
 	cutoff := time.Now().UTC().Add(-c.config.TombstoneTTL)
 	blocks, err := c.manifest.DeleteTombstoned(ctx, cutoff)
@@ -1070,15 +1116,28 @@ func (c *Compactor) cleanup(ctx context.Context) error {
 		return fmt.Errorf("delete tombstoned: %w", err)
 	}
 
+	left := map[string][]string{} // namespace → S3 objects still there
 	for _, block := range blocks {
 		tierStorage := c.local
-		if block.Tier == types.TierS3 && c.s3 != nil {
+		onS3 := block.Tier == types.TierS3 && c.s3 != nil
+		if onS3 {
 			tierStorage = c.s3
 		}
-		if err := tierStorage.Delete(ctx, block.Path); err != nil {
-			c.logger.Warn("failed to delete block file",
-				"block_id", block.ID, "path", block.Path, "err", err)
+
+		err := tierStorage.Delete(ctx, block.Path)
+		if err == nil {
+			continue
 		}
+
+		c.logger.Warn("failed to delete block file",
+			"block_id", block.ID, "path", block.Path, "err", err)
+		if onS3 {
+			left[block.Namespace] = append(left[block.Namespace], block.Path)
+		}
+	}
+
+	for namespace, paths := range left {
+		c.reportTierDeletes(namespace, paths)
 	}
 
 	if len(blocks) > 0 {
