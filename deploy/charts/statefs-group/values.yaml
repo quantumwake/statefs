@@ -66,6 +66,17 @@ podSecurityContext:
 # Such a node then stays, also when it has little work.
 podAnnotations: {}
 
+# The disruption budget of the members (templates/pdb.yaml): an eviction, such
+# as a node drain, a node upgrade or the cluster autoscaler, stops at most
+# this many members of a group at once. Kubernetes waits until the evicted
+# pod is ready again. Ready does not prove that a replica is level with its
+# primary, so drain one node, look at the group, then drain the next. A
+# rolling update of the chart does not use it. 0 renders no budget; no value
+# is 1. With 1, a drain waits when a member of the group is down: get that
+# member ready first.
+disruptionBudget:
+  maxUnavailable: 1
+
 # Members of one group must not share a node (requiredDuringScheduling).
 # OFF for single-node rigs (kind); ON for any real cluster.
 antiAffinity: false
