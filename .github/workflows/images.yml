@@ -94,7 +94,7 @@ jobs:
           args=(--platform linux/amd64 --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" --label "org.opencontainers.image.source=$SOURCE")
           for t in $TAGS; do args+=(-t "$image:$t"); done
           [ -n "$DOCKERFILE" ] && args+=(-f "$DOCKERFILE")
-          [ "$VERSION_ARG" = "true" ] && args+=(--build-arg "VERSION=$COMMIT")
+          [ "$VERSION_ARG" = "true" ] && args+=(--build-arg "VERSION=$COMMIT" --build-arg "STATEFS_VERSION=$COMMIT")
           docker build "${args[@]}" "$CONTEXT"
           for t in $TAGS; do docker push "$image:$t"; done
           {

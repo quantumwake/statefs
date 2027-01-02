@@ -4,10 +4,10 @@
 FROM golang:1.25-alpine AS build
 WORKDIR /src
 COPY . .
-# VERSION is the composition, or the tag of this repository when it is
-# built alone. STATEFS_VERSION is the statefs module when those differ.
-# A plain docker build leaves STATEFS_VERSION empty, and the two fields
-# of GET /api/v1/version match. An empty statefs means not known.
+# VERSION is the composition. STATEFS_VERSION is the statefs module.
+# The image build of this repository passes the same value for both.
+# A build with no STATEFS_VERSION answers an empty statefs. Empty means
+# the version is not known.
 ARG VERSION=dev
 ARG STATEFS_VERSION=
 # COVER: any non-empty value builds the binary with coverage counters

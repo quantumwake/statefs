@@ -4,10 +4,7 @@
 // from, without guessing from an image tag or a deploy timestamp.
 package buildinfo
 
-import (
-	"runtime/debug"
-	"strings"
-)
+import "runtime/debug"
 
 // modulePath is the statefs module. A binary of this repository has a
 // main module of this path or of one of its children.
@@ -23,8 +20,7 @@ const modulePath = "github.com/quantumwake/statefs"
 // compare it with min_clients.
 var Version = "dev"
 
-// StatefsVersion is the statefs module when a composed release stamps
-// Version with its own number. The image build passes STATEFS_VERSION:
+// StatefsVersion is the statefs module. The image build passes it:
 //
 //	-ldflags "-X github.com/quantumwake/statefs/pkg/buildinfo.StatefsVersion=<tag>"
 //
@@ -37,16 +33,16 @@ type Module struct {
 	Statefs string `json:"statefs"`
 }
 
-// Current is the pair a version route serves. In a build of this
-// repository, with no StatefsVersion stamp, the two fields are equal.
+// Current is the pair a version route serves. statefs is empty when
+// StatefsVersion is empty and the build information names no release.
 func Current() Module {
 	return Module{Version: Version, Statefs: Statefs()}
 }
 
 // Statefs is the version of the statefs module in this build.
 // StatefsVersion is first. Then the dependency in the build information.
-// Then Version, and only when this binary is a build of this repository
-// and no other stamp is set. Empty means the version is not known.
+// If neither is set, the answer is empty. Empty means the version is
+// not known.
 func Statefs() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -56,6 +52,8 @@ func Statefs() string {
 	return statefsOf(info, Version, StatefsVersion)
 }
 
+// version is not a source. A build with no stamp and no recorded module
+// answers an empty string.
 func statefsOf(info *debug.BuildInfo, version, statefsVersion string) string {
 	if statefsVersion != "" {
 		return statefsVersion
@@ -63,10 +61,6 @@ func statefsOf(info *debug.BuildInfo, version, statefsVersion string) string {
 
 	if ver := statefsDep(info); ver != "" {
 		return ver
-	}
-
-	if info != nil && (info.Main.Path == modulePath || strings.HasPrefix(info.Main.Path, modulePath+"/")) {
-		return version
 	}
 
 	return ""

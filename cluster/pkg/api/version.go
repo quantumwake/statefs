@@ -25,7 +25,9 @@ const (
 // alphabetical order a map marshals in. The route discloses these three
 // and nothing else: no build host, no commit, no config. version stays
 // the composition, because clients compare it with min_clients. statefs
-// is the statefs module. An empty statefs means the version is not known.
+// is the STATEFS_VERSION stamp, then the module in the build information.
+// A build with no stamp answers an empty statefs. An empty statefs means
+// the version is not known.
 type versionResponse struct {
 	Version    string            `json:"version"`
 	Statefs    string            `json:"statefs"`

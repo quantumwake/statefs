@@ -9,17 +9,26 @@ import (
 	"testing"
 )
 
-func TestStatefsMatchesTheStampInThisRepository(t *testing.T) {
-	old := Version
+func TestStatefsIsEmptyWithoutAStamp(t *testing.T) {
+	oldVersion, oldStamp := Version, StatefsVersion
 	Version = "v0.7.11"
-	t.Cleanup(func() { Version = old })
+	StatefsVersion = ""
+	t.Cleanup(func() {
+		Version = oldVersion
+		StatefsVersion = oldStamp
+	})
 
-	if got := Statefs(); got != "v0.7.11" {
-		t.Fatalf("statefs %q, want the stamp v0.7.11", got)
+	if got := Statefs(); got != "" {
+		t.Fatalf("statefs %q, want empty", got)
 	}
 
-	if got := Current(); got.Version != "v0.7.11" || got.Statefs != "v0.7.11" {
-		t.Fatalf("current %+v, want both fields v0.7.11", got)
+	if got := Current(); got.Version != "v0.7.11" || got.Statefs != "" {
+		t.Fatalf("current %+v, want version v0.7.11 and an empty statefs", got)
+	}
+
+	StatefsVersion = "v0.7.11"
+	if got := Statefs(); got != "v0.7.11" {
+		t.Fatalf("stamped statefs %q, want v0.7.11", got)
 	}
 }
 
@@ -54,23 +63,41 @@ func TestStatefsOfAComposedRelease(t *testing.T) {
 	}
 
 	own := &debug.BuildInfo{Main: debug.Module{Path: modulePath + "/cluster", Version: "(devel)"}}
-	if got := statefsOf(own, "v0.7.11", ""); got != "v0.7.11" {
-		t.Fatalf("this repository %q, want the stamp", got)
+	if got := statefsOf(own, "v0.7.11", ""); got != "" {
+		t.Fatalf("no stamp %q, want empty", got)
 	}
 
 	if got := statefsOf(own, "v1.4.0", "v0.7.11"); got != "v0.7.11" {
 		t.Fatalf("a stamp on this repository %q, want v0.7.11", got)
 	}
 
+	// The dependency wins over version, including when the main module
+	// is this repository.
+	child := &debug.BuildInfo{
+		Main: debug.Module{Path: modulePath + "/query"},
+		Deps: []*debug.Module{{Path: modulePath, Version: "v0.7.11"}},
+	}
+	if got := statefsOf(child, "v1.4.0", ""); got != "v0.7.11" {
+		t.Fatalf("dependency %q, want v0.7.11", got)
+	}
+
+	root := &debug.BuildInfo{
+		Main: debug.Module{Path: modulePath},
+		Deps: []*debug.Module{{Path: modulePath, Version: "v0.7.11"}},
+	}
+	if got := statefsOf(root, "v1.4.0", ""); got != "v0.7.11" {
+		t.Fatalf("dependency of this module %q, want v0.7.11", got)
+	}
+
 	// The query module requires statefs and replaces it with this
 	// repository. The build information then says "(devel)". That is
-	// not a release, so a build of this repository answers version.
+	// not a release, so the answer is empty.
 	query := &debug.BuildInfo{
 		Main: debug.Module{Path: modulePath + "/query", Version: "(devel)"},
 		Deps: []*debug.Module{{Path: modulePath, Version: "(devel)"}},
 	}
-	if got := statefsOf(query, "v0.7.11", ""); got != "v0.7.11" {
-		t.Fatalf("query module %q, want the stamp", got)
+	if got := statefsOf(query, "v0.7.11", ""); got != "" {
+		t.Fatalf("query module %q, want empty", got)
 	}
 
 	replacedDevel := &debug.BuildInfo{
@@ -81,8 +108,8 @@ func TestStatefsOfAComposedRelease(t *testing.T) {
 			Replace: &debug.Module{Path: "../", Version: "(devel)"},
 		}},
 	}
-	if got := statefsOf(replacedDevel, "v0.7.11", ""); got != "v0.7.11" {
-		t.Fatalf("a local replace %q, want the stamp", got)
+	if got := statefsOf(replacedDevel, "v0.7.11", ""); got != "" {
+		t.Fatalf("a local replace %q, want empty", got)
 	}
 
 	unknown := &debug.BuildInfo{
@@ -120,10 +147,43 @@ func TestTwoStampsOnARealBuild(t *testing.T) {
 		t.Fatalf("run: %v\n%s", err, out)
 	}
 
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	lines := stampLines(out)
 	if len(lines) != 2 || lines[0] != "v1.4.0" || lines[1] != "v0.7.11" {
 		t.Fatalf("binary answered %q, want version v1.4.0 and statefs v0.7.11", out)
 	}
+}
+
+// TestNoStampOnARealBuild builds a binary with version set and
+// STATEFS_VERSION unset. statefs is empty.
+func TestNoStampOnARealBuild(t *testing.T) {
+	root := moduleRoot(t)
+	bin := filepath.Join(t.TempDir(), "stampreport")
+	build := exec.Command("go", "build", "-o", bin,
+		"-ldflags", "-X github.com/quantumwake/statefs/pkg/buildinfo.Version=v1.4.0",
+		"./pkg/buildinfo/stampreport")
+	build.Dir = root
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	out, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+
+	lines := stampLines(out)
+	if len(lines) != 2 || lines[0] != "v1.4.0" || lines[1] != "" {
+		t.Fatalf("binary answered %q, want version v1.4.0 and an empty statefs", out)
+	}
+}
+
+func stampLines(out []byte) []string {
+	lines := strings.Split(string(out), "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	return lines
 }
 
 func moduleRoot(t *testing.T) string {

@@ -43,9 +43,13 @@ func newVersionHarness(t *testing.T) *httptest.Server {
 // Authorization header required even though CLUSTER_READ_TOKEN-equivalent
 // reads are otherwise locked down.
 func TestVersionRoute_OpenExactShapeAndCaching(t *testing.T) {
-	old := buildinfo.Version
+	old, oldStamp := buildinfo.Version, buildinfo.StatefsVersion
 	buildinfo.Version = "v0.7.0"
-	t.Cleanup(func() { buildinfo.Version = old })
+	buildinfo.StatefsVersion = "v0.7.0"
+	t.Cleanup(func() {
+		buildinfo.Version = old
+		buildinfo.StatefsVersion = oldStamp
+	})
 
 	ts := newVersionHarness(t)
 	resp, err := http.Get(ts.URL + "/api/v1/version")
@@ -163,9 +167,13 @@ func TestVersionRoute_MinClientsConfigured(t *testing.T) {
 // reordered or extra field through, and this route's whole job is to be
 // the one thing a client can rely on before it trusts anything else.
 func TestVersionRoute_ExactWireShape(t *testing.T) {
-	old := buildinfo.Version
+	old, oldStamp := buildinfo.Version, buildinfo.StatefsVersion
 	buildinfo.Version = "v0.7.0"
-	t.Cleanup(func() { buildinfo.Version = old })
+	buildinfo.StatefsVersion = "v0.7.0"
+	t.Cleanup(func() {
+		buildinfo.Version = old
+		buildinfo.StatefsVersion = oldStamp
+	})
 
 	dir := inmem.NewDirectory()
 	reg := inmem.NewRegistry()

@@ -10,9 +10,13 @@ import (
 )
 
 func TestVersionHandler(t *testing.T) {
-	old := buildinfo.Version
+	old, oldStamp := buildinfo.Version, buildinfo.StatefsVersion
 	buildinfo.Version = "v0.7.11"
-	t.Cleanup(func() { buildinfo.Version = old })
+	buildinfo.StatefsVersion = "v0.7.11"
+	t.Cleanup(func() {
+		buildinfo.Version = old
+		buildinfo.StatefsVersion = oldStamp
+	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/version", nil)
 	rec := httptest.NewRecorder()
