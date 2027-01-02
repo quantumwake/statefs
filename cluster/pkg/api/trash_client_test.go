@@ -29,7 +29,7 @@ func TestTrashThroughTheGoClient(t *testing.T) {
 	for _, who := range []struct{ name, tok, want string }{
 		{"peer", w.peer, "HTTP 403"},
 		{"grantee", w.grantee, "HTTP 403"},
-		{"alien", w.alien, "HTTP 40"},
+		{"alien", w.alien, "HTTP 404"},
 	} {
 		_, err := as(who.tok).DeleteNamespaceResult(ctx, "sdk-life")
 		if err == nil || !strings.Contains(err.Error(), who.want) {

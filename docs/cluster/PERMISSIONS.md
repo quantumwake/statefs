@@ -159,7 +159,7 @@ flowchart LR
 |---|---|---|
 | exchange the credential for an acting token | the identity has a live seat (`statefs_membership`) in the tenant it names | no token for that tenant: `403 no_tenant` when the credential signs in nowhere, `400 choose a tenant` (listing the tenants this credential does sign in to) when the named tenant is not one of them (`handleToken`, `identity.go`). Identity is global, a seat is per tenant: the same username seated in tenant A has nothing in tenant B. A password or a key signs in only to the tenant where it was made (§1b) |
 | the token's caps | the authenticator's `caps`, copied into the token; an exchange may narrow them, never widen | `403 this credential lacks the <verb> capability` (`handleTicket`, `cluster/pkg/api/identity.go`) |
-| ask for a ticket on a namespace | the namespace is in the token's tenant (`403 namespace not in your tenant`), and then `namespaceNeedsGrant` (`identity.go`): the seat **owns** it, or is a tenant **admin**, or holds a **grant** covering the verb, or is the sponsor of the owner (§5.2), or the namespace is an operator-created, ownerless pin, which stays tenant-wide | `403 namespace is owned by another member (no grant covers read)`, or `403 this namespace is shared by grant (…)` for an application-created namespace, which has no owner and is never tenant-wide |
+| ask for a ticket on a namespace | the namespace is in the token's tenant. A namespace of another organization answers `404 namespace not pinned`, the same text as a name that is not pinned. Then `namespaceNeedsGrant` (`identity.go`): the seat **owns** it, or is a tenant **admin**, or holds a **grant** covering the verb, or is the sponsor of the owner (§5.2), or the namespace is an operator-created, ownerless pin, which stays tenant-wide | `403 namespace is owned by another member (no grant covers read)`, or `403 this namespace is shared by grant (…)` for an application-created namespace, which has no owner and is never tenant-wide |
 | read from the member | the ticket's signature, namespace, verbs and expiry. The member looks at nothing else: no tenant, no seat, no grant | refused without a valid ticket |
 
 So a new identity with a new key, seated as a plain member, reads exactly: what it creates, what it is granted, and the tenant's operator-created ownerless namespaces. Nothing else, however many caps the key carries. **Caps limit what a credential may do with the seat's reach; they never add reach.**
@@ -371,8 +371,11 @@ A namespace's `scope` is a JSON object. Two mechanisms use it:
 
    A removed seat holds nothing. The route and the record give that token
    the 404 of a name that does not exist. The members, the grants, the
-   ticket, a purge and the allowed kinds answer 403 `seat_retired`. A
-   token made before a demotion answers 401 `token_out_of_date`, and the
+   ticket, a purge and the allowed kinds answer 403 `seat_retired`. The
+   namespace wall reads the seat before the name, so a removed seat
+   answers 403 `seat_retired` for a missing name and for a name in
+   another organization. A live seat meets the tenant, then the scope.
+   A token made before a demotion answers 401 `token_out_of_date`, and the
    client exchanges once. The route and the record read the seat before
    the name, so that 401 is the answer for a missing name and for a name
    in another organization. A removed seat stays the 404 for both. A
@@ -577,11 +580,11 @@ Proof: `cluster/pkg/api/applications_test.go`, the application rows of `permissi
 
 *Status: built ([RFC-0019 §15](../rfcs/cluster/RFC-0019-applications-and-application-keys.md)).*
 
-Seven rows join the closed `clusterSeatRoutes` table so an application can manage the agents it seated in the tenants it created. No new scope: each reuses one of D-A2's four. Every username named on any of them passes D-A6 unchanged (`memberOf` / `selfOrAdmin` run `applicationMayNameIdentity`), so a person the application merely *seated* is 403 — decided before the kind check. `clusterScopeFor` keys the table on `r.Pattern` (the registered mux pattern), not `r.URL.Path`, so the rows with a path variable match and a request that reached a handler unrouted fails closed.
+Seven rows join the closed `clusterSeatRoutes` table so an application can manage the agents it seated in the tenants it created. No new scope: each reuses one of D-A2's four. Every username named on any of them passes D-A6 (`memberOf` / `selfOrAdmin` run `applicationMayNameIdentity`). A name the application did not create answers `404 unknown identity`, the same text as a name that does not exist. A tenant this application did not create answers `404 unknown tenant`, the same text as a tenant that does not exist. `clusterScopeFor` keys the table on `r.Pattern` (the registered mux pattern), not `r.URL.Path`, so the rows with a path variable match and a request that reached a handler unrouted fails closed.
 
 | Route | Rule | Code |
 |---|---|---|
-| `DELETE /api/v1/tenant/members/{name}?tenant=<t>` | scope `member.create`; 200 `{"removed"}`; 404 for an identity that exists but holds no seat here, 404 `unknown identity` for one that does not exist, 403 for one this application may not name. Removing the seat cascades its grants in `<t>` and now also deletes the credentials minted in `<t>` for that identity; the identity row and its seats elsewhere survive. This caller does not get 409 `last_admin`, including when the seat is the last administrator who can sign in. A following `POST /api/v1/tenant/members?tenant=<t>` can seat another administrator. The operator on the same tenant still gets 409 `last_admin` | `handleMember`, `removeOrdinaryMember`, `RemoveMembership` |
+| `DELETE /api/v1/tenant/members/{name}?tenant=<t>` | scope `member.create`; 200 `{"removed"}`; 404 `unknown identity` when the name does not exist, when the identity holds no seat here, and when this application may not name it. Removing the seat cascades its grants in `<t>` and now also deletes the credentials minted in `<t>` for that identity; the identity row and its seats elsewhere survive. This caller does not get 409 `last_admin`, including when the seat is the last administrator who can sign in. A following `POST /api/v1/tenant/members?tenant=<t>` can seat another administrator. The operator on the same tenant still gets 409 `last_admin` | `handleMember`, `removeOrdinaryMember`, `RemoveMembership` |
 | `GET /api/v1/tenant/authenticators?tenant=<t>&username=<u>` | scope `tenant.read`; the existing listing shape (`id`, `kind`, `alg`, `caps`, `key_prefix`, `fingerprint`, `label`, `created_at`, `expires_at`, `last_used_at`) | `handleAuthenticators`, `tenantAdminPower` |
 | `POST /api/v1/tenant/authenticators?tenant=<t>` | scope `enroll.mint`; body `{username, kind: "public_key", public_key, alg?, label?, caps?, expires_days?}`; `caps` narrow inside the tenant vocabulary (`read`/`write`/`own`) and the four scope names are refused there; stamped `minted_in_tenant_id = <t>` (§1b); 409 on a key already registered anywhere | `handleAuthenticators`, `normalizeCaps`, `mintedInTenant`, `uq_authenticator_material` |
 | `DELETE /api/v1/tenant/authenticators/{id}?tenant=<t>&username=<u>` | scope `enroll.mint`; 200 `{"revoked"}` | `handleAuthenticatorDelete` |

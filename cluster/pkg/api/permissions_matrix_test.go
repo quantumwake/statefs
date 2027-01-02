@@ -520,9 +520,13 @@ func TestPermissionMatrix(t *testing.T) {
 		t.Errorf("appForeign seated alice (an identity it did not create) as admin: %d, want 403", resp.StatusCode)
 	}
 
-	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/enroll-tokens?tenant=app-foreign-own", appForeign,
-		`{"username":"alice","caps":["manage"]}`); resp.StatusCode != http.StatusForbidden {
-		t.Errorf("appForeign minted an enrollment token onto alice: %d, want 403", resp.StatusCode)
+	enroll := call(t, ts, http.MethodPost, "/api/v1/tenant/enroll-tokens?tenant=app-foreign-own", appForeign,
+		`{"username":"alice","caps":["manage"]}`)
+	absent := call(t, ts, http.MethodPost, "/api/v1/tenant/enroll-tokens?tenant=app-foreign-own", appForeign,
+		`{"username":"no-such-person","caps":["manage"]}`)
+	if enroll.StatusCode != http.StatusNotFound || absent.StatusCode != http.StatusNotFound || bodyOf(t, enroll) != bodyOf(t, absent) {
+		t.Errorf("enrollment onto an identity this application did not create = %d %s, absent = %d %s",
+			enroll.StatusCode, bodyOf(t, enroll), absent.StatusCode, bodyOf(t, absent))
 	}
 }
 
@@ -706,7 +710,7 @@ func TestGrantAccessMatrix(t *testing.T) {
 	readOnly := "namespace is owned by another member (no grant covers read)"
 	writeOnly := "namespace is owned by another member (no grant covers write)"
 	shared := "this namespace is shared by grant (no grant covers read)"
-	otherTenant := "namespace not in your tenant"
+	otherTenant := "namespace not pinned"
 	clusterSeat := "a cluster seat is not a tenant"
 	scopeAcme := "/api/v1/cluster/namespaces?scope=" + url.QueryEscape(`{"tenant":"acme"}`)
 
@@ -735,8 +739,8 @@ func TestGrantAccessMatrix(t *testing.T) {
 		{"a direct grant with an extra kind still filters", "more", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusOK, "", []string{"write"}, both, false, nil, nil, nil},
 		{"manage is not access", "mgrKey", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, readOnly, nil, nil, false, nil, nil, nil},
 		{"a service with no grant", "pipe", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, readOnly, nil, nil, false, nil, nil, nil},
-		{"I-1 other tenant", "mallory", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, otherTenant, nil, nil, false, nil, nil, nil},
-		{"a team grant on another tenant pin", "ana", http.MethodGet, "/auth/ticket?ns=theirs&verbs=read", "", http.StatusForbidden, otherTenant, nil, nil, false, nil, nil, nil},
+		{"I-1 other tenant", "mallory", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusNotFound, otherTenant, nil, nil, false, nil, nil, nil},
+		{"a team grant on another tenant pin", "ana", http.MethodGet, "/auth/ticket?ns=theirs&verbs=read", "", http.StatusNotFound, otherTenant, nil, nil, false, nil, nil, nil},
 		{"admin without read", "adminMg", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, "lacks the read capability", nil, nil, false, nil, nil, nil},
 		{"admin without manage still reads", "adminRO", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
 		{"admin without write", "adminRO", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusForbidden, "lacks the write capability", nil, nil, false, nil, nil, nil},

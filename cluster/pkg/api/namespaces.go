@@ -240,26 +240,71 @@ func (s *Server) bearerCan(w http.ResponseWriter, r *http.Request, claims map[st
 	return false
 }
 
-// bearerOwnsNamespace enforces the write rule for a bearer plane: the
-// namespace must exist and its scope must contain the caller's claims.
+// bearerOwnsNamespace enforces the write rule for a bearer plane.
+// The seat is read before the name. A removed seat is 403 seat_retired
+// for every name, including a missing name and a name in another
+// organization. A live seat then meets the tenant, and then the scope.
+// A pin of another organization answers as a name that is not pinned.
 // Refusals are already written to w.
 func (s *Server) bearerOwnsNamespace(w http.ResponseWriter, r *http.Request, ns string, claims map[string]any, unnamed bool) bool {
+	// A demoted token is 401, so the client exchanges. A removed seat is
+	// seat_retired before the name is looked up.
+	id, okID := auth.IdentityFromClaims(s.bearerClaims(r))
+	if okID && s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+		return false
+	}
+
 	meta, ok, err := s.scopes.NamespaceMetaOf(r.Context(), ns)
 	if err != nil {
 		s.writeInternal(w, r, err)
 		return false
 	}
 
-	if !ok {
-		writeError(w, http.StatusNotFound, "namespace not pinned")
-		return false
+	// The tenant column is read before the scope check, and before the
+	// missing-name answer. A pin of another organization then answers
+	// with the same 404 as a missing name, and the scope refusal cannot
+	// say that the name exists.
+	//
+	// Lifecycle inside the tenant wall (PERMISSIONS.md §5): the owner with
+	// cap own, or an admin seat with cap manage. An unowned namespace
+	// (operator-created) is admin-managed. Never a peer.
+	var (
+		nsTenant string
+		owner    *string
+	)
+	if s.identity != nil {
+		var found bool
+		nsTenant, owner, found, err = s.identity.NamespaceOwner(r.Context(), ns)
+		if err != nil {
+			s.writeInternal(w, r, err)
+			return false
+		}
+
+		if !found {
+			owner = nil // no record = nobody's = admin-managed
+		}
+
+		// The PIN's tenant decides, not the scope blob (a review
+		// finding). Until now this function trusted scopeContainsClaims
+		// alone, so a namespace whose scope merely SAID {"tenant":"other"}
+		// was lifecycle-managed by that other tenant's admin — and an
+		// application, which may write any scope it likes on what it creates,
+		// could hand a namespace in its own tenant to a stranger's admin, or
+		// plant one that a stranger's admin would then delete. A scope is a
+		// search key the writer controls; the tenant column is the wall.
+		//
+		// Only a pin that HAS a tenant is judged this way: a legacy pin
+		// stamped before RFC-0011 v2 has none, and refusing every bearer on
+		// those would be a new outage rather than a fix. An empty tenant
+		// on the token (a legacy bearer, the operator) does not trip it.
+		if nsTenant != "" && id.TenantID != "" && nsTenant != id.TenantID {
+			writeError(w, http.StatusNotFound, "namespace not pinned")
+			return false
+		}
 	}
 
-	// The seat is read before the scope wall. A demoted token is 401, so
-	// the client exchanges. A removed seat is seat_retired. A live seat
-	// then meets the scope rule below.
-	id, okID := auth.IdentityFromClaims(s.bearerClaims(r))
-	if okID && s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+	if !ok {
+		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return false
 	}
 
@@ -268,38 +313,8 @@ func (s *Server) bearerOwnsNamespace(w http.ResponseWriter, r *http.Request, ns 
 		return false
 	}
 
-	// Lifecycle inside the tenant wall (PERMISSIONS.md §5): the owner with
-	// cap own, or an admin seat with cap manage. An unowned namespace
-	// (operator-created) is admin-managed. Never a peer.
 	if s.identity == nil {
 		return true
-	}
-
-	nsTenant, owner, found, err := s.identity.NamespaceOwner(r.Context(), ns)
-	if err != nil {
-		s.writeInternal(w, r, err)
-		return false
-	}
-
-	if !found {
-		owner = nil // no record = nobody's = admin-managed
-	}
-
-	// The PIN's tenant decides, not the scope blob (a review
-	// finding). Until now this function trusted scopeContainsClaims
-	// alone, so a namespace whose scope merely SAID {"tenant":"other"}
-	// was lifecycle-managed by that other tenant's admin — and an
-	// application, which may write any scope it likes on what it creates,
-	// could hand a namespace in its own tenant to a stranger's admin, or
-	// plant one that a stranger's admin would then delete. A scope is a
-	// search key the writer controls; the tenant column is the wall.
-	//
-	// Only a pin that HAS a tenant is judged this way: a legacy pin
-	// stamped before RFC-0011 v2 has none, and refusing every bearer on
-	// those would be a new outage rather than a fix.
-	if nsTenant != "" && id.TenantID != "" && nsTenant != id.TenantID {
-		writeError(w, http.StatusNotFound, "namespace not pinned")
-		return false
 	}
 
 	if id.Caps == nil { // pre-capability token: the seat alone decides

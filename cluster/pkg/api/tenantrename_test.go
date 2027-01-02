@@ -68,8 +68,11 @@ func TestTenantRenameByTheApplicationThatCreatedIt(t *testing.T) {
 		t.Fatalf("operator tenant: %d %s", resp.StatusCode, bodyOf(t, resp))
 	}
 
-	if resp := call(t, ts, http.MethodPatch, "/api/v1/cluster/tenants/rename-operator-t", tok, `{"display_name":"mine now"}`); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("application renamed a tenant it did not create: %d %s", resp.StatusCode, bodyOf(t, resp))
+	foreign := call(t, ts, http.MethodPatch, "/api/v1/cluster/tenants/rename-operator-t", tok, `{"display_name":"mine now"}`)
+	missing := call(t, ts, http.MethodPatch, "/api/v1/cluster/tenants/rename-no-such-t", tok, `{"display_name":"mine now"}`)
+	if foreign.StatusCode != http.StatusNotFound || missing.StatusCode != http.StatusNotFound || bodyOf(t, foreign) != bodyOf(t, missing) {
+		t.Fatalf("a tenant this application did not create = %d %s, unknown tenant = %d %s",
+			foreign.StatusCode, bodyOf(t, foreign), missing.StatusCode, bodyOf(t, missing))
 	}
 
 	// And the operator's tenant kept its name.
@@ -130,7 +133,7 @@ func TestTenantRenameRefusals(t *testing.T) {
 	}
 
 	// The refusal must be the SCOPE's, not D-A3's: this tenant is the
-	// operator's, so confinement alone would also answer 403, and a test
+	// operator's, so confinement alone would answer 404, and a test
 	// that only checked the status would pass with the scope check gone.
 	if body := bodyOf(t, resp); !strings.Contains(body, "tenant.create") {
 		t.Fatalf("refusal came from the wrong check: %s", body)

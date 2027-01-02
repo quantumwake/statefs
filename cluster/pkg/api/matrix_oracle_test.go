@@ -288,10 +288,12 @@ func (w *mxWorld) oDemotedOutOfDate(a *mxActor, op string) (mxWant, bool) {
 }
 
 // oRetiredHoldsNothing is the answer for a seat that was removed after
-// its token was made. The route and the record stay the 404 of a name
-// that is not pinned. The other doors that read the seat answer 403.
-// resolve and repin keep the cluster door's own answer. An application's
-// record is refused by the read cap before the seat.
+// its token was made. The namespace wall reads the seat before the name,
+// so this 403 does not depend on the namespace: a missing name and
+// xTenant answer seat_retired too. The route and the record stay the 404
+// of a name that is not pinned. resolve and repin keep the cluster door's
+// own answer. An application's record is refused by the read cap before
+// the seat.
 func (w *mxWorld) oRetiredHoldsNothing(a *mxActor, op string) (mxWant, bool) {
 	if a == nil || !a.retired {
 		return mxWant{}, false
@@ -335,7 +337,9 @@ func (w *mxWorld) oTicket(a *mxActor, n *mxNS, op string) mxWant {
 	}
 
 	if !w.oSameTenant(a, n) {
-		return want(http.StatusForbidden, "§1a 403 namespace not in your tenant")
+		// rule from code: cluster/pkg/api/identity.go handleTicket (another
+		// organization: 404 "namespace not pinned", the missing-name answer).
+		return want(http.StatusNotFound, "§1a another organization answers as a name that is not pinned")
 	}
 
 	if n.trashed {
@@ -511,9 +515,9 @@ func (w *mxWorld) oLifecycleOp(a *mxActor, n *mxNS, op string) mxWant {
 	}
 
 	if !w.oSameTenant(a, n) {
-		// rule from code: cluster/pkg/api/namespaces.go:259 bearerOwnsNamespace (outside the wall: 403
-		// "namespace not in your scope").
-		return want(http.StatusForbidden, "§3 tenant wall")
+		// rule from code: cluster/pkg/api/namespaces.go bearerOwnsNamespace (another
+		// organization, before the scope check: 404 "namespace not pinned").
+		return want(http.StatusNotFound, "§3 another organization answers as a name that is not pinned")
 	}
 
 	if !w.oLifecycle(a, n) {

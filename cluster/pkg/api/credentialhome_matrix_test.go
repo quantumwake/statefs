@@ -387,7 +387,9 @@ func TestCredentialsMadeInOneTenantStayThere(t *testing.T) {
 				t.Errorf("%s: the listing in xa shows xb's namespace: %s", name, listed)
 			}
 
-			wantStatus(t, call(t, ts, "GET", "/auth/ticket?ns=xb-canary", tok, ""), http.StatusForbidden, name+": ticket for xb's namespace")
+			gotCode, gotBody := answerOf(t, ts, "GET", "/auth/ticket?ns=xb-canary", tok, "")
+			missCode, missBody := answerOf(t, ts, "GET", "/auth/ticket?ns=no-such-ns", tok, "")
+			sameAnswer(t, "GET", "/auth/ticket "+name, missBody, gotBody, missCode, gotCode)
 		}
 
 		// A password set in a session in xa stays in xa, and carol's own

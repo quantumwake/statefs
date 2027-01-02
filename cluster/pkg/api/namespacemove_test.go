@@ -329,10 +329,10 @@ func TestNamespaceMoveDryRunMatchesRun(t *testing.T) {
 		t.Errorf("carol's grant did not follow the move into the target tenant: %v", grantsOut.Grants)
 	}
 
-	// The old owner is refused a ticket; the new owner is admitted.
-	if resp := call(t, ts, http.MethodGet, "/auth/ticket?ns=dryrun-ns1&verbs=read", sc.fromOwner, ""); resp.StatusCode != http.StatusForbidden {
-		t.Errorf("old owner's ticket after move: %d, want 403", resp.StatusCode)
-	}
+	// The old owner is answered as for a name that is not pinned. The new owner is admitted.
+	oldCode, oldBody := answerOf(t, ts, http.MethodGet, "/auth/ticket?ns=dryrun-ns1&verbs=read", sc.fromOwner, "")
+	missCode, missBody := answerOf(t, ts, http.MethodGet, "/auth/ticket?ns=no-such-ns&verbs=read", sc.fromOwner, "")
+	sameAnswer(t, http.MethodGet, "/auth/ticket", missBody, oldBody, missCode, oldCode)
 	if resp := call(t, ts, http.MethodGet, "/auth/ticket?ns=dryrun-ns1&verbs=read", sc.toOwner, ""); resp.StatusCode != http.StatusOK {
 		t.Errorf("new owner's ticket after move: %d, want 200", resp.StatusCode)
 	}

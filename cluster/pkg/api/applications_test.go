@@ -319,8 +319,10 @@ func TestApplicationConfinedToOwnTenants(t *testing.T) {
 		`{"slug":"mine","display_name":"Mine","admin":{"username":"mine-admin","password":""}}`)
 	opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"operators","display_name":"Op","admin":{"username":"op-admin","password":"x"}}`)
 
-	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/members?tenant=operators", tok, `{"username":"intruder","password":""}`); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("application reached a tenant it did not create: %d, want 403", resp.StatusCode)
+	foreign := call(t, ts, http.MethodPost, "/api/v1/tenant/members?tenant=operators", tok, `{"username":"intruder","password":""}`)
+	missing := call(t, ts, http.MethodPost, "/api/v1/tenant/members?tenant=no-such-tenant", tok, `{"username":"intruder","password":""}`)
+	if foreign.StatusCode != http.StatusNotFound || missing.StatusCode != http.StatusNotFound || bodyOf(t, foreign) != bodyOf(t, missing) {
+		t.Fatalf("a tenant this application did not create: %d %s, unknown tenant: %d %s", foreign.StatusCode, bodyOf(t, foreign), missing.StatusCode, bodyOf(t, missing))
 	}
 
 	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/members?tenant=mine", tok, `{"username":"member1","password":""}`); resp.StatusCode != http.StatusOK {
@@ -884,9 +886,12 @@ func TestApplicationCannotTouchIdentitiesItDidNotCreate(t *testing.T) {
 
 	// Defensively: minting onto alice is refused too, whether or not
 	// seating her ever succeeded.
-	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/enroll-tokens?tenant=tb", tokB,
-		`{"username":"alice","caps":["manage"]}`); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("appB minted an enrollment token onto alice: %d, want 403", resp.StatusCode)
+	enrollAlice := call(t, ts, http.MethodPost, "/api/v1/tenant/enroll-tokens?tenant=tb", tokB,
+		`{"username":"alice","caps":["manage"]}`)
+	enrollAbsent := call(t, ts, http.MethodPost, "/api/v1/tenant/enroll-tokens?tenant=tb", tokB,
+		`{"username":"no-such-person","caps":["manage"]}`)
+	if enrollAlice.StatusCode != http.StatusNotFound || enrollAbsent.StatusCode != http.StatusNotFound || bodyOf(t, enrollAlice) != bodyOf(t, enrollAbsent) {
+		t.Fatalf("enrollment onto an identity this application did not create: %d %s, absent: %d %s", enrollAlice.StatusCode, bodyOf(t, enrollAlice), enrollAbsent.StatusCode, bodyOf(t, enrollAbsent))
 	}
 
 	pub, _, err := ed25519.GenerateKey(nil)
@@ -894,9 +899,12 @@ func TestApplicationCannotTouchIdentitiesItDidNotCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators?tenant=tb", tokB,
-		fmt.Sprintf(`{"username":"alice","kind":"public_key","public_key":%q}`, base64.StdEncoding.EncodeToString(pub))); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("appB minted an authenticator onto alice: %d, want 403", resp.StatusCode)
+	authAlice := call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators?tenant=tb", tokB,
+		fmt.Sprintf(`{"username":"alice","kind":"public_key","public_key":%q}`, base64.StdEncoding.EncodeToString(pub)))
+	authAbsent := call(t, ts, http.MethodPost, "/api/v1/tenant/authenticators?tenant=tb", tokB,
+		fmt.Sprintf(`{"username":"no-such-person","kind":"public_key","public_key":%q}`, base64.StdEncoding.EncodeToString(pub)))
+	if authAlice.StatusCode != http.StatusNotFound || authAbsent.StatusCode != http.StatusNotFound || bodyOf(t, authAlice) != bodyOf(t, authAbsent) {
+		t.Fatalf("authenticator onto an identity this application did not create: %d %s, absent: %d %s", authAlice.StatusCode, bodyOf(t, authAlice), authAbsent.StatusCode, bodyOf(t, authAbsent))
 	}
 
 	// A person App B created itself is fine.

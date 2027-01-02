@@ -138,9 +138,8 @@ func TestApplicationRemovesItsOwnAgent(t *testing.T) {
 
 // TestApplicationRefusedRemovingAPersonItMerelySeated is §15.11's named
 // oracle for D-A6's rule 1: an identity the operator seated directly —
-// created_by nil, never this application — is 403 before its kind is
-// even read, exactly the integration's own stated expectation (§15.2,
-// S1).
+// created_by nil, never this application — answers as a name that does
+// not exist.
 func TestApplicationRefusedRemovingAPersonItMerelySeated(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 	priv, _ := seatApplication(t, ts, "raa-merely", []string{"tenant.create", "member.create", "tenant.read"})
@@ -156,27 +155,28 @@ func TestApplicationRefusedRemovingAPersonItMerelySeated(t *testing.T) {
 		t.Fatalf("operator seats merely-seated: %d %s", resp.StatusCode, bodyOf(t, resp))
 	}
 
-	if resp := call(t, ts, http.MethodDelete, "/api/v1/tenant/members/merely-seated?tenant=raa-merely-t", tok, ""); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("remove a person it merely seated: %d, want 403", resp.StatusCode)
-	}
+	seatedCode, seatedBody := answerOf(t, ts, http.MethodDelete, "/api/v1/tenant/members/merely-seated?tenant=raa-merely-t", tok, "")
+	absentCode, absentBody := answerOf(t, ts, http.MethodDelete, "/api/v1/tenant/members/no-such-person?tenant=raa-merely-t", tok, "")
+	sameAnswer(t, http.MethodDelete, "/api/v1/tenant/members/{name}", absentBody, seatedBody, absentCode, seatedCode)
 
-	// The same refusal reaches the key and grant routes through the same
+	// The same answer reaches the key and grant routes through the same
 	// door (memberOf/selfOrAdmin), not a second copy of the rule.
-	if resp := call(t, ts, http.MethodGet, "/api/v1/tenant/authenticators?tenant=raa-merely-t&username=merely-seated", tok, ""); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("list a merely-seated person's keys: %d, want 403", resp.StatusCode)
-	}
+	keysCode, keysBody := answerOf(t, ts, http.MethodGet, "/api/v1/tenant/authenticators?tenant=raa-merely-t&username=merely-seated", tok, "")
+	keysAbsentCode, keysAbsentBody := answerOf(t, ts, http.MethodGet, "/api/v1/tenant/authenticators?tenant=raa-merely-t&username=no-such-person", tok, "")
+	sameAnswer(t, http.MethodGet, "/api/v1/tenant/authenticators", keysAbsentBody, keysBody, keysAbsentCode, keysCode)
 
-	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/grants?tenant=raa-merely-t", tok,
-		`{"username":"merely-seated","namespace":"does-not-matter","access":"read"}`); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("grant onto a merely-seated person: %d, want 403", resp.StatusCode)
-	}
+	grantCode, grantBody := answerOf(t, ts, http.MethodPost, "/api/v1/tenant/grants?tenant=raa-merely-t", tok,
+		`{"username":"merely-seated","namespace":"does-not-matter","access":"read"}`)
+	grantAbsentCode, grantAbsentBody := answerOf(t, ts, http.MethodPost, "/api/v1/tenant/grants?tenant=raa-merely-t", tok,
+		`{"username":"no-such-person","namespace":"does-not-matter","access":"read"}`)
+	sameAnswer(t, http.MethodPost, "/api/v1/tenant/grants", grantAbsentBody, grantBody, grantAbsentCode, grantCode)
 }
 
 // TestApplicationRefusedRemovingAnUnseatedIdentity is §15.11's named
 // oracle: an identity that exists (and this application DID create it)
-// but holds no live seat in the tenant named answers 404 "not a member
-// of this tenant"; a username that names no identity at all answers 404
-// "unknown identity" — D-A6 never reached either way, ordering unchanged.
+// but holds no live seat in the tenant named answers the same 404
+// "unknown identity" as a username that names no identity. D-A6 is
+// not reached either way.
 func TestApplicationRefusedRemovingAnUnseatedIdentity(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 	priv, _ := seatApplication(t, ts, "raa-unseated", []string{"tenant.create", "member.create"})
@@ -194,12 +194,11 @@ func TestApplicationRefusedRemovingAnUnseatedIdentity(t *testing.T) {
 		t.Fatalf("seat only-in-t1: %d %s", resp.StatusCode, bodyOf(t, resp))
 	}
 
-	if resp := call(t, ts, http.MethodDelete, "/api/v1/tenant/members/only-in-t1?tenant=raa-unseated-t2", tok, ""); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("remove an identity that exists but holds no seat here: %d, want 404", resp.StatusCode)
-	}
-
-	if resp := call(t, ts, http.MethodDelete, "/api/v1/tenant/members/does-not-exist-at-all?tenant=raa-unseated-t2", tok, ""); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("remove an identity that does not exist: %d, want 404", resp.StatusCode)
+	unseated := call(t, ts, http.MethodDelete, "/api/v1/tenant/members/only-in-t1?tenant=raa-unseated-t2", tok, "")
+	missing := call(t, ts, http.MethodDelete, "/api/v1/tenant/members/does-not-exist-at-all?tenant=raa-unseated-t2", tok, "")
+	unseatedBody, missingBody := bodyOf(t, unseated), bodyOf(t, missing)
+	if unseated.StatusCode != http.StatusNotFound || missing.StatusCode != http.StatusNotFound || unseatedBody != missingBody {
+		t.Fatalf("unseated %d %s, missing %d %s, want one 404", unseated.StatusCode, unseatedBody, missing.StatusCode, missingBody)
 	}
 }
 
@@ -260,13 +259,13 @@ func TestApplicationListsAndRevokesItsAgentKey(t *testing.T) {
 		t.Fatalf("operator seats foreign-in-keys: %d %s", resp.StatusCode, bodyOf(t, resp))
 	}
 
-	if resp := call(t, ts, http.MethodGet, "/api/v1/tenant/authenticators?tenant=raa-keys-t&username=foreign-in-keys", tok, ""); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("list a foreign identity's keys: %d, want 403", resp.StatusCode)
-	}
+	listCode, listBody := answerOf(t, ts, http.MethodGet, "/api/v1/tenant/authenticators?tenant=raa-keys-t&username=foreign-in-keys", tok, "")
+	listAbsentCode, listAbsentBody := answerOf(t, ts, http.MethodGet, "/api/v1/tenant/authenticators?tenant=raa-keys-t&username=no-such-person", tok, "")
+	sameAnswer(t, http.MethodGet, "/api/v1/tenant/authenticators", listAbsentBody, listBody, listAbsentCode, listCode)
 
-	if resp := call(t, ts, http.MethodDelete, "/api/v1/tenant/authenticators/"+registered.Authenticator.ID+"?tenant=raa-keys-t&username=foreign-in-keys", tok, ""); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("revoke naming a foreign identity: %d, want 403", resp.StatusCode)
-	}
+	revokeCode, revokeBody := answerOf(t, ts, http.MethodDelete, "/api/v1/tenant/authenticators/"+registered.Authenticator.ID+"?tenant=raa-keys-t&username=foreign-in-keys", tok, "")
+	revokeAbsentCode, revokeAbsentBody := answerOf(t, ts, http.MethodDelete, "/api/v1/tenant/authenticators/"+registered.Authenticator.ID+"?tenant=raa-keys-t&username=no-such-person", tok, "")
+	sameAnswer(t, http.MethodDelete, "/api/v1/tenant/authenticators/{id}", revokeAbsentBody, revokeBody, revokeAbsentCode, revokeCode)
 
 	if resp := call(t, ts, http.MethodDelete, "/api/v1/tenant/authenticators/"+registered.Authenticator.ID+"?tenant=raa-keys-t&username=keys-agent", tok, ""); resp.StatusCode != http.StatusOK {
 		t.Fatalf("revoke its own agent's key: %d %s", resp.StatusCode, bodyOf(t, resp))
@@ -349,7 +348,7 @@ func TestApplicationRegistersAgentKey(t *testing.T) {
 // TestApplicationGrantsAndRevokesAccess is §15.11's named oracle: POST
 // and DELETE succeed for a namespace this tenant owns; a namespace in
 // another tenant is 404; an invalid access value is 400; and a grantee
-// failing D-A6 is 403.
+// the application did not create answers as a name that does not exist.
 func TestApplicationGrantsAndRevokesAccess(t *testing.T) {
 	ts, _, _ := identityHarness(t)
 	priv, _ := seatApplication(t, ts, "raa-grants", []string{"tenant.create", "member.create"})
@@ -398,10 +397,11 @@ func TestApplicationGrantsAndRevokesAccess(t *testing.T) {
 		t.Fatalf("operator seats foreign-in-grants: %d %s", resp.StatusCode, bodyOf(t, resp))
 	}
 
-	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/grants?tenant=raa-grants-t", tok,
-		`{"username":"foreign-in-grants","namespace":"raa-grants-ns","access":"read"}`); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("grant onto a foreign identity: %d, want 403", resp.StatusCode)
-	}
+	foreignCode, foreignBody := answerOf(t, ts, http.MethodPost, "/api/v1/tenant/grants?tenant=raa-grants-t", tok,
+		`{"username":"foreign-in-grants","namespace":"raa-grants-ns","access":"read"}`)
+	absentCode, absentBody := answerOf(t, ts, http.MethodPost, "/api/v1/tenant/grants?tenant=raa-grants-t", tok,
+		`{"username":"no-such-person","namespace":"raa-grants-ns","access":"read"}`)
+	sameAnswer(t, http.MethodPost, "/api/v1/tenant/grants", absentBody, foreignBody, absentCode, foreignCode)
 
 	if resp := call(t, ts, http.MethodDelete, "/api/v1/tenant/grants?tenant=raa-grants-t&username=grants-agent&namespace=raa-grants-ns", tok, ""); resp.StatusCode != http.StatusOK {
 		t.Fatalf("revoke: %d %s", resp.StatusCode, bodyOf(t, resp))

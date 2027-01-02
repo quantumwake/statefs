@@ -4,6 +4,14 @@
 
 The directory refuses a removed seat and an ended key at once. A node drain stops at most one member of a group. There is no new table or column.
 
+### Fixed
+
+- A namespace of another organization answers as a namespace that is not pinned. A name that is not a member of this organization answers with the same text as a name that does not exist.
+- On the routes that look up a seat, an application that names an identity it did not create gets the same text as a name that does not exist. A tenant this application did not create answers as a tenant that does not exist.
+- The namespace wall reads the seat before the name. A removed seat answers 403 `seat_retired` for a missing name and for a name in another organization. A live seat meets the tenant, then the scope.
+
+## v0.7.12
+
 ### Added
 
 - **Disruption budgets for the members and the directory.** The group chart makes a PodDisruptionBudget per group, and the directory chart makes one for the directory pods, both with `disruptionBudget.maxUnavailable: 1`. A node drain, a node upgrade or the cluster autoscaler then stops at most one member of a group, or one directory pod, at once. A rolling update of the charts does not use the budgets. `0` renders no budget, and no value is `1`.

@@ -192,7 +192,7 @@ func TestTrashLifecycle(t *testing.T) {
 	for _, who := range []struct{ name, tok string }{{"grantee", w.grantee}, {"peer", w.peer}, {"alien", w.alien}} {
 		for _, path := range []string{"/api/v1/cluster/namespaces/life", "/api/v1/cluster/route/life", "/auth/ticket?ns=life&verbs=read"} {
 			resp := call(t, w.ts, http.MethodGet, path, who.tok, "")
-			if resp.StatusCode != http.StatusNotFound && !(who.name == "alien" && resp.StatusCode == http.StatusForbidden) {
+			if resp.StatusCode != http.StatusNotFound {
 				t.Fatalf("%s reads %s on a deleted namespace: %d, want 404", who.name, path, resp.StatusCode)
 			}
 		}
