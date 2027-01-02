@@ -706,7 +706,7 @@ func TestGrantAccessMatrix(t *testing.T) {
 	readOnly := "namespace is owned by another member (no grant covers read)"
 	writeOnly := "namespace is owned by another member (no grant covers write)"
 	shared := "this namespace is shared by grant (no grant covers read)"
-	otherTenant := "namespace not in your tenant"
+	otherTenant := "namespace not pinned"
 	clusterSeat := "a cluster seat is not a tenant"
 	scopeAcme := "/api/v1/cluster/namespaces?scope=" + url.QueryEscape(`{"tenant":"acme"}`)
 
@@ -735,8 +735,8 @@ func TestGrantAccessMatrix(t *testing.T) {
 		{"a direct grant with an extra kind still filters", "more", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusOK, "", []string{"write"}, both, false, nil, nil, nil},
 		{"manage is not access", "mgrKey", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, readOnly, nil, nil, false, nil, nil, nil},
 		{"a service with no grant", "pipe", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, readOnly, nil, nil, false, nil, nil, nil},
-		{"I-1 other tenant", "mallory", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, otherTenant, nil, nil, false, nil, nil, nil},
-		{"a team grant on another tenant pin", "ana", http.MethodGet, "/auth/ticket?ns=theirs&verbs=read", "", http.StatusForbidden, otherTenant, nil, nil, false, nil, nil, nil},
+		{"I-1 other tenant", "mallory", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusNotFound, otherTenant, nil, nil, false, nil, nil, nil},
+		{"a team grant on another tenant pin", "ana", http.MethodGet, "/auth/ticket?ns=theirs&verbs=read", "", http.StatusNotFound, otherTenant, nil, nil, false, nil, nil, nil},
 		{"admin without read", "adminMg", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, "lacks the read capability", nil, nil, false, nil, nil, nil},
 		{"admin without manage still reads", "adminRO", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
 		{"admin without write", "adminRO", http.MethodGet, "/auth/ticket?ns=orders&verbs=write", "", http.StatusForbidden, "lacks the write capability", nil, nil, false, nil, nil, nil},

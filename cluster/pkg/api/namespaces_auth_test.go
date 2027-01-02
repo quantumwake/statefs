@@ -515,8 +515,10 @@ func TestNamespaceCreate_NakedRefused(t *testing.T) {
 	}
 }
 
-// A bearer manages exactly the namespaces its claims are contained by:
-// cordon inside the tenancy works, another tenant's namespace answers 403.
+// A bearer manages exactly the namespaces its claims are contained by.
+// Cordon inside the tenancy works. A namespace whose scope does not
+// contain the caller's claims answers 403. This rig has no tenant
+// column, so that refusal is the scope check.
 func TestNamespaceCordon_BearerScoped(t *testing.T) {
 	ts, scopes := scopedHarness(t)
 	scopes.scopes["mine"] = map[string]any{"firm": "acme", "dataset": "d"}

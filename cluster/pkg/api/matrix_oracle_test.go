@@ -289,7 +289,9 @@ func (w *mxWorld) oTicket(a *mxActor, n *mxNS, op string) mxWant {
 	}
 
 	if !w.oSameTenant(a, n) {
-		return want(http.StatusForbidden, "§1a 403 namespace not in your tenant")
+		// rule from code: cluster/pkg/api/identity.go handleTicket (another
+		// organization: 404 "namespace not pinned", the missing-name answer).
+		return want(http.StatusNotFound, "§1a another organization answers as a name that is not pinned")
 	}
 
 	if n.trashed {
@@ -465,9 +467,9 @@ func (w *mxWorld) oLifecycleOp(a *mxActor, n *mxNS, op string) mxWant {
 	}
 
 	if !w.oSameTenant(a, n) {
-		// rule from code: cluster/pkg/api/namespaces.go:259 bearerOwnsNamespace (outside the wall: 403
-		// "namespace not in your scope").
-		return want(http.StatusForbidden, "§3 tenant wall")
+		// rule from code: cluster/pkg/api/namespaces.go bearerOwnsNamespace (another
+		// organization, before the scope check: 404 "namespace not pinned").
+		return want(http.StatusNotFound, "§3 another organization answers as a name that is not pinned")
 	}
 
 	if !w.oLifecycle(a, n) {

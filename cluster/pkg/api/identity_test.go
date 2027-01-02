@@ -2422,7 +2422,7 @@ func TestIdentityV2Lifecycle(t *testing.T) {
 
 	// Tickets: owner mints; admin mints; pipeline (peer) refused until a
 	// read grant; read grant never mints write; bob-in-other is a
-	// different tenant and refused.
+	// different tenant and answers as a name that is not pinned.
 	if resp = call(t, ts, http.MethodGet, "/auth/ticket?ns=bobs-ns", bob, ""); resp.StatusCode != http.StatusOK {
 		t.Fatalf("owner ticket: %d", resp.StatusCode)
 	}
@@ -2452,9 +2452,9 @@ func TestIdentityV2Lifecycle(t *testing.T) {
 		t.Fatalf("read grant minted write: %d", resp.StatusCode)
 	}
 
-	if resp = call(t, ts, http.MethodGet, "/auth/ticket?ns=bobs-ns", bobOther, ""); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("cross-tenant ticket (same identity, other seat): %d, want 403", resp.StatusCode)
-	}
+	crossCode, crossBody := answerOf(t, ts, http.MethodGet, "/auth/ticket?ns=bobs-ns", bobOther, "")
+	missCode, missBody := answerOf(t, ts, http.MethodGet, "/auth/ticket?ns=no-such-ns", bobOther, "")
+	sameAnswer(t, http.MethodGet, "/auth/ticket", missBody, crossBody, missCode, crossCode)
 
 	// Removing pipeline's seat cascades its grant.
 	if resp = call(t, ts, http.MethodDelete, "/api/v1/tenant/members/pipeline", alice, ""); resp.StatusCode != http.StatusOK {

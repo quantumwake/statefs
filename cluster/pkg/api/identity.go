@@ -831,7 +831,9 @@ func (s *Server) memberOf(w http.ResponseWriter, r *http.Request, a actor, usern
 	}
 
 	if !ok {
-		writeError(w, http.StatusNotFound, "not a member of this tenant")
+		// A name seated only in another organization answers as a name
+		// that does not exist.
+		writeError(w, http.StatusNotFound, "unknown identity")
 		return postgres.Membership{}, false
 	}
 
@@ -4278,7 +4280,8 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request) {
 
 	nsTenant, owner := pin.TenantID, pin.OwnerMembershipID
 	if nsTenant != id.TenantID {
-		writeError(w, http.StatusForbidden, "namespace not in your tenant")
+		// The same answer as a name that is not pinned.
+		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return
 	}
 
