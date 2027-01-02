@@ -19,8 +19,8 @@
     "not_cells": "The matrix test also runs checks that are not cells here: the isolation scan of each answer, the reads of the tenant and operator routes, the graph counts, a failed grant read, the agreement of the route with the tickets (route is 200 exactly when a read or a write ticket is, with two listed exceptions: the operator and the application), the store refusing a grant on a trashed pin, the team-name rules, and three sequences (a repin, a grant change in the trash, and the N2 ruling)."
   },
   "stamp": {
-    "version": "v0.7.11-2-gf28fa5d",
-    "commit": "f28fa5d2ac48",
+    "version": "v0.7.11-62-g04b9f5f",
+    "commit": "04b9f5fe6771",
     "note": "The statefs commit that was checked out when this file was made. The file itself lands in a later commit."
   },
   "counts": {
