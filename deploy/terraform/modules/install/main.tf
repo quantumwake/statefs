@@ -14,7 +14,7 @@
 # solver and the load balancer annotations.
 
 terraform {
-  required_version = ">= 1.11"
+  required_version = ">= 1.11.4"
   required_providers {
     helm       = { source = "hashicorp/helm", version = ">= 3.3" }
     kubernetes = { source = "hashicorp/kubernetes", version = ">= 3.6" }

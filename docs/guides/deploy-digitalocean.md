@@ -46,7 +46,7 @@ You set these variables again in each new shell. `TF_VAR_dns01_token` is a write
 
 | Tool | Version | Why |
 |---|---|---|
-| `terraform` | 1.11 or newer | It makes everything. 1.11 adds the write-only values that keep the tokens out of the state. |
+| `terraform` | 1.11.4 or newer | It makes everything. 1.11 adds the write-only values that keep the tokens out of the state. The plan tests fail before 1.11.4. |
 | `doctl` | current | You log in to the registry and get the kubeconfig. |
 | `kubectl` | within one minor version of the cluster | You read the operator password and look at the pods. |
 | `docker` with `buildx` | current, optional | Only to build your own images (section 4). |

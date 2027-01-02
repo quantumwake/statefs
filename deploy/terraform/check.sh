@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline checks of deploy/terraform. No cloud account, no cluster, no
 # credentials: every provider in the tests is mocked and every run is a
-# plan. Needs terraform >= 1.11; runs tflint too when it is installed.
+# plan. Needs terraform >= 1.11.4; runs tflint too when it is installed.
 #
 #   deploy/terraform/check.sh
 set -euo pipefail

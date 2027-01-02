@@ -80,7 +80,7 @@ This identity becomes an administrator of the new cluster.
 
 | Tool | Version | Why |
 |---|---|---|
-| `terraform` | 1.11 or newer | It makes everything. |
+| `terraform` | 1.11.4 or newer | It makes everything. |
 | `aws` CLI v2 | current | Terraform gets a cluster token with it. You get the kubeconfig. |
 | `kubectl` | within one minor version of the cluster | You read the console password and check the pods. |
 | `docker` with `buildx` | current, optional | Only to build your own images (section 3.4). |

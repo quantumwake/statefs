@@ -228,7 +228,7 @@ variable "oidc" {
   default = null
 
   validation {
-    condition     = var.oidc == null || (contains(split(" ", var.oidc.cli_scope), "openid") && contains(split(" ", var.oidc.console_scope), "openid"))
+    condition     = var.oidc == null || (contains(split(" ", try(var.oidc.cli_scope, "")), "openid") && contains(split(" ", try(var.oidc.console_scope, "")), "openid"))
     error_message = "oidc.cli_scope and oidc.console_scope must include openid."
   }
 

@@ -25,7 +25,7 @@ flowchart LR
 
 | Item | Check |
 |---|---|
-| `terraform` 1.11 or newer | `terraform version` |
+| `terraform` 1.11.4 or newer | `terraform version` |
 | `go` | `go version` |
 | `kubectl`, `curl`, `dig` | `kubectl version --client` |
 | `doctl`, logged in | `doctl account get` |
