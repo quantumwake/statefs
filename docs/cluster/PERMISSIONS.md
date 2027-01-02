@@ -46,10 +46,10 @@ operation on a namespace of another organization (`xTenant`). Every seat's
 cell there is a refusal; the operator's and the applications' cells follow
 their own controls (above).
 Team routes and every other route of the route inventory
-are being added to a generated cross-organization test: a caller of one
-organization uses the object ids and names of another, every answer must be
-a refusal, no text of the other organization may appear in any answer, and a
-new route with no case fails the test.
+are in `TestOtherOrganizationEveryRoute`: a caller of one
+organization uses the object ids and names of another, an answer about
+that organization is a refusal, no text of the other organization may
+appear in any answer, and a new route with no case fails the test.
 
 ## 0. The model in one picture (2026-09-07)
 
