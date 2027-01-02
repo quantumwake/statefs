@@ -155,6 +155,7 @@
 //	POST /api/v1/index/{ns}/{name}/search     vector nearest-neighbour
 //	GET  /status                     role, door, term, lease, sizes
 //	GET  /health                     liveness
+//	GET  /api/v1/version             this binary and the statefs module
 //
 // The admin surface takes CLUSTER_TOKEN (empty = open); the directory's
 // fanout is its caller:
@@ -197,6 +198,7 @@ import (
 	"github.com/quantumwake/statefs/node"
 	"github.com/quantumwake/statefs/node/directory"
 	"github.com/quantumwake/statefs/pkg/admit"
+	"github.com/quantumwake/statefs/pkg/buildinfo"
 	"github.com/quantumwake/statefs/pkg/clustercred"
 	"github.com/quantumwake/statefs/pkg/engine"
 	"github.com/quantumwake/statefs/pkg/resources"
@@ -648,6 +650,7 @@ func apiHandler(member *node.Node, eng *engine.Engine, logger *slog.Logger, admi
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /api/v1/version", versionHandler)
 
 	// Status: what the dashboard (and kubectl) wants to see.
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
@@ -892,6 +895,10 @@ func apiHandler(member *node.Node, eng *engine.Engine, logger *slog.Logger, admi
 	// verify: a flood is refused before it costs the member anything but
 	// the limiter's O(1) bucket. Liveness probes are never metered.
 	return admit.Middleware(adm.ip, adm.ipKey, node.CORS(member)(mux))
+}
+
+func versionHandler(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, buildinfo.Current())
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -1347,7 +1354,7 @@ func (a admission) ipKey(r *http.Request) string {
 	switch {
 	case r.Method == http.MethodOptions:
 		return ""
-	case r.URL.Path == "/health" || r.URL.Path == "/readyz" || r.URL.Path == "/status":
+	case r.URL.Path == "/health" || r.URL.Path == "/readyz" || r.URL.Path == "/status" || r.URL.Path == "/api/v1/version":
 		return ""
 	}
 

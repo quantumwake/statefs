@@ -52,6 +52,9 @@ The first release of the Python client since 0.5.0. It has every client change u
 
 - A token ends when its key ends. The exchange caps the token at the key's expiry. A key with no expiry leaves the acting-token lifetime unchanged.
 - The exchange answers 503 `session_not_recorded`, with `Retry-After: 1`, when the issue cannot be recorded, and it does not return a token. The client may try again.
+### Added
+
+- `GET /api/v1/version` answers `statefs`. The value is the `STATEFS_VERSION` stamp, then the statefs module in the build information. A build with no stamp answers an empty `statefs`. Empty means the version is not known. `version` stays the composition, and clients still compare it with `min_clients`. The image build passes `STATEFS_VERSION` with the same value as `VERSION`. The member and the query service answer the same pair.
 
 ## v0.7.11 (2026-12-31)
 
