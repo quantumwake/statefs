@@ -94,6 +94,7 @@ helm template group-a deploy/charts/statefs-group -f my-values.yaml --show-only 
 | `storage` / `storageClass` | `1Gi` / `""` | Per-member volume. |
 | `podSecurityContext` | `fsGroup: 10001` | Makes a fresh volume writable by the image's user. |
 | `podAnnotations` | `{}` | Annotations of the member pods, for example for the cluster autoscaler. Values are strings. A change restarts the members. |
+| `disruptionBudget.maxUnavailable` | `1` | A PodDisruptionBudget per group: an eviction (a node drain, a node upgrade, the cluster autoscaler) stops at most this many members of a group at once, and waits while a member is not ready. A rolling update does not use it. `0` renders no budget. |
 | `antiAffinity` | `false` | Members of one group never share a node (on for any real cluster). |
 | `resources` | `{}` | Container resources. |
 | `compaction.interval` / `.maxRowsPerFile` | `5m` / `500000` | Compaction cadence and merged-file cap. |

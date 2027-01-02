@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Disruption budgets for the members and the directory.** The group chart makes a PodDisruptionBudget per group, and the directory chart makes one for the directory pods, both with `disruptionBudget.maxUnavailable: 1`. A node drain, a node upgrade or the cluster autoscaler then stops at most one member of a group, or one directory pod, at once. It waits while a member is not ready. A rolling update of the charts does not use the budgets. `0` renders no budget.
+  - **An operator whose deploy account has a Role must add the right** to `poddisruptionbudgets` in the API group `policy`: `get`, `list`, `create`, `update`, `patch` and `delete`. Without it, the next `helm upgrade` fails.
+  - With `maxUnavailable: 1`, a drain waits while a member of the group is down. Get that member ready first.
+
 ## v0.7.11 (2026-12-31)
 
 A query can read only some rows of a namespace, named by position. A full seal queue no longer stops the seals of a member. There is no new table or column.

@@ -1,0 +1,38 @@
+{{- /* One PodDisruptionBudget per group, over that group's member pods
+       (app: <group>). An eviction (a node drain, a node upgrade, the
+       cluster autoscaler) may stop at most disruptionBudget.maxUnavailable
+       members of the group at once. It waits while a member is not ready:
+       the next member goes only when the one before is ready again.
+
+       A rolling update of the StatefulSet does not use the budget: it has
+       its own order. disruptionBudget.maxUnavailable: 0 renders no budget. */ -}}
+{{- $groups := .Values.groups | default list }}
+{{- $base := omit .Values "groups" }}
+{{- if not $groups }}{{ $groups = list (dict) }}{{ end }}
+{{- $first := true }}
+{{- range $entry := $groups }}
+{{- $v := mergeOverwrite (deepCopy $base) (omit $entry "name") }}
+{{- $app := $entry.name | default $.Release.Name }}
+{{- $max := (($v.disruptionBudget | default dict).maxUnavailable) }}
+{{- if not (or (kindIs "int" $max) (kindIs "int64" $max) (kindIs "float64" $max)) }}
+{{- fail (printf "statefs-group: disruptionBudget.maxUnavailable of %s must be a whole number, not %v" $app $max) }}
+{{- end }}
+{{- if or (lt (float64 $max) 0.0) (ne (float64 $max) (float64 (int $max))) }}
+{{- fail (printf "statefs-group: disruptionBudget.maxUnavailable of %s must be a whole number, 0 or more, not %v" $app $max) }}
+{{- end }}
+{{- if gt (int $max) 0 }}
+{{- if not $first }}
+---
+{{- end }}
+{{- $first = false }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $app }}
+spec:
+  maxUnavailable: {{ int $max }}
+  selector:
+    matchLabels:
+      app: {{ $app }}
+{{- end }}
+{{- end }}

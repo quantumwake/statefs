@@ -2,7 +2,8 @@ name: CI
 
 # Builds, vets and tests the Go modules (all but demos/ and bench/; the
 # examples in examples/go are built and vetted only), the Python client
-# and the two web consoles (ui, user-ui), checks the Markdown links offline, and keeps the coverage badge
+# and the two web consoles (ui, user-ui), checks the Markdown links and the
+# chart renders offline, and keeps the coverage badge
 # in badges/ current. Runs on pushes to main and on demand; pull requests run
 # it by hand from the Actions tab.
 #
@@ -225,6 +226,23 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Check relative links and anchors
         run: python3 deploy/ci/check-md-links.py
+
+  charts:
+    name: Chart renders (offline)
+    runs-on: ubuntu-latest
+    env:
+      HELM_VERSION: v3.17.3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install helm
+        run: |
+          curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-amd64/helm" /usr/local/bin/helm
+          helm version --short
+      - name: The disruption budgets select the pods of their workloads
+        run: |
+          python3 -m pip install --quiet pyyaml==6.0.2
+          python3 deploy/ci/chart_pdb_test.py
 
   devs3:
     name: S3 stand-in starts in the bad order
