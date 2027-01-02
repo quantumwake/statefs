@@ -3615,7 +3615,7 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 	// see exchangeActAs for the refusal order. The ordinary exchange below
 	// is untouched when act_as is empty.
 	if req.ActAs != "" {
-		s.exchangeActAs(w, r, req, id, kind, credID, caps, memberships)
+		s.exchangeActAs(w, r, req, id, kind, credID, caps, memberships, credExpires)
 		return
 	}
 
@@ -3661,11 +3661,13 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 	if sponsorSeat != "" {
 		acting.Via = auth.ViaSponsored // mints no credential (idtoken.go)
 		acting.SponsorSeat, acting.SponsoredCredential = sponsorSeat, credID
-		// The acting token never outlives the credential's hard expiry.
-		if ttl, ok = sponsoredTTL(ttl, credExpires); !ok {
-			writeError(w, http.StatusUnauthorized, "invalid credentials")
-			return
-		}
+	}
+
+	// A token ends when its key ends. A key with no expiry leaves the
+	// acting-token lifetime unchanged.
+	if ttl, ok = keyTTL(ttl, credExpires); !ok {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
 	}
 
 	if kind == KindJWTClaims {
@@ -3694,6 +3696,8 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 
 	if err := s.identity.RecordTokenIssue(r.Context(), jti, id.ID, m.ID, cred, kind, time.Now().Add(ttl), nil, nil); err != nil {
 		s.log.Warn("session log failed", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "the session could not be recorded")
+		return
 	}
 
 	// An ephemeral identity's lapse is measured from its LAST exchange
@@ -3732,7 +3736,7 @@ func (s *Server) exchangeCredential(w http.ResponseWriter, r *http.Request, req 
 // application's own eligibility (1-4) is judged before the target is
 // ever named (5-6) — an unauthorized caller learns nothing more by
 // naming a real username than a made-up one.
-func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req tokenExchangeRequest, asserting postgres.Identity, kind, credID string, callerCaps []string, assertingMemberships []postgres.Membership) {
+func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req tokenExchangeRequest, asserting postgres.Identity, kind, credID string, callerCaps []string, assertingMemberships []postgres.Membership, credExpires *time.Time) {
 	// 1. Only a signed assertion may act_as — an api key or a password is
 	// refused outright. This is what makes chaining impossible: a token
 	// MINTED by act_as is a JWT, never an assertion (assertion.Parse's
@@ -3888,6 +3892,12 @@ func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req token
 		Actor: asserting.Username, ActorMembership: actorSeat.ID,
 	}
 
+	ttl := ActingTokenTTL
+	if ttl, ok = keyTTL(ttl, credExpires); !ok {
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+		return
+	}
+
 	jti, _, err := randomToken("jti_")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "mint failed")
@@ -3896,7 +3906,7 @@ func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req token
 
 	claims := actingAsTarget.Claims()
 	claims["jti"] = jti
-	token, err := s.minter.Mint(claims, ActingTokenTTL)
+	token, err := s.minter.Mint(claims, ttl)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "mint failed")
 		return
@@ -3908,8 +3918,10 @@ func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req token
 	}
 
 	actMembershipID := actorSeat.ID
-	if err := s.identity.RecordTokenIssue(r.Context(), jti, target.ID, targetMembership.ID, cred, kind, time.Now().Add(ActingTokenTTL), &actMembershipID, &asserting.Username); err != nil {
+	if err := s.identity.RecordTokenIssue(r.Context(), jti, target.ID, targetMembership.ID, cred, kind, time.Now().Add(ttl), &actMembershipID, &asserting.Username); err != nil {
 		s.log.Warn("session log failed", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "the session could not be recorded")
+		return
 	}
 
 	// The target identity's own ephemeral lapse, measured the same way an
@@ -3920,7 +3932,7 @@ func (s *Server) exchangeActAs(w http.ResponseWriter, r *http.Request, req token
 	s.log.Info("token issued", "sub", target.Username, "tenant", targetTenant.Slug, "kind", target.Kind,
 		"jti", jti, "authenticator", credID, "act", asserting.Username, "act_membership", actorSeat.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"token": token, "expires_in": int(ActingTokenTTL.Seconds()), "tenant": targetTenant.Slug,
+		"token": token, "expires_in": int(ttl.Seconds()), "tenant": targetTenant.Slug,
 		"memberships": []string{targetTenant.Slug}, "claims": actingAsTarget.Claims(),
 	})
 }
@@ -3968,8 +3980,9 @@ func applicationTenant(createdByMembershipID *string) bool {
 // application_tenant. Every other tenant keeps passwords and keys, and
 // public keys and id_tokens are untouched everywhere.
 //
-// Refusing at exchange is enough: an acting token lives ActingTokenTTL
-// and is never renewed without a fresh exchange.
+// Refusing at exchange is enough: an acting token lives at most
+// ActingTokenTTL, and no longer than its key, and is never renewed
+// without a fresh exchange.
 func applicationTenantAcceptsCredential(kind string, m postgres.Membership) bool {
 	if kind != KindPassword && kind != KindAPIKey {
 		return true
