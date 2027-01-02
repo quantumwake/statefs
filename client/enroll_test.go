@@ -105,6 +105,40 @@ func TestAnEnrollmentCarriesOnlyTheEnrollment(t *testing.T) {
 	}
 }
 
+func TestRedirectTargetKeepsThePlace(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"https://ada:s3cret@leader.example:8443/auth/enroll?token=en_secret#frag", "https://leader.example:8443/auth/enroll"},
+		{"https://ada:s3cret@[2001:db8::1]:8443/auth/enroll?token=en_secret#frag", "https://[2001:db8::1]:8443/auth/enroll"},
+		{"/auth/enroll?token=en_secret#frag", "/auth/enroll"},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := redirectTarget(tc.in); got != tc.want {
+			t.Errorf("%q → %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestRedirectErrorNamesOnlyThePlace(t *testing.T) {
+	const secret = "https://ada:s3cret@leader.example:8443/auth/enroll?token=en_secret#frag"
+	srv, _ := recorder(t, http.StatusFound, "", "Location", secret)
+	_, err := New(srv.URL, "", nil).Redeem(context.Background(), Redemption{Token: "en_abc", PublicKey: "PUBLIC"})
+	if err == nil {
+		t.Fatal("a redirect was followed")
+	}
+
+	got := err.Error()
+	if !strings.Contains(got, "https://leader.example:8443/auth/enroll") {
+		t.Fatalf("err = %v", err)
+	}
+
+	for _, hidden := range []string{"ada", "s3cret", "en_secret", "frag", "token="} {
+		if strings.Contains(got, hidden) {
+			t.Fatalf("the error holds %q: %v", hidden, err)
+		}
+	}
+}
+
 // A redirect is answered to the caller and never followed: not to another
 // host, not by a client whose own http.Client follows them.
 func TestAnEnrollmentFollowsNoRedirect(t *testing.T) {

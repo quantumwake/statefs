@@ -1130,7 +1130,7 @@ func (c *Client) postEnrollment(ctx context.Context, body map[string]any) (map[s
 // sendProof sends a request whose body proves who the caller is: an
 // enrollment or a token exchange. It never follows a redirect, also when
 // the caller's http.Client does: the proof is for the directory that this
-// client names. A redirect is an error that says where it points.
+// client names. A redirect is an error that names the scheme, the host and the path.
 func (c *Client) sendProof(req *http.Request) (*http.Response, error) {
 	hc := *c.HTTP
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -1144,7 +1144,26 @@ func (c *Client) sendProof(req *http.Request) (*http.Response, error) {
 	}
 
 	resp.Body.Close()
-	return nil, fmt.Errorf("%s %s: HTTP %d: a redirect to %q, which this client does not follow", req.Method, req.URL.Path, resp.StatusCode, resp.Header.Get("Location"))
+	return nil, fmt.Errorf("%s %s: HTTP %d: a redirect to %q, which this client does not follow", req.Method, req.URL.Path, resp.StatusCode, redirectTarget(resp.Header.Get("Location")))
+}
+
+// redirectTarget is the scheme, the host and the path of a redirect.
+// The user, the password, the query and the fragment stay out of the error.
+func redirectTarget(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" && u.EscapedPath() == "" {
+		return ""
+	}
+
+	if u.Host == "" {
+		return u.EscapedPath()
+	}
+
+	if u.Scheme == "" {
+		return u.Host + u.EscapedPath()
+	}
+
+	return u.Scheme + "://" + u.Host + u.EscapedPath()
 }
 
 // doJSON is the shared write-verb helper (POST/PATCH/DELETE + decode).
