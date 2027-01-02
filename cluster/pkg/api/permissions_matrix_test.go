@@ -750,7 +750,7 @@ func TestGrantAccessMatrix(t *testing.T) {
 		{"application key on its own namespace", "app", http.MethodGet, "/auth/ticket?ns=desk-ns&verbs=read", "", http.StatusForbidden, clusterSeat, nil, nil, false, nil, nil, nil},
 		{"application-created namespace, no grant", "desk-peer", http.MethodGet, "/auth/ticket?ns=desk-ns&verbs=read", "", http.StatusForbidden, shared, nil, nil, false, nil, nil, nil},
 		{"act_as uses the target grant", "acting", http.MethodGet, "/auth/ticket?ns=desk-ns&verbs=write", "", http.StatusOK, "", []string{"write"}, both, false, nil, nil, nil},
-		{"a retired seat token still reads", "old", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},
+		{"a removed seat holds nothing", "old", http.MethodGet, "/auth/ticket?ns=orders&verbs=read", "", http.StatusForbidden, "seat_retired", nil, nil, false, nil, nil, nil},
 
 		// Sponsorship. A read sponsor sees the live record. An own sponsor does too.
 		{"I-6 read sponsor ticket", "spon-read", http.MethodGet, "/auth/ticket?ns=childr&verbs=read", "", http.StatusOK, "", []string{"read"}, nil, true, nil, nil, nil},

@@ -326,7 +326,7 @@ func (s *Server) mintInvitation(w http.ResponseWriter, r *http.Request, a actor)
 
 	// Neither the token nor the passphrase ever reaches a log — only the
 	// policy, and the non-secret fact that a passphrase exists.
-	s.log.Info("invitation minted", "tenant", a.tenant.Slug, "invitation", inv.ID, "kind", inv.Kind,
+	s.logChange(r, "invitation minted", seatChanger(a), "invitation", inv.ID, "kind", inv.Kind,
 		"caps", inv.Caps, "prefix", inv.NamePrefix, "uses", inv.UsesLeft, "ephemeral_seconds", inv.EphemeralSecs,
 		"passphrase_required", inv.PassphraseRequired)
 	out := map[string]any{
@@ -437,7 +437,7 @@ func (s *Server) handleInvitationDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	s.log.Info("invitation revoked", "tenant", a.tenant.Slug, "invitation", r.PathValue("id"))
+	s.logChange(r, "invitation revoked", seatChanger(a), "invitation", r.PathValue("id"))
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": r.PathValue("id")})
 }
 
@@ -521,7 +521,7 @@ func (s *Server) redeemInvitation(w http.ResponseWriter, r *http.Request, req en
 		return
 	}
 
-	s.log.Info("invitation redeemed", "tenant", out.Membership.TenantSlug, "invitation", inv.ID,
+	s.logChange(r, "invitation redeemed", changer{tenant: out.Membership.TenantSlug}, "invitation", inv.ID,
 		"username", out.Identity.Username, "kind", out.Identity.Kind, "caps", caps, "label", req.Label)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"identity": out.Identity, "membership": out.Membership, "authenticator": out.Authenticator,

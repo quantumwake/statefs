@@ -67,7 +67,16 @@ type indexes struct {
 	// map check or store, never across an open. It used to be held across
 	// the whole open — a Pebble open plus a replay — so every namespace's
 	// first touch queued behind every other's (PERF-4).
-	openMu      sync.Mutex
+	openMu sync.Mutex
+
+	// declaring lets one SetIndexes at a time open a store. A declaration
+	// takes no slot of openSlots, so without this lock many declarations at
+	// once would open many stores at once. It comes after the namespace lock
+	// and the open lock, and no open takes either of those, so a wait here
+	// cannot close a cycle. Only SetIndexes takes it: a first touch of
+	// another namespace never waits for it.
+	declaring sync.Mutex
+
 	maintainers sync.Map // namespace → *openIndex
 	undeclared  sync.Map // namespace → struct{}: no definitions on disk
 	cache       *index.Cache
@@ -213,11 +222,9 @@ func (e *Engine) SetIndexes(ctx context.Context, namespace string, definitions [
 	openLock.Lock()
 	defer openLock.Unlock()
 
-	// openMu after the open lock, as in openMaintainerLocked. It guards the
-	// registry only; since PERF-4 no open holds it across the open itself.
-	e.indexes.openMu.Lock()
-	defer e.indexes.openMu.Unlock()
-
+	// openMu is not held here: every first touch of every namespace takes it,
+	// so a slow open below would stop them all. Only the registry store at the
+	// end takes it. closeIndexes needs the open lock alone.
 	e.closeIndexes(namespace)
 	if len(definitions) == 0 {
 		e.noteIndexBuilds(namespace, false)
@@ -232,7 +239,7 @@ func (e *Engine) SetIndexes(ctx context.Context, namespace string, definitions [
 	// backfill that fails) must not become a declaration that fails every
 	// later write. The earlier declaration, if any, stays on disk until
 	// the new one has opened.
-	maintainer, err := e.openIndexes(ctx, namespace, definitions)
+	maintainer, err := e.openDeclared(ctx, namespace, definitions)
 	if err != nil {
 		return err
 	}
@@ -254,9 +261,20 @@ func (e *Engine) SetIndexes(ctx context.Context, namespace string, definitions [
 		return err
 	}
 
+	e.indexes.openMu.Lock()
 	e.indexes.maintainers.Store(namespace, newOpenIndex(maintainer))
+	e.indexes.openMu.Unlock()
 	e.noteIndexBuilds(namespace, maintainer.Building())
 	return nil
+}
+
+// openDeclared is openIndexes for a declaration, one at a time in the
+// engine (see indexes.declaring). The caller holds the namespace lock and
+// the namespace's open lock.
+func (e *Engine) openDeclared(ctx context.Context, namespace string, definitions []index.Definition) (index.Maintainer, error) {
+	e.indexes.declaring.Lock()
+	defer e.indexes.declaring.Unlock()
+	return e.openIndexes(ctx, namespace, definitions)
 }
 
 // IndexDefinitions answers what a namespace declares, or nil when it

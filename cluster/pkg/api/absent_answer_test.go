@@ -134,3 +134,50 @@ func TestEmptyTenantIDDoesNotHideAPin(t *testing.T) {
 		t.Fatalf("cordon no-such-ns: %d %s, want 404 namespace not pinned", miss, missBody)
 	}
 }
+
+// TestRemovedSeatBeforeTheName reads the seat before the name. A removed
+// seat is 403 seat_retired for a missing name and for a name in another
+// organization. A live seat gets the same 404 for both.
+func TestRemovedSeatBeforeTheName(t *testing.T) {
+	ts, ids, _ := identityHarness(t)
+	if resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants",
+		`{"slug":"acme","display_name":"Acme","admin":{"username":"alice","password":"s3cret"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("create acme: %d", resp.StatusCode)
+	}
+
+	if resp := opCall(t, ts, http.MethodPost, "/api/v1/cluster/tenants",
+		`{"slug":"other","display_name":"Other","admin":{"username":"mallory","password":"pw"}}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("create other: %d", resp.StatusCode)
+	}
+
+	alice, _ := exchange(t, ts, `{"username":"alice","password":"s3cret"}`, http.StatusOK)
+	mallory, _ := exchange(t, ts, `{"username":"mallory","password":"pw"}`, http.StatusOK)
+	if resp := call(t, ts, http.MethodPost, "/api/v1/tenant/members", alice, `{"username":"bob","password":"b"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("seat bob: %d", resp.StatusCode)
+	}
+
+	if resp := call(t, ts, http.MethodPost, "/api/v1/cluster/namespaces", mallory, `{"namespace":"theirs"}`); resp.StatusCode != http.StatusOK {
+		t.Fatalf("create theirs: %d", resp.StatusCode)
+	}
+
+	bob, _ := exchange(t, ts, `{"username":"bob","password":"b"}`, http.StatusOK)
+	acme := ids.tenants["acme"].ID
+	if ok, err := ids.RetireMembership(context.Background(), acme, "bob"); err != nil || !ok {
+		t.Fatalf("retire bob: %v %v", ok, err)
+	}
+
+	retired := func(path string) {
+		t.Helper()
+		code, body := answerOf(t, ts, http.MethodPost, path, bob, "")
+		if code != http.StatusForbidden || !bytes.Contains(body, []byte("seat_retired")) {
+			t.Fatalf("removed seat %s: %d %s, want 403 seat_retired", path, code, body)
+		}
+	}
+
+	retired("/api/v1/cluster/namespaces/missing/cordon")
+	retired("/api/v1/cluster/namespaces/theirs/cordon")
+
+	missCode, missBody := answerOf(t, ts, http.MethodPost, "/api/v1/cluster/namespaces/missing/cordon", alice, "")
+	otherCode, otherBody := answerOf(t, ts, http.MethodPost, "/api/v1/cluster/namespaces/theirs/cordon", alice, "")
+	sameAnswer(t, http.MethodPost, "/api/v1/cluster/namespaces/{ns}/cordon", missBody, otherBody, missCode, otherCode)
+}

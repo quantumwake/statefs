@@ -4,17 +4,19 @@
 FROM golang:1.25-alpine AS build
 WORKDIR /src
 COPY . .
-# VERSION is the release tag this image is built from (the release
-# workflow passes the git tag; a plain `docker build` with no --build-arg
-# leaves it "dev" — see pkg/buildinfo and GET /api/v1/version).
+# VERSION is the composition. STATEFS_VERSION is the statefs module.
+# The image build of this repository passes the same value for both.
+# A build with no STATEFS_VERSION answers an empty statefs. Empty means
+# the version is not known.
 ARG VERSION=dev
+ARG STATEFS_VERSION=
 # COVER: any non-empty value builds the binary with coverage counters
 # (go build -cover) over every statefs package it links; with GOCOVERDIR
 # set, the binary writes them there on exit. Only make
 # coverage-integration sets it (deploy/kind/coverage.sh); release images
 # never do.
 ARG COVER=""
-RUN CGO_ENABLED=0 go build ${COVER:+-cover -covermode=atomic -coverpkg=github.com/quantumwake/statefs/...} -ldflags="-s -w -X github.com/quantumwake/statefs/pkg/buildinfo.Version=${VERSION}" -o /out/statefs-directory ./cluster/cmd/statefs-node-cluster
+RUN CGO_ENABLED=0 go build ${COVER:+-cover -covermode=atomic -coverpkg=github.com/quantumwake/statefs/...} -ldflags="-s -w -X github.com/quantumwake/statefs/pkg/buildinfo.Version=${VERSION} -X github.com/quantumwake/statefs/pkg/buildinfo.StatefsVersion=${STATEFS_VERSION}" -o /out/statefs-directory ./cluster/cmd/statefs-node-cluster
 
 FROM alpine:3
 RUN adduser -D -u 10001 app

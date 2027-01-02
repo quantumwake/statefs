@@ -40,6 +40,7 @@ import (
 
 	"github.com/quantumwake/statefs/client"
 	"github.com/quantumwake/statefs/cluster/pkg/auth"
+	"github.com/quantumwake/statefs/pkg/buildinfo"
 	"github.com/quantumwake/statefs/pkg/types"
 	accesspkg "github.com/quantumwake/statefs/query/pkg/access"
 )
@@ -209,6 +210,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /api/v1/version", versionHandler)
 
 	mux.HandleFunc("POST /api/v1/query", s.handleQuery)
 	mux.HandleFunc("POST /api/v1/query/export", s.handleExport)
@@ -1993,6 +1995,10 @@ func (s *Service) bearerClaims(r *http.Request) auth.Claims {
 // writeJSON no longer sets any Access-Control-* header (SR-20): CORS is
 // the caller's concern now, applied once by withCORS in main.go against
 // an allowlist, not stamped wide open on every response here.
+func versionHandler(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, buildinfo.Current())
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)

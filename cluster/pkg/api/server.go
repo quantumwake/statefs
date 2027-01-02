@@ -219,6 +219,13 @@ func New(
 		resourceEvents: newResourceEventTracker()}
 }
 
+// SetLogger is the logger the directory writes, including each change line.
+func (s *Server) SetLogger(log *slog.Logger) {
+	if log != nil {
+		s.log = log
+	}
+}
+
 // Handler builds the route table.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -234,7 +241,7 @@ func (s *Server) Handler() http.Handler {
 	// allocate or re-marshal per request (security framework SC-34). Go's
 	// mux matches HEAD on a "GET" pattern, so HEAD answers these same
 	// headers with no body.
-	versionBody := buildVersionBody(buildinfo.Version, s.MinClientVersions)
+	versionBody := buildVersionBody(buildinfo.Version, buildinfo.Statefs(), s.MinClientVersions)
 	mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
 		serveVersion(w, versionBody)
 	})
@@ -378,7 +385,10 @@ func (s *Server) Handler() http.Handler {
 	// client IP; the version and liveness probes are never metered.
 	// A parley below its floor is refused after admission and CORS, so the
 	// refusal is metered, carries the CORS headers, and is counted.
-	return admit.Middleware(s.RateLimiter, s.directoryIPKey, s.cors(s.instrument(s.clientFloor(mux))))
+	seated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, withSeatMemo(r))
+	})
+	return admit.Middleware(s.RateLimiter, s.directoryIPKey, s.cors(s.instrument(s.clientFloor(seated))))
 }
 
 // originAllowed reports whether origin is permitted by the CORS allowlist.
@@ -667,9 +677,18 @@ func (s *Server) handleRoute(w http.ResponseWriter, r *http.Request) {
 	// gets, so the route cannot be used to tell "not yours" from "not
 	// there". Operator credentials and legacy tenant-less tokens pass, as
 	// they do on the named-namespace route.
-	if !byTicket && !s.tenantMayRoute(r, namespace) {
-		writeError(w, http.StatusNotFound, "namespace not pinned")
-		return
+	if !byTicket {
+		// A demotion is 401, so the client exchanges once. A removed seat
+		// stays the 404 of a name that is not pinned. A failed lookup is 500.
+		wrote, closed := s.holdSeat(w, r)
+		if wrote {
+			return
+		}
+
+		if closed || !s.tenantMayRoute(r, namespace) {
+			writeError(w, http.StatusNotFound, "namespace not pinned")
+			return
+		}
 	}
 
 	// The trash wall (trash.go): a deleted namespace routes only for its
@@ -772,6 +791,9 @@ func (s *Server) tenantMayRoute(r *http.Request, namespace string) bool {
 
 		return false
 	}
+
+	// The seat was read in handleRoute. A removed seat already answered
+	// 404, and a demotion already answered 401.
 
 	// A cluster seat (RFC-0019: its tenant is the reserved _cluster, never
 	// a customer's) is not walled by its own tenant. The operator's seat,
@@ -1283,6 +1305,10 @@ func (s *Server) authorizeCluster(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 
+	if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+		return false
+	}
+
 	if id.Can(auth.CapWrite) || id.Can(auth.CapManage) {
 		return true
 	}
@@ -1307,6 +1333,10 @@ func (s *Server) authorizeClusterScope(w http.ResponseWriter, r *http.Request, s
 	id, ok = auth.IdentityFromClaims(s.bearerClaims(r))
 	if !ok || id.TenantSlug != postgres.ClusterTenantSlug {
 		writeError(w, http.StatusUnauthorized, "invalid cluster token")
+		return auth.Identity{}, false, false
+	}
+
+	if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
 		return auth.Identity{}, false, false
 	}
 
@@ -1472,6 +1502,19 @@ func (s *Server) authorizeRead(w http.ResponseWriter, r *http.Request) bool {
 // configured (development, auth off) it is allowed, exactly as
 // authorizeRead treats an anonymous caller today; otherwise 401.
 func (s *Server) authorizeOperatorRead(w http.ResponseWriter, r *http.Request) bool {
+	if s.cluster.Verify(r) {
+		return true
+	}
+
+	// A cluster seat that holds manage is the operator only while the
+	// seat is live. A removed seat, a demotion and a failed lookup are
+	// written here. Any other bearer is refused below.
+	if id, ok := auth.IdentityFromClaims(s.bearerClaims(r)); ok && id.TenantSlug == postgres.ClusterTenantSlug && id.Can(auth.CapManage) {
+		if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+			return false
+		}
+	}
+
 	if s.isOperatorCaller(r) {
 		return true
 	}

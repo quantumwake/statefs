@@ -2,10 +2,67 @@
 
 ## Unreleased
 
+### Added
+
+- **Disruption budgets for the members and the directory.** The group chart makes a PodDisruptionBudget per group, and the directory chart makes one for the directory pods, both with `disruptionBudget.maxUnavailable: 1`. A node drain, a node upgrade or the cluster autoscaler then stops at most one member of a group, or one directory pod, at once. A rolling update of the charts does not use the budgets. `0` renders no budget, and no value is `1`.
+  - **Kubernetes waits until the evicted pod is ready again. That does not prove that a replica is level with its primary:** a member answers `/health` with 200 before that. Drain one node, look at the group, then drain the next.
+  - **An operator whose deploy account has a Role must add the right** to `poddisruptionbudgets` in the API group `policy`: `get`, `list`, `create`, `update`, `patch` and `delete`. Without it, the next `helm upgrade` fails.
+  - With `maxUnavailable: 1`, a drain waits while a member of the group is down. Get that member ready first.
+  - The query service (one replica by default) and the two consoles (one replica each) have no budget, and such a budget only makes a drain wait. The stream proxy has none: it is not for production use.
+- `GET /api/v1/version` answers `statefs`. The value is the `STATEFS_VERSION` stamp, then the statefs module in the build information. A build with no stamp answers an empty `statefs`. Empty means the version is not known. `version` stays the composition, and clients still compare it with `min_clients`. The image build passes `STATEFS_VERSION` with the same value as `VERSION`. The member and the query service answer the same pair.
+
+### Changed
+
+- **The Terraform install turns on the live tail and the query cache.** Before, it set neither: the members left the live-tail route off, and the query service had no block cache, so a query with `positions` could not run. Two new variables, in both roots: `live_tail_streams` (default `256`, `0` turns it off) and `query_cache_size` (default `"8Gi"`, `""` turns it off). `query_cache_size` is the size limit of the cache volume. The service does not keep the cache under it, so a larger cache can make Kubernetes restart the query pod. `deploy/terraform/check.sh` asserts both.
+- `statefs-clusters setup --advanced` asks for both settings, `live_tail_streams` and `query_cache_size`, and writes them into the files of the install.
+- **On an existing install, the next `terraform apply` restarts each member and the query pod**, because their settings change.
+- **The Terraform install needs Terraform 1.11.4 or later.** `versions.tf` permitted 1.11.0, and the plan tests of `deploy/terraform/check.sh` failed on 1.11.0 to 1.11.4. Two faults:
+  - The check that `oidc` scopes include `openid` read `var.oidc.cli_scope` when `oidc` is null. Terraform 1.11 evaluates both sides of `||` (1.12 stops after a true left side), so that failed on 1.11. It reads the scopes with `try()` now.
+  - On 1.11.0 to 1.11.3, a mock provider gives a value for a write-only attribute, so the plan tests fail. 1.11.4 is the first version that passes.
+- Directory: each change on the tenant plane names who made it. The line
+  names the caller, the credential and the tenant. An admin flag change
+  and a key removal are included. No password, hash, key or token is
+  written.
+
 ### Fixed
 
+- A removed seat holds nothing. The members, the grants, the ticket, a purge and the allowed kinds answer 403 `seat_retired`. The route and the record answer 404. A token made before a demotion answers 401 `token_out_of_date`, and the client exchanges once. An application seat is read the same way. An act_as token is also read against the application's seat, its act_as right, and the key that minted it. A deleted or disabled key ends that token. `POST /auth/introspect` answers `active` false for a token the directory refuses. A seat of a tenant is one read. An act_as token is four reads when its issue row is present: the two seats, the issue and the key. A cluster seat is three: the seat, the issue and the key.
+- A token ends when its key ends. The exchange caps the token at the key's expiry. A key with no expiry leaves the acting-token lifetime unchanged.
+- The exchange answers 503 `session_not_recorded`, with `Retry-After: 1`, when the issue cannot be recorded, and it does not return a token. The client may try again.
+- A redirect error names the scheme, the host and the path. An address that cannot be read names nothing.
 - A namespace of another organization answers as a namespace that is not pinned. A name that is not a member of this organization answers with the same text as a name that does not exist.
 - On the routes that look up a seat, an application that names an identity it did not create gets the same text as a name that does not exist. A tenant this application did not create answers as a tenant that does not exist.
+- The namespace wall reads the seat before the name. A removed seat answers 403 `seat_retired` for a missing name and for a name in another organization. A live seat meets the tenant, then the scope.
+
+## statefs-client 0.6.0 (Python, tag `py-v0.6.0`)
+
+The first release of the Python client since 0.5.0. It has every client change up to v0.7.11. The entries below, from v0.7.2 to v0.7.11, describe each change.
+
+### Added
+
+- `events` follows a namespace and gives each batch of rows as it lands (v0.7.8).
+- `positions=` on `query`, `query_rows` and `export`, and `drop_token()` (v0.7.11).
+- Allowed kinds: `write_kinds`, `allowed_kinds`, `set_allowed_kinds`, `clear_allowed_kinds`, `grant_namespace(..., kinds=)` and `KindNotAllowedError` (v0.7.8).
+- Grants, teams, tenants, accounts and organizations, invitations, enrollment, `whoami`, groups, index management and `resolve`: each method of the Go client (v0.7.8).
+- Reads from a replica: `read_mode=` and `at_least=` on `head`, `scan`, `read_df` and `events` (v0.7.8).
+- `statefs_client.__version__`.
+
+### Fixed
+
+- One 404 of `POST /auth/token` no longer makes the API key the bearer for the life of the process (v0.7.5).
+- An enrollment sends no credential of the caller and follows no redirect (v0.7.7).
+- `repr` of `Credentials` and `IdentityFile` shows no secret (v0.7.8).
+- After a move to another group, the client follows the namespace (v0.7.2). One namespace that is gone no longer turns the tickets off for the others (v0.7.5).
+
+### Changed
+
+- The message of an error from an HTTP answer starts with `HTTP <status>:` for every status. Code that compares the text of a 404 or a 423 must use the exception class or `err.status`.
+- A client with a cluster token no longer signs in with the default identity file (v0.7.3).
+
+### Upgrade
+
+- `pip install --upgrade statefs-client`. Python 3.11 or later, as before.
+- `positions` needs the query service of v0.7.11. With an earlier one, the client raises `PositionsUnsupportedError`.
 
 ## v0.7.11 (2026-12-31)
 

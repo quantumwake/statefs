@@ -1,16 +1,18 @@
 """follow.py: a follower that keeps its place across restarts.
 
 A follower keeps a cursor: the position of the next row it has not seen.
-It asks for the head (a cheap read of zero rows), reads [cursor, head)
-when the head moved, handles each row, and saves the cursor to a file
-after each batch. Stop it at any time; the next run starts at the saved
-cursor, so no row is skipped. A stop between handling a batch and saving
-the cursor makes the next run handle that batch again.
+It opens a live tail at the cursor, handles each batch of rows as it
+lands, and saves the cursor to a file after each batch. A member with no
+live tail is polled: read the head, then the rows up to it. Stop it at any
+time; the next run starts at the saved cursor, so no row is skipped. A stop
+between handling a batch and saving the cursor makes the next run handle
+that batch again.
 
     python follow.py create                   # prints a new namespace id
     python follow.py write  <ns> --rows 20    # appends 20 rows, one at a time
     python follow.py follow <ns>              # follows until you press Ctrl-C
     python follow.py follow <ns> --stop-at 10 # or stops at position 10
+    python follow.py follow <ns> --poll       # polls, with no live tail
 
 Each command takes --directory, --ingress and --domain, as quickstart.py
 does. The credential comes from the environment (STATEFS_API_KEY,
@@ -21,7 +23,12 @@ import json
 import os
 import time
 
-from statefs_client import Client
+import requests
+
+from statefs_client import AuthError, Client, EventsUnsupportedError, NotServableError, StatefsError
+
+MAX_FAILURES = 8    # failures in a row, with no new row between them
+MAX_WAIT = 30.0     # seconds between two attempts
 
 
 def load_cursor(path: str) -> int:
@@ -46,20 +53,71 @@ def handle(position: int, row: dict) -> None:
     print(f"row {position}: {row}", flush=True)
 
 
-def follow(c: Client, ns: str, cursor_file: str, stop_at, interval: float) -> int:
+def temporary(err: Exception) -> bool:
+    """A cut stream, a busy member or a lost connection: try again later."""
+    if isinstance(err, (AuthError, NotServableError)):
+        return False
+
+    status = getattr(err, "status", None)
+    return status is None or status == 429 or status >= 500
+
+
+def tail_once(c: Client, ns: str, cursor: int, cursor_file: str, stop_at) -> int:
+    """Read one live tail until it ends, and return the new cursor. The
+    member ends each tail after some minutes; the caller opens the next."""
+    with c.events(ns, start=cursor) as stream:
+        for offset, rows in stream:
+            if stop_at is not None:
+                rows = rows[:stop_at - offset]
+            for i, row in enumerate(rows):
+                handle(offset + i, row)
+            cursor = offset + len(rows)
+            save_cursor(cursor_file, cursor)
+            if stop_at is not None and cursor >= stop_at:
+                return cursor
+        # A truncated namespace puts the position back: save that too.
+        save_cursor(cursor_file, stream.position)
+        return stream.position
+
+
+def poll_once(c: Client, ns: str, cursor: int, cursor_file: str, stop_at) -> int:
+    """Read the rows between the cursor and the head, and return the new cursor."""
+    head = c.head(ns)
+    if stop_at is not None:
+        head = min(head, stop_at)
+    if head <= cursor:
+        return cursor
+    for i, row in enumerate(c.scan(ns, start=cursor, end=head)):
+        handle(cursor + i, row)
+    save_cursor(cursor_file, head)
+    return head
+
+
+def follow(c: Client, ns: str, cursor_file: str, stop_at, interval: float, poll: bool) -> int:
     cursor = load_cursor(cursor_file)
     print(f"following {ns} from position {cursor}", flush=True)
+    step = poll_once if poll else tail_once
+    failures = 0
     while stop_at is None or cursor < stop_at:
-        head = c.head(ns)
-        if stop_at is not None:
-            head = min(head, stop_at)
-        if head <= cursor:
-            time.sleep(interval)
+        before = cursor
+        try:
+            cursor = step(c, ns, cursor, cursor_file, stop_at)
+            failures = 0
+        except EventsUnsupportedError:
+            print("this member has no live tail; polling", flush=True)
+            step = poll_once
             continue
-        for i, row in enumerate(c.scan(ns, start=cursor, end=head)):
-            handle(cursor + i, row)
-        cursor = head
-        save_cursor(cursor_file, cursor)
+        except (StatefsError, requests.RequestException) as err:
+            if not temporary(err):
+                raise
+            # The rows handled before the error are in the saved cursor.
+            cursor = load_cursor(cursor_file)
+            failures = 1 if cursor != before else failures + 1
+            if failures >= MAX_FAILURES:
+                raise
+            print(f"trying again: {err}", flush=True)
+        if stop_at is None or cursor < stop_at:
+            time.sleep(min(interval * 2 ** failures, max(interval, MAX_WAIT)))
     print(f"stopped at position {cursor}; saved to {cursor_file}")
     return cursor
 
@@ -79,7 +137,8 @@ def main() -> int:
     f.add_argument("ns")
     f.add_argument("--cursor-file", default=None, help="default: ./follow-<ns>.json")
     f.add_argument("--stop-at", type=int, default=None, help="stop when the cursor reaches this position")
-    f.add_argument("--interval", type=float, default=0.5, help="seconds between head checks")
+    f.add_argument("--interval", type=float, default=0.5, help="seconds between head checks, and between live tails")
+    f.add_argument("--poll", action="store_true", help="poll the head; do not use the live tail")
     args = p.parse_args()
     if not args.directory:
         p.error("give --directory or STATEFS_DIRECTORY")
@@ -100,7 +159,7 @@ def main() -> int:
 
     cursor_file = args.cursor_file or f"follow-{args.ns}.json"
     try:
-        follow(c, args.ns, cursor_file, args.stop_at, args.interval)
+        follow(c, args.ns, cursor_file, args.stop_at, args.interval, args.poll)
     except KeyboardInterrupt:
         print(f"\ninterrupted; the cursor in {cursor_file} is where the next run starts")
     return 0

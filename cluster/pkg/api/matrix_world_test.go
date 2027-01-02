@@ -81,6 +81,7 @@ type mxActor struct {
 	admin     bool
 	caps      []string
 	retired   bool
+	demoted   bool // the token says administrator; the seat is live and is not
 	actAs     bool
 	situation map[string]string // situation -> namespace id
 }
@@ -279,7 +280,7 @@ var mxSituations = []string{"other", "otherK", "mine", "opMade", "appMade", "tra
 var mxActorNames = []string{
 	"op", "adm", "admNoMg", "owner", "spOwn", "spRead", "peer", "dRead", "dWrite", "dWriteK", "dNone",
 	"tRead", "tWriteK", "t2", "dLessRead", "dLessNone", "dMore", "agent", "service", "app", "actAdm", "actMem",
-	"foreign", "retired",
+	"foreign", "retired", "removedAdm", "demoted", "oldApp",
 	// Four narrowed keys (beyond the audit's 24). wOnly holds only write.
 	// mgOnly is an admin seat that holds only manage. mgMember is a member
 	// seat that holds only manage, so the matrix pins the team door's
@@ -316,7 +317,7 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 		fmt.Sprintf(`{"username":"mx-app","kind":"public_key","public_key":%q,"caps":["tenant.create","tenant.read","member.create","enroll.mint"]}`,
 			b64std(pub)))
 	w.asOp("app act_as", http.MethodPatch, "/api/v1/tenant/members/mx-app?tenant=_cluster", `{"act_as":true}`)
-	appTok := w.appExchange(priv, `"tenant":"_cluster"`)
+	appTok := w.appExchange(priv, "mx-app", `"tenant":"_cluster"`)
 	w.as("acme", appTok, http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"acme","display_name":"Acme","admin":{"username":"mx-adm","password":""}}`)
 	w.asOp("other", http.MethodPost, "/api/v1/cluster/tenants", `{"slug":"other","display_name":"Other","admin":{"username":"mx-mallory","password":"m"}}`)
 	w.tenantRefresh("acme")
@@ -352,7 +353,7 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 		{"mx-dnone", "person", false}, {"mx-tread", "person", false}, {"mx-twritek", "person", false},
 		{"mx-t2", "person", false}, {"mx-dlessread", "person", false}, {"mx-dlessnone", "person", false},
 		{"mx-dmore", "person", false}, {"mx-agent", "agent", false}, {"mx-service", "service", false},
-		{"mx-retired", "person", false},
+		{"mx-retired", "person", false}, {"mx-demoted", "person", true}, {"mx-radm", "person", true},
 	}
 	for _, m := range members {
 		body := fmt.Sprintf(`{"username":%q,"kind":%q,"is_admin":%v}`, m.user, m.kind, m.admin)
@@ -405,19 +406,41 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 	w.actors = append(w.actors, appActor)
 	w.byName["app"] = appActor
 
+	// A second application, removed after its token is made.
+	pub2, priv2, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rawOld := w.asOp("seat old app", http.MethodPost, "/api/v1/tenant/members?tenant=_cluster", `{"username":"mx-oldapp","kind":"application"}`)
+	var oldSeated struct {
+		Member struct {
+			ID string `json:"id"`
+		} `json:"member"`
+	}
+	_ = json.Unmarshal(rawOld, &oldSeated)
+	w.asOp("old app key", http.MethodPost, "/api/v1/tenant/authenticators?tenant=_cluster",
+		fmt.Sprintf(`{"username":"mx-oldapp","kind":"public_key","public_key":%q,"caps":["tenant.read","member.create"]}`, b64std(pub2)))
+	oldTok := w.appExchange(priv2, "mx-oldapp", `"tenant":"_cluster"`)
+	oldApp := &mxActor{name: "oldApp", app: true, token: oldTok, user: "mx-oldapp", tenant: postgres.ClusterTenantSlug, seat: oldSeated.Member.ID, situation: map[string]string{}}
+	w.actors = append(w.actors, oldApp)
+	w.byName["oldApp"] = oldApp
+
 	// act_as: the real exchange, so the token is what an application gets.
 	actAdm := &mxActor{name: "actAdm", user: "mx-ada", tenant: "acme", tenantID: acme.ID, admin: true, caps: full, actAs: true, situation: map[string]string{}}
 	actAdm.seat = w.seatOf("mx-ada", "acme")
 	w.seatAdmin[actAdm.seat] = true // seated by the application with is_admin true
-	actAdm.token, actAdm.caps, actAdm.admin = w.appExchangeClaims(priv, `"tenant":"acme","act_as":"mx-ada","admin":true`)
+	actAdm.token, actAdm.caps, actAdm.admin = w.appExchangeClaims(priv, "mx-app", `"tenant":"acme","act_as":"mx-ada","admin":true`)
 	actMem := &mxActor{name: "actMem", user: "mx-amy", tenant: "acme", tenantID: acme.ID, caps: rwo, actAs: true, situation: map[string]string{}}
 	actMem.seat = w.seatOf("mx-amy", "acme")
-	actMem.token, actMem.caps, actMem.admin = w.appExchangeClaims(priv, `"tenant":"acme","act_as":"mx-amy"`)
+	actMem.token, actMem.caps, actMem.admin = w.appExchangeClaims(priv, "mx-app", `"tenant":"acme","act_as":"mx-amy"`)
 	w.actors = append(w.actors, actAdm, actMem)
 	w.byName["actAdm"], w.byName["actMem"] = actAdm, actMem
 
 	seat("foreign", "mx-fred", "other", false, rwo, "person")
 	retired := seat("retired", "mx-retired", "acme", false, rwo, "person")
+	demoted := seat("demoted", "mx-demoted", "acme", true, full, "person")
+	removedAdm := seat("removedAdm", "mx-radm", "acme", true, full, "person")
 	w.probe = w.seatOf("mx-probe", "acme")
 	faySeat := w.seatOf("mx-fay", "other")
 
@@ -547,7 +570,7 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 	w.teamOfSeats("acme", "mxr")
 	w.teamOfSeats("acme", "mxd")
 
-	// ── the trash, and the retired seat (its token stays valid) ──
+	// ── the trash, and the retired seat (its token holds nothing) ──
 	for _, n := range []*mxNS{shared["trash"], readSet["trash"]} {
 		w.asOp("trash "+n.id, http.MethodDelete, "/api/v1/cluster/namespaces/"+n.id, "")
 		n.trashed = true
@@ -559,20 +582,47 @@ func buildMatrixWorld(t *testing.T, b mxBackend, h http.Handler, mint *auth.JWT)
 
 	retired.retired = true
 	w.seatRetired[retired.seat] = true
+
+	if _, err := b.store().SetMembershipAdmin(context.Background(), acme.ID, demoted.user, false); err != nil {
+		t.Fatal(err)
+	}
+
+	w.seatAdmin[demoted.seat] = false
+	demoted.demoted = true
+
+	if ok, err := b.store().RetireMembership(context.Background(), acme.ID, removedAdm.user); err != nil || !ok {
+		t.Fatalf("retire admin: %v %v", ok, err)
+	}
+
+	removedAdm.retired = true
+	w.seatRetired[removedAdm.seat] = true
+	w.seatAdmin[removedAdm.seat] = false
+
+	appRow, err := b.store().MembershipByID(context.Background(), oldApp.seat)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if ok, err := b.store().RetireMembership(context.Background(), appRow.TenantID, oldApp.user); err != nil || !ok {
+		t.Fatalf("retire application: %v %v", ok, err)
+	}
+
+	oldApp.retired = true
+	w.seatRetired[oldApp.seat] = true
 	return w
 }
 
-func (w *mxWorld) appExchange(priv ed25519.PrivateKey, extra string) string {
+func (w *mxWorld) appExchange(priv ed25519.PrivateKey, user, extra string) string {
 	w.t.Helper()
-	tok, _, _ := w.appExchangeClaims(priv, extra)
+	tok, _, _ := w.appExchangeClaims(priv, user, extra)
 	return tok
 }
 
 // appExchangeClaims answers the token and the caps and admin flag the
 // exchange put in it.
-func (w *mxWorld) appExchangeClaims(priv ed25519.PrivateKey, extra string) (string, []string, bool) {
+func (w *mxWorld) appExchangeClaims(priv ed25519.PrivateKey, user, extra string) (string, []string, bool) {
 	w.t.Helper()
-	signed := assertion.Sign(priv, "mx-app", time.Now())
+	signed := assertion.Sign(priv, user, time.Now())
 	st, raw := w.do(http.MethodPost, "/auth/token", "", fmt.Sprintf(`{"assertion":%q,%s}`, signed, extra), false)
 	w.must("exchange "+extra, st, raw)
 	var out struct {

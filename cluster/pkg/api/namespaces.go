@@ -240,33 +240,37 @@ func (s *Server) bearerCan(w http.ResponseWriter, r *http.Request, claims map[st
 	return false
 }
 
-// bearerOwnsNamespace enforces the write rule for a bearer plane: the
-// namespace must exist and its scope must contain the caller's claims.
+// bearerOwnsNamespace enforces the write rule for a bearer plane.
+// The seat is read before the name. A removed seat is 403 seat_retired
+// for every name, including a missing name and a name in another
+// organization. A live seat then meets the tenant, and then the scope.
 // A pin of another organization answers as a name that is not pinned.
 // Refusals are already written to w.
-func (s *Server) bearerOwnsNamespace(w http.ResponseWriter, r *http.Request, ns string, claims map[string]any) bool {
+func (s *Server) bearerOwnsNamespace(w http.ResponseWriter, r *http.Request, ns string, claims map[string]any, unnamed bool) bool {
+	// A demoted token is 401, so the client exchanges. A removed seat is
+	// seat_retired before the name is looked up.
+	id, okID := auth.IdentityFromClaims(s.bearerClaims(r))
+	if okID && s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+		return false
+	}
+
 	meta, ok, err := s.scopes.NamespaceMetaOf(r.Context(), ns)
 	if err != nil {
 		s.writeInternal(w, r, err)
 		return false
 	}
 
-	if !ok {
-		writeError(w, http.StatusNotFound, "namespace not pinned")
-		return false
-	}
-
+	// The tenant column is read before the scope check, and before the
+	// missing-name answer. A pin of another organization then answers
+	// with the same 404 as a missing name, and the scope refusal cannot
+	// say that the name exists.
+	//
 	// Lifecycle inside the tenant wall (PERMISSIONS.md §5): the owner with
 	// cap own, or an admin seat with cap manage. An unowned namespace
 	// (operator-created) is admin-managed. Never a peer.
-	//
-	// The tenant column is read before the scope check. A pin of another
-	// organization then answers with the same 404 as a missing name, and
-	// the scope refusal cannot say that the name exists.
 	var (
 		nsTenant string
 		owner    *string
-		id       auth.Identity
 	)
 	if s.identity != nil {
 		var found bool
@@ -280,8 +284,6 @@ func (s *Server) bearerOwnsNamespace(w http.ResponseWriter, r *http.Request, ns 
 			owner = nil // no record = nobody's = admin-managed
 		}
 
-		id, _ = auth.IdentityFromClaims(s.bearerClaims(r))
-
 		// The PIN's tenant decides, not the scope blob (a review
 		// finding). Until now this function trusted scopeContainsClaims
 		// alone, so a namespace whose scope merely SAID {"tenant":"other"}
@@ -293,11 +295,17 @@ func (s *Server) bearerOwnsNamespace(w http.ResponseWriter, r *http.Request, ns 
 		//
 		// Only a pin that HAS a tenant is judged this way: a legacy pin
 		// stamped before RFC-0011 v2 has none, and refusing every bearer on
-		// those would be a new outage rather than a fix.
+		// those would be a new outage rather than a fix. An empty tenant
+		// on the token (a legacy bearer, the operator) does not trip it.
 		if nsTenant != "" && id.TenantID != "" && nsTenant != id.TenantID {
 			writeError(w, http.StatusNotFound, "namespace not pinned")
 			return false
 		}
+	}
+
+	if !ok {
+		writeError(w, http.StatusNotFound, "namespace not pinned")
+		return false
 	}
 
 	if !scopeContainsClaims(meta.Scope, claims) {
@@ -332,12 +340,23 @@ func (s *Server) bearerOwnsNamespace(w http.ResponseWriter, r *http.Request, ns 
 	}
 
 	if owner != nil && *owner == id.MembershipID {
-		writeError(w, http.StatusForbidden, "this credential lacks the own capability")
+		s.refuseDelete(w, unnamed, "this credential lacks the own capability")
 		return false
 	}
 
-	writeError(w, http.StatusForbidden, "namespace is owned by another member")
+	s.refuseDelete(w, unnamed, "namespace is owned by another member")
 	return false
+}
+
+// refuseDelete writes the delete rule's refusal. On a restore, that
+// refusal is the 404 of a name that is not in the trash.
+func (s *Server) refuseDelete(w http.ResponseWriter, unnamed bool, msg string) {
+	if unnamed {
+		writeError(w, http.StatusNotFound, notInTrash)
+		return
+	}
+
+	writeError(w, http.StatusForbidden, msg)
 }
 
 // stampOwnership records tenant + creating MEMBERSHIP on a fresh pin
@@ -459,7 +478,7 @@ func newUUID() string {
 // .../namespaces/{ns} is the record).
 func (s *Server) handleNamespaceCreate(w http.ResponseWriter, r *http.Request) {
 	claims, ok := s.namespaceWritePlane(w, r)
-	if !ok || !s.scopesEnabled(w) || !s.bearerCan(w, r, claims, auth.CapWrite) {
+	if !ok || !s.scopesEnabled(w) || s.answerSeat(w, r) || !s.bearerCan(w, r, claims, auth.CapWrite) {
 		return
 	}
 
@@ -865,7 +884,13 @@ func (s *Server) handleNamespaceMeta(w http.ResponseWriter, r *http.Request) {
 	// a bearer sees the metadata of its own tenant's namespaces only, and
 	// inside the tenant only what metaVisibleTo allows. The create of an
 	// existing name and the index detail route use the same walls.
-	if !s.namespaceReadableByBearer(r, meta) {
+	// A demotion is 401. A removed seat stays the 404 below.
+	wrote, closed := s.holdSeat(w, r)
+	if wrote {
+		return
+	}
+
+	if closed || !s.namespaceReadableByBearer(r, meta) {
 		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return
 	}
@@ -894,6 +919,10 @@ func (s *Server) metaVisibleTo(r *http.Request, meta postgres.NamespaceMeta) boo
 	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
 	if !ok {
 		return true // the operator's own credential; the route's read wall already ran
+	}
+
+	if s.seatClosed(r.Context(), id) {
+		return false
 	}
 
 	// Ownership is read from the IDENTITY store, the same source
@@ -1026,6 +1055,12 @@ func (s *Server) handleNamespaceFind(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if id, seated := auth.IdentityFromClaims(s.bearerClaims(r)); seated {
+		if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+			return
+		}
+	}
+
 	scope := map[string]any{}
 	if q := r.URL.Query().Get("scope"); q != "" {
 		if err := json.Unmarshal([]byte(q), &scope); err != nil {
@@ -1072,7 +1107,17 @@ func (s *Server) isOperatorCaller(r *http.Request) bool {
 	}
 
 	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
-	return ok && id.TenantSlug == postgres.ClusterTenantSlug && id.Can(auth.CapManage)
+	if !ok || id.TenantSlug != postgres.ClusterTenantSlug || !id.Can(auth.CapManage) {
+		return false
+	}
+
+	// A removed cluster seat is not the operator. The handler that needs
+	// a 401 or a 500 writes the denial itself (authorizeCluster).
+	if s.identity == nil {
+		return true
+	}
+
+	return s.seatNow(r.Context(), id) == nil
 }
 
 // findNamespacesOperator answers the operator console's combined
@@ -1265,7 +1310,7 @@ func (s *Server) handleNamespaceEnrich(w http.ResponseWriter, r *http.Request) {
 
 	ns := r.PathValue("ns")
 	if claims != nil {
-		if !s.bearerOwnsNamespace(w, r, ns, claims) {
+		if !s.bearerOwnsNamespace(w, r, ns, claims, false) {
 			return
 		}
 
@@ -1288,6 +1333,7 @@ func (s *Server) handleNamespaceEnrich(w http.ResponseWriter, r *http.Request) {
 	}
 
 	meta, _, _ := s.scopes.NamespaceMetaOf(r.Context(), ns)
+	s.logChange(r, "namespace scope set", s.namespaceChanger(r), "namespace", ns)
 	writeJSON(w, http.StatusOK, meta)
 }
 
@@ -1306,7 +1352,7 @@ func (s *Server) handleNamespaceDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ns := r.PathValue("ns")
-	if !s.mayDeleteNamespace(w, r, ns, claims) {
+	if !s.mayDeleteNamespace(w, r, ns, claims, false) {
 		return
 	}
 
@@ -1324,12 +1370,12 @@ func (s *Server) handleNamespaceDelete(w http.ResponseWriter, r *http.Request) {
 // Restore runs the same rule — whoever may delete may undo it. A future
 // "manage" GRANT level (not built) is one more
 // clause here and nowhere else. Refusals are already written to w.
-func (s *Server) mayDeleteNamespace(w http.ResponseWriter, r *http.Request, ns string, claims map[string]any) bool {
+func (s *Server) mayDeleteNamespace(w http.ResponseWriter, r *http.Request, ns string, claims map[string]any, unnamed bool) bool {
 	if claims == nil {
 		return true
 	}
 
-	return s.bearerOwnsNamespace(w, r, ns, claims)
+	return s.bearerOwnsNamespace(w, r, ns, claims, unnamed)
 }
 
 // tearDownNamespace is the full teardown — the PURGE since the trash
@@ -1533,7 +1579,7 @@ func (s *Server) handleNamespaceCordon(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ns := r.PathValue("ns")
-	if claims != nil && !s.bearerOwnsNamespace(w, r, ns, claims) {
+	if claims != nil && !s.bearerOwnsNamespace(w, r, ns, claims, false) {
 		return
 	}
 	// Cordon and uncordon of a deleted namespace are refused: uncordon
@@ -1557,7 +1603,7 @@ func (s *Server) handleNamespaceCordon(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.RecordEvent("warn", "", "namespace-cordon", "namespace "+ns+" "+verb)
-	s.log.Info("namespace "+verb, "namespace", ns, "members", outcomes)
+	s.logChange(r, "namespace "+verb, s.namespaceChanger(r), "namespace", ns, "members", outcomes)
 	meta, _, _ := s.scopes.NamespaceMetaOf(r.Context(), ns)
 	writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "cordoned": cordoned, "members": outcomes, "meta": meta})
 }
@@ -1587,7 +1633,7 @@ func (s *Server) handleNamespaceDurability(w http.ResponseWriter, r *http.Reques
 	}
 
 	ns := r.PathValue("ns")
-	if claims != nil && !s.bearerOwnsNamespace(w, r, ns, claims) {
+	if claims != nil && !s.bearerOwnsNamespace(w, r, ns, claims, false) {
 		return
 	}
 
@@ -1602,7 +1648,7 @@ func (s *Server) handleNamespaceDurability(w http.ResponseWriter, r *http.Reques
 
 	outcomes := s.fanoutDurability(r.Context(), ns, req.Mode)
 	s.RecordEvent("warn", "", "namespace-durability", "namespace "+ns+" durability floor -> "+req.Mode)
-	s.log.Info("namespace durability set", "namespace", ns, "mode", req.Mode, "members", outcomes)
+	s.logChange(r, "namespace durability set", s.namespaceChanger(r), "namespace", ns, "mode", req.Mode, "members", outcomes)
 	writeJSON(w, http.StatusOK, map[string]any{"namespace": ns, "durability": req.Mode, "members": outcomes})
 }
 
@@ -1747,6 +1793,51 @@ func (s *Server) namespaceChanger(r *http.Request) changer {
 	}
 
 	return changer{operator: operator, tenant: s.claimedTenant(r)}
+}
+
+// namespaceOfChanger is the caller, named in the tenant the namespace
+// belongs to. An application's token is a _cluster seat. The line names
+// the pin's tenant, which is the namespace's tenant.
+func (s *Server) namespaceOfChanger(r *http.Request, ns string) changer {
+	c := s.namespaceChanger(r)
+	if slug := s.namespaceTenant(r, ns); slug != "" {
+		c.tenant = slug
+	}
+
+	return c
+}
+
+// namespaceTenant is the slug of the pin's tenant.
+func (s *Server) namespaceTenant(r *http.Request, ns string) string {
+	if s.identity == nil {
+		return ""
+	}
+
+	tenantID, _, ok, err := s.identity.NamespaceOwner(r.Context(), ns)
+	if err != nil || !ok || tenantID == "" {
+		return ""
+	}
+
+	t, found, err := s.identity.TenantByID(r.Context(), tenantID)
+	if err != nil || !found {
+		return ""
+	}
+
+	return t.Slug
+}
+
+// tenantSlug is the slug of a tenant id. A missing id is an empty slug.
+func (s *Server) tenantSlug(ctx context.Context, id *string) string {
+	if id == nil || *id == "" || s.identity == nil {
+		return ""
+	}
+
+	t, found, err := s.identity.TenantByID(ctx, *id)
+	if err != nil || !found {
+		return ""
+	}
+
+	return t.Slug
 }
 
 // claimedTenant is the operator's ?tenant= when that tenant exists: the

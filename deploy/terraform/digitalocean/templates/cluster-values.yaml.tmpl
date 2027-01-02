@@ -85,5 +85,7 @@ ha_control_plane: {{ .YAML "ha_control_plane" }}
 control_plane_allowed_cidrs: {{ .YAML "control_plane_allowed_cidrs" }}
 
 # The chart (null: deploy/charts/statefs of the checkout)
+live_tail_streams: {{ .YAML "live_tail_streams" }}
+query_cache_size: {{ .YAML "query_cache_size" }}
 statefs_chart: {{ .YAML "statefs_chart" }}
 extra_values: {{ .YAML "extra_values" }}

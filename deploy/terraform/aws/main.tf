@@ -127,6 +127,9 @@ module "install" {
   network_policy = false
   oidc           = var.oidc
   extra_values   = var.extra_values
+
+  live_tail_streams = var.live_tail_streams
+  query_cache_size  = var.query_cache_size
 }
 
 module "dns" {

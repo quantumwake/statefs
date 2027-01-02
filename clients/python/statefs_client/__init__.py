@@ -40,6 +40,9 @@ from .events import EventStream
 from .routing import ReadMode, Replica, Target
 from .signin import Pick, account_orgs, choose_tenants, parse_invitation, pick_org, pick_provider, same_issuer
 
+# The same value as `version` in pyproject.toml (tests/test_version.py).
+__version__ = "0.6.0"
+
 __all__ = [
     "Client",
     "Credentials",

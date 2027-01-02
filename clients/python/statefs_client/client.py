@@ -169,6 +169,31 @@ def _kind_refusal(status: int, body: str, message: str) -> Optional[KindNotAllow
     return KindNotAllowedError(message, row if type(row) is int else 0, kind if isinstance(kind, str) else "")
 
 
+def _redirect_target(location: str) -> str:
+    """The scheme, the host and the path of a redirect. The user, the
+    password, the query and the fragment stay out. An address that
+    cannot be read names nothing."""
+    try:
+        parts = urlsplit(location)
+        path = parts.path or ""
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return ""
+
+    if host == "":
+        return path
+
+    if ":" in host:
+        host = f"[{host}]"
+    if port is not None:
+        host = f"{host}:{port}"
+    if parts.scheme == "":
+        return host + path
+
+    return f"{parts.scheme}://{host}{path}"
+
+
 def _http_error(resp: requests.Response, over_budget: Optional[OverBudgetError] = None) -> StatefsError:
     """The exception for a refusal: the class its status names (a 503
     budget refusal is ``over_budget``), with ``status`` and ``body`` set.
@@ -321,10 +346,23 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
             url = f"{parts.scheme}://{self.ingress}{path}"
             headers["Host"] = parts.hostname
 
-        resp = session.request(
-            method, url, headers=headers, timeout=timeout,
-            allow_redirects=False, **kw,
-        )
+        # requests reads a Location while it decides not to follow it. An
+        # address it cannot read, such as a bad IPv6 host, raises here.
+        # The StatefsError is raised outside this handler, so the old
+        # error is not in its chain.
+        unreadable = False
+        try:
+            resp = session.request(
+                method, url, headers=headers, timeout=timeout,
+                allow_redirects=False, **kw,
+            )
+        except ValueError as err:
+            if "Invalid IPv6 URL" not in str(err):
+                raise
+            unreadable = True
+        if unreadable:
+            raise StatefsError("a redirect to '', which this client does not follow")
+
         too_old = _too_old(resp) if resp.status_code == 426 else None
         if too_old:
             resp.close()
@@ -379,9 +417,10 @@ class Client(AccountsMixin, TenancyMixin, ClusterAdminMixin, EventsMixin, QueryS
     def _refuse_redirect(resp: requests.Response) -> None:
         """An enrollment and a token exchange prove who the caller is to the
         directory that this client names. ``_request`` follows no redirect;
-        this says where it points, in place of an error about JSON."""
+        the error names the scheme, the host and the path."""
         if 300 <= resp.status_code < 400:
-            raise StatefsError(f"HTTP {resp.status_code}: a redirect to {resp.headers.get('Location', '')!r}, "
+            where = _redirect_target(resp.headers.get("Location", ""))
+            raise StatefsError(f"HTTP {resp.status_code}: a redirect to {where!r}, "
                                "which this client does not follow")
 
     def _authed(self, method: str, base: str, path: str, auth: str = "control", **kw) -> requests.Response:

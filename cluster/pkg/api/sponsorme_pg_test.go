@@ -77,7 +77,7 @@ func TestSponsorMe(t *testing.T) {
 
 		name := "late-" + r.run
 		r.wantSponsor(retired, path, fmt.Sprintf(`{"username":%q,"kind":"agent","sponsor":"me"}`, name),
-			http.StatusForbidden, "no live seat", "retired caller")
+			http.StatusForbidden, "seat_retired", "retired caller")
 		var n int
 		if err := r.db.QueryRow(`SELECT count(*) FROM statefs_identity WHERE username = $1`, name).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("a retired caller left an identity: %d %v", n, err)
@@ -244,7 +244,8 @@ func (r *lastAdminRig) wantSponsor(tok, path, body string, status int, text, who
 	resp := call(r.t, r.ts, http.MethodPost, path, tok, body)
 	out := map[string]any{}
 	decode(r.t, resp, &out)
-	if resp.StatusCode != status || !strings.Contains(fmt.Sprint(out["error"]), text) {
+	got := fmt.Sprint(out["code"]) + " " + fmt.Sprint(out["error"])
+	if resp.StatusCode != status || !strings.Contains(got, text) {
 		r.t.Fatalf("%s: %d %v, want %d and %q", who, resp.StatusCode, out, status, text)
 	}
 }

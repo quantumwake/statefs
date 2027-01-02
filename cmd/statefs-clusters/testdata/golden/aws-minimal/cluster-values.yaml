@@ -1,6 +1,6 @@
 # cluster-values.yaml of the statefs cluster folder demo (AWS).
 # Every answer of the guided setup. No secret is in this file.
-# Template: deploy/terraform/aws/templates/cluster-values.yaml.tmpl sha256:b0af62d25ea3
+# Template: deploy/terraform/aws/templates/cluster-values.yaml.tmpl sha256:964220001962
 # Make the same cluster again:
 #   bin/statefs-clusters setup <name> --values cluster-values.yaml
 # Change this cluster:
@@ -48,5 +48,7 @@ api_allowed_cidrs: ["0.0.0.0/0"]
 admin_principal_arns: []
 
 # The chart (null: deploy/charts/statefs of the checkout)
+live_tail_streams: 256
+query_cache_size: "8Gi"
 statefs_chart: null
 extra_values: []

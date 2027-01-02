@@ -87,7 +87,7 @@ func (s *Server) setAllowedKinds(w http.ResponseWriter, r *http.Request, by kind
 	}
 
 	s.RecordEvent("warn", "", "namespace-allowed-kinds", "namespace "+by.ns+" allowed kinds "+what+" by "+by.who)
-	s.log.Info("namespace allowed kinds "+what, "namespace", by.ns, "by", by.who, "rules", rules)
+	s.logChange(r, "namespace allowed kinds "+what, s.namespaceChanger(r), "namespace", by.ns, "rules", rules)
 	writeJSON(w, http.StatusOK, map[string]any{"namespace": by.ns, "allowed_kinds": rules})
 }
 
@@ -113,6 +113,10 @@ func (s *Server) kindRulesPlane(w http.ResponseWriter, r *http.Request) (by kind
 // pin itself (never on the scope, which the owner can edit).
 func (s *Server) kindRulesAdmin(w http.ResponseWriter, r *http.Request, ns string) (by kindRulesChange, ok bool) {
 	id, ok := auth.IdentityFromClaims(s.bearerClaims(r))
+	if ok && s.answerSeat(w, r) {
+		return by, false
+	}
+
 	if !ok || s.identity == nil || !id.IsAdmin || !id.Can(auth.CapManage) {
 		writeError(w, http.StatusForbidden, kindsAdminOnly)
 		return by, false
