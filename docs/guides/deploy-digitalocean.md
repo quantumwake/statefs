@@ -450,7 +450,9 @@ The folder is `statefs-clusters/demo/`. It holds your answers, the rendered `ter
 | `members` | `3` | Members in the replication group: one primary, the rest replicas. |
 | `member_storage` | `"20Gi"` | The volume size of each member. |
 | `live_tail_streams` | `256` | The live tails that one member serves at once. `0` turns the live tail off, and clients poll. |
-| `query_cache_size` | `"8Gi"` | The block cache of the query service, at `/cache`. A query with `positions` needs it. `""` turns it off. |
+| `query_cache_size` | `"8Gi"` | The size limit of the volume of the query service block cache, at `/cache`. A query with `positions` needs the cache. The service does not keep the cache under this size: a larger cache can make Kubernetes restart the query pod. `""` turns the cache off. |
+
+On an existing install, the first `terraform apply` with these two variables restarts each member and the query pod, because their settings change.
 | `letsencrypt_staging` | `false` | Use the Let's Encrypt staging server for trial runs. Browsers do not trust its certificates. |
 | `dns01_token_revision` | `1` | Raise it by one to write a new `TF_VAR_dns01_token`. |
 | `oidc` | `null` | Your identity provider. Section 2. |

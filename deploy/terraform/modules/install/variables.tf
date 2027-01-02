@@ -233,7 +233,7 @@ variable "live_tail_streams" {
 }
 
 variable "query_cache_size" {
-  description = "Size of the block cache of the query service, an emptyDir at /cache. A query with positions needs it. \"\" turns it off: each query then reads the blocks again."
+  description = "Size limit of the volume of the query service block cache, an emptyDir at /cache, for example 8Gi. The service does not keep the cache under it: a larger cache can make Kubernetes restart the query pod. \"\" turns the cache off."
   type        = string
   default     = "8Gi"
   validation {

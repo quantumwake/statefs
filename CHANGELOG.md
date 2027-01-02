@@ -4,7 +4,8 @@
 
 ### Changed
 
-- **The Terraform install turns on the live tail and the query cache.** Before, it set neither: the members left the live-tail route off, and the query service had no block cache, so a query with `positions` could not run. Two new variables, in both roots: `live_tail_streams` (default `256`, `0` turns it off) and `query_cache_size` (default `"8Gi"`, `""` turns it off). `deploy/terraform/check.sh` asserts both.
+- **The Terraform install turns on the live tail and the query cache.** Before, it set neither: the members left the live-tail route off, and the query service had no block cache, so a query with `positions` could not run. Two new variables, in both roots: `live_tail_streams` (default `256`, `0` turns it off) and `query_cache_size` (default `"8Gi"`, `""` turns it off). `query_cache_size` is the size limit of the cache volume. The service does not keep the cache under it, so a larger cache can make Kubernetes restart the query pod. `deploy/terraform/check.sh` asserts both.
+- **On an existing install, the next `terraform apply` restarts each member and the query pod**, because their settings change.
 
 ## v0.7.11 (2026-12-31)
 

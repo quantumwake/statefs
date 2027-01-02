@@ -242,6 +242,19 @@ run "live_tail_and_query_cache_can_be_off" {
   }
 }
 
+run "the_cache_size_reaches_the_chart" {
+  command = plan
+
+  variables {
+    query_cache_size = "512Mi"
+  }
+
+  assert {
+    condition     = module.install.statefs_values.directory.query.cacheSize == "512Mi"
+    error_message = "query_cache_size sets the size limit of the cache volume"
+  }
+}
+
 run "a_bad_cache_size_is_refused" {
   command = plan
 
