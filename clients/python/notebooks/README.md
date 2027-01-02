@@ -9,7 +9,7 @@ needs it. Each runs top to bottom on its own.
 | [`02_bulk_loading.ipynb`](02_bulk_loading.ipynb) | 50,000 wide rows in batches, splitting a batch the member refuses as too large, verifying with `head` and SQL |
 | [`03_fetching_data.ipynb`](03_fetching_data.ipynb) | find namespaces by scope and name, `head`, `scan` slices, paged reads with your own cursor, `read_df`, indexes (`lookup`, `range`, `rows`) |
 | [`04_querying.ipynb`](04_querying.ipynb) | server-side SQL (`query`, `query_df`): aggregates, filters, window functions, JSON columns, an index filter |
-| [`05_following_new_rows.ipynb`](05_following_new_rows.ipynb) | follow a namespace as rows arrive, with a saved cursor that survives a restart |
+| [`05_following_new_rows.ipynb`](05_following_new_rows.ipynb) | follow a namespace with the live tail (`events`), with a saved cursor that survives a restart |
 | [`06_market_timeseries.ipynb`](06_market_timeseries.ipynb) | many namespaces found by scope, analytics server-side, charts |
 
 Notebooks 03 and 04 read the dataset notebook 02 loads, and load a small one
@@ -30,8 +30,8 @@ With neither `STATEFS_KEY_FILE` nor `STATEFS_API_KEY` set, the client uses
 `~/.statefs/identity`, the file `statefs enroll` writes.
 
 The first cell of each notebook installs the client from this checkout
-(`%pip install -e ..`). Once `statefs-client` is on PyPI that cell becomes
-`%pip install statefs-client`.
+(`%pip install -e ..`). Without a checkout, install version 0.6 or later from
+PyPI: `%pip install "statefs-client[pandas,keypair]>=0.6"`.
 
 ## Run against a local statefs
 

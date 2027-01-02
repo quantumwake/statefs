@@ -407,10 +407,26 @@ var questions = []*question{
 		Check: atLeast(1, "dns01_token_revision"), Prompt: "DNS-01 token revision (raise by one to write a new token)"},
 	{Key: "member_storage", Section: secAdvanced, Kind: kString, Default: "20Gi", Advanced: true,
 		Prompt: "Volume size per member"},
+	{Key: "live_tail_streams", Section: secAdvanced, Kind: kInt, Default: 256, Advanced: true,
+		Check: atLeast(0, "live_tail_streams"), Prompt: "Live tails that one member serves at once (0: off, and clients poll)"},
+	{Key: "query_cache_size", Section: secAdvanced, Kind: kString, Default: "8Gi", Advanced: true,
+		Check: checkCacheSize, Prompt: "Size limit of the query cache, for example 8Gi or 512Mi (empty: no cache)"},
 	{Key: "statefs_chart", Section: secAdvanced, Kind: kString, Nullable: true, Advanced: true,
 		Prompt: "Another statefs chart (empty: deploy/charts/statefs)"},
 	{Key: "extra_values", Section: secAdvanced, Kind: kList, Default: []string{}, Advanced: true,
 		Prompt: "More values for the statefs chart (set them in the values file)"},
+}
+
+// cacheSize is the same pattern as the validation in variables.tf.
+var cacheSize = regexp.MustCompile(`^([1-9][0-9]*(Mi|Gi))?$`)
+
+func checkCacheSize(v any, _ *ctx) error {
+	s, ok := v.(string)
+	if !ok || !cacheSize.MatchString(s) {
+		return errors.New("query_cache_size is a size such as 8Gi or 512Mi, or empty")
+	}
+
+	return nil
 }
 
 // questionFor returns the questions of a key (one per cloud at most).

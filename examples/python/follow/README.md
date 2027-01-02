@@ -2,13 +2,17 @@
 
 A follower keeps a cursor: the position of the next row it has not seen. This example, [follow.py](follow.py), does these steps in a loop:
 
-1. Reads the head of the namespace. `head` asks for zero rows, so it is cheap.
-2. When the head is past the cursor, reads the rows from the cursor to the head with `scan`, and handles each row.
+1. Opens a live tail at the cursor with `events`. The member sends each batch of rows as it lands.
+2. Handles each row of the batch.
 3. Saves the cursor to a JSON file. It writes a new file and renames it over the old one, so a crash never leaves half a file.
+
+The member ends each live tail after some minutes. The example then opens the next one at the cursor. After a cut stream or a busy member, it tries again from the saved cursor, and it waits longer after each failure. It stops with the error after 8 failures in a row with no new row.
 
 Stop the follower at any time. The next run reads the saved cursor and starts there, so no row is skipped. If the process stops after it handles a batch but before it saves the cursor, the next run handles that batch again. Make `handle` safe to run twice on the same row, or save the cursor in the same place as the result of `handle`.
 
-The Python client does not wrap the live tail. The Go client does (`Events`, in [go/client](../../go/client)).
+A member can run with no live tail; `events` then raises `EventsUnsupportedError`. The example falls back to polling: it reads the head (`head` asks for zero rows, so it is cheap) and reads the rows up to it with `scan`. `--poll` does this from the start.
+
+The live tail needs `statefs-client` 0.6.0 or later.
 
 ## Run it against the kind demo
 
@@ -52,4 +56,4 @@ This example keeps the cursor in a local file. A follower on more than one machi
 ## Next
 
 - [05_following_new_rows.ipynb](../../../clients/python/notebooks/05_following_new_rows.ipynb): the same follower in a notebook.
-- [go/client](../../go/client): the live tail, which pushes rows as they land.
+- [go/client](../../go/client): the live tail in Go (`Events`).

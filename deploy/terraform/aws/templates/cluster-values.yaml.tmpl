@@ -68,5 +68,7 @@ api_allowed_cidrs: {{ .YAML "api_allowed_cidrs" }}
 admin_principal_arns: {{ .YAML "admin_principal_arns" }}
 
 # The chart (null: deploy/charts/statefs of the checkout)
+live_tail_streams: {{ .YAML "live_tail_streams" }}
+query_cache_size: {{ .YAML "query_cache_size" }}
 statefs_chart: {{ .YAML "statefs_chart" }}
 extra_values: {{ .YAML "extra_values" }}

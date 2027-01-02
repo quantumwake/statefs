@@ -161,7 +161,7 @@ func TestZeroAdmissionNeverRefuses(t *testing.T) {
 // forwarded IP.
 func TestAdmissionIPKeySkipsProbes(t *testing.T) {
 	adm := admission{proxies: mustProxies(t)}
-	for _, path := range []string{"/health", "/readyz", "/status"} {
+	for _, path := range []string{"/health", "/readyz", "/status", "/api/v1/version"} {
 		req, _ := http.NewRequest(http.MethodGet, "http://m"+path, nil)
 		req.RemoteAddr = "10.0.0.1:5000"
 		req.Header.Set("X-Forwarded-For", "1.2.3.4")

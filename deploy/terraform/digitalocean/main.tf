@@ -153,6 +153,9 @@ module "install" {
   oidc           = var.oidc
   extra_values   = var.extra_values
 
+  live_tail_streams = var.live_tail_streams
+  query_cache_size  = var.query_cache_size
+
   # Members register by their public host name, so the records come first.
   # An existing database is reachable already (your firewall, your work).
   statefs_ready = "${coalesce(one(module.database[*].ready), "existing")}/${module.dns.ready}"

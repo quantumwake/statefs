@@ -1,0 +1,30 @@
+{{- /* The PodDisruptionBudget of the directory pods. An eviction (a node
+       drain, a node upgrade, the cluster autoscaler) may stop at most
+       disruptionBudget.maxUnavailable directory pods at once, so with
+       replicas: 2 one pod serves the API while the other moves.
+
+       A rolling update of the Deployment does not use the budget.
+       disruptionBudget.maxUnavailable: 0 renders no budget; no value is 1.
+
+       The query service (one replica by default) and the two consoles (one
+       replica each) have no budget, and a budget of one pod only makes a drain wait. The stream
+       proxy has none either: it is not for production use. */ -}}
+{{- $max := ((.Values.disruptionBudget | default dict).maxUnavailable) }}
+{{- if kindIs "invalid" $max }}{{ $max = 1 }}{{ end }}
+{{- if not (or (kindIs "int" $max) (kindIs "int64" $max) (kindIs "float64" $max)) }}
+{{- fail (printf "statefs-directory: disruptionBudget.maxUnavailable must be a whole number, not %v" $max) }}
+{{- end }}
+{{- if or (lt (float64 $max) 0.0) (ne (float64 $max) (float64 (int $max))) }}
+{{- fail (printf "statefs-directory: disruptionBudget.maxUnavailable must be a whole number, 0 or more, not %v" $max) }}
+{{- end }}
+{{- if gt (int $max) 0 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "statefs-directory.fullname" . }}
+spec:
+  maxUnavailable: {{ int $max }}
+  selector:
+    matchLabels:
+      app: {{ include "statefs-directory.fullname" . }}
+{{- end }}

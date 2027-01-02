@@ -2,7 +2,9 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -546,3 +548,100 @@ func TestClosedIssuerAccountRoutesRefuse(t *testing.T) {
 }
 
 var _ = api.KindJWTClaims
+
+// TestAccountChangeLines pins the caller on the three account lines and
+// on a person invitation's mint and revoke, and the store's answer when
+// an admin flag or act_as is already the value asked for.
+func TestAccountChangeLines(t *testing.T) {
+	r := newAccountRig(t, auth.SignupOpen)
+	logs := &logBuffer{}
+	r.srv.SetLogger(slog.New(slog.NewJSONHandler(logs, nil)))
+
+	ana := r.person(t, "ana")
+	bob := r.person(t, "bob")
+	acme := "acme-" + r.run
+	r.createTenant(t, ana, acme)
+	anaName := accountName(t, r, ana)
+	wantFields(t, logs.one(t, "account created a tenant"), bearerLine(anaName, acme))
+
+	ctx := context.Background()
+	tenant, found, err := r.store.TenantBySlug(ctx, acme)
+	if err != nil || !found {
+		t.Fatalf("tenant %s: found %v err %v", acme, found, err)
+	}
+
+	ok, err := r.store.SetMembershipAdmin(ctx, tenant.ID, anaName, true)
+	if err != nil || ok {
+		t.Fatalf("setting admin on an admin: ok %v err %v, want false", ok, err)
+	}
+
+	ok, err = r.store.SetMembershipActAs(ctx, tenant.ID, anaName, true)
+	if err != nil || !ok {
+		t.Fatalf("act_as on: ok %v err %v, want true", ok, err)
+	}
+
+	ok, err = r.store.SetMembershipActAs(ctx, tenant.ID, anaName, true)
+	if err != nil || ok {
+		t.Fatalf("act_as the same value again: ok %v err %v, want false", ok, err)
+	}
+
+	member, err := r.store.CreateIdentity(ctx, "member-"+r.run, "person", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := r.store.AddMembership(ctx, member.ID, tenant.ID, false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	ok, err = r.store.SetMembershipAdmin(ctx, tenant.ID, member.Username, false)
+	if err != nil || ok {
+		t.Fatalf("clearing admin on a member: ok %v err %v, want false", ok, err)
+	}
+
+	ok, err = r.store.SetMembershipAdmin(ctx, tenant.ID, anaName, false)
+	if ok || !errors.Is(err, postgres.ErrLastAdmin) {
+		t.Fatalf("demoting the last admin: ok %v err %v, want ErrLastAdmin", ok, err)
+	}
+
+	anaActing, _ := r.acting(t, ana, acme)
+	seat := map[string]string{
+		"caller_kind": "seat", "by": anaName, "tenant": acme,
+		"credential_kind": "jwt_claims", "by_seat": "*", "jti": "*",
+	}
+	tok, _ := r.invite(t, anaActing, `{"admin":true}`)
+	wantFields(t, logs.one(t, "person invitation minted"), seat)
+
+	r.mustDo(t, http.MethodPost, "/api/v1/account/invitations/redeem", bob, `{"token":"`+tok+`"}`, http.StatusOK)
+	bobName := accountName(t, r, bob)
+	wantFields(t, logs.one(t, "account redeemed a person invitation"), bearerLine(bobName, acme))
+
+	_, spare := r.invite(t, anaActing, `{}`)
+	r.mustDo(t, http.MethodDelete, "/api/v1/tenant/person-invitations/"+spare, anaActing, "", http.StatusNoContent)
+	wantFields(t, logs.one(t, "person invitation revoked"), seat)
+
+	r.mustDo(t, http.MethodDelete, "/api/v1/account/tenants/"+acme, ana, "", http.StatusNoContent)
+	wantFields(t, logs.one(t, "account left a tenant"), bearerLine(anaName, acme))
+
+	if strings.Contains(logs.text(), tok) || strings.Contains(logs.text(), ana) || strings.Contains(logs.text(), bob) {
+		t.Fatal("a token is in the change log")
+	}
+}
+
+func accountName(t *testing.T, r *accountRig, idToken string) string {
+	t.Helper()
+	view := r.mustDo(t, http.MethodGet, "/api/v1/account", idToken, "", http.StatusOK)
+	name, _ := view["username"].(string)
+	if name == "" {
+		t.Fatalf("account has no username: %v", view)
+	}
+
+	return name
+}
+
+func bearerLine(username, tenant string) map[string]string {
+	return map[string]string{
+		"caller_kind": "bearer", "by": username, "tenant": tenant,
+		"credential_kind": "unknown", "username": username,
+	}
+}

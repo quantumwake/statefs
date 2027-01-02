@@ -46,7 +46,7 @@ You set these variables again in each new shell. `TF_VAR_dns01_token` is a write
 
 | Tool | Version | Why |
 |---|---|---|
-| `terraform` | 1.11 or newer | It makes everything. 1.11 adds the write-only values that keep the tokens out of the state. |
+| `terraform` | 1.11.4 or newer | It makes everything. 1.11 adds the write-only values that keep the tokens out of the state. The plan tests fail before 1.11.4. |
 | `doctl` | current | You log in to the registry and get the kubeconfig. |
 | `kubectl` | within one minor version of the cluster | You read the operator password and look at the pods. |
 | `docker` with `buildx` | current, optional | Only to build your own images (section 4). |
@@ -449,6 +449,10 @@ The folder is `statefs-clusters/demo/`. It holds your answers, the rendered `ter
 | `image_pull_username` | `""` | The user name for that registry. |
 | `members` | `3` | Members in the replication group: one primary, the rest replicas. |
 | `member_storage` | `"20Gi"` | The volume size of each member. |
+| `live_tail_streams` | `256` | The live tails that one member serves at once. `0` turns the live tail off, and clients poll. |
+| `query_cache_size` | `"8Gi"` | The size limit of the volume of the query service block cache, at `/cache`. A query with `positions` needs the cache. The service does not keep the cache under this size: a larger cache can make Kubernetes restart the query pod. `""` turns the cache off. |
+
+On an existing install, the first `terraform apply` with these two variables restarts each member and the query pod, because their settings change.
 | `letsencrypt_staging` | `false` | Use the Let's Encrypt staging server for trial runs. Browsers do not trust its certificates. |
 | `dns01_token_revision` | `1` | Raise it by one to write a new `TF_VAR_dns01_token`. |
 | `oidc` | `null` | Your identity provider. Section 2. |

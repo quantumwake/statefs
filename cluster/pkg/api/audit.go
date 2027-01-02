@@ -52,6 +52,12 @@ func seatChanger(a actor) changer {
 	return changer{id: a.Identity, operator: a.operator, tenant: a.tenant.Slug}
 }
 
+// clusterChanger names the operator, or a cluster seat, on a cluster
+// route that changes a tenant. tenant is the tenant the change is in.
+func clusterChanger(id auth.Identity, operator bool, tenant string) changer {
+	return changer{id: id, operator: operator, tenant: tenant}
+}
+
 // changedBy answers the log fields that name who made a change. A seat is
 // a membership, never a name: a seat named "operator" is a seat.
 func (s *Server) changedBy(r *http.Request, c changer) []any {

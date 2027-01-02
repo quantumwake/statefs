@@ -1,12 +1,13 @@
 // compact.go — compaction as the engine runs it: the manual entry point,
-// the SCHEDULER (Config.Compaction.Interval > 0), the pause gate that
-// bootstrap holds while blocks are in flight, and the stats a status page
-// shows. The compactor itself lives in pkg/compaction and is constructed
+// the SCHEDULER (Config.Compaction.Interval > 0), the pause gates that
+// bootstrap and block fetches hold while blocks are in flight, and the
+// stats a status page shows. The compactor itself lives in pkg/compaction and is constructed
 // in engine.go (rebuilt with S3 offload enabled in WithS3).
 package engine
 
 import (
 	"context"
+	"sync"
 	"time"
 )
 
@@ -27,7 +28,8 @@ type CompactionStats struct {
 
 // Compact runs one compaction pass for the namespace, delegating to the
 // engine's compactor (block merging / tier offload per Config.Compaction — see
-// pkg/compaction). Waits for any in-flight bootstrap (PauseCompaction).
+// pkg/compaction). Waits for any in-flight bootstrap (PauseCompaction) and for
+// the block fetches of this namespace (PauseCompactionOf).
 func (e *Engine) Compact(ctx context.Context, namespace string) error {
 	if err := ValidateNamespace(namespace); err != nil {
 		return err
@@ -39,11 +41,12 @@ func (e *Engine) Compact(ctx context.Context, namespace string) error {
 		return nil
 	}
 
-	if !e.lockGate(ctx) {
+	unlock, ok := e.lockGates(ctx, namespace)
+	if !ok {
 		return ctx.Err()
 	}
 
-	defer e.compactGate.Unlock()
+	defer unlock()
 
 	// Check again behind the gate: a pass that passed the first check, then
 	// waited at the gate (a follower's fetch, an import), must not merge a
@@ -90,27 +93,93 @@ func (e *Engine) CompactAll(ctx context.Context) error {
 	return first
 }
 
-// lockGate takes the gate's write side without ever blocking shutdown: a
-// pause that is never resumed (a crashed bootstrap, a test that failed
-// early) must not wedge Close. Polls TryLock until the context ends.
-func (e *Engine) lockGate(ctx context.Context) bool {
+// lockGates takes the write side of the two gates of a pass: the engine's
+// (compactGate), then the namespace's (fetchGate). It answers the function
+// that releases them, or false when the context ended.
+//
+// It never blocks shutdown: a pause that is never resumed (a crashed
+// bootstrap, a test that failed early) must not wedge Close. So it polls
+// TryLock until the context ends.
+//
+// LOCK ORDER: compactGate, then the gate of the one namespace, and both
+// before any other lock. A pass never waits for one gate with the other in
+// its hand: when the second is taken it gives the first back. So a fetch of
+// this namespace stops this pass only, not the bootstraps and seals that
+// wait on compactGate, and no two gates can close a cycle.
+func (e *Engine) lockGates(ctx context.Context, namespace string) (unlock func(), ok bool) {
+	gate := e.fetchGate(namespace)
 	for {
-		if e.compactGate.TryLock() {
-			return true
+		if unlock, ok := e.tryGates(gate); ok {
+			return unlock, true
 		}
 
 		select {
 		case <-ctx.Done():
-			return false
+			return nil, false
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }
 
-// PauseCompaction holds compaction off until the returned resume func is
-// called. Bootstrap takes it for the whole install (replica side) and per
-// block fetch (leader side), so a pass never tombstones a block that is
-// being copied. Many pauses may overlap; a pass waits for all of them.
+func (e *Engine) tryGates(gate *sync.RWMutex) (unlock func(), ok bool) {
+	if !e.compactGate.TryLock() {
+		return nil, false
+	}
+
+	if !gate.TryLock() {
+		e.compactGate.Unlock()
+		return nil, false
+	}
+
+	return func() {
+		gate.Unlock()
+		e.compactGate.Unlock()
+	}, true
+}
+
+// fetchGate answers the namespace's gate between its block fetches and its
+// passes. One small entry per namespace name stays for the process, as in
+// nsLocks: two callers must never have two gates for one name. The name comes
+// from a feed request, so a name that no namespace can have makes no entry:
+// all such names share one gate. A pass uses this function too, so a fetch
+// and a pass of one name always meet at the same gate.
+func (e *Engine) fetchGate(namespace string) *sync.RWMutex {
+	if ValidateNamespace(namespace) != nil {
+		namespace = ""
+	}
+
+	if gate, found := e.fetchGates.Load(namespace); found {
+		return gate.(*sync.RWMutex)
+	}
+
+	gate, _ := e.fetchGates.LoadOrStore(namespace, &sync.RWMutex{})
+	return gate.(*sync.RWMutex)
+}
+
+// PauseCompactionOf holds compaction of ONE namespace off until the returned
+// resume func is called. The leader takes it for each manifest and block that
+// it serves (replication/server.go). It waits for a pass of this namespace
+// that runs, and not for a pass of another one.
+//
+// WHY one namespace is enough to keep a served block: a file is deleted only
+// after its block was tombstoned, and only a pass of the block's own
+// namespace tombstones it, behind this gate. The cleanup at the end of a pass
+// deletes the tombstoned blocks of every namespace, but a block that was
+// active when the caller listed it under this pause is not one of them.
+//
+// A namespace delete and a truncate do not use the gates, so a fetch that
+// runs during one can fail.
+func (e *Engine) PauseCompactionOf(namespace string) (resume func()) {
+	gate := e.fetchGate(namespace)
+	gate.RLock()
+	return gate.RUnlock
+}
+
+// PauseCompaction holds compaction of every namespace off until the returned
+// resume func is called. Bootstrap, import and repair take it for the whole
+// install, so that no pass merges blocks while they add some. Many pauses may
+// overlap; a pass waits for all of them. To serve a block, use
+// PauseCompactionOf.
 func (e *Engine) PauseCompaction() (resume func()) {
 	e.compactGate.RLock()
 	return e.compactGate.RUnlock

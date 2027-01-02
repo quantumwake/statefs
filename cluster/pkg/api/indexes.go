@@ -155,7 +155,7 @@ func (s *Server) handleNamespaceIndexes(w http.ResponseWriter, r *http.Request) 
 	}
 
 	ns := r.PathValue("ns")
-	if claims != nil && !s.bearerOwnsNamespace(w, r, ns, claims) {
+	if claims != nil && !s.bearerOwnsNamespace(w, r, ns, claims, false) {
 		return
 	}
 
@@ -180,6 +180,7 @@ func (s *Server) storeIndexDeclaration(w http.ResponseWriter, r *http.Request, n
 	// The declaration is recorded; the members may or may not have it.
 	// Both facts go in the answer (see declareIndexesOnMembers).
 	s.RecordEvent("warn", "", "namespace-indexes", "namespace "+ns+" indexes -> "+strconv.Itoa(len(defs))+" declared")
+	s.logChange(r, "namespace indexes set", s.namespaceChanger(r), "namespace", ns, "count", len(defs))
 	fanout := s.declareIndexesOnMembers(r.Context(), ns, defs)
 	s.reportIndexFanout(ns, fanout)
 
@@ -999,7 +1000,12 @@ func (s *Server) handleNamespaceIndexesDetail(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if !ok || (!operator && !s.namespaceReadableByBearer(r, meta)) {
+	wrote, closed := s.holdSeat(w, r)
+	if wrote {
+		return
+	}
+
+	if !ok || (!operator && (closed || !s.namespaceReadableByBearer(r, meta))) {
 		writeError(w, http.StatusNotFound, "namespace not pinned")
 		return
 	}

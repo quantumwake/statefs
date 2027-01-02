@@ -46,6 +46,11 @@ func (s *Server) authorizeApplicationSeat(w http.ResponseWriter, r *http.Request
 		return auth.Identity{}, false, false
 	}
 
+	// The seat is read now. A removed application holds nothing here too.
+	if s.writeDenial(w, r, s.seatNow(r.Context(), id)) {
+		return auth.Identity{}, false, false
+	}
+
 	return id, false, true
 }
 
@@ -95,7 +100,7 @@ func (s *Server) handleApplicationOrigins(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	s.putApplicationOrigins(w, r, target)
+	s.putApplicationOrigins(w, r, id, isOperator, target)
 }
 
 // getApplicationOrigins answers the target's own list, never empty vs
@@ -124,7 +129,7 @@ func (s *Server) getApplicationOrigins(w http.ResponseWriter, r *http.Request, t
 // plain scheme+host[:port] origin with no path), and bumps the
 // cluster-wide settings epoch so every member's next heartbeat pulls the
 // change — the SAME convergence path a revoke or purge uses.
-func (s *Server) putApplicationOrigins(w http.ResponseWriter, r *http.Request, target postgres.Identity) {
+func (s *Server) putApplicationOrigins(w http.ResponseWriter, r *http.Request, id auth.Identity, operator bool, target postgres.Identity) {
 	var req struct {
 		Origins []string `json:"origins"`
 	}
@@ -152,7 +157,7 @@ func (s *Server) putApplicationOrigins(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 
-	s.log.Info("application cors origins set", "application", target.Username, "count", len(origins))
+	s.logChange(r, "application cors origins set", clusterChanger(id, operator, id.TenantSlug), "application", target.Username, "count", len(origins))
 	writeJSON(w, http.StatusOK, map[string]any{"origins": origins})
 }
 

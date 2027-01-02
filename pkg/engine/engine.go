@@ -76,12 +76,15 @@ type Engine struct {
 	compactor *compaction.Compactor
 
 	// The compaction scheduler (compact.go): stop/done follow the sweeper's
-	// pattern; the gate lets bootstrap (both serving and installing sides)
-	// hold compaction off while blocks are in flight — the P10 "compaction-
-	// pause lock" that becomes required the moment compaction is scheduled.
+	// pattern; the gates hold compaction off while blocks are in flight —
+	// the P10 "compaction-pause lock" that becomes required the moment
+	// compaction is scheduled. compactGate is for every namespace (the
+	// installing side); fetchGates has one gate per namespace (the serving
+	// side). The lock order is at lockGates.
 	compactStop  chan struct{}
 	compactDone  chan struct{}
 	compactGate  sync.RWMutex
+	fetchGates   sync.Map // namespace → *sync.RWMutex
 	compactMu    sync.Mutex
 	compactStats CompactionStats
 	config       Config
@@ -338,6 +341,7 @@ func (e *Engine) WithS3(s3Tier types.TierStorage) {
 	e.compactor = compaction.NewCompactor(
 		e.manifest, e.local, s3Tier, e.cache, idGen, cfg, e.logger,
 	)
+	e.compactor.OnTierDeleteFailed(e.recordCompactedTierFailures)
 	e.startCompactor()
 	e.startTierRetry() // the tier is up: retry the deletes it refused (RFC-0029 C3 step 8)
 }

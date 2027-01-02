@@ -5,15 +5,17 @@ A tag releases; nothing else does. [`.github/workflows/release.yml`](../../.gith
 | Tag | What it releases | Where it goes |
 |---|---|---|
 | `v0.7.1` | The root Go module, `github.com/quantumwake/statefs`, at that version. The CLIs (`statefs`, `statefs-admin`) for Linux and macOS (amd64, arm64) and Windows (amd64, arm64), with a `SHA256SUMS`. | The GitHub release for the tag. |
-| `py-v0.5.0` | The Python client, `statefs-client`: sdist and wheel, tested before upload. The tag must equal the `version` in [`clients/python/pyproject.toml`](../../clients/python/pyproject.toml); a mismatch fails the run before anything is built. | PyPI, with the org secret `PYPI_API_KEY` (the `pypi` environment, `py-v*` tags only). |
+| `py-v0.6.0` | The Python client, `statefs-client`: sdist and wheel, tested before upload. The tag must equal the `version` in [`clients/python/pyproject.toml`](../../clients/python/pyproject.toml); a mismatch fails the run before anything is built. | PyPI, with the org secret `PYPI_API_KEY` (the `pypi` environment, `py-v*` tags only). |
 
 To cut one:
 
 ```bash
 make version                                # the next root tag (the first public one is v0.7.1); pushes it and creates the release
-git tag -a py-v0.5.0 -m "statefs-client 0.5.0" <merge-commit>   # after the PR that set pyproject to 0.5.0 merged
-git push origin py-v0.5.0
+git tag -a py-v0.6.0 -m "statefs-client 0.6.0" <merge-commit>   # after the PR that set the version to 0.6.0 merged
+git push origin py-v0.6.0
 ```
+
+**Python client, with each root tag:** a root tag does not publish it. If `clients/python/statefs_client` or its `pyproject.toml` changed since the last `py-v*` tag, release it too. Raise `version` in `pyproject.toml` and `__version__` in `statefs_client/__init__.py`, describe the changes in [CHANGELOG.md](../../CHANGELOG.md), merge, and push the `py-v*` tag. CI on `main` fails when the package changes after the release of its version ([`deploy/ci/check-python-client-version.sh`](../../deploy/ci/check-python-client-version.sh)).
 
 Tag a merge commit. GitHub starts no workflow for a tag on a `[skip ci]` commit, and the coverage badge commits are `[skip ci]`.
 

@@ -342,6 +342,21 @@ func (s *Store) TenantBySlug(ctx context.Context, slug string) (Tenant, bool, er
 	return t, true, nil
 }
 
+// TenantByID resolves a tenant by its id, including _cluster. Lookup by
+// slug is TenantBySlug. A missing id answers ok=false.
+func (s *Store) TenantByID(ctx context.Context, id string) (Tenant, bool, error) {
+	t, err := scanTenant(s.db.QueryRowContext(ctx, tenantSelect+` WHERE t.id = $1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Tenant{}, false, nil
+	}
+
+	if err != nil {
+		return Tenant{}, false, fmt.Errorf("tenant lookup: %w", err)
+	}
+
+	return t, true, nil
+}
+
 // ErrTenantHasNamespaces marks a refused tenant delete (SR-46): the
 // tenant still holds namespaces. Deleting the row alone would leave every
 // one of them — pin, WAL, blocks — owned by nobody, so the namespaces go
@@ -644,9 +659,13 @@ func (s *Store) memberships(ctx context.Context, q string, arg any) ([]Membershi
 // and takes no tenant lock.
 func (s *Store) SetMembershipAdmin(ctx context.Context, tenantID, username string, isAdmin bool) (bool, error) {
 	if isAdmin {
+		// The predicate is the change. PostgreSQL counts a row whose
+		// value is already the one asked for, and that row must not
+		// count as a change.
 		res, err := s.db.ExecContext(ctx,
 			`UPDATE statefs_membership m SET is_admin = true FROM statefs_identity i
-			  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2`,
+			  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2
+			    AND m.is_admin = false`,
 			tenantID, username)
 		if err != nil {
 			return false, fmt.Errorf("set admin: %w", err)
@@ -677,18 +696,25 @@ func (s *Store) SetMembershipAdmin(ctx context.Context, tenantID, username strin
 	}
 
 	var membershipID string
+	var adminNow bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT m.id FROM statefs_membership m
+		`SELECT m.id, m.is_admin FROM statefs_membership m
 		  JOIN statefs_identity i ON i.id = m.identity_id
 		  WHERE m.tenant_id = $1 AND i.username = $2
 		  FOR NO KEY UPDATE OF m`,
-		tenantID, username).Scan(&membershipID)
+		tenantID, username).Scan(&membershipID, &adminNow)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 
 	if err != nil {
 		return false, fmt.Errorf("set admin: %w", err)
+	}
+
+	// Already clear: nothing changed, and this is not a demotion of the
+	// last administrator.
+	if !adminNow {
+		return false, nil
 	}
 
 	before, err := workingAdmins(ctx, tx, tenantID)
@@ -715,15 +741,17 @@ func (s *Store) SetMembershipAdmin(ctx context.Context, tenantID, username strin
 	return true, nil
 }
 
-// SetMembershipActAs flips a seat's act_as grant (RFC-0019 amendment §17,
-// D-A12) — mirrors SetMembershipAdmin's shape exactly; ok=false when
-// there is no such seat. The caller (identity.go's setMemberActAs) is the
-// one place that decides WHO may call this and on WHICH kind of seat;
-// this method only writes the column.
+// SetMembershipActAs sets a seat's act_as grant (RFC-0019 amendment §17,
+// D-A12). ok is true only when the grant changes. The same value again,
+// and a missing seat, answer false. The caller (identity.go's
+// setMemberActAs) is the one place that decides WHO may call this and on
+// WHICH kind of seat; this method only writes the column.
 func (s *Store) SetMembershipActAs(ctx context.Context, tenantID, username string, allowed bool) (bool, error) {
+	// IS DISTINCT FROM so the same value again changes no row.
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE statefs_membership m SET act_as = $3 FROM statefs_identity i
-		  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2`,
+		  WHERE m.identity_id = i.id AND m.tenant_id = $1 AND i.username = $2
+		    AND m.act_as IS DISTINCT FROM $3`,
 		tenantID, username, allowed)
 	if err != nil {
 		return false, fmt.Errorf("set act_as: %w", err)

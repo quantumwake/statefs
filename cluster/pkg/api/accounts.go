@@ -447,7 +447,9 @@ func (s *Server) handleAccountTenantCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	s.log.Info("account created a tenant", "tenant", t.Slug, "username", id.Username)
+	// An account token names no seat credential. The line names the
+	// username the way a bearer with no seat is named.
+	s.logChange(r, "account created a tenant", changer{sub: id.Username, tenant: t.Slug}, "username", id.Username)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"tenant": postgres.AccountTenant{Slug: t.Slug, DisplayName: t.DisplayName, IsAdmin: true, CreatedByMe: true},
 		"quota":  accountQuota{Used: used, Limit: claims.TenantQuota},
@@ -507,19 +509,19 @@ func (s *Server) slugAllowlisted(slug string) bool {
 // revokeInvitationsOf revokes the person invitations identityID minted in
 // tenantID, when that seat stops being a live admin there (removed,
 // demoted). Best effort: redemption re-checks the creator in any case.
-func (s *Server) revokeInvitationsOf(ctx context.Context, tenantID, identityID string) {
+func (s *Server) revokeInvitationsOf(r *http.Request, a actor, identityID string) {
 	if s.accounts == nil || identityID == "" {
 		return
 	}
 
-	n, err := s.accounts.RevokePersonInvitationsBy(ctx, tenantID, identityID)
+	n, err := s.accounts.RevokePersonInvitationsBy(r.Context(), a.tenant.ID, identityID)
 	if err != nil {
 		s.log.Warn("revoking a former admin's person invitations failed (redemption re-checks the creator)", "error", err)
 		return
 	}
 
 	if n > 0 {
-		s.log.Info("revoked a former admin's person invitations", "tenant_id", tenantID, "count", n)
+		s.logChange(r, "revoked a former admin's person invitations", seatChanger(a), "count", n)
 	}
 }
 
@@ -593,7 +595,7 @@ func (s *Server) handleAccountTenantLeave(w http.ResponseWriter, r *http.Request
 	case err != nil:
 		s.writeInternal(w, r, err)
 	default:
-		s.log.Info("account left a tenant", "tenant", r.PathValue("slug"), "username", id.Username)
+		s.logChange(r, "account left a tenant", changer{sub: id.Username, tenant: r.PathValue("slug")}, "username", id.Username)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -678,7 +680,7 @@ func (s *Server) redeemAsNewAccount(w http.ResponseWriter, r *http.Request, clai
 	}
 
 	if err == nil {
-		s.log.Info("account created by a person invitation", "iss", claims.Issuer, "account", claims.Account, "tenant", seat.Slug)
+		s.logChange(r, "account created by a person invitation", changer{sub: id.Username, tenant: seat.Slug}, "iss", claims.Issuer, "account", claims.Account)
 		s.recordAccountProfile(r.Context(), id.ID, claims)
 	}
 
@@ -697,7 +699,7 @@ func (s *Server) writeRedeemed(w http.ResponseWriter, r *http.Request, id postgr
 	case err != nil:
 		s.writeInternal(w, r, err)
 	default:
-		s.log.Info("account redeemed a person invitation", "tenant", seat.Slug, "username", id.Username, "admin", seat.IsAdmin)
+		s.logChange(r, "account redeemed a person invitation", changer{sub: id.Username, tenant: seat.Slug}, "username", id.Username, "admin", seat.IsAdmin)
 		writeJSON(w, http.StatusOK, map[string]any{"tenant": seat})
 	}
 }
@@ -850,7 +852,7 @@ func (s *Server) mintPersonInvitation(w http.ResponseWriter, r *http.Request, a 
 		return
 	}
 
-	s.log.Info("person invitation minted", "tenant", a.tenant.Slug, "by", a.Username, "admin", req.Admin, "uses", uses, "email_bound", email != "")
+	s.logChange(r, "person invitation minted", seatChanger(a), "admin", req.Admin, "uses", uses, "email_bound", email != "")
 	writeJSON(w, http.StatusCreated, map[string]any{"invitation": inv, "token": raw})
 }
 
@@ -877,7 +879,7 @@ func (s *Server) handlePersonInvitationRevoke(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	s.log.Info("person invitation revoked", "tenant", a.tenant.Slug, "by", a.Username, "id", id)
+	s.logChange(r, "person invitation revoked", seatChanger(a), "id", id)
 	w.WriteHeader(http.StatusNoContent)
 }
 

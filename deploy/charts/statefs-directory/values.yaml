@@ -39,6 +39,13 @@ secrets:
 # API; one (advisory-lock elected) runs the background sweeps.
 replicas: 2
 
+# The disruption budget of the directory pods (templates/pdb.yaml): an
+# eviction, such as a node drain or a node upgrade, stops at most this many
+# directory pods at once. A rolling update does not use it. 0 renders no
+# budget.
+disruptionBudget:
+  maxUnavailable: 1
+
 # How a new image replaces the running directory pods. Empty leaves the
 # field off the Deployment, which is what this chart renders today:
 # Kubernetes then rolls the pods. Recreate stops every old pod before
